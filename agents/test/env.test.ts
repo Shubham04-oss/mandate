@@ -107,3 +107,32 @@ test("Twilio's variables come all together or not at all", () => {
   assert.ok(p?.startsWith("MANDATE_WHATSAPP_FROM is not"), p);
   assert.ok(!p?.includes("+1555"), p);
 });
+
+// Infra sets both only with channels_enabled (infra/envs/dev/ecs.tf, iam.tf).
+const { MANDATE_CORE_PRIVATE_URL: url, MANDATE_CHANNEL_PROXY_KEY: _, ...noChannels } = good;
+
+test("without channels, eve starts with neither the core's private URL nor the proxy key", () => {
+  assert.deepEqual(envProblems(noChannels), []);
+  const r = spawnSync(process.execPath, ["agent/lib/env.ts"], {
+    cwd: new URL("..", import.meta.url),
+    env: noChannels,
+    encoding: "utf8",
+  });
+  assert.equal(r.status, 0, r.stderr);
+});
+
+test("the channel variables come both or neither, and Twilio needs both", () => {
+  assert.deepEqual(envProblems({ ...noChannels, MANDATE_CORE_PRIVATE_URL: url }), [
+    "MANDATE_CHANNEL_PROXY_KEY is not set",
+  ]);
+  assert.deepEqual(envProblems({ ...noChannels, MANDATE_CHANNEL_PROXY_KEY: "k" }), [
+    "MANDATE_CORE_PRIVATE_URL is not set",
+  ]);
+  assert.deepEqual(envProblems({ ...noChannels, ...twilio }), [
+    "MANDATE_CORE_PRIVATE_URL is not set",
+    "MANDATE_CHANNEL_PROXY_KEY is not set",
+  ]);
+  assert.deepEqual(envProblems({ ...good, MANDATE_CORE_PRIVATE_URL: "not a url" }), [
+    "MANDATE_CORE_PRIVATE_URL is not a valid URL",
+  ]);
+});

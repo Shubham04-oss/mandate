@@ -3,13 +3,14 @@ import { test } from "node:test";
 import { readAssertion } from "../agent/lib/assertion.ts";
 import { type Report, report } from "../agent/lib/registry.ts";
 import {
+  currentGrant,
   freshGrant,
   MIN_LEFT_SECS,
   postCore,
   renewGrant,
   type TurnGrant,
 } from "../agent/lib/state.ts";
-import { CONVERSATION, core, forger, NOW, signed, THREAD, turn } from "./tokens.ts";
+import { CONVERSATION, core, forger, NOW, PEM, signed, THREAD, turn } from "./tokens.ts";
 
 const BASE = "http://core.internal:8080";
 const forward = signed({
@@ -162,4 +163,34 @@ test("a core call never follows a redirect with its bearer", async () => {
     return new Response("{}");
   }) as typeof fetch);
   assert.equal(redirect, "error");
+});
+
+test("without channels the hook reports nothing and a turn uses the caller's own turn token", async () => {
+  const saved = process.env.MANDATE_CORE_PRIVATE_URL;
+  process.env.MANDATE_ASSERTION_PUBLIC_KEY ??= PEM;
+  delete process.env.MANDATE_CORE_PRIVATE_URL;
+  try {
+    const { default: hook } = await import("../agent/hooks/registry.ts");
+    // No context is read and no core is called: the core runs no registry without channels.
+    const events = hook.events as Record<string, (e: unknown, ctx: unknown) => Promise<void>>;
+    for (const name of ["session.started", "turn.started", "turn.settled", "session.ended"]) {
+      await events[name]?.({ data: { turnId: "turn_1" } }, {});
+    }
+    const session = (token: string) => ({
+      id: "wrun_1",
+      auth: { current: { attributes: { assertion: token } } },
+    });
+    const own = turn({ conversation: CONVERSATION });
+    assert.deepEqual(await currentGrant(session(own)), {
+      token: own,
+      expires_at: NOW + 300,
+      member: "ann",
+    });
+    // Only the caller's turn token stands in: never a forward or answer token, nor a forged one.
+    for (const t of [forward, turn({ purpose: "answer" }), turn({}, forger.privateKey)]) {
+      await assert.rejects(currentGrant(session(t)));
+    }
+  } finally {
+    if (saved !== undefined) process.env.MANDATE_CORE_PRIVATE_URL = saved;
+  }
 });
