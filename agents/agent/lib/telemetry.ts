@@ -104,8 +104,10 @@ export function collector(env: NodeJS.ProcessEnv) {
   });
 }
 
-// A channel proxy file or upload path names provider files; only the route is kept.
-const CHANNEL_FILE_PATH = /^(\/private\/v1\/channels\/[a-z]+\/(?:files|uploads)\/).*$/;
+// A channel proxy file or upload path names provider files, and a Twilio API path the account,
+// message and media sids; only the route is kept.
+const CHANNEL_FILE_PATH =
+  /^(\/private\/v1\/channels\/(?:[a-z]+\/(?:files|uploads)|twilio\/api)\/).*$/;
 
 /** Query strings and fragments never leave: they can carry tokens. */
 export function scrubAttribute({
