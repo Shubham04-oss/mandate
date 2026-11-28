@@ -57,3 +57,8 @@ test("every picture an email uses is in the web app, which serves it", () => {
 test("the approval email never says what the agent wants to do", () => {
   assert.ok(!manifest["approval-requested"].placeholders.includes("tool"));
 });
+
+test("the member-request email never carries the question", () => {
+  const { placeholders } = manifest["member-request"];
+  for (const p of ["question", "answer", "text"]) assert.ok(!placeholders.includes(p), p);
+});
