@@ -477,3 +477,209 @@ async fn a_conversation_and_its_event_commit_together_or_not_at_all() {
     );
     assert!(e.kicks.lock().unwrap().is_empty());
 }
+
+/// Starts a conversation on thread X (session `s1`) and answers a turn token for it.
+async fn started(e: &Env) -> (Uuid, Assertion) {
+    let a = forward(&e.t, "ann", e.x);
+    let (status, v) = post(e, &a, report("session.started", "s1", "slack:C1:1.1")).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let conv: Uuid = v["conversation"].as_str().unwrap().parse().unwrap();
+    let turn = verify(
+        v["assertion"].as_str().unwrap(),
+        &signing().verifying_key(),
+        now(),
+    )
+    .unwrap();
+    (conv, turn)
+}
+
+fn turn_report(event: &str, session: &str, turn_id: &str) -> Value {
+    json!({ "event": event, "session_id": session, "channel": "channel:slack",
+            "continuation_token": "slack:C1:1.1", "turn_id": turn_id })
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_expired_turn_token_cannot_start_a_turn_or_mint_another_token() {
+    let e = env().await;
+    let (_, turn) = started(&e).await;
+    let expired = Assertion {
+        expires_at: now() - 60,
+        ..turn.clone()
+    };
+    for body in [
+        turn_report("turn.started", "s1", "turn_9"),
+        report("session.started", "s1", "slack:C1:1.1"),
+    ] {
+        assert_eq!(
+            post(&e, &expired, body.clone()).await.0,
+            StatusCode::UNAUTHORIZED,
+            "{body}"
+        );
+    }
+    assert_eq!(
+        count(&e, "select count(*) from conversation_turns").await,
+        0
+    );
+    // Within its grace it still settles a turn; a live one still starts a turn.
+    let (status, v) = post(&e, &turn, turn_report("turn.started", "s1", "turn_1")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(v["assertion"].is_string());
+    assert_eq!(
+        post(&e, &expired, turn_report("turn.settled", "s1", "turn_1"))
+            .await
+            .0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_turn_token_gets_the_conversations_own_space_never_its_own() {
+    let e = env().await;
+    let (_, turn) = started(&e).await;
+    let elsewhere = Assertion {
+        space: Some(SpaceId::parse("sp-2").unwrap()),
+        ..turn.clone()
+    };
+    let (status, v) = post(&e, &elsewhere, turn_report("turn.started", "s1", "turn_1")).await;
+    assert_eq!(status, StatusCode::OK);
+    let minted = verify(
+        v["assertion"].as_str().unwrap(),
+        &signing().verifying_key(),
+        now(),
+    )
+    .unwrap();
+    assert_eq!(minted.space, Some(SpaceId::parse("sp-1").unwrap()));
+    // A web conversation has no space, whatever the token says.
+    let conv = Uuid::new_v4();
+    let mut tx = e.s.begin(&e.t).await.unwrap();
+    sqlx::query(
+        "insert into conversations (tenant_id, id, member, agent, eve_session, title, state) \
+         values ($1, $2, 'ann', $3, 'w1', 'hi', 'working')",
+    )
+    .bind(e.t.as_str())
+    .bind(conv)
+    .bind(AGENT)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let web = Assertion {
+        conversation: Some(conv),
+        ..elsewhere
+    };
+    let (status, v) = post(
+        &e,
+        &web,
+        json!({ "event": "session.started", "session_id": "w1", "channel": "http" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let minted = verify(
+        v["assertion"].as_str().unwrap(),
+        &signing().verifying_key(),
+        now(),
+    )
+    .unwrap();
+    assert_eq!(minted.space, None);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_long_expired_token_still_ends_its_own_session_and_nothing_else() {
+    let e = env().await;
+    let (conv, turn) = started(&e).await;
+    e.kicks.lock().unwrap().clear();
+    // eve's idle end, a month after the session's last turn token.
+    let month_old = Assertion {
+        expires_at: now() - 30 * 24 * 3600,
+        ..turn.clone()
+    };
+    let ended = |session: &str| {
+        json!({ "event": "session.ended", "session_id": session, "channel": "channel:slack",
+                "continuation_token": "slack:C1:1.1" })
+    };
+    assert_eq!(
+        post(&e, &month_old, ended("s9")).await.0,
+        StatusCode::CONFLICT,
+        "another session"
+    );
+    let mut replace = ended("s9");
+    replace["predecessor"] = json!("s1");
+    assert_eq!(
+        post(&e, &month_old, replace).await.0,
+        StatusCode::CONFLICT,
+        "an end never rebinds the conversation"
+    );
+    let (status, v) = post(&e, &month_old, ended("s1")).await;
+    assert_eq!((status, v), (StatusCode::OK, json!({})));
+    assert_eq!(e.kicks.lock().unwrap().as_slice(), &[conv]);
+    for body in [
+        turn_report("turn.started", "s1", "turn_1"),
+        turn_report("turn.settled", "s1", "turn_1"),
+        report("session.started", "s1", "slack:C1:1.1"),
+    ] {
+        assert_eq!(
+            post(&e, &month_old, body.clone()).await.0,
+            StatusCode::UNAUTHORIZED,
+            "{body}"
+        );
+    }
+    let mut tx = e.s.begin(&e.t).await.unwrap();
+    let session: String = sqlx::query_scalar("select eve_session from conversations where id = $1")
+        .bind(conv)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(session, "s1");
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_thread_whose_old_session_went_idle_past_eves_end_starts_a_new_conversation() {
+    let e = env().await;
+    let (old, _) = started(&e).await;
+    let x = forward(&e.t, "ann", e.x);
+    // Still recent: a second session is another conversation's, not a restart.
+    let (status, _) = post(&e, &x, report("session.started", "s2", "slack:C1:1.1")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    // eve's session.ended never arrived; the conversation has been quiet past eve's idle end.
+    let mut tx = e.s.begin(&e.t).await.unwrap();
+    sqlx::query("update conversations set updated_at = now() - interval '31 days' where id = $1")
+        .bind(old)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let (status, v) = post(&e, &x, report("session.started", "s2", "slack:C1:1.1")).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let new: Uuid = v["conversation"].as_str().unwrap().parse().unwrap();
+    assert_ne!(new, old);
+    let mut tx = e.s.begin(&e.t).await.unwrap();
+    let finished: bool =
+        sqlx::query_scalar("select finished_at is not null from conversations where id = $1")
+            .bind(old)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    let bound: Option<Uuid> =
+        sqlx::query_scalar("select conversation from channel_threads where id = $1")
+            .bind(e.x)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+    assert!(finished);
+    assert_eq!(bound, Some(new));
+    let events = outbox(&e.s, &e.t).await;
+    assert!(events.contains(&(
+        "conversation.finished.v1".into(),
+        json!({ "conversation": old })
+    )));
+    assert!(events.contains(&(
+        "conversation.started.v1".into(),
+        json!({ "conversation": new, "channel": "slack", "handoff_from": old })
+    )));
+}
