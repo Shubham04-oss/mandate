@@ -3,7 +3,7 @@
 // ponytail: data-measure spans are for the contrast script only; drop them in the real template.
 import { Body, Container, Head, Html, Link, Preview, Text } from "@react-email/components";
 import type { CSSProperties, ReactNode } from "react";
-import { Action, Ember, Ledger } from "../src/layout.tsx";
+import { Action, Ember, Ledger, Mark, Wordmark } from "../src/layout.tsx";
 import { brand, font, nebula, useField } from "../src/theme.ts";
 
 export type Props = {
@@ -65,7 +65,7 @@ function Shell({ p, children, closing }: { p: Props; children: ReactNode; closin
             <tr>
               <td>
                 <Container style={{ maxWidth: 600, padding: "52px 32px 40px" }}>
-                  <Wordmark size={22} color={f.strong} />
+                  <Mark assets={p.assets} />
                   <Text role="heading" aria-level={1} style={{ ...headline, color: f.headline }}>
                     {`${p.agent} is waiting for your yes.`}
                   </Text>
@@ -79,7 +79,7 @@ function Shell({ p, children, closing }: { p: Props; children: ReactNode; closin
                   </Text>
                   {closing}
                   <div style={{ ...nebulaLine, margin: "48px 0 28px" }} />
-                  <Wordmark size={17} color={f.strong} />
+                  <Wordmark assets={p.assets} />
                   <Text style={{ ...foot, marginTop: 12, color: f.ink3 }}>
                     Sent to {p.email}. Questions? Write to{" "}
                     <Link href={`mailto:${SUPPORT}`} style={{ color: f.ink2 }}>
@@ -97,24 +97,6 @@ function Shell({ p, children, closing }: { p: Props; children: ReactNode; closin
         </table>
       </Body>
     </Html>
-  );
-}
-
-function Wordmark({ size, color }: { size: number; color: string }) {
-  return (
-    <Text
-      style={{
-        margin: 0,
-        fontSize: size,
-        lineHeight: `${size}px`,
-        fontWeight: 700,
-        letterSpacing: "-0.055em",
-        color,
-      }}
-    >
-      oryxa
-      <span style={dot} />
-    </Text>
   );
 }
 
@@ -398,14 +380,6 @@ export const tryouts = {
   f: { title: "F. Picture at the bottom", component: TryoutF },
 } as const;
 
-const dot: CSSProperties = {
-  display: "inline-block",
-  width: "0.2em",
-  height: "0.2em",
-  marginLeft: "0.1em",
-  borderRadius: "0.14em",
-  backgroundColor: brand.ember,
-};
 const waiting: CSSProperties = {
   display: "inline-block",
   width: 7,

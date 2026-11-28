@@ -1,4 +1,14 @@
-import { Body, Button, Container, Head, Html, Link, Preview, Text } from "@react-email/components";
+import {
+  Body,
+  Button,
+  Container,
+  Head,
+  Html,
+  Img,
+  Link,
+  Preview,
+  Text,
+} from "@react-email/components";
 import type { CSSProperties, ReactNode } from "react";
 import { brand, font, nebula, type Scene, useField } from "./theme.ts";
 
@@ -8,8 +18,9 @@ const SUPPORT = "support@oryxa.in";
 const attrs = (a: Record<string, string>) => a as Record<string, string>;
 
 /**
- * Wordmark, a split header (one idea, one sentence), one figure (the picture with the email's
- * key detail on glass over it), the action, a caption, then a nebula hairline and the footer.
+ * The mark, a split header (one idea, one sentence), one figure (the picture with the email's
+ * key detail on glass over it), the action, a caption, then a nebula hairline and the footer
+ * under the wordmark.
  * Dark lets the picture dissolve into the night; light shows it as a rounded window.
  */
 export function Layout(props: {
@@ -70,7 +81,7 @@ export function Layout(props: {
             <tr>
               <td>
                 <Container style={{ maxWidth: 600, padding: "52px 32px 40px" }}>
-                  <Wordmark size={22} color={f.strong} />
+                  <Mark assets={props.assets} />
                   <Text role="heading" aria-level={1} style={{ ...headline, color: f.headline }}>
                     {props.headline}
                   </Text>
@@ -86,7 +97,7 @@ export function Layout(props: {
                   <Text style={{ ...sub, marginTop: 6, color: f.ink2 }}>{props.caption.body}</Text>
 
                   <div style={nebulaLine} />
-                  <Wordmark size={17} color={f.strong} />
+                  <Wordmark assets={props.assets} />
                   <Text style={{ ...foot, marginTop: 12, color: f.ink3 }}>
                     Sent to {props.to}. Questions? Write to{" "}
                     <Link href={`mailto:${SUPPORT}`} style={{ color: f.ink2 }}>
@@ -155,27 +166,41 @@ function Figure({
   );
 }
 
-function Wordmark({ size, color }: { size: number; color: string }) {
+/**
+ * The Orbit logo, as images: Gmail and Outlook show no SVG, and most inboxes would not load the
+ * typeface live type needs. Built by scripts/make-logo.mjs. The mark (collapsed) opens the email.
+ */
+export function Mark({ assets }: { assets: string }) {
+  const f = useField();
   return (
-    <Text
-      style={{
-        margin: 0,
-        fontSize: size,
-        lineHeight: `${size}px`,
-        fontWeight: 700,
-        letterSpacing: "-0.055em",
-        color,
-      }}
-    >
-      oryxa
-      <span style={dot} />
-    </Text>
+    <Img
+      src={`${assets}/oryxa-mark-${f.name === "dark" ? "night" : "light"}.png`}
+      width={32}
+      height={32}
+      // Decorative: "Oryxa" would not fit 32px with images off; the sender and footer name it.
+      alt=""
+      style={{ ...logo, color: f.strong }}
+    />
+  );
+}
+
+/** The wordmark (expanded): the ring is the "o", the gold square the full stop. Signs the foot. */
+export function Wordmark({ assets }: { assets: string }) {
+  const f = useField();
+  return (
+    <Img
+      src={`${assets}/oryxa-wordmark-${f.name === "dark" ? "night" : "light"}.png`}
+      width={71}
+      height={20}
+      alt="oryxa"
+      style={{ ...logo, color: f.strong }}
+    />
   );
 }
 
 /** The gold ember dot: only for the wordmark and for what needs the person. */
 export function Ember() {
-  return <span style={{ ...dot, width: 7, height: 7, borderRadius: 4, margin: "0 7px 1px 0" }} />;
+  return <span style={{ ...waiting, margin: "0 7px 1px 0", backgroundColor: brand.ember }} />;
 }
 
 /** A one-time code. One tap selects all of it, so it copies cleanly. */
@@ -309,13 +334,13 @@ export function Ledger({ rows }: { rows: [string, ReactNode][] }) {
   );
 }
 
-const dot: CSSProperties = {
-  display: "inline-block",
-  width: "0.2em",
-  height: "0.2em",
-  marginLeft: "0.1em",
-  borderRadius: "0.14em",
-  backgroundColor: brand.ember,
+// With images off, the alt text stands in for the logo in the brand's weight.
+const logo: CSSProperties = {
+  display: "block",
+  border: 0,
+  fontSize: 18,
+  fontWeight: 700,
+  lineHeight: "20px",
 };
 const waiting: CSSProperties = {
   display: "inline-block",
