@@ -471,3 +471,24 @@ async fn a_bounce_suppresses_the_address_and_tells_the_member() {
             .unwrap();
     assert_eq!(reason, "complaint");
 }
+
+#[tokio::test]
+#[ignore]
+async fn a_decider_who_took_email_off_their_approval_channels_gets_none() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    // Cy keeps email in the list; Dee lists only Slack.
+    for (m, list) in [("cy", r#"["slack", "email"]"#), ("dee", r#"["slack"]"#)] {
+        admin_exec(
+            "insert into settings (tenant_id, scope, scope_id, name, value, updated_by) \
+             values ($1, 'member', $2, 'approvals.channels', $3::jsonb, $2)",
+            &[t.as_str(), m, list],
+        )
+        .await;
+    }
+    let r = rig(s.clone());
+    let id = ask(&s, &t, "eng-bot", "ann", json!({ "n": 9 })).await;
+    let raw = r.delivery(&t, id, "eng-bot");
+    assert_eq!(r.deliver(&raw).await, Outcome::Handled);
+    assert_eq!(r.mail.to(), ["cy@example.com"]);
+}

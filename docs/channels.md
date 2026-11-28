@@ -931,6 +931,31 @@ As landed: `CredentialStore`, `CredentialKey`, `Secret` and `CredentialError` li
 has no `Debug`, so a decision token cannot reach a log. `public_routes()`, `web_routes()` and
 `private_routes()` come with the routes, not the first commit.
 
+As landed (stream B):
+
+- **Wiring for A** (`main.rs`, with the gateway): `let cards = notify::Cards::new(store, delivers,
+  guard, DecisionKey::parse(MANDATE_DECISION_KEY)?, web_origin)`, then
+  `consumer("approval-notify", ApprovalNotify(cards.clone()))`,
+  `consumer("card-update", CardUpdate(cards))`, and `decision::Decisions::new(store, key)` as the
+  gateway's `CoreActions`. B's one line in `main.rs` starts the expiry sweep
+  (`api::approvals::spawn_expiry_sweep`), which runs whether channels are on or not, because
+  `agent-resume` answers eve on expiry.
+- **Decision tokens:** the tenant is under the MAC but not in the token, so a button from one org
+  verifies in no other. `Decisions` also checks, in the deciding transaction, that the clicker
+  still has an account of that kind linked, and refuses a click that names `web`.
+- **Renewal** is served with `/mcp` (`mcp::router`), not in `private_routes()`; it refuses a
+  loopback or unknown peer (`ConnectInfo`), and needs the token's `conversation`.
+- **`store::audit_in(tx, entry, space)`** writes `audit.space`; `store::audit` is unchanged, so
+  other streams' audit rows need no edit. `decider_members` sits in `api/approvals.rs` next to
+  `deciders`, built from the same `decider!` text.
+- **Settings** (`spaces.guest_tool_calls`, `approvals.channels`, `approvals.thread_cards`) are read
+  straight from `settings` until `settings::effective` lands (a `ponytail:` in each reader); an
+  unreadable `spaces.guest_tool_calls` value refuses guests.
+- **A refused call** comes back as `isError` with the text `refused: <reason>`.
+- **The relay's `message.withheld.v1`** has `kind: web` (it guards what the web shows), and the
+  relay logs a channel conversation's member messages from eve's `delivery.consumed`. The speaker
+  of a relay line is the conversation's newest open turn (`interaction.opened` names no turn).
+
 **Changes to existing core modules** (owner in brackets):
 
 - `assertion.rs` [B]: the fields and purposes of section 5; `verify_with_grace(token, key, now,
