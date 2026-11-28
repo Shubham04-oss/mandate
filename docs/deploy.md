@@ -378,7 +378,7 @@ to everyone who may decide a new approval.
 
 Before you turn it on: the `oryxa.in` identity must be verified in SES ap-south-1 with DKIM and the
 `mail.oryxa.in` MAIL FROM (done outside tofu), the account out of the SES sandbox, and the email
-pictures served at `https://app.oryxa.in/email/` (the web app's deploy). SES charges about $0.10 per
+logo served at `https://app.oryxa.in/email/` (the web app's deploy). SES charges about $0.10 per
 1,000 emails.
 
 ```sh

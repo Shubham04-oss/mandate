@@ -10,7 +10,7 @@ import {
   Text,
 } from "@react-email/components";
 import type { CSSProperties, ReactNode } from "react";
-import { brand, type Field, fields, font, nebula, type Scene, useField } from "./theme.ts";
+import { brand, type Field, fields, font, nebula, useField } from "./theme.ts";
 
 const SUPPORT = "support@oryxa.in";
 
@@ -18,31 +18,28 @@ const SUPPORT = "support@oryxa.in";
 const attrs = (a: Record<string, string>) => a as Record<string, string>;
 
 /**
- * The mark, a split header (one idea, one sentence), one figure (the picture with the email's
- * key detail on glass over it), the action, a caption, then a nebula hairline and the footer
- * under the wordmark.
- * Dark lets the picture dissolve into the night; light shows it as a rounded window.
+ * No picture (owner's pick, ORY-92): the mark, a split header (one idea, one sentence), a nebula
+ * hairline, the label and the email's key detail straight on the page, the action, a caption,
+ * then another hairline and the footer under the wordmark.
  */
 export function Layout(props: {
   assets: string;
   /** The document title, for screen readers and the browser tab of "view online". */
   title: string;
   preview: string;
-  scene: Scene;
   headline: ReactNode;
   sub: ReactNode;
-  /** The small glass label at the top of the figure. */
-  chip: ReactNode;
-  /** The glass panel at the foot of the figure. */
+  /** The small label over the key detail, e.g. "Sign-in code". */
+  label: ReactNode;
+  /** The key detail: a Note or a Code. */
   feature: ReactNode;
   caption: { title: ReactNode; body: ReactNode };
   /** Who the email went to, shown in the footer. */
   to: string;
-  /** What follows the figure: the action, details. */
+  /** What follows the key detail: the action, details. */
   children?: ReactNode;
 }) {
   const f = useField();
-  const picture = `${props.assets}/${props.scene}-${f.name === "dark" ? "night" : "light"}.jpg`;
   return (
     <Html lang="en">
       <Head>
@@ -59,10 +56,8 @@ export function Layout(props: {
         />
         <style>
           {
-            // On phones the dark picture is shorter, so the glass moves up to stay on it.
-            "@media (max-width:480px){.fig-gap{height:20px!important;line-height:20px!important}}" +
-              // Links iOS still detects take the surrounding colour instead of default blue.
-              "a[x-apple-data-detectors]{color:inherit!important;text-decoration:none!important}"
+            // Links iOS still detects take the surrounding colour instead of default blue.
+            "a[x-apple-data-detectors]{color:inherit!important;text-decoration:none!important}"
           }
         </style>
       </Head>
@@ -87,16 +82,16 @@ export function Layout(props: {
                   </Text>
                   <Text style={{ ...sub, color: f.ink2 }}>{props.sub}</Text>
 
-                  <Figure picture={picture} chip={props.chip}>
-                    {props.feature}
-                  </Figure>
+                  <div style={{ ...nebulaLine, margin: "36px 0 28px" }} />
+                  <Text style={{ ...labelStyle, color: f.strong }}>{props.label}</Text>
+                  {props.feature}
 
                   {props.children}
 
                   <Text style={{ ...caption, color: f.strong }}>{props.caption.title}</Text>
                   <Text style={{ ...sub, marginTop: 6, color: f.ink2 }}>{props.caption.body}</Text>
 
-                  <div style={nebulaLine} />
+                  <div style={{ ...nebulaLine, margin: "48px 0 28px" }} />
                   <Wordmark assets={props.assets} />
                   <Text style={{ ...foot, marginTop: 12, color: f.ink3 }}>
                     Sent to {props.to}. Questions? Write to{" "}
@@ -115,54 +110,6 @@ export function Layout(props: {
         </table>
       </Body>
     </Html>
-  );
-}
-
-/** The picture with glass over it. The VML markers become Outlook's background in the build. */
-function Figure({
-  picture,
-  chip,
-  children,
-}: {
-  picture: string;
-  chip: ReactNode;
-  children: ReactNode;
-}) {
-  const f = useField();
-  return (
-    <table
-      width="100%"
-      cellPadding={0}
-      cellSpacing={0}
-      role="presentation"
-      style={{ marginTop: 36 }}
-    >
-      <tbody>
-        <tr>
-          <td
-            {...attrs({ background: picture, bgcolor: brand.space })}
-            style={{
-              backgroundColor: brand.space,
-              backgroundImage: `url(${picture})`,
-              backgroundRepeat: "no-repeat",
-              ...f.figure,
-            }}
-          >
-            <div data-vml-open={picture} data-vml-rounded={String(f.rounded)} />
-            <Text style={chipStyle}>{chip}</Text>
-            <div
-              data-skip-in-text="true"
-              className={f.rounded ? undefined : "fig-gap"}
-              style={{ height: 96, lineHeight: "96px", fontSize: 1 }}
-            >
-              &nbsp;
-            </div>
-            <div style={glass}>{children}</div>
-            <div data-vml-close={String(f.rounded)} />
-          </td>
-        </tr>
-      </tbody>
-    </table>
   );
 }
 
@@ -205,10 +152,11 @@ export function Ember() {
 }
 
 /** A one-time code. One tap selects all of it, so it copies cleanly. */
-export function GlassCode({ code, expiresIn }: { code: string; expiresIn: string }) {
+export function Code({ code, expiresIn }: { code: string; expiresIn: string }) {
+  const f = useField();
   return (
     <>
-      <Text style={codeStyle}>
+      <Text style={{ ...codeStyle, color: f.headline }}>
         <span style={{ userSelect: "all", WebkitUserSelect: "all" }}>{code}</span>
       </Text>
       <Expires in={expiresIn} />
@@ -217,7 +165,7 @@ export function GlassCode({ code, expiresIn }: { code: string; expiresIn: string
 }
 
 /** A small label over one strong line, and when it expires. */
-export function GlassNote({
+export function Note({
   label,
   value,
   expiresIn,
@@ -226,21 +174,18 @@ export function GlassNote({
   value: ReactNode;
   expiresIn: string;
 }) {
+  const f = useField();
   return (
     <>
-      <Text
-        style={{ margin: 0, fontSize: 13, lineHeight: "18px", color: "rgba(255,255,255,0.72)" }}
-      >
-        {label}
-      </Text>
+      <Text style={{ margin: 0, fontSize: 13, lineHeight: "18px", color: f.ink2 }}>{label}</Text>
       <Text
         style={{
           margin: "4px 0 0",
-          fontSize: 21,
-          lineHeight: "27px",
+          fontSize: 28,
+          lineHeight: "34px",
           fontWeight: 600,
           letterSpacing: "-0.015em",
-          color: "#ffffff",
+          color: f.headline,
           wordBreak: "break-word",
         }}
       >
@@ -252,8 +197,9 @@ export function GlassNote({
 }
 
 function Expires(props: { in: string }) {
+  const f = useField();
   return (
-    <Text style={expires}>
+    <Text style={{ ...expires, color: f.ink2 }}>
       {/* The waiting dot: the ember stays for the wordmark and Needs you only. */}
       <span style={waiting} />
       Expires in {props.in}
@@ -359,23 +305,11 @@ const headline: CSSProperties = {
   letterSpacing: "-0.03em",
 };
 const sub: CSSProperties = { margin: "18px 0 0", fontSize: 17, lineHeight: "27px" };
-// Smoky glass reads over both bright ground and dark sky; mail apps cannot blur.
-const glass: CSSProperties = {
-  backgroundColor: "rgba(4,5,15,0.42)",
-  border: "1px solid rgba(255,255,255,0.22)",
-  borderRadius: 18,
-  padding: "20px 24px",
-};
-const chipStyle: CSSProperties = {
-  ...glass,
-  display: "inline-block",
-  margin: 0,
-  padding: "5px 12px",
-  borderRadius: 9999,
-  fontSize: 12,
-  lineHeight: "16px",
-  fontWeight: 500,
-  color: "#eef0fa",
+const labelStyle: CSSProperties = {
+  margin: "0 0 14px",
+  fontSize: 13,
+  lineHeight: "18px",
+  fontWeight: 600,
 };
 const codeStyle: CSSProperties = {
   margin: 0,
@@ -384,14 +318,12 @@ const codeStyle: CSSProperties = {
   fontWeight: 600,
   letterSpacing: "0.32em",
   fontVariantNumeric: "tabular-nums",
-  color: "#ffffff",
 };
 const expires: CSSProperties = {
   margin: "10px 0 0",
   fontSize: 13,
   lineHeight: "18px",
   fontWeight: 500,
-  color: "rgba(255,255,255,0.78)",
 };
 const caption: CSSProperties = {
   margin: "40px 0 0",
@@ -405,7 +337,6 @@ const nebulaLine: CSSProperties = {
   height: 2,
   lineHeight: "2px",
   fontSize: 1,
-  margin: "48px 0 28px",
   backgroundColor: nebula.rose,
   backgroundImage: `linear-gradient(90deg, ${nebula.amber} 0%, ${nebula.rose} 50%, ${nebula.violet} 100%)`,
 };

@@ -1,4 +1,4 @@
-import { Action, Ember, GlassNote, Layout, Ledger } from "../layout.tsx";
+import { Action, Ember, Layout, Ledger, Note } from "../layout.tsx";
 
 export const subject = "{{agent}} is waiting for your yes";
 
@@ -18,10 +18,9 @@ export default function ApprovalRequested(p: {
       assets={p.assets}
       title={`${p.agent} is waiting for your yes`}
       preview={`${p.requester} asked ${p.agentInline} to do something that needs your approval.`}
-      scene="moon-dawn-v2"
       headline={`${p.agent} is waiting for your yes.`}
       sub={`${p.requester} asked ${p.agentInline} to do something that needs your approval. Nothing happens until you decide.`}
-      chip={
+      label={
         <>
           <Ember />
           Needs you
@@ -29,7 +28,7 @@ export default function ApprovalRequested(p: {
       }
       // Generic on purpose: what the agent wants to do shows only after sign-in (lock screens, previews).
       feature={
-        <GlassNote label={`${p.agent} wants to`} value="Take an action" expiresIn={p.expiresIn} />
+        <Note label={`${p.agent} wants to`} value="Take an action" expiresIn={p.expiresIn} />
       }
       caption={{
         title: "Why you're getting this",

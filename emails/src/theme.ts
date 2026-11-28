@@ -26,13 +26,6 @@ export const fields = {
     hairline: "rgba(255,255,255,0.1)",
     buttonFill: "#ffffff",
     buttonLabel: brand.navy,
-    // The figure dissolves into the night on every side, so it has no frame.
-    figure: {
-      backgroundSize: "100% auto",
-      backgroundPosition: "top center",
-      padding: "34px 40px 30px",
-    },
-    rounded: false,
   },
   light: {
     page: brand.moonlight,
@@ -45,14 +38,6 @@ export const fields = {
     hairline: "rgba(21,27,54,0.1)",
     buttonFill: brand.navy,
     buttonLabel: brand.moonlight,
-    // A night sky cannot fade into a light page cleanly, so it is a rounded window set into it.
-    figure: {
-      backgroundSize: "cover",
-      backgroundPosition: "center",
-      borderRadius: 24,
-      padding: "22px",
-    },
-    rounded: true,
   },
 } as const;
 
@@ -63,10 +48,3 @@ export const useField = () => {
 };
 
 export const font = `"Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif`;
-
-export type Scene =
-  | "moon-night-nebula-v2"
-  | "moon-rise-v2"
-  | "sky-veil-v2"
-  | "moon-earth-v2"
-  | "moon-dawn-v2";

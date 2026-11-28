@@ -19,22 +19,33 @@ const gold = "#d98e62";
 const mark = (c) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="4.1 10.3 125 125"><defs><mask id="g" maskUnits="userSpaceOnUse" x="0" y="0" width="140" height="150"><rect width="140" height="150" fill="#fff"/><circle cx="103.56" cy="103.81" r="31" fill="#000"/></mask></defs><circle cx="66.6" cy="72.8" r="48.25" fill="none" stroke="${c}" stroke-width="28.5" mask="url(#g)"/><rect x="87.31" y="87.56" width="32.5" height="32.5" fill="${gold}"/></svg>`;
 
-const letters = [["r", 59.7], ["y", 91.59], ["x", 144.65], ["a", 193.97]];
+const letters = [
+  ["r", 59.7],
+  ["y", 91.59],
+  ["x", 144.65],
+  ["a", 193.97],
+];
 const wordmark = (c) =>
   `<svg xmlns="http://www.w3.org/2000/svg" id="w" viewBox="0 0 290 150"><circle cx="32.6" cy="72.8" r="22" fill="none" stroke="${c}" stroke-width="13"/><g fill="${c}" font-family="Plus Jakarta Sans" font-weight="700" font-size="100">${letters.map(([l, x]) => `<text x="${x + 7}" y="100">${l}</text>`).join("")}</g><rect x="259.5" y="80" width="20" height="20" fill="${gold}"/></svg>`;
 
 // Three times the size each is shown at: the mark 32px square, the wordmark 20px tall.
 const jobs = [
-  ...Object.entries(ink).map(([f, c]) => ({ name: `oryxa-mark-${f}.png`, svg: mark(c), height: 96 })),
-  ...Object.entries(ink).map(([f, c]) => ({ name: `oryxa-wordmark-${f}.png`, svg: wordmark(c), height: 60 })),
+  ...Object.entries(ink).map(([f, c]) => ({
+    name: `oryxa-mark-${f}.png`,
+    svg: mark(c),
+    height: 96,
+  })),
+  ...Object.entries(ink).map(([f, c]) => ({
+    name: `oryxa-wordmark-${f}.png`,
+    svg: wordmark(c),
+    height: 60,
+  })),
 ];
 
 const browser = await chromium.launch();
 const page = await browser.newPage();
 for (const j of jobs) {
-  await page.setContent(
-    `<style>${face}</style><body style="margin:0">${j.svg}</body>`,
-  );
+  await page.setContent(`<style>${face}</style><body style="margin:0">${j.svg}</body>`);
   await page.evaluate(() => document.fonts.load("700 100px 'Plus Jakarta Sans'"));
   const ok = await page.evaluate(() => document.fonts.check("700 100px 'Plus Jakarta Sans'"));
   if (!ok) throw new Error("Plus Jakarta Sans did not load");
