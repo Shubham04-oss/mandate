@@ -997,7 +997,9 @@ As landed (stream B):
 - **A refused call** comes back as `isError` with the text `refused: <reason>`.
 - **The relay's `message.withheld.v1`** has `kind: web` (it guards what the web shows), and the
   relay logs a channel conversation's member messages from eve's `delivery.consumed`. The speaker
-  of a relay line is the conversation's newest open turn (`interaction.opened` names no turn).
+  of each fact the relay reads is its own turn's (`scope.turnId`, else the turn event's `turnId`,
+  matched in `conversation_turns`); a fact naming no recorded turn goes to the newest turn, settled
+  or not, so a turn eve never settled cannot claim later lines.
 
 **Changes to existing core modules** (owner in brackets):
 

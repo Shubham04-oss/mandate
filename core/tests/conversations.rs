@@ -2442,6 +2442,86 @@ async fn the_web_can_stop_a_turn_running_on_another_channel() {
     assert_eq!(cancel.path, "/eve/v1/session/sess_slack/cancel");
 }
 
+/// A web conversation of ann's with these member turns `(turn, member, minutes ago, settled)`;
+/// relays `facts` as one line and returns who the approval it asked for names.
+async fn requester_of_a_line(turns: &[(&str, &str, i32, bool)], facts: Value) -> Option<String> {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    grant(&t, "web.submit_form").await;
+    let pool = common::admin_pool().await;
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "insert into conversations (tenant_id, id, member, agent, eve_session, title, state) \
+         values ($1, $2, 'ann', 'ann-op', 'wrun_FAKE01', 't', 'working')",
+    )
+    .bind(t.as_str())
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (turn, member, ago, settled) in turns {
+        sqlx::query(
+            "insert into conversation_turns (tenant_id, conversation, turn_id, principal_kind, member, \
+             started_at, settled_at) values ($1, $2, $3, 'member', $4, now() - make_interval(mins => $5), \
+             case when $6 then now() end)",
+        )
+        .bind(t.as_str())
+        .bind(id)
+        .bind(turn)
+        .bind(member)
+        .bind(ago)
+        .bind(settled)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    h.fake.push(fact_line(facts));
+    h.conv.kick(&t, id);
+    wait_state(&h, &t, &id.to_string(), "waiting").await;
+    let mut tx = h.store.begin(&t).await.unwrap();
+    sqlx::query_scalar("select requested_by from approvals")
+        .fetch_optional(&mut *tx)
+        .await
+        .unwrap()
+}
+
+/// eve's approval prompt for `call_1`, each fact scoped to `turn` when given.
+fn prompt_line(turn: Option<&str>) -> Value {
+    let scope = match turn {
+        Some(t) => json!({ "turnId": t }),
+        None => json!({}),
+    };
+    json!([
+        { "type": "call.requested", "scope": scope, "data": {
+            "callId": "call_1", "owner": { "runId": "run_0" },
+            "capability": { "kind": "tool", "name": "mandate__web.submit_form" }, "input": form_args() } },
+        { "type": "interaction.opened", "scope": scope, "data": {
+            "interactionId": "int_1", "subject": { "callId": "call_1" },
+            "request": { "kind": "approval", "prompt": "Approve?" } } },
+        { "type": "turn.paused", "scope": scope, "data": { "awaiting": [{ "interactionId": "int_1" }] } }
+    ])
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_line_is_credited_to_its_own_turns_speaker() {
+    // Ann's turn asked; Bob's newer turn is open too. The line names Ann's turn.
+    let by = requester_of_a_line(
+        &[("turn_0", "ann", 2, false), ("turn_1", "bob", 1, false)],
+        prompt_line(Some("turn_0")),
+    )
+    .await;
+    assert_eq!(by.as_deref(), Some("ann"));
+    // A line naming no turn goes to the newest turn, not to an older one eve never settled.
+    let by = requester_of_a_line(
+        &[("turn_0", "bob", 2, false), ("turn_1", "ann", 1, true)],
+        prompt_line(None),
+    )
+    .await;
+    assert_eq!(by.as_deref(), Some("ann"));
+}
+
 #[tokio::test]
 #[ignore]
 async fn everyone_who_took_part_sees_the_conversation_with_its_channel() {
