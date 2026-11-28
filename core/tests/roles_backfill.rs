@@ -239,6 +239,32 @@ async fn apply_promotes_the_earliest_active_admin_once() {
     assert_eq!(role_changes(&t).await, once);
 }
 
+/// A run that promoted in WorkOS but failed in the database is healed by the next `--apply`:
+/// the linked owner becomes owner in Mandate, once; a dry run leaves it alone.
+#[tokio::test]
+#[ignore]
+async fn apply_syncs_a_workos_owner_mandate_still_has_as_admin() {
+    let s = app_store().await;
+    let (t, org) = tenant(&s, &[("boss", "user_boss", "admin")]).await;
+    let fake = Fake::default();
+    fake.add(&org, vec![m("om_boss", "user_boss", "owner", true, 0)]);
+    let tenants = [(t.clone(), org)];
+    let has_owner = vec![outcome(&t, Some("om_boss"), None, Action::HasOwner)];
+
+    assert_eq!(backfill(&s, &fake, &tenants, false).await, has_owner);
+    assert_eq!(role_of(&t, "boss").await, "admin");
+    assert!(role_changes(&t).await.is_empty());
+
+    assert_eq!(backfill(&s, &fake, &tenants, true).await, has_owner);
+    assert_eq!(role_of(&t, "boss").await, "owner");
+    let once = vec![("boss".to_owned(), "owner".to_owned(), "system".to_owned())];
+    assert_eq!(role_changes(&t).await, once);
+
+    assert_eq!(backfill(&s, &fake, &tenants, true).await, has_owner);
+    assert_eq!(role_changes(&t).await, once);
+    assert!(fake.sets().is_empty());
+}
+
 #[tokio::test]
 #[ignore]
 async fn an_org_with_an_owner_is_skipped() {

@@ -198,9 +198,21 @@ async fn one(
         all.iter()
             .filter(move |m| m.active && m.role == role.as_str())
     };
-    if let Some(owner) = active(Role::Owner).next() {
+    let mut owners = active(Role::Owner).peekable();
+    if let Some(owner) = owners.peek() {
         o.membership = Some(owner.id.clone());
         o.action = Action::HasOwner;
+        // Heals a run whose WorkOS update landed but whose database step failed; quiet otherwise.
+        if apply {
+            let mut tx = store.begin(tenant).await?;
+            for owner in owners {
+                if let Some(member) = store::member_for_workos_user(&mut tx, &owner.user_id).await?
+                {
+                    follow_role(&mut tx, &member, Role::Owner, Actor::System).await?;
+                }
+            }
+            tx.commit().await.map_err(StoreError::from)?;
+        }
         return Ok(());
     }
     // The creator; the id breaks a tie in created_at the same way on every run.

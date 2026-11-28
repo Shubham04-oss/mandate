@@ -424,8 +424,8 @@ It changes production WorkOS data, so run it once, by hand:
    the image's entrypoint passes it through). It changes nothing and prints one line per tenant, ids
    only: `has_owner`, `would_promote`, `no_admin_to_promote` or `failed`, then the counts.
 3. With the owner's OK on that output, run `mandate backfill-owners --apply`. It exits non-zero if
-   any tenant failed; rerun it after fixing the cause, since orgs that already have an owner are
-   skipped. Then delete the command (it carries a `ponytail:` note).
+   any tenant failed; rerun it after fixing the cause: orgs that already have a WorkOS owner are
+   not changed in WorkOS, and `--apply` only brings Mandate's copy of that role up to date. Then delete the command (it carries a `ponytail:` note).
 
 ## Known limits (dev)
 
