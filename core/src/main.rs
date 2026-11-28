@@ -10,6 +10,7 @@ use mandate::channels::identity::SlackApp;
 use mandate::channels::notify::{ApprovalNotify, CardUpdate, Cards};
 use mandate::channels::registry::{Kick, Registry};
 use mandate::channels::slack::{SlackAdapter, SlackApi, SlackDeliver, SlackHttp, SlackRevoke};
+use mandate::channels::twilio::Twilio;
 use mandate::channels::{CoreActions, CredentialStore, Deliver, Secret, gateway, proxy};
 use mandate::eve::EveClient;
 use mandate::events::posthog::Posthog;
@@ -368,6 +369,8 @@ struct ChannelsConfig {
     /// eve's view of the core's private origin (`MANDATE_CORE_PRIVATE_URL`): file and upload URLs
     /// eve is handed point there.
     private_base: Option<String>,
+    /// WhatsApp and SMS; off unless `MANDATE_TWILIO_ACCOUNT_SID` is set.
+    twilio: Option<Arc<Twilio>>,
 }
 
 fn channels_config(aws: &aws_config::SdkConfig) -> Result<Option<ChannelsConfig>> {
@@ -397,6 +400,9 @@ fn channels_config(aws: &aws_config::SdkConfig) -> Result<Option<ChannelsConfig>
         creds,
         slack: Arc::new(SlackHttp::new()?),
         private_base,
+        // An empty value reads as unset, as an unwired tofu variable leaves it.
+        twilio: Twilio::from_env(|k| env(k).ok().filter(|v| !v.is_empty()))
+            .map_err(|e| e.to_string())?,
     }))
 }
 
@@ -433,12 +439,18 @@ fn channels(
     let key = DecisionKey::parse(&env("MANDATE_DECISION_KEY")?)
         .map_err(|e| format!("MANDATE_DECISION_KEY: {e}"))?;
     let actions: Arc<dyn CoreActions> = Arc::new(Decisions::new(state.store.clone(), key.clone()));
+    let twilio = config.twilio.as_ref();
+    let twilio_adapters = twilio.map_or(vec![], |t| t.adapters(config.private_base.as_deref()));
     let gateway = gateway::Gateway::new(
         state.store.clone(),
         state.assertion_signing_key.clone(),
         eve,
         actions,
-        vec![adapter.clone()],
+        [
+            vec![adapter.clone() as Arc<dyn mandate::channels::Adapter>],
+            twilio_adapters,
+        ]
+        .concat(),
         api_origin,
         &web_origin,
     )?;
@@ -458,14 +470,22 @@ fn channels(
         state.assertion_signing_key.clone(),
         kick,
     );
-    let routes = gateway::public_routes(gateway)
+    let mut routes = gateway::public_routes(gateway)
         .merge(proxy::private_routes(proxy))
         .merge(mandate::channels::registry::private_routes(registry));
-    // One Deliver per kind; stream E adds TwilioDeliver here.
-    let delivers: Vec<Arc<dyn Deliver>> = vec![Arc::new(SlackDeliver::new(
+    // One Deliver per kind.
+    let mut delivers: Vec<Arc<dyn Deliver>> = vec![Arc::new(SlackDeliver::new(
         config.slack.clone(),
         config.creds.clone(),
     ))];
+    if let Some(t) = twilio {
+        routes = routes.merge(t.private_routes(
+            state.store.clone(),
+            config.proxy_key.clone(),
+            guard.clone(),
+        ));
+        delivers.extend(t.delivers());
+    }
     let cards = Cards::new(state.store.clone(), delivers, guard, key, &web_origin);
     let consumers = vec![
         mandate::events::consumer(
@@ -529,6 +549,9 @@ fn web_api(
             mandate::channels::identity::web_routes(app),
             api_state.clone(),
         ));
+        if let Some(t) = &c.twilio {
+            web = web.merge(api::with_routes(t.web_routes(), api_state.clone()));
+        }
     }
     let conv = agent_conversations(state, &api_state, aws)?;
     if let Some(conv) = &conv {

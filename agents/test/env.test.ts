@@ -61,7 +61,12 @@ test("bad URLs and keys are named without echoing the value", () => {
 });
 
 test("a provider secret in eve's environment refuses to start", () => {
-  for (const name of ["SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET", "TWILIO_AUTH_TOKEN"]) {
+  for (const name of [
+    "SLACK_BOT_TOKEN",
+    "SLACK_SIGNING_SECRET",
+    "TWILIO_AUTH_TOKEN",
+    "MANDATE_TWILIO_AUTH_TOKEN",
+  ]) {
     const problems = envProblems({ ...good, [name]: "xoxb-real-secret" });
     assert.deepEqual(problems, [`${name} must not be set`]);
   }
@@ -83,4 +88,22 @@ test("run as a script, it exits non-zero and names the variable", () => {
     encoding: "utf8",
   });
   assert.equal(ok.status, 0, ok.stderr);
+});
+
+const twilio = {
+  MANDATE_TWILIO_ACCOUNT_SID: `AC${"0123456789abcdef".repeat(2)}`,
+  MANDATE_TWILIO_RESIGN_KEY: "test-resign-key",
+  MANDATE_WHATSAPP_FROM: "whatsapp:+15550001111",
+  MANDATE_EVE_TWILIO_WEBHOOK_URL: "http://eve.internal:3000/eve/v1/whatsapp/messages",
+};
+
+test("Twilio's variables come all together or not at all", () => {
+  assert.deepEqual(envProblems({ ...good, ...twilio }), []);
+  for (const name of Object.keys(twilio)) {
+    assert.deepEqual(envProblems({ ...good, ...twilio, [name]: "" }), [`${name} is not set`]);
+  }
+  const [p, ...rest] = envProblems({ ...good, ...twilio, MANDATE_WHATSAPP_FROM: "+15550001111" });
+  assert.equal(rest.length, 0);
+  assert.ok(p?.startsWith("MANDATE_WHATSAPP_FROM is not"), p);
+  assert.ok(!p?.includes("+1555"), p);
 });

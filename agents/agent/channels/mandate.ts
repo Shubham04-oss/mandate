@@ -8,6 +8,8 @@ import type { Assertion } from "#lib/assertion.ts";
 import { AUTHENTICATOR, type ChannelAttr, mandateAttributes } from "#lib/caller.ts";
 import { verifyForward } from "#lib/forward.ts";
 import slack from "./slack.ts";
+import sms from "./sms.ts";
+import whatsapp from "./whatsapp.ts";
 
 export const SESSIONS_ROUTE = "/mandate/v1/sessions";
 
@@ -24,7 +26,11 @@ const Body = z.strictObject({
       channelId: z.string().min(1).max(128),
       threadTs: z.string().min(1).max(64).optional(),
     }),
-    z.strictObject({ kind: z.enum(["whatsapp", "sms"]), phoneNumber: z.string().min(1).max(32) }),
+    z.strictObject({
+      kind: z.enum(["whatsapp", "sms"]),
+      // E.164; the channel adds WhatsApp's address prefix.
+      phoneNumber: z.string().regex(/^\+[1-9]\d{6,14}$/),
+    }),
   ]),
   message: text.optional(),
   history: z.array(z.strictObject({ role: z.enum(["user", "assistant"]), text })).max(50),
@@ -68,9 +74,18 @@ export async function startSession(
     if (message !== undefined) await session.send(message, { auth, idempotencyKey });
     return Response.json({ sessionId: session.id }, { status: 202 });
   }
-  // ponytail: WhatsApp and SMS targets land with stream E's channel file.
-  if (target.kind !== "slack") return bad("channel not available");
   if (message === undefined) return bad("a channel session needs a message");
+  if (target.kind !== "slack") {
+    const phone =
+      target.kind === "whatsapp" ? `whatsapp:${target.phoneNumber}` : target.phoneNumber;
+    const channel = target.kind === "whatsapp" ? whatsapp : sms;
+    const delivery = await to(channel, { phoneNumber: phone }).send(message, {
+      auth: authFor(a, token, target.kind),
+      history,
+      idempotencyKey,
+    });
+    return Response.json({ sessionId: delivery.sessionId }, { status: 202 });
+  }
   const delivery = await to(slack, {
     channelId: target.channelId,
     installationTeamId: target.teamId,

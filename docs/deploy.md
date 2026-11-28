@@ -522,10 +522,13 @@ tofu apply dev.tfplan
 gh workflow run deploy.yml --ref main            # rolls the core and eve onto the new env and secrets
 ```
 
-**4. WhatsApp and SMS (Twilio, once stream E lands).** In the Twilio console: buy one number for the
+**4. WhatsApp and SMS (Twilio).** In the Twilio console: buy one number for the
 environment (shared by every org), register it as a WhatsApp sender (needs the Meta business
 verification Twilio walks you through), and create an approval card template in the Content Template
-Builder (quick-reply buttons *Approve* and *Deny*) and submit it for WhatsApp approval. Set the
+Builder (quick-reply buttons *Approve* and *Deny*) and submit it for WhatsApp approval. The core
+fills the template's variables `{{1}}` (requester), `{{2}}` (agent) and `{{3}}` (tool summary), and
+the buttons' ids must be `{{4}}` (Approve) and `{{5}}` (Deny): each carries a signed decision token.
+Set the
 number's and the WhatsApp sender's incoming-message webhook to
 `https://api.<domain>/v1/channels/twilio/messages` (HTTP POST): the core checks Twilio's signature
 over exactly that URL (`MANDATE_API_ORIGIN` plus the path).

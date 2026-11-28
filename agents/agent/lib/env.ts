@@ -7,7 +7,19 @@ import { posthogConfig } from "#lib/posthog.ts";
 const URLS = ["MANDATE_AI_GATEWAY_URL", "MANDATE_CORE_MCP_URL", "MANDATE_CORE_PRIVATE_URL"];
 const REQUIRED = ["MANDATE_AI_GATEWAY_KEY", "MANDATE_MODEL_DEFAULT", "MANDATE_CHANNEL_PROXY_KEY"];
 // eve holds no provider secret: the core verifies providers and its proxy holds their tokens.
-const FORBIDDEN = ["SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET", "TWILIO_AUTH_TOKEN"];
+const FORBIDDEN = [
+  "SLACK_BOT_TOKEN",
+  "SLACK_SIGNING_SECRET",
+  "TWILIO_AUTH_TOKEN",
+  "MANDATE_TWILIO_AUTH_TOKEN",
+];
+// WhatsApp and SMS: all of these or none (Twilio stays off until the environment wires it).
+const TWILIO = [
+  "MANDATE_TWILIO_ACCOUNT_SID",
+  "MANDATE_TWILIO_RESIGN_KEY",
+  "MANDATE_WHATSAPP_FROM",
+  "MANDATE_EVE_TWILIO_WEBHOOK_URL",
+];
 
 /** One message per missing, invalid or forbidden variable; names only, never a value. */
 export function envProblems(env: NodeJS.ProcessEnv): string[] {
@@ -18,6 +30,16 @@ export function envProblems(env: NodeJS.ProcessEnv): string[] {
     else if (!URL.canParse(env[name])) problems.push(`${name} is not a valid URL`);
   }
   for (const name of REQUIRED) if (!env[name]) problems.push(`${name} is not set`);
+  if (TWILIO.some((name) => env[name])) {
+    for (const name of TWILIO) if (!env[name]) problems.push(`${name} is not set`);
+    const from = env.MANDATE_WHATSAPP_FROM;
+    if (from && !/^whatsapp:\+[1-9]\d{6,14}$/.test(from)) {
+      problems.push("MANDATE_WHATSAPP_FROM is not whatsapp:<E.164 number>");
+    }
+    const hook = env.MANDATE_EVE_TWILIO_WEBHOOK_URL;
+    if (hook && !URL.canParse(hook))
+      problems.push("MANDATE_EVE_TWILIO_WEBHOOK_URL is not a valid URL");
+  }
   // Optional (tracing is off without it), but a typo should not silently drop every span.
   const otlp = env.OTEL_EXPORTER_OTLP_ENDPOINT;
   if (otlp && !(URL.canParse(otlp) && /^https?:$/.test(new URL(otlp).protocol))) {

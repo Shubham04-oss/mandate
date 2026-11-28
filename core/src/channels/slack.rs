@@ -731,10 +731,11 @@ impl Adapter for SlackAdapter {
 
     async fn prompt_link(
         &self,
-        inst: &Installation,
+        inst: Option<&Installation>,
         to: &ExternalUser,
         link: &Url,
     ) -> Result<Response, ChannelError> {
+        let inst = inst.ok_or(ChannelError::NotInstalled)?;
         // The user part of `<team>:<user>`: posting to a user id lands in their DM with the app.
         let user = to
             .id

@@ -9,6 +9,7 @@ pub mod notify;
 pub mod proxy;
 pub mod registry;
 pub mod slack;
+pub mod twilio;
 
 pub use credentials::{CredentialError, CredentialKey, CredentialStore, Secret};
 pub use gateway::Unwired;
@@ -221,9 +222,10 @@ pub trait Adapter: Send + Sync {
     fn eve_route(&self) -> &'static str;
     fn forward_headers(&self, body: &[u8]) -> Result<HeaderMap, ChannelError>;
     /// Tell an unlinked sender how to link; returns the provider response for the webhook.
+    /// `inst` is `None` for a shared number, where an unlinked phone names no tenant.
     async fn prompt_link(
         &self,
-        inst: &Installation,
+        inst: Option<&Installation>,
         to: &ExternalUser,
         link: &Url,
     ) -> Result<Response, ChannelError>;
