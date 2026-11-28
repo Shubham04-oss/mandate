@@ -10,7 +10,7 @@ import {
   Text,
 } from "@react-email/components";
 import type { CSSProperties, ReactNode } from "react";
-import { brand, font, nebula, type Scene, useField } from "./theme.ts";
+import { brand, type Field, fields, font, nebula, type Scene, useField } from "./theme.ts";
 
 const SUPPORT = "support@oryxa.in";
 
@@ -185,15 +185,16 @@ export function Mark({ assets }: { assets: string }) {
 }
 
 /** The wordmark (expanded): the ring is the "o", the gold square the full stop. Signs the foot. */
-export function Wordmark({ assets }: { assets: string }) {
+export function Wordmark({ assets, field }: { assets: string; field?: Field }) {
   const f = useField();
+  const night = (field ?? f.name) === "dark";
   return (
     <Img
-      src={`${assets}/oryxa-wordmark-${f.name === "dark" ? "night" : "light"}.png`}
+      src={`${assets}/oryxa-wordmark-${night ? "night" : "light"}.png`}
       width={71}
       height={20}
       alt="oryxa"
-      style={{ ...logo, color: f.strong }}
+      style={{ ...logo, color: night ? fields.dark.strong : f.strong }}
     />
   );
 }

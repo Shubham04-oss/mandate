@@ -1,4 +1,4 @@
-# Builds the tryout pictures in assets/ from web/public/email/moon-dawn-v2-*.jpg.
+# Builds the tryout pictures in assets/ from web/public/email/moon-dawn-v2-*.jpg and sky-veil-v2-light.jpg.
 # Run from emails/: python3 -I prototypes/make-assets.py
 from pathlib import Path
 
@@ -89,8 +89,30 @@ def bottom_night():
     save(im, "f-bottom-night.jpg")
 
 
+def footer_banner():
+    """G: the sky plate under the footer text. Its top fades into one flat sky colour (light: the
+    panel's own colour, the text's ground) or into the night page and its sides (dark), so the
+    text sits on clean sky and the nebula only shows below it."""
+    src = Image.open(SRC / "sky-veil-v2-light.jpg").convert("RGB")
+    w, h = src.size
+    band = tuple(round(c) for c in ImageStat.Stat(src.crop((0, 0, w, round(h * 0.06)))).mean)
+    for field, ground, sides in (("light", band, False), ("night", PAGE["night"], True)):
+        im = src.copy()
+        px = im.load()
+        for y in range(h):
+            ty = max(0.0, 1 - y / (h * 0.45)) ** 1.5
+            for x in range(w):
+                tx = max(0.0, 1 - min(x, w - 1 - x) / (w * 0.12)) ** 1.6 if sides else 0.0
+                t = max(ty, tx)
+                if t > 0:
+                    px[x, y] = mix(px[x, y], ground, t)
+        save(im, f"g-banner-{field}.jpg")
+    print("  light panel colour", "#%02x%02x%02x" % band)
+
+
 taller_light()
 bottom_night()
+footer_banner()
 for f in ("night", "light"):
     strip(f)
     fade(f)

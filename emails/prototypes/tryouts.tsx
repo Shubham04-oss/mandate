@@ -1,10 +1,10 @@
-// Six layout tryouts for the approval email (ORY-92), each in dark and light, for the owner to
+// Seven layout tryouts for the approval email (ORY-92), each in dark and light, for the owner to
 // pick from. Not built or sent: prototypes/render.tsx renders them for screenshots.
 // ponytail: data-measure spans are for the contrast script only; drop them in the real template.
 import { Body, Container, Head, Html, Link, Preview, Text } from "@react-email/components";
 import type { CSSProperties, ReactNode } from "react";
 import { Action, Ember, Ledger, Mark, Wordmark } from "../src/layout.tsx";
-import { brand, font, nebula, useField } from "../src/theme.ts";
+import { brand, fields, font, nebula, useField } from "../src/theme.ts";
 
 export type Props = {
   /** web/public/email, where the real pictures live. */
@@ -32,7 +32,18 @@ const SUPPORT = "support@oryxa.in";
 const attrs = (a: Record<string, string>) => a as Record<string, string>;
 
 /** Header, the tryout's own middle, the caption and the footer: everything but the middle is shared. */
-function Shell({ p, children, closing }: { p: Props; children: ReactNode; closing?: ReactNode }) {
+function Shell({
+  p,
+  children,
+  closing,
+  banner,
+}: {
+  p: Props;
+  children: ReactNode;
+  closing?: ReactNode;
+  /** Replaces the hairline and footer: a footer banner, given the footer text to set on it. */
+  banner?: (footer: ReactNode) => ReactNode;
+}) {
   const f = useField();
   return (
     <Html lang="en">
@@ -78,25 +89,41 @@ function Shell({ p, children, closing }: { p: Props; children: ReactNode; closin
                     {`You approve requests for ${p.agent} in ${p.organization}.`}
                   </Text>
                   {closing}
-                  <div style={{ ...nebulaLine, margin: "48px 0 28px" }} />
-                  <Wordmark assets={p.assets} />
-                  <Text style={{ ...foot, marginTop: 12, color: f.ink3 }}>
-                    Sent to {p.email}. Questions? Write to{" "}
-                    <Link href={`mailto:${SUPPORT}`} style={{ color: f.ink2 }}>
-                      {SUPPORT}
-                    </Link>
-                    .
-                  </Text>
-                  <Text style={{ ...foot, marginTop: 4, color: f.ink3 }}>
-                    Oryxa AI Private Limited
-                  </Text>
+                  {banner ? null : (
+                    <>
+                      <div style={{ ...nebulaLine, margin: "48px 0 28px" }} />
+                      <Footer p={p} ink={f.ink3} link={f.ink2} />
+                    </>
+                  )}
                 </Container>
+                {banner?.(<Footer p={p} ink={fields.dark.ink2} link={fields.dark.strong} night />)}
               </td>
             </tr>
           </tbody>
         </table>
       </Body>
     </Html>
+  );
+}
+
+/** The wordmark, who it went to, and the company. `night` sets it on a night picture in both fields. */
+function Footer(p: { p: Props; ink: string; link: string; night?: boolean }) {
+  return (
+    <>
+      <Wordmark assets={p.p.assets} field={p.night ? "dark" : undefined} />
+      <Text style={{ ...foot, marginTop: 12, color: p.ink }}>
+        <span data-measure="foot">
+          Sent to {p.p.email}. Questions? Write to{" "}
+          <Link href={`mailto:${SUPPORT}`} style={{ color: p.link }}>
+            {SUPPORT}
+          </Link>
+          .
+        </span>
+      </Text>
+      <Text style={{ ...foot, marginTop: 4, color: p.ink }}>
+        <span data-measure="foot">Oryxa AI Private Limited</span>
+      </Text>
+    </>
   );
 }
 
@@ -371,6 +398,46 @@ export function TryoutF(p: Props) {
   );
 }
 
+// G. No picture in the body; the footer is the picture, as the site's footer sits on its sky
+// plate. The footer text sits on clean sky, the nebula rises below it as an <img> (no background
+// image, so Gmail and Outlook show it as it is). Dark: full width, fading into the night; light:
+// an inset rounded panel, like the site's closing invite.
+export function TryoutG(p: Props) {
+  const f = useField();
+  const c = useCard();
+  const dark = f.name === "dark";
+  return (
+    <Shell
+      p={p}
+      banner={(footer) => (
+        <Container style={{ maxWidth: 600, padding: dark ? "16px 0 0" : "48px 12px 12px" }}>
+          <div
+            style={{
+              backgroundColor: dark ? brand.space : skyBand,
+              ...(dark ? {} : { borderRadius: 28, overflow: "hidden" }),
+            }}
+          >
+            <div style={{ padding: dark ? "32px 32px 0" : "36px 24px 0" }}>{footer}</div>
+            <img
+              src={`${p.proto}/g-banner-${dark ? "night" : "light"}.jpg`}
+              alt=""
+              width={576}
+              style={{ display: "block", width: "100%", height: "auto", border: 0 }}
+            />
+          </div>
+        </Container>
+      )}
+    >
+      <Chip style={{ ...usePageChip(), margin: "36px 0 0" }} />
+      <div style={{ ...c.box, borderRadius: 18, padding: "20px 24px", marginTop: 12 }}>
+        <Note p={p} label={c.label} title={c.title} expiry={c.expiry} />
+      </div>
+      <Ledger rows={rows(p)} />
+      <Action href={p.url}>Review the request</Action>
+    </Shell>
+  );
+}
+
 export const tryouts = {
   a: { title: "A. Current look, fixed", component: TryoutA },
   b: { title: "B. Picture as a banner", component: TryoutB },
@@ -378,6 +445,7 @@ export const tryouts = {
   d: { title: "D. No picture", component: TryoutD },
   e: { title: "E. Picture with a fade", component: TryoutE },
   f: { title: "F. Picture at the bottom", component: TryoutF },
+  g: { title: "G. Footer banner", component: TryoutG },
 } as const;
 
 const waiting: CSSProperties = {
@@ -410,6 +478,8 @@ const nebulaLine: CSSProperties = {
   backgroundColor: nebula.rose,
   backgroundImage: `linear-gradient(90deg, ${nebula.amber} 0%, ${nebula.rose} 50%, ${nebula.violet} 100%)`,
 };
+// The sky plate's upper sky, sampled by make-assets.py: the light footer panel's ground.
+const skyBand = "#040614";
 const foot: CSSProperties = { margin: 0, fontSize: 13, lineHeight: "19px" };
 // Navy glass at 0.72 keeps white text above 6.5:1 even over a pure white pixel.
 const glassA: CSSProperties = {
