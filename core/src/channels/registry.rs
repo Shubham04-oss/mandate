@@ -1,13 +1,13 @@
 //! The conversation registry (docs/channels.md 6.3): eve reports every session and turn on any
 //! channel; the core checks the report against the thread or conversation its token names,
 //! mirrors it as a conversation, and answers a started one with the speaker's turn token.
-use super::{ChannelKind, private_peer};
+use super::{ChannelKind, ThreadKey, private_peer};
 use crate::assertion::{
-    Assertion, PrincipalKind, Purpose, RENEW_GRACE, TTL_SECS, sign, verify_with_grace,
+    Assertion, Principal, PrincipalKind, Purpose, RENEW_GRACE, TTL_SECS, sign, verify_with_grace,
 };
 use crate::eve::EveSessionId;
 use crate::events::{self, Event};
-use crate::ids::{MemberId, SpaceId, TenantId};
+use crate::ids::{AgentId, MemberId, SpaceId, TenantId};
 use crate::store::{Store, StoreError, Tx};
 use axum::Router;
 use axum::extract::{Request, State};
@@ -135,28 +135,39 @@ struct Conv {
     space: Option<String>,
     /// Quiet past eve's idle end, so eve has ended its session.
     idle: bool,
+    /// The scheduled run it was opened for, if any.
+    schedule_run: Option<Uuid>,
 }
 
 async fn conversation(tx: &mut Tx, id: Uuid) -> Result<Option<Conv>, sqlx::Error> {
-    let row: Option<(Uuid, String, bool, String, Option<String>, bool)> =
-        sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "select id, eve_session, finished_at is not null, agent, space, \
-               updated_at < now() - interval '{EVE_IDLE_END}' from conversations \
+    type Row = (
+        Uuid,
+        String,
+        bool,
+        String,
+        Option<String>,
+        bool,
+        Option<Uuid>,
+    );
+    let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "select id, eve_session, finished_at is not null, agent, space, \
+               updated_at < now() - interval '{EVE_IDLE_END}', schedule_run from conversations \
              where tenant_id = current_setting('mandate.tenant', true) and id = $1 for update"
-        )))
-        .bind(id)
-        .fetch_optional(&mut **tx)
-        .await?;
-    Ok(
-        row.map(|(id, eve_session, finished, agent, space, idle)| Conv {
+    )))
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(row.map(
+        |(id, eve_session, finished, agent, space, idle, schedule_run)| Conv {
             id,
             eve_session,
             finished,
             agent,
             space,
             idle,
-        }),
-    )
+            schedule_run,
+        },
+    ))
 }
 
 /// Finishes a conversation whose eve session ended; `conversation.finished.v1` in the same
@@ -249,9 +260,7 @@ impl Registry {
         if a.purpose() == Purpose::Turn && r.event.started() && now >= a.expires_at {
             return Err(Refusal::Unauthorized);
         }
-        // ponytail: an agent principal's reports (a scheduled run, tools.md 4.3) are T2's;
-        // refused until then.
-        let member = a.speaker().cloned().ok_or(Refusal::Forbidden)?;
+        let principal = a.principal().ok_or(Refusal::Unauthorized)?;
         let session = EveSessionId::parse(&r.session_id).map_err(|_| Refusal::Invalid)?;
         let turn = match (&r.turn_id, r.event) {
             (Some(t), _) => Some(EveSessionId::parse(t).map_err(|_| Refusal::Invalid)?),
@@ -261,10 +270,29 @@ impl Registry {
             (None, _) => None,
         };
         let mut tx = self.store.begin(&a.tenant).await?;
+        // Who a new conversation belongs to: the speaker, or a live run's creator. A run that may
+        // no longer act starts nothing, though its turns still settle and its session ends.
+        let who = match &principal {
+            Principal::Member(m) => Who {
+                owner: Some(m.clone()),
+                run: None,
+            },
+            Principal::Agent { run } => {
+                let at = OffsetDateTime::now_utc();
+                let live = crate::schedules::live_run(&mut tx, &a.agent, *run, at).await?;
+                if r.event.started() && live.is_err() {
+                    return Err(Refusal::Forbidden);
+                }
+                Who {
+                    owner: live.ok().map(|l| l.creator),
+                    run: Some(*run),
+                }
+            }
+        };
         // Another conversation already holds this session: never rebind it.
         let (conv, space) = match a.purpose() {
-            Purpose::Forward => self.by_thread(&mut tx, &a, &member, r, &session).await?,
-            _ => self.by_conversation(&mut tx, &a, r, &session).await?,
+            Purpose::Forward => self.by_thread(&mut tx, &a, &who, r, &session).await?,
+            _ => self.by_conversation(&mut tx, &a, &who, r, &session).await?,
         };
         let holder: Option<Uuid> = sqlx::query_scalar(
             "select id from conversations where tenant_id = current_setting('mandate.tenant', true) \
@@ -278,18 +306,10 @@ impl Registry {
             return Err(Refusal::Conflict);
         }
         match (r.event, &turn) {
-            (ReportEvent::TurnStarted, Some(t)) => turn_started(&mut tx, conv, t, &member).await?,
-            (ReportEvent::TurnSettled, Some(t)) => {
-                sqlx::query(
-                    "update conversation_turns set settled_at = now() \
-                     where tenant_id = current_setting('mandate.tenant', true) \
-                     and conversation = $1 and turn_id = $2 and settled_at is null",
-                )
-                .bind(conv)
-                .bind(t.as_str())
-                .execute(&mut *tx)
-                .await?;
+            (ReportEvent::TurnStarted, Some(t)) => {
+                turn_started(&mut tx, conv, t, principal.clone()).await?
             }
+            (ReportEvent::TurnSettled, Some(t)) => turn_settled(&mut tx, conv, t).await?,
             _ => {}
         }
         tx.commit().await?;
@@ -298,11 +318,15 @@ impl Registry {
             return Ok(json!({}));
         }
         let expires_at = now + TTL_SECS;
+        let (kind, member, run) = match principal {
+            Principal::Member(m) => (PrincipalKind::Member, Some(m), None),
+            Principal::Agent { run } => (PrincipalKind::Agent, None, Some(run)),
+        };
         let grant = Assertion {
             tenant: a.tenant.clone(),
-            principal: Some(PrincipalKind::Member),
-            member: Some(member),
-            run: None,
+            principal: Some(kind),
+            member,
+            run,
             agent: a.agent.clone(),
             space,
             conversation: Some(conv),
@@ -324,7 +348,7 @@ impl Registry {
         &self,
         tx: &mut Tx,
         a: &Assertion,
-        member: &MemberId,
+        who: &Who,
         r: &Report,
         session: &EveSessionId,
     ) -> Result<(Uuid, Option<SpaceId>), Refusal> {
@@ -350,7 +374,9 @@ impl Registry {
             && agent == a.agent.as_str()
             && a.space.as_ref().map(SpaceId::as_str) == Some(space.as_str())
             && r.continuation_token.as_deref() == Some(key.as_str())
-            && inst_kind == kind.as_str();
+            && inst_kind == kind.as_str()
+            // A run reports only on the thread the core opened for it (`bind_started`).
+            && who.run.is_none_or(|run| is_run_thread(&key, run));
         if !matches {
             return Err(Refusal::Forbidden);
         }
@@ -358,6 +384,9 @@ impl Registry {
         let mut handoff_from = None;
         if let Some(id) = bound {
             let c = conversation(tx, id).await?.ok_or(Refusal::Forbidden)?;
+            if who.run.is_some() && c.schedule_run != who.run {
+                return Err(Refusal::Forbidden);
+            }
             let bind = r.event != ReportEvent::SessionEnded;
             if attach(tx, &c, session, r.predecessor.as_deref(), bind).await? {
                 return Ok((c.id, space));
@@ -372,25 +401,37 @@ impl Registry {
             }
             handoff_from = Some(c.id);
         }
-        if !r.event.started() {
+        let owner = who.owner.as_ref().filter(|_| r.event.started());
+        let Some(owner) = owner else {
             return Err(Refusal::Forbidden);
-        }
+        };
         let id = Uuid::new_v4();
         sqlx::query(
             "insert into conversations (tenant_id, id, member, agent, eve_session, title, state, \
-               channel, thread, space, handoff_from) \
-             values (current_setting('mandate.tenant'), $1, $2, $3, $4, '', 'working', $5, $6, $7, $8)",
+               channel, thread, space, handoff_from, schedule_run) \
+             values (current_setting('mandate.tenant'), $1, $2, $3, $4, '', 'working', $5, $6, $7, $8, $9)",
         )
         .bind(id)
-        .bind(member.as_str())
+        .bind(owner.as_str())
         .bind(a.agent.as_str())
         .bind(session.as_str())
         .bind(kind.as_str())
         .bind(thread)
         .bind(space.as_ref().map(SpaceId::as_str))
         .bind(handoff_from)
+        .bind(who.run)
         .execute(&mut **tx)
         .await?;
+        if let Some(run) = who.run {
+            sqlx::query(
+                "update schedule_runs set conversation = coalesce(conversation, $2) \
+                 where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+            )
+            .bind(run)
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+        }
         sqlx::query(
             "update channel_threads set conversation = $2 \
              where tenant_id = current_setting('mandate.tenant', true) and id = $1",
@@ -414,6 +455,7 @@ impl Registry {
         &self,
         tx: &mut Tx,
         a: &Assertion,
+        who: &Who,
         r: &Report,
         session: &EveSessionId,
     ) -> Result<(Uuid, Option<SpaceId>), Refusal> {
@@ -438,6 +480,10 @@ impl Registry {
         if c.agent != a.agent.as_str() || (r.event.started() && c.finished) {
             return Err(Refusal::Forbidden);
         }
+        // A run's token names only the conversation opened for that run.
+        if who.run.is_some() && c.schedule_run != who.run {
+            return Err(Refusal::Forbidden);
+        }
         let bind = r.event != ReportEvent::SessionEnded;
         if !attach(tx, &c, session, r.predecessor.as_deref(), bind).await? {
             return Err(Refusal::Conflict);
@@ -458,8 +504,23 @@ async fn turn_started(
     tx: &mut Tx,
     conv: Uuid,
     turn: &EveSessionId,
-    member: &MemberId,
+    principal: Principal,
 ) -> Result<(), Refusal> {
+    let member = match principal {
+        Principal::Member(m) => m,
+        Principal::Agent { .. } => {
+            sqlx::query(
+                "insert into conversation_turns (tenant_id, conversation, turn_id, principal_kind) \
+                 values (current_setting('mandate.tenant'), $1, $2, 'agent') on conflict do nothing",
+            )
+            .bind(conv)
+            .bind(turn.as_str())
+            .execute(&mut **tx)
+            .await?;
+            return Ok(());
+        }
+    };
+    let member = &member;
     let joined: bool = sqlx::query_scalar(
         "select exists (select 1 from conversation_turns where tenant_id = current_setting('mandate.tenant', true) \
          and conversation = $1 and member = $2)",
@@ -486,6 +547,72 @@ async fn turn_started(
         events::publish(tx, event).await?;
     }
     Ok(())
+}
+
+/// Settles a turn; a run's own turn settling ends the run (`schedule_runs.finished_at`).
+async fn turn_settled(tx: &mut Tx, conv: Uuid, turn: &EveSessionId) -> Result<(), Refusal> {
+    let kind: Option<String> = sqlx::query_scalar(
+        "update conversation_turns set settled_at = now() \
+         where tenant_id = current_setting('mandate.tenant', true) \
+         and conversation = $1 and turn_id = $2 and settled_at is null returning principal_kind",
+    )
+    .bind(conv)
+    .bind(turn.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+    if kind.as_deref() == Some("agent") {
+        sqlx::query(
+            "update schedule_runs set finished_at = now() \
+             where tenant_id = current_setting('mandate.tenant', true) and finished_at is null \
+             and id = (select schedule_run from conversations \
+               where tenant_id = current_setting('mandate.tenant', true) and id = $1)",
+        )
+        .bind(conv)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Who a report speaks for: a new conversation's owner (the speaker, or a live run's creator;
+/// `None` for a run that may no longer act), and the run.
+struct Who {
+    owner: Option<MemberId>,
+    run: Option<Uuid>,
+}
+
+/// Whether `key` is the thread `bind_started` opened for `run`.
+fn is_run_thread(key: &str, run: Uuid) -> bool {
+    let channel = key
+        .strip_prefix("slack:")
+        .and_then(|rest| rest.split_once(':'))
+        .map(|(c, _)| c);
+    channel.is_some_and(|c| key == crate::schedules::run_thread_key(c, run))
+}
+
+/// Binds a thread the core opens itself (a scheduled run's Slack post, tools.md 4.4) before eve
+/// is called, so the registry and the proxy accept it: `last_inbound_at = now()` admits its posts
+/// under the proxy's 24-hour rule. Returns the `channel_threads` row; a repeat returns the same.
+pub async fn bind_started(
+    tx: &mut Tx,
+    installation: Uuid,
+    space: &SpaceId,
+    agent: &AgentId,
+    key: &ThreadKey,
+) -> Result<Uuid, StoreError> {
+    Ok(sqlx::query_scalar(
+        "insert into channel_threads (tenant_id, id, installation, space, thread_key, agent) \
+         values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5) \
+         on conflict (tenant_id, installation, thread_key) do update set last_inbound_at = now() \
+         returning id",
+    )
+    .bind(Uuid::new_v4())
+    .bind(installation)
+    .bind(space.as_str())
+    .bind(key.as_str())
+    .bind(agent.as_str())
+    .fetch_one(&mut **tx)
+    .await?)
 }
 
 async fn report(State(reg): State<Arc<Registry>>, req: Request) -> Response {
@@ -540,6 +667,16 @@ pub fn private_routes(reg: Arc<Registry>) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_reports_only_on_its_own_thread() {
+        let run = Uuid::from_u128(3);
+        let key = crate::schedules::run_thread_key("C9", run);
+        assert!(is_run_thread(&key, run));
+        assert!(!is_run_thread(&key, Uuid::from_u128(4)));
+        assert!(!is_run_thread("slack:C9:1700000000.000100", run));
+        assert!(!is_run_thread(&key.replace("slack:", "sms:"), run));
+    }
 
     #[test]
     fn a_store_failure_tells_eve_nothing_about_the_database() {

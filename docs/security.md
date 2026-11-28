@@ -239,6 +239,22 @@ mediates every call; eve holds no AWS credentials and calls none of these.
 - **Events in the transaction.** A save and a forget publish their event in the transaction that
   changes the index, or neither happens. Events carry ids only: never memory text, queries, URLs or
   AgentCore ids.
+- **A scheduled run acts only while its run may.** An `agent`-principal token is accepted at the
+  gate, the registry and renewal only for a started, unsettled run under two hours old, of that
+  agent, naming the run's own conversation (or, for a Slack report, the thread the core opened for
+  it), whose schedule is active, with `tools.schedules` on and the creator still able to use the
+  agent; all read in the call's transaction, so a removal, pause or leave applies on the next call.
+  Its calls are audited to the creator (`principal_kind = 'agent'`, `run`).
+- **Run modes only narrow.** The effective mode is the strictest of the schedule's, the agent's and
+  the org's; `read_only` refuses everything but reads, `writes_ask` asks every non-read, and External
+  and Delete never run unattended (Cedar proofs 4 to 6). Nobody raises a schedule's mode.
+- **A run's approval is spent only by that run.** It is requested by the creator, recorded with the
+  run and bound to `agent:<run>`, so neither the creator's own turn nor another run can spend it; on
+  a team bot the creator cannot approve it.
+- **The fire queue is only a hint.** A firing starts a run only for an active schedule of that
+  tenant at the message's generation, at a time its cron or `at` produces, under an hour old; a
+  repeat is a no-op (the run's unique key). Creating a schedule asks a decider by default and binds
+  title, prompt, timing, mode and conversation.
 
 ## What a compromise of each part can do
 

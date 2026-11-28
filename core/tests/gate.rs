@@ -704,7 +704,7 @@ async fn guest_calls_follow_the_space_then_org_setting() {
 
 #[tokio::test]
 #[ignore]
-async fn an_agent_principal_is_refused_until_schedules_land() {
+async fn an_agent_principal_without_a_live_run_is_refused_unaudited() {
     let s = app_store().await;
     let t = tenant();
     seed(&t, &["docs.read"], true).await;
@@ -741,6 +741,6 @@ async fn an_agent_principal_is_refused_until_schedules_land() {
     )
     .await;
     assert!(l.is_empty(), "{l:?}");
-    // ponytail: unaudited until T2's 0031 gives audit a principal_kind and run to record.
+    // Nobody to account an unknown run to: refused without an audit row (gate.rs ponytail).
     assert_eq!(audit_rows(&s, &t).await, vec![]);
 }

@@ -1,14 +1,14 @@
 //! The MCP server: the only door from the agent to tools. Lists what the gate allows, gates every call.
 use crate::api::ApiError;
 use crate::assertion::{
-    Assertion, Purpose, RENEW_GRACE, TTL_SECS, sign, verify, verify_with_grace,
+    Assertion, Principal, Purpose, RENEW_GRACE, TTL_SECS, sign, verify, verify_with_grace,
 };
-use crate::gate::{Outcome, authorize, list};
+use crate::gate::{Outcome, authorize_tool, list_tools};
 use crate::identity::{Workos, exchange};
 use crate::ids::ToolId;
 use crate::policy::{Decision, Effect, Policy};
 use crate::store::{Store, StoreError};
-use crate::tools::{Catalog, ToolError};
+use crate::tools::{Catalog, GrantRule, ToolError};
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{Request, State};
 use axum::middleware::{self, Next};
@@ -98,13 +98,16 @@ impl ServerHandler for Mcp {
         let who = caller(&ctx)?;
         let s = &self.0;
         // No args at listing time; Null gives each tool its most conservative effect.
-        let catalog: Vec<(ToolId, Effect)> = s
+        let catalog: Vec<(ToolId, Effect, GrantRule)> = s
             .catalog
             .ids()
             .into_iter()
-            .filter_map(|id| s.catalog.get(&id).map(|t| (id, t.effect(&Value::Null))))
+            .filter_map(|id| {
+                let t = s.catalog.get(&id)?;
+                Some((id, t.effect(&Value::Null), t.grant()))
+            })
             .collect();
-        let allowed = list(
+        let allowed = list_tools(
             &s.store,
             &s.policy,
             &who,
@@ -151,7 +154,9 @@ impl ServerHandler for Mcp {
         // The effect of these exact args: the same tool can be Read for one call and External for another.
         let effect = tool.effect(&args);
         let now = OffsetDateTime::now_utc();
-        let result = match authorize(&s.store, &s.policy, &who, &id, effect, &args, now).await {
+        let rule = tool.grant();
+        let outcome = authorize_tool(&s.store, &s.policy, &who, &id, &rule, effect, &args, now);
+        let result = match outcome.await {
             Outcome::Run => match tool
                 .call(&who, args)
                 .instrument(tracing::info_span!("tool.call", tool = %id))
@@ -225,8 +230,9 @@ const UNAUTHORIZED: ApiError =
 
 /// `POST /private/v1/assertions/renew`: a fresh `turn` token for a turn that is still open. The
 /// presented token may be up to `RENEW_GRACE` past expiry, because a turn can wait an hour on an
-/// approval; it must name a live conversation on this eve session with an open turn by its member,
-/// so a leaked token cannot outlive its turn. Writes nothing.
+/// approval; it must name a live conversation on this eve session with an open turn by its member
+/// (or, for a scheduled run, its run still live), so a leaked token cannot outlive its turn.
+/// Writes nothing.
 #[tracing::instrument(name = "assertion.renew", skip_all, fields(outcome))]
 async fn renew(State(s): State<Arc<AppState>>, req: Request) -> Response {
     let out = renewed(&s, req).await;
@@ -261,8 +267,7 @@ async fn renewed(s: &AppState, req: Request) -> Result<Value, ApiError> {
         )
     })?;
     let conversation = who.conversation.ok_or(NO_TURN)?;
-    // ponytail: an agent principal's renewal (an open run, tools.md 4.3) is T2's; refused until then.
-    let member = who.speaker().ok_or(NO_TURN)?;
+    let principal = who.principal().ok_or(NO_TURN)?;
     let mut tx = s.store.begin(&who.tenant).await?;
     let row: Option<(String, String, bool)> = sqlx::query_as(
         "select agent, eve_session, finished_at is not null from conversations \
@@ -283,15 +288,32 @@ async fn renewed(s: &AppState, req: Request) -> Result<Value, ApiError> {
             "This session belongs to another conversation.",
         ));
     }
-    let open: bool = sqlx::query_scalar(
-        "select exists (select 1 from conversation_turns where tenant_id = current_setting('mandate.tenant', true) \
-         and conversation = $1 and principal_kind = 'member' and member = $2 and settled_at is null)",
-    )
-    .bind(conversation)
-    .bind(member.as_str())
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(StoreError::from)?;
+    let open = match &principal {
+        Principal::Member(member) => sqlx::query_scalar(
+            "select exists (select 1 from conversation_turns where tenant_id = current_setting('mandate.tenant', true) \
+             and conversation = $1 and principal_kind = 'member' and member = $2 and settled_at is null)",
+        )
+        .bind(conversation)
+        .bind(member.as_str())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(StoreError::from)?,
+        // A run's token renews only while the run may still act, in its own conversation, with
+        // its turn open (tools.md 4.3).
+        Principal::Agent { run } => {
+            let at = OffsetDateTime::now_utc();
+            let live = crate::schedules::live_run(&mut tx, &who.agent, *run, at).await?;
+            live.is_ok_and(|l| l.conversation == Some(conversation))
+                && sqlx::query_scalar(
+                    "select exists (select 1 from conversation_turns where tenant_id = current_setting('mandate.tenant', true) \
+                     and conversation = $1 and principal_kind = 'agent' and settled_at is null)",
+                )
+                .bind(conversation)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(StoreError::from)?
+        }
+    };
     tx.commit().await.map_err(StoreError::from)?;
     if !open {
         return Err(NO_TURN);

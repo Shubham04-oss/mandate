@@ -504,6 +504,56 @@ Each with a removal test (`removing_scheduled_read_only_breaks_proof_four`, and 
 6). Proofs 1 to 3 must still hold; this is a narrowing, but it changes `policies/`, so it goes
 through the policy owner's review.
 
+### 4.6 As T2 landed it
+
+Where the build differs from, or settles, sections 2.1 and 4 to 9:
+
+- **The gate applies `Tool::grant`.** `gate::authorize_tool` and `gate::list_tools` take the
+  tool's rule (`mcp.rs` passes `t.grant()`); `gate::authorize` and `gate::list` stay as the `Own`
+  case. So the "on by default" core tools need no `grants` row while their setting is on (3.6's
+  interim note no longer holds). A `Via` tool is granted only through the tool it names; a row naming
+  the `Via` tool itself does not grant it. A Cedar refusal of a granted call of a run is reported
+  `run_mode`.
+- **Seams for T3 (`api/conversations.rs`).** The relay's approval-prompt decision calls
+  `gate::list` (the `Own` case), so a built-in tool's prompt on the web is answered deny until it
+  calls `gate::list_tools` with `t.grant()`. A run's web conversation (`conversations.schedule_run`
+  set) must have its relay sign agent-principal turn tokens for that run, and its asks use
+  `store::request_approval_as(.., Some(run), ..)` and `store::audit_as`, so the approval is the
+  run's. `schedules::run::WebRuns` is the trait `Conversations::open_internal` implements
+  (`OpenInternal`: conversation id, owner, agent, title, message, run, key); until it does,
+  `main.rs` wires `web: None` and a web run is marked `failed` (logged).
+- **The run's conversation id is fixed first.** `schedule-run` sets `schedule_runs.conversation`
+  in its own committed transaction, then calls `open_internal` with that id (insert if absent), so
+  a repeat names the same conversation; not one transaction with the conversation insert.
+- **Approvals and audit of a run.** `store::{request_approval_as, consume_approval_as, audit_as}`
+  take the run (`ApprovalCall::binding_for(Some(run))` binds `agent:<run>`). A refusal of a run that
+  is this agent's is audited to its creator; an unknown or another agent's run is refused unaudited
+  (no member to account it to).
+- **One-time schedules** are removed (actor `system`) in the firing's transaction as specified; the
+  gate still accepts that run, recognised by `removed_at` equal to the run's `started_at` (one
+  transaction, one `now()`).
+- **Firings that record nothing:** an unknown schedule, another tenant's id, an older generation, a
+  time the schedule does not produce (span `invalid`) and a stale message (`stale`). Only a schedule
+  that exists but is paused, removed, switched off or whose creator may no longer use the agent
+  records `skipped_inactive`. An open run (for overlap) is started, unsettled and under two hours
+  old.
+- **Stored timing:** the cron is stored in a normal form (`*` or explicit lists, weekdays 0 to 6),
+  which croner and EventBridge read the same way; `L`, `W`, `#`, `?` and nicknames are refused. An
+  `at` is stored with zone `UTC`.
+- **The registry** accepts an agent-principal forward token only on the thread whose key is
+  `schedules::run_thread_key(channel, run)`, and a turn token only for a conversation with that
+  `schedule_run`. Settles and ends of a run that may no longer act are still recorded; nothing new
+  starts. `channels::registry::bind_started(tx, installation, space, agent, key)` binds a core-opened
+  thread.
+- **Names:** the `schedule-sync` handler is `ScheduleSync` (not `Sync`, which would shadow the
+  marker trait). `schedule.create` outside the web and Slack is refused `not_available`. `PATCH` that
+  raises a mode is `422 higher_mode`; `DELETE` of a removed schedule is `204` with no event.
+- **Wiring:** the `schedule.*` tools, `schedule-sync`, `schedule-run` and the fire reader start only
+  when `MANDATE_SCHEDULE_GROUP` is set, and then every schedule variable and `MANDATE_EVE_URL` are
+  required. `/v1/schedules` is always served.
+- **Memory:** section 4.3 gives the agent principal no audience, so `memory::audience` still refuses
+  it (T1's 3.6).
+
 ## 5. Pending items
 
 Long-running work is a row the core holds, never an MCP call held open. The tool answers `Pending`
@@ -917,7 +967,7 @@ seconds) and `MANDATE_QUEUE_<NAME>`.
 
 | Consumer | Types | Max receives | Stuck alarm after | Handler (stream) | Wired when |
 | --- | --- | --- | --- | --- | --- |
-| `schedule-sync` | `schedule.created.v1`, `schedule.updated.v1`, `schedule.removed.v1` | 20 | 1500 s | `schedules::sync::Sync` (T2) | `schedules_enabled` |
+| `schedule-sync` | `schedule.created.v1`, `schedule.updated.v1`, `schedule.removed.v1` | 20 | 1500 s | `schedules::sync::ScheduleSync` (T2) | `schedules_enabled` |
 | `schedule-run` | `schedule.fired.v1` | 5 | 900 s | `schedules::run::Run` (T2) | `schedules_enabled` |
 | `member-request-notify` | `member_request.created.v1`, `.delegated.v1`, `.answered.v1`, `.declined.v1`, `.expired.v1`, `.cancelled.v1` | 20 | 1500 s | `pending::notify::RequestNotify` (T3) | always |
 | `memory-purge` | `memory.removed.v1`, `member.removed.v1` | 20 | 1500 s | `tools::memory::Purge` (T1) | `memory_enabled` |

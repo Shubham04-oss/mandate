@@ -454,11 +454,21 @@ pub struct ApprovalCall<'a> {
 impl ApprovalCall<'_> {
     /// SHA-256 of the canonical JSON of the whole call, hashed as `gate::args_hash` hashes args.
     pub fn binding(&self) -> [u8; 32] {
+        self.binding_for(None)
+    }
+
+    /// The binding of this call as scheduled run `run` makes it (tools.md 4.3): its principal is
+    /// `agent:<run>`, so only that run can spend it, never its creator's own turn.
+    pub fn binding_for(&self, run: Option<Uuid>) -> [u8; 32] {
+        let principal = match run {
+            Some(r) => format!("agent:{r}"),
+            None => self.member.as_str().to_owned(),
+        };
         crate::gate::args_hash(&serde_json::json!({
             "agent": self.agent.as_str(),
             "args": self.args,
             "conversation": self.conversation.map(|c| c.to_string()),
-            "principal": self.member.as_str(),
+            "principal": principal,
             "tool": self.tool.as_str(),
         }))
     }
@@ -472,6 +482,17 @@ impl ApprovalCall<'_> {
 pub async fn consume_approval(
     tx: &mut Tx,
     call: &ApprovalCall<'_>,
+    now: OffsetDateTime,
+) -> Result<Option<(Uuid, MemberId)>, StoreError> {
+    consume_approval_as(tx, call, None, now).await
+}
+
+/// `consume_approval` for a call of scheduled run `run` (its binding names the run); `None` is a
+/// member's turn.
+pub async fn consume_approval_as(
+    tx: &mut Tx,
+    call: &ApprovalCall<'_>,
+    run: Option<Uuid>,
     now: OffsetDateTime,
 ) -> Result<Option<(Uuid, MemberId)>, StoreError> {
     let r: Option<(Uuid, String)> = sqlx::query_as(
@@ -489,7 +510,7 @@ pub async fn consume_approval(
     )
     .bind(call.agent.as_str())
     .bind(call.tool.as_str())
-    .bind(call.binding().as_slice())
+    .bind(call.binding_for(run).as_slice())
     .bind(now)
     .bind(call.member.as_str())
     .fetch_optional(&mut **tx)
@@ -507,7 +528,18 @@ pub async fn request_approval(
     call: &ApprovalCall<'_>,
     now: OffsetDateTime,
 ) -> Result<Uuid, StoreError> {
-    let binding = call.binding();
+    request_approval_as(tx, call, None, now).await
+}
+
+/// `request_approval` for a call of scheduled run `run`: requested by its creator (`call.member`),
+/// with `run` recorded and bound, so only that run can spend it.
+pub async fn request_approval_as(
+    tx: &mut Tx,
+    call: &ApprovalCall<'_>,
+    run: Option<Uuid>,
+    now: OffsetDateTime,
+) -> Result<Uuid, StoreError> {
+    let binding = call.binding_for(run);
     // ponytail: two concurrent identical asks can both insert (a harmless extra row); add a
     // partial unique index if that ever matters.
     let pending: Option<Uuid> = sqlx::query_scalar(
@@ -526,8 +558,8 @@ pub async fn request_approval(
     }
     let id = Uuid::new_v4();
     sqlx::query(
-        "insert into approvals (tenant_id, id, agent, tool, args, args_hash, binding, requested_by, expires_at, conversation) \
-         values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        "insert into approvals (tenant_id, id, agent, tool, args, args_hash, binding, requested_by, expires_at, conversation, run) \
+         values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(id)
     .bind(call.agent.as_str())
@@ -538,6 +570,7 @@ pub async fn request_approval(
     .bind(call.member.as_str())
     .bind(now + APPROVAL_TTL)
     .bind(call.conversation.map(|c| c.to_string()))
+    .bind(run)
     .execute(&mut **tx)
     .await?;
     crate::events::publish(
@@ -609,9 +642,21 @@ pub async fn audit_in(
     e: &AuditEntry,
     space: Option<&SpaceId>,
 ) -> Result<(), StoreError> {
+    audit_as(tx, e, space, None).await
+}
+
+/// An audit row for a call of scheduled run `run` (`principal_kind = 'agent'`, `member` = its
+/// creator), or a member's call when `None` (tools.md 4.3).
+pub async fn audit_as(
+    tx: &mut Tx,
+    e: &AuditEntry,
+    space: Option<&SpaceId>,
+    run: Option<Uuid>,
+) -> Result<(), StoreError> {
+    let kind = if run.is_some() { "agent" } else { "member" };
     sqlx::query(
-        "insert into audit (tenant_id, agent, member, tool, args_hash, decision, reason, approval_id, approved_by, space) \
-         values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        "insert into audit (tenant_id, agent, member, tool, args_hash, decision, reason, approval_id, approved_by, space, principal_kind, run) \
+         values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     )
     .bind(e.agent.as_str())
     .bind(e.member.as_str())
@@ -622,6 +667,8 @@ pub async fn audit_in(
     .bind(e.approval_id)
     .bind(e.approved_by.as_ref().map(MemberId::as_str))
     .bind(space.map(SpaceId::as_str))
+    .bind(kind)
+    .bind(run)
     .execute(&mut **tx)
     .await?;
     Ok(())

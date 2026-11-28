@@ -86,3 +86,9 @@ grant update (settled_at) on conversation_turns to :"role";
 grant select, insert on browser_sessions, memory_records to :"role";
 grant update (state, last_used_at, closed_at, closed_reason, stopped_at) on browser_sessions to :"role";
 grant update (removed_at, removed_by) on memory_records to :"role";
+-- Agent tools, T2 (docs/tools.md 4, 6). A schedule is removed by state, never deleted; a run's row
+-- records its outcome, conversation and end. conversations.schedule_run, approvals.run and
+-- audit.principal_kind/run are set on insert only.
+grant select, insert on schedules, schedule_runs to :"role";
+grant update (state, run_mode, generation, updated_at, removed_at) on schedules to :"role";
+grant update (outcome, conversation, finished_at) on schedule_runs to :"role";

@@ -19,6 +19,8 @@ use mandate::identity::{Workos, sync_directory};
 use mandate::ids::{AgentId, MemberId, SpaceId, TenantId};
 use mandate::mcp::{AppState, router};
 use mandate::policy::Policy;
+use mandate::schedules::run::Run;
+use mandate::schedules::sync::{EventBridgeScheduler, ScheduleSync, Scheduler};
 use mandate::store::Store;
 use mandate::tools::agentcore::AgentCoreBrowser;
 use mandate::tools::browser::{BrowserBackend, ReadPage, SubmitForm};
@@ -233,6 +235,10 @@ async fn serve() -> Result<()> {
         tools.extend(mandate::tools::memory::tools(m.clone()));
     }
     tools.extend(web_search(&store, &aws));
+    let schedules = schedules_config(&aws)?;
+    if schedules.is_some() {
+        tools.extend(mandate::tools::schedule::tools(store.clone()));
+    }
     let catalog = Catalog::new(tools);
 
     let workos = match (env("WORKOS_API_KEY"), env("WORKOS_CLIENT_ID")) {
@@ -275,10 +281,34 @@ async fn serve() -> Result<()> {
     consumers.extend(
         memory.map(|m| mandate::events::consumer("memory-purge", Purge(m.backend.clone()))),
     );
+    let mut fire = None;
+    if let Some(sc) = schedules {
+        consumers.push(mandate::events::consumer(
+            "schedule-sync",
+            ScheduleSync(sc.scheduler),
+        ));
+        consumers.push(mandate::events::consumer(
+            "schedule-run",
+            Run {
+                store: store.clone(),
+                signing: state.assertion_signing_key.clone(),
+                // ponytail: web runs fail (logged, run marked failed) until stream T3's
+                // `Conversations::open_internal` implements `WebRuns`; Slack runs start.
+                web: None,
+                slack: Arc::new(sc.eve),
+            },
+        ));
+        fire = Some(tokio::spawn(mandate::schedules::fire::run(
+            store.clone(),
+            aws_sdk_sqs::Client::new(&aws),
+            sc.fire_queue,
+        )));
+    }
     let (email, feedback) = email(&store, &aws, workos_client)?.unzip();
     consumers.extend(email);
     let mut events = mandate::events::start(&store, &aws, consumers).await?;
     events.extend(feedback.flatten());
+    events.extend(fire);
     events.push(mandate::api::approvals::spawn_expiry_sweep(store.clone()));
     events.push(session::spawn_sweep(
         store.clone(),
@@ -375,6 +405,35 @@ fn web_search(store: &Store, aws: &aws_config::SdkConfig) -> Option<Arc<dyn Tool
         Arc::new(AgentCoreSearch::new(&config)),
         output_guard(aws),
     )))
+}
+
+/// What schedules need from the environment (docs/tools.md 10); off unless
+/// `MANDATE_SCHEDULE_GROUP` is set, and then every schedule variable and eve are required.
+struct SchedulesConfig {
+    scheduler: Arc<dyn Scheduler>,
+    fire_queue: String,
+    eve: EveClient,
+}
+
+fn schedules_config(aws: &aws_config::SdkConfig) -> Result<Option<SchedulesConfig>> {
+    let Ok(group) = env("MANDATE_SCHEDULE_GROUP") else {
+        tracing::info!("MANDATE_SCHEDULE_GROUP not set: schedules are off");
+        return Ok(None);
+    };
+    let scheduler = EventBridgeScheduler::new(
+        aws,
+        group,
+        env("MANDATE_SCHEDULE_TARGET_ARN")?,
+        env("MANDATE_SCHEDULE_ROLE_ARN")?,
+        env("MANDATE_SCHEDULE_DLQ_ARN")?,
+    );
+    let eve = env("MANDATE_EVE_URL").map_err(|_| "schedules need MANDATE_EVE_URL")?;
+    let eve = EveClient::new(url::Url::parse(&eve).map_err(|e| format!("MANDATE_EVE_URL: {e}"))?)?;
+    Ok(Some(SchedulesConfig {
+        scheduler: Arc::new(scheduler),
+        fire_queue: env("MANDATE_SCHEDULE_FIRE_QUEUE")?,
+        eve,
+    }))
 }
 
 /// Product events to PostHog; off unless `POSTHOG_API_KEY` is set.
@@ -646,6 +705,10 @@ fn web_api(
     if let Some(m) = memory {
         web = web.merge(api::with_routes(api::memory::routes(m), api_state.clone()));
     }
+    web = web.merge(api::with_routes(
+        api::schedules::routes(),
+        api_state.clone(),
+    ));
     let conv = agent_conversations(state, &api_state, aws)?;
     if let Some(conv) = &conv {
         web = web.merge(api::with_routes(

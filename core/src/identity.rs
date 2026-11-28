@@ -758,6 +758,8 @@ async fn apply(
             store::remove_member(&mut tx, &id).await?;
             // Their browser sessions close at commit; the session sweep stops them (tools.md 3.2).
             crate::tools::session::close_for_member(&mut tx, &id).await?;
+            // Their schedules stop at commit: no firing starts and no run's call passes the gate.
+            crate::schedules::remove_for_member(&mut tx, &id).await?;
             // Their channel accounts stop mapping to anyone the moment this commits.
             crate::channels::identity::unlink_all(&mut tx, &id, Actor::Directory).await?;
             if existed {
