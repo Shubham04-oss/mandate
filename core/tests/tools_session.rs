@@ -844,6 +844,60 @@ async fn the_live_view_goes_only_to_the_opener_or_a_decider_and_is_not_stored() 
     assert_eq!(leaked, 0);
 }
 
+#[tokio::test]
+#[ignore]
+async fn another_members_or_conversations_act_approval_naming_the_session_gives_no_live_view() {
+    let w = World::new().await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    add_member(&w.store, &t, "cat", "cat", false).await;
+    // Ann, Bob and Cat share the team bot: each decides the others' approvals.
+    team_agent(&w.store, &t, "team-bot", "ops", &["ann", "bob", "cat"]).await;
+    sqlx::query(
+        "insert into grants (tenant_id, principal_kind, principal_id, tool, standing, expires_at, granted_by) \
+         values ($1, 'agent', 'team-bot', 'web.session.act', false, now() + interval '1 hour', 'admin')",
+    )
+    .bind(t.as_str())
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    let conv = Uuid::new_v4();
+    let id = w
+        .open(
+            &who(&t, "ann", "team-bot", Some(conv)),
+            "https://shop.example.com/",
+        )
+        .await;
+    let live = format!("/v1/browser/sessions/{id}/live");
+    let ask = |asker: Assertion| {
+        let s = w.store.clone();
+        let args = json!({ "session": id, "actions": [{ "type": "click", "selector": "#pay" }] });
+        async move {
+            let tool = ToolId::parse("web.session.act").unwrap();
+            let now = OffsetDateTime::now_utc();
+            let out = authorize(&s, &policy(), &asker, &tool, Effect::External, &args, now).await;
+            assert!(matches!(out, Outcome::Ask { .. }), "{out:?}");
+        }
+    };
+    // Cat names Ann's session from her own conversation: Bob decides it, but sees nothing.
+    ask(who(&t, "cat", "team-bot", Some(Uuid::new_v4()))).await;
+    // Ann's own approval, but from another conversation: still nothing.
+    ask(who(&t, "ann", "team-bot", Some(Uuid::new_v4()))).await;
+    for m in ["bob", "cat"] {
+        assert_eq!(
+            web(&w, "POST", &live, &t, Some(m)).await.0,
+            StatusCode::NOT_FOUND,
+            "{m}"
+        );
+    }
+    // The opener's own approval from the session's conversation lets its deciders watch.
+    ask(who(&t, "ann", "team-bot", Some(conv))).await;
+    assert_eq!(
+        web(&w, "POST", &live, &t, Some("bob")).await.0,
+        StatusCode::OK
+    );
+}
+
 /// Serves one fixed batch of WorkOS events.
 struct Events(Vec<workos::EventSchema>);
 
