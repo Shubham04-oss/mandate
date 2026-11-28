@@ -127,3 +127,14 @@ fn refuses_a_public_key_that_does_not_match_the_private_key() {
     assert!(out.stdout.is_empty());
     assert!(String::from_utf8_lossy(&out.stderr).contains("does not match"));
 }
+
+#[test]
+fn backfill_owners_parses_and_needs_its_environment() {
+    let out = mandate(&["backfill-owners", "--help"], &[], None);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("--apply"));
+    // Nothing configured: it stops before touching WorkOS or the database, and prints no result.
+    let out = mandate(&["backfill-owners", "--apply"], &[], None);
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+}
