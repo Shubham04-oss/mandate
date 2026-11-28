@@ -665,9 +665,11 @@ impl Adapter for TwilioAdapter {
         link: &Url,
     ) -> Result<Response, ChannelError> {
         // The webhook's own reply: no API call, and nothing to an installation.
-        Ok(twiml(Some(&format!(
+        let mut res = twiml(Some(&format!(
             "To talk to your agent here, link this number in Mandate first: {link}"
-        ))))
+        )));
+        res.extensions_mut().insert(CoreReply);
+        Ok(res)
     }
 
     fn outbound(&self, method: &str) -> Option<Outbound> {
@@ -700,8 +702,14 @@ impl Adapter for TwilioAdapter {
     }
 }
 
+/// Marks a TwiML answer the core wrote itself (the link prompt), the only one Twilio may get.
+#[derive(Clone, Copy)]
+struct CoreReply;
+
 /// `POST /v1/channels/twilio/messages`: picks the kind from the sender's address, then runs the
-/// gateway. Twilio reads TwiML, so an empty answer is an empty `<Response/>`.
+/// gateway. A success is answered with an empty `<Response/>` unless the core wrote the TwiML:
+/// eve's answer is never relayed, since its `<Message>` or `<Redirect>` would skip the proxy's
+/// guard, live-thread check and audit.
 pub async fn inbound(
     State(gw): State<Arc<Gateway>>,
     OriginalUri(uri): OriginalUri,
@@ -710,7 +718,7 @@ pub async fn inbound(
 ) -> Response {
     let kind = kind_of(&body);
     let res = gw.inbound(kind, uri.path(), &headers, body).await;
-    if res.status() == StatusCode::OK && !res.headers().contains_key(header::CONTENT_TYPE) {
+    if res.status().is_success() && res.extensions().get::<CoreReply>().is_none() {
         return twiml(None);
     }
     res

@@ -216,7 +216,7 @@ authentication. Body limit 1 MiB, timeout 10 s.
 | --- | --- | --- | --- | --- |
 | `POST /v1/channels/slack/events` | Slack v0 signature (`X-Slack-Signature`, `X-Slack-Request-Timestamp` within 5 min) | Events API JSON | `url_verification`: `{ "challenge" }`. Otherwise eve's status and body passed through, or `200` for anything the core handled or dropped | 401 bad signature; 404 unknown or disabled installation; 413; 429; 503 eve unavailable (Slack retries) |
 | `POST /v1/channels/slack/interactions` | same | form `payload=<json>` | `200` empty | same |
-| `POST /v1/channels/twilio/messages` (stream E) | `X-Twilio-Signature` over the public URL (`MANDATE_API_ORIGIN` + path) and the sorted form params | Twilio form | TwiML (eve's, passed through; or the core's own reply) | 401; 403 channel disabled; 413; 429; 503 |
+| `POST /v1/channels/twilio/messages` (stream E) | `X-Twilio-Signature` over the public URL (`MANDATE_API_ORIGIN` + path) and the sorted form params | Twilio form | TwiML: the core's own link prompt, else an empty `<Response/>` (eve's answer is never relayed; eve sends only through the proxy) | 401; 403 channel disabled; 413; 429; 503 |
 
 What the gateway does with a verified request, in order:
 
@@ -1125,8 +1125,9 @@ eve's Twilio channel verifies `X-Twilio-Signature` with `authToken` and `webhook
 - **Unlinked phones.** A shared number names no tenant, so an unlinked phone has no installation:
   the gateway answers it with a TwiML link prompt (`Adapter::prompt_link` now takes
   `Option<&Installation>`; Slack's needs `Some`), once an hour per phone, and records no event id. A
-  phone linked in an org that has that kind off is `403`. Empty `200` answers become an empty
-  `<Response/>`, which Twilio reads as "no reply".
+  phone linked in an org that has that kind off is `403`. Every other success is answered with an empty
+  `<Response/>` ("no reply"), whatever eve answered the forward: a `<Message>` or `<Redirect>` from
+  eve would skip the proxy's guard, live-thread check and audit.
 - **Clicks.** Only a `ButtonPayload` starting `d1.` is a core action; any other quick reply is
   dropped, and a typed `Body` (even a token) is a message for eve.
 - **Media.** The gateway moves each `MediaUrlN` of this account (`2010-04-01/Accounts/<sid>/Messages/

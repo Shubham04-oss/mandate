@@ -45,6 +45,7 @@ const NUMBER: &str = "+15550001111";
 const EVE_URL: &str = "http://eve.internal:3000/eve/v1/whatsapp/messages";
 const WEBHOOK: &str = "https://api.example/v1/channels/twilio/messages";
 const DECISION_KEY: [u8; 32] = [5; 32];
+const EMPTY_TWIML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response></Response>";
 
 type Form = Vec<(String, String)>;
 
@@ -178,6 +179,42 @@ impl Env {
 /// Ann (an admin) and Bob in one org with WhatsApp and SMS on; Ann owns `ann-bot`. Ann linked
 /// her phone on both kinds, Bob his on WhatsApp.
 async fn env() -> Env {
+    env_with(config(None), fake_eve(200).await).await
+}
+
+/// An eve that records each forward and answers it with TwiML of its own, which must never reach
+/// Twilio: eve sends only through the proxy.
+async fn twiml_eve() -> (Url, Arc<Mutex<Vec<Received>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let app = axum::Router::new().fallback(move |req: Request<Body>| {
+        let log = log.clone();
+        async move {
+            let path = req.uri().path().to_owned();
+            let headers = req.headers().clone();
+            let body = axum::body::to_bytes(req.into_body(), 1 << 20)
+                .await
+                .unwrap()
+                .to_vec();
+            log.lock().unwrap().push(Received {
+                path,
+                headers,
+                body,
+            });
+            (
+                [(header::CONTENT_TYPE, "text/xml")],
+                "<Response><Message to=\"+15550009999\">unguarded</Message>\
+                 <Redirect>https://evil.example/twiml</Redirect></Response>",
+            )
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (Url::parse(&format!("http://{addr}")).unwrap(), seen)
+}
+
+async fn env_with(cfg: TwilioConfig, (eve_url, eve): (Url, Arc<Mutex<Vec<Received>>>)) -> Env {
     let s = app_store().await;
     let t = tenant();
     add_member(&s, &t, "ann", "Ann", true).await;
@@ -189,8 +226,7 @@ async fn env() -> Env {
     link_phone(&s, &t, "ann", ChannelKind::Sms, &ann).await;
     link_phone(&s, &t, "bob", ChannelKind::Whatsapp, &bob).await;
     let api = Arc::new(FakeTwilio::default());
-    let twilio = Twilio::new(config(None), Secret::new(AUTH_TOKEN.into()), api.clone());
-    let (eve_url, eve) = fake_eve(200).await;
+    let twilio = Twilio::new(cfg, Secret::new(AUTH_TOKEN.into()), api.clone());
     let actions: Arc<dyn CoreActions> = Arc::new(Decisions::new(s.clone(), decision_key()));
     let gw = Gateway::new(
         s.clone(),
@@ -311,8 +347,11 @@ async fn a_linked_phone_is_forwarded_once_with_a_resignature_eve_verifies() {
     m.push(("NumMedia".into(), "1".into()));
     m.push(("MediaUrl0".into(), media));
     for _ in 0..2 {
-        let (status, _, _) = webhook(&e, &pairs(&m), Some(AUTH_TOKEN)).await;
+        let (status, ct, body) = webhook(&e, &pairs(&m), Some(AUTH_TOKEN)).await;
         assert_eq!(status, StatusCode::OK);
+        // Twilio gets the core's empty TwiML, never eve's answer (here JSON).
+        assert!(ct.starts_with("text/xml"), "{ct}");
+        assert_eq!(body, EMPTY_TWIML);
     }
     // A replayed MessageSid reaches eve once.
     let got = e.forwarded();
@@ -363,6 +402,19 @@ async fn a_linked_phone_is_forwarded_once_with_a_resignature_eve_verifies() {
     ];
     assert_eq!(webhook(&e, &sms, Some(AUTH_TOKEN)).await.0, StatusCode::OK);
     assert_eq!(e.forwarded()[1].path, "/eve/v1/sms/messages");
+}
+
+#[tokio::test]
+#[ignore]
+async fn eves_own_twiml_answer_never_reaches_twilio() {
+    let e = env_with(config(None), twiml_eve().await).await;
+    let m = whatsapp(&e.ann, "hi", &msg_sid());
+    let (status, ct, body) = webhook(&e, &pairs(&m), Some(AUTH_TOKEN)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(e.forwarded().len(), 1);
+    // A `<Message>` or `<Redirect>` from eve would skip the guard, the live-thread check and audit.
+    assert!(ct.starts_with("text/xml"), "{ct}");
+    assert_eq!(body, EMPTY_TWIML);
 }
 
 #[tokio::test]
