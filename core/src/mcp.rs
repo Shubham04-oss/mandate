@@ -258,6 +258,8 @@ async fn renewed(s: &AppState, req: Request) -> Result<Value, ApiError> {
         )
     })?;
     let conversation = who.conversation.ok_or(NO_TURN)?;
+    // ponytail: an agent principal's renewal (an open run, tools.md 4.3) is T2's; refused until then.
+    let member = who.speaker().ok_or(NO_TURN)?;
     let mut tx = s.store.begin(&who.tenant).await?;
     let row: Option<(String, String, bool)> = sqlx::query_as(
         "select agent, eve_session, finished_at is not null from conversations \
@@ -283,7 +285,7 @@ async fn renewed(s: &AppState, req: Request) -> Result<Value, ApiError> {
          and conversation = $1 and principal_kind = 'member' and member = $2 and settled_at is null)",
     )
     .bind(conversation)
-    .bind(who.member.as_str())
+    .bind(member.as_str())
     .fetch_one(&mut *tx)
     .await
     .map_err(StoreError::from)?;

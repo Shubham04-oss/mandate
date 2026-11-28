@@ -85,7 +85,8 @@ async fn force(
 async fn ask_eve(conv: &Conversations, session: &Session) -> Result<ApiError, ApiError> {
     let a = Assertion {
         tenant: session.tenant.clone(),
-        member: session.member.clone(),
+        member: Some(session.member.clone()),
+        run: None,
         agent: AgentId::parse(AGENT).map_err(StoreError::from)?,
         space: None,
         principal: None,

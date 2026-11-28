@@ -525,7 +525,7 @@ async fn assertion_only_for_own_or_team_agents() {
         )
         .unwrap();
         assert_eq!(a.tenant, t);
-        assert_eq!(a.member.as_str(), "directory_user_ann");
+        assert_eq!(a.speaker().unwrap().as_str(), "directory_user_ann");
         assert_eq!(a.agent, AgentId::parse(agent).unwrap());
         assert_eq!(a.space.as_ref().map(|s| s.as_str()), Some("s1"));
         assert!((now + 300..=now + 302).contains(&a.expires_at));
@@ -562,7 +562,7 @@ async fn assertion_only_for_own_or_team_agents() {
         now,
     )
     .unwrap();
-    assert_eq!(a.member.as_str(), "directory_user_bob");
+    assert_eq!(a.speaker().unwrap().as_str(), "directory_user_bob");
     // A bad or missing WorkOS token is 401, and a Mandate assertion is not a WorkOS token.
     let (status, _) = exchange(&app, "garbage", json!({ "agent": "ann-bot" })).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);

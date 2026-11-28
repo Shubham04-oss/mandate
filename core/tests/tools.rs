@@ -38,10 +38,11 @@ impl BrowserBackend for Fake {
 fn who() -> Assertion {
     Assertion {
         tenant: TenantId::parse("t1").unwrap(),
-        member: MemberId::parse("m1").unwrap(),
+        member: Some(MemberId::parse("m1").unwrap()),
         agent: AgentId::parse("a1").unwrap(),
         space: None,
         principal: None,
+        run: None,
         conversation: None,
         thread: None,
         body: None,

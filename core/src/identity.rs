@@ -346,8 +346,9 @@ async fn issue(
     tx.commit().await.map_err(StoreError::from)?;
     Ok(Some(Assertion {
         tenant,
-        member,
+        member: Some(member),
         agent: req.agent,
+        run: None,
         space: req.space,
         principal: None,
         conversation: None,

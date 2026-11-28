@@ -229,7 +229,7 @@ async fn a_mention_from_a_linked_member_is_forwarded_with_a_forward_assertion_ov
     let a = verify_with_grace(token, &signing().verifying_key(), now, 0).unwrap();
     assert_eq!(a.purpose(), Purpose::Forward);
     assert_eq!(a.tenant, e.t);
-    assert_eq!(a.member.as_str(), "ann");
+    assert_eq!(a.speaker().unwrap().as_str(), "ann");
     assert!(a.agent.as_str().starts_with("op-"), "{}", a.agent);
     assert_eq!(a.body, Some(BodyHash::of(&r.body)));
     assert!(a.space.as_ref().unwrap().as_str().starts_with("sp-"));

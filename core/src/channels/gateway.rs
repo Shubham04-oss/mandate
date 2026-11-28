@@ -300,8 +300,9 @@ impl Gateway {
         let a = Assertion {
             tenant: inst.tenant.clone(),
             principal: Some(PrincipalKind::Member),
-            member,
+            member: Some(member),
             agent,
+            run: None,
             space: Some(space),
             conversation,
             thread: Some(thread),

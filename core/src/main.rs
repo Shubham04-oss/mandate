@@ -161,8 +161,9 @@ fn dev_assert(
     let key = signing_key()?;
     let a = Assertion {
         tenant,
-        member,
+        member: Some(member),
         agent,
+        run: None,
         space,
         principal: None,
         conversation: None,
