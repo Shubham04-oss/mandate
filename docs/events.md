@@ -50,7 +50,8 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `grant.revoked.v1` | `grant` | `api::grants` (revoke) | `posthog` |
 | `member.created.v1` | `member`, `actor` | directory sync (`identity`), sign-up and first sign-in (`api::auth`) | `posthog` |
 | `member.updated.v1` | `member`, `actor` | directory sync | `posthog` |
-| `member.removed.v1` | `member`, `actor` | directory sync | `posthog` |
+| `member.removed.v1` | `member`, `actor` | directory sync, WorkOS membership sync, session re-check | `posthog` |
+| `member.role_changed.v1` | `member`, `role`, `actor` | sign-in, session re-check, role change | `posthog` |
 | `organization.created.v1` | `actor` | directory sync, sign-up | `posthog` |
 | `member.signed_up.v1` | `member`, `method` | sign-up and first sign-in (`api::auth`) | `posthog` |
 | `member.signed_in.v1` | `member`, `method` | every new session (`api::auth`) | `posthog` |

@@ -231,7 +231,7 @@ async fn admin_sees_all_activity() {
     exec(
         &s,
         &t,
-        "update members set is_admin = false where tenant_id = $1 and id = 'ann'",
+        "update members set role = 'member' where tenant_id = $1 and id = 'ann'",
         &[],
     )
     .await;

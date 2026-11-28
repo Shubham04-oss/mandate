@@ -165,11 +165,11 @@ pub async fn admin_exec(sql: &'static str, binds: &[&str]) {
     q.execute(&pool).await.unwrap();
 }
 
-/// A member with a name and email; `admin` sets `members.is_admin`.
+/// A member with a name and email; `admin` makes them an org admin.
 pub async fn add_member(s: &Store, t: &TenantId, id: &str, name: &str, admin: bool) {
     let mut tx = s.begin(t).await.unwrap();
     sqlx::query(
-        "insert into members (tenant_id, id, name, email, is_admin) values ($1, $2, $3, $4, $5)",
+        "insert into members (tenant_id, id, name, email, role) values ($1, $2, $3, $4, case when $5 then 'admin' else 'member' end)",
     )
     .bind(t.as_str())
     .bind(id)

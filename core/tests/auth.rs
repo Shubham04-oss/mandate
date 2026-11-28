@@ -43,7 +43,7 @@ fn offline_store() -> Store {
 }
 
 async fn whoami(s: Session) -> axum::Json<Value> {
-    axum::Json(json!({ "tenant": s.tenant, "member": s.member, "is_admin": s.is_admin }))
+    axum::Json(json!({ "tenant": s.tenant, "member": s.member, "is_admin": s.is_admin() }))
 }
 
 /// The API's layers around two probes: one behind the session extractor, one open.
@@ -65,7 +65,7 @@ fn member(s: &str) -> MemberId {
 async fn add_member(store: &Store, t: &TenantId, m: &MemberId, admin: bool) {
     let mut tx = store.begin(t).await.unwrap();
     sqlx::query(
-        "insert into members (tenant_id, id, is_admin) values (current_setting('mandate.tenant'), $1, $2)",
+        "insert into members (tenant_id, id, role) values (current_setting('mandate.tenant'), $1, case when $2 then 'admin' else 'member' end)",
     )
     .bind(m.as_str())
     .bind(admin)
@@ -1025,6 +1025,27 @@ impl AuthProvider for Fake {
             .ok_or(AuthError::NotFound)
     }
 
+    async fn set_role(
+        &self,
+        user: &str,
+        org: &str,
+        role: mandate::events::Role,
+    ) -> Result<(), AuthError> {
+        self.call(format!("set-role {user} {org} {}", role.as_str()));
+        let mut found = false;
+        self.update(user, |u| {
+            for m in u.memberships.iter_mut().filter(|m| m.org == org) {
+                m.role = role.as_str().to_owned();
+                found = true;
+            }
+        });
+        if found {
+            Ok(())
+        } else {
+            Err(AuthError::NotFound)
+        }
+    }
+
     async fn membership(&self, user: &str, org: &str) -> Result<Option<Membership>, AuthError> {
         let ms = self.memberships(user).await?;
         Ok(ms.into_iter().find(|m| m.org == org))
@@ -1242,7 +1263,7 @@ async fn password_sign_in_signs_in() {
         .await
         .unwrap()
         .unwrap();
-    assert!(s.is_admin);
+    assert!(s.is_admin());
     let linked = mandate::store::member_for_workos_user(&mut tx, &u.id)
         .await
         .unwrap();
@@ -1267,7 +1288,7 @@ async fn password_sign_in_signs_in() {
         .await
         .unwrap()
         .unwrap();
-    assert!(!s.is_admin, "the old session follows the role too");
+    assert!(!s.is_admin(), "the old session follows the role too");
 }
 
 #[tokio::test]
@@ -1599,7 +1620,7 @@ async fn sign_up_answers_next_verify_email() {
 
 #[tokio::test]
 #[ignore]
-async fn verify_email_creates_org_and_admin_member() {
+async fn verify_email_creates_org_and_owner_member() {
     let h = Harness::new().await;
     let email = format!("new-{}@acme.test", Uuid::new_v4().simple());
     let v = body_json(h.post("/v1/auth/sign-up", sign_up_body(&email)).await).await;
@@ -1623,18 +1644,19 @@ async fn verify_email_creates_org_and_admin_member() {
     let v = body_json(r).await;
     assert_eq!(v["status"], "signed_in", "{v}");
     assert_eq!(v["me"]["is_admin"], true);
+    assert_eq!(v["me"]["role"], "owner");
     assert_eq!(v["me"]["org"]["name"], "Acme Robotics");
     assert_eq!(
         v["me"]["org"]["summary"],
         json!({ "people": 1, "agents": 1 })
     );
-    // WorkOS: an org with that name, the person its admin.
+    // WorkOS: an org with that name, the person its owner (ORY-93 step 2).
     let user = h.fake.by_email(&email).unwrap();
     assert!(user.verified);
     let m = &user.memberships[0];
     assert_eq!(
         (m.org_name.as_str(), m.role.as_str()),
-        ("Acme Robotics", "admin")
+        ("Acme Robotics", "owner")
     );
     assert!(h.fake.called("create-org Acme Robotics"));
     // Mandate: a tenant for that org, an admin member linked to the user, a personal operator.
@@ -3653,16 +3675,73 @@ async fn demoted_admin_loses_admin_at_the_next_check() {
     assert_eq!(membership_calls(&h, &u), before + 1);
     // What org::is_admin reads changed too.
     let tenant = tenant_of(&u.memberships[0].org);
-    let admin: bool = sqlx::query_scalar("select is_admin from members where tenant_id = $1")
-        .bind(tenant.as_str())
-        .fetch_one(&common::admin_pool().await)
-        .await
-        .unwrap();
+    let admin: bool =
+        sqlx::query_scalar("select role in ('owner', 'admin') from members where tenant_id = $1")
+            .bind(tenant.as_str())
+            .fetch_one(&common::admin_pool().await)
+            .await
+            .unwrap();
     assert!(!admin);
     // One check per window: the next request does not ask again.
     let r = h.get("/v1/me", Some(&cookie)).await;
     assert_eq!(r.status(), StatusCode::OK);
     assert_eq!(membership_calls(&h, &u), before + 1);
+}
+
+/// `(role, actor kind)` of each `member.role_changed.v1` in the tenant, in order.
+async fn role_changes(t: &TenantId) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "select o.data->>'role', o.data->'actor'->>'kind' from outbox o \
+         where o.tenant_id = $1 and o.type = 'member.role_changed.v1' order by o.seq",
+    )
+    .bind(t.as_str())
+    .fetch_all(&common::admin_pool().await)
+    .await
+    .unwrap()
+}
+
+/// ORY-93 step 2: the WorkOS role (owner, admin, member) is followed at sign-in and at the
+/// re-check, and each change Mandate sees is recorded; an unknown slug counts as member.
+#[tokio::test]
+#[ignore]
+async fn role_follows_workos_and_each_change_is_recorded() {
+    let h = Harness::new().await;
+    let u = h.user("admin");
+    let cookie = signed_in(&h, &u).await;
+    let tenant = tenant_of(&u.memberships[0].org);
+    let me = |c: String| {
+        let h = &h;
+        async move { body_json(h.get("/v1/me", Some(&c)).await).await }
+    };
+    let v = me(cookie.clone()).await;
+    assert_eq!(
+        (v["role"].as_str(), v["is_admin"].as_bool()),
+        (Some("admin"), Some(true))
+    );
+    // Signing in as an admin who already was one records nothing.
+    assert_eq!(role_changes(&tenant).await, []);
+    for (slug, role, admin) in [
+        ("owner", "owner", true),
+        ("member", "member", false),
+        ("billing-viewer", "member", false),
+        ("admin", "admin", true),
+    ] {
+        h.fake
+            .update(&u.id, |u| u.memberships[0].role = slug.into());
+        age_check(&cookie, Duration::minutes(6), Duration::minutes(6)).await;
+        let v = me(cookie.clone()).await;
+        assert_eq!(v["role"], role, "{slug}");
+        assert_eq!(v["is_admin"], admin, "{slug}");
+    }
+    // An unknown slug is member, so going member -> unknown changed nothing and is not recorded.
+    assert_eq!(
+        role_changes(&tenant).await,
+        [
+            ("owner".to_owned(), "system".to_owned()),
+            ("member".into(), "system".into()),
+            ("admin".into(), "system".into()),
+        ]
+    );
 }
 
 #[tokio::test]

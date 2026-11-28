@@ -3,7 +3,7 @@
 //! a WorkOS token, and WorkOS's error text never leaves this module.
 use super::session::{self, NewPending, Session};
 use super::{ApiError, ApiState, Input, ratelimit};
-use crate::events::{self, SignInMethod};
+use crate::events::{self, Role, SignInMethod};
 use crate::identity::slug;
 use crate::ids::{MemberId, TenantId};
 use crate::store::{self, StoreError, Tx};
@@ -206,6 +206,8 @@ pub trait AuthProvider: Send + Sync {
     async fn memberships(&self, user: &str) -> Result<Vec<Membership>, AuthError>;
     /// The user's membership in exactly `org`, if WorkOS has one (active or not).
     async fn membership(&self, user: &str, org: &str) -> Result<Option<Membership>, AuthError>;
+    /// Sets the user's role slug in exactly `org`; `NotFound` if they have no membership there.
+    async fn set_role(&self, user: &str, org: &str, role: Role) -> Result<(), AuthError>;
     async fn enroll_auth_factor(&self, user: &str) -> Result<TotpEnrollment, AuthError>;
     /// A new challenge on a factor; its id.
     async fn challenge_factor(&self, factor: &str) -> Result<String, AuthError>;
@@ -826,17 +828,21 @@ async fn verify_email(
     create_org(&s, user, org_name).await?.into_json()
 }
 
-/// Self-serve sign-up: a new WorkOS organization and tenant with this person as its admin.
+/// Self-serve sign-up: a new WorkOS organization and tenant with this person as its owner.
 async fn create_org(s: &ApiState, user: AuthUser, org_name: &str) -> Result<SignedIn, ApiError> {
     // ponytail: a failure after the org is created leaves it without a tenant; signing up again
     // makes another. Fine for v1; a retry key would make it idempotent.
     let org = s.auth.create_organization(org_name).await?;
-    s.auth.create_membership(&user.id, &org.id, "admin").await?;
+    s.auth
+        .create_membership(&user.id, &org.id, Role::Owner.as_str())
+        .await?;
     let memberships = s.auth.memberships(&user.id).await?;
     let tenant = tenant_for(s, &org.id).await?;
     let profile = profile(&user, &org.name, &memberships, false);
     let mut tx = s.store.begin(&tenant).await?;
-    let member = insert_member(&mut tx, &user).await?.ok_or_else(no_access)?;
+    let member = insert_member(&mut tx, &user, Role::Owner)
+        .await?
+        .ok_or_else(no_access)?;
     let actor = || events::Actor::Member(member.clone());
     events::publish(
         &mut tx,
@@ -860,7 +866,7 @@ async fn create_org(s: &ApiState, user: AuthUser, org_name: &str) -> Result<Sign
         },
     )
     .await?;
-    sign_in(tx, &tenant, &member, true, &profile, via).await
+    sign_in(tx, &tenant, &member, Role::Owner, &profile, via).await
 }
 
 /// Always 202 for a step that exists; WorkOS sends the code again.
@@ -1338,7 +1344,7 @@ async fn me_route(
     let profile = session::profile(&mut tx, token)
         .await?
         .ok_or_else(ApiError::signed_out)?;
-    let me = me(&mut tx, &who.tenant, &who.member, who.is_admin, &profile).await?;
+    let me = me(&mut tx, &who.tenant, &who.member, who.role, &profile).await?;
     tx.commit().await?;
     Ok(axum::Json(me))
 }
@@ -1517,13 +1523,13 @@ async fn finish(s: &ApiState, a: Authenticated, via: Via) -> Result<SignedIn, Ap
         .iter()
         .find(|m| m.active && m.org == org)
         .ok_or_else(no_access)?;
-    let is_admin = current.role == "admin";
+    let role = Role::from_workos(&current.role);
     let mfa = s.auth.has_totp(&a.user.id).await?;
     let tenant = tenant_for(s, &org).await?;
     let profile = profile(&a.user, &current.org_name, &memberships, mfa);
     let mut tx = s.store.begin(&tenant).await?;
-    let member = member_for(&mut tx, &a.user, via.method).await?;
-    sign_in(tx, &tenant, &member, is_admin, &profile, via).await
+    let member = member_for(&mut tx, &a.user, via.method, role).await?;
+    sign_in(tx, &tenant, &member, role, &profile, via).await
 }
 
 /// The org's tenant, created on its first sign-in (orgs without directory sync still work).
@@ -1558,6 +1564,7 @@ async fn member_for(
     tx: &mut Tx,
     user: &AuthUser,
     method: SignInMethod,
+    role: Role,
 ) -> Result<MemberId, ApiError> {
     if let Some(m) = store::member_for_workos_user(tx, &user.id).await? {
         return Ok(m);
@@ -1567,7 +1574,7 @@ async fn member_for(
     {
         return Ok(m);
     }
-    if let Some(id) = insert_member(tx, user).await? {
+    if let Some(id) = insert_member(tx, user, role).await? {
         events::publish(
             tx,
             events::Event::MemberCreated {
@@ -1593,37 +1600,36 @@ async fn member_for(
 }
 
 /// A new member for this WorkOS user, its id taken from the user id; `None` if that is taken.
-async fn insert_member(tx: &mut Tx, user: &AuthUser) -> Result<Option<MemberId>, ApiError> {
+async fn insert_member(
+    tx: &mut Tx,
+    user: &AuthUser,
+    role: Role,
+) -> Result<Option<MemberId>, ApiError> {
     let id = MemberId::parse(&slug(&user.id)).map_err(|_| no_access())?;
     let created: Option<String> = sqlx::query_scalar(
-        "insert into members (tenant_id, id, workos_user_id, email) \
-         values (current_setting('mandate.tenant'), $1, $2, $3) on conflict do nothing returning id",
+        "insert into members (tenant_id, id, workos_user_id, email, role) \
+         values (current_setting('mandate.tenant'), $1, $2, $3, $4) on conflict do nothing returning id",
     )
     .bind(id.as_str())
     .bind(&user.id)
     .bind(&user.email)
+    .bind(role.as_str())
     .fetch_optional(&mut **tx)
     .await?;
     Ok(created.map(|_| id))
 }
 
-/// Admin follows the WorkOS role at every sign-in; a session, and the `Me` to show.
+/// The role follows WorkOS at every sign-in; a session, and the `Me` to show.
 async fn sign_in(
     mut tx: Tx,
     tenant: &TenantId,
     member: &MemberId,
-    is_admin: bool,
+    role: Role,
     profile: &Value,
     via: Via,
 ) -> Result<SignedIn, ApiError> {
     store::ensure_personal_agent(&mut tx, member).await?;
-    sqlx::query(
-        "update members set is_admin = $2 where tenant_id = current_setting('mandate.tenant', true) and id = $1",
-    )
-    .bind(member.as_str())
-    .bind(is_admin)
-    .execute(&mut *tx)
-    .await?;
+    session::follow_role(&mut tx, member, role, events::Actor::System).await?;
     let token =
         session::create(&mut tx, tenant, member, profile, OffsetDateTime::now_utc()).await?;
     // The sign-in's first tenant-scoped transaction, so its earlier steps are recorded here.
@@ -1645,7 +1651,7 @@ async fn sign_in(
         method: via.method,
     };
     events::publish(&mut tx, e).await?;
-    let me = me(&mut tx, tenant, member, is_admin, profile).await?;
+    let me = me(&mut tx, tenant, member, role, profile).await?;
     tx.commit().await?;
     Ok(SignedIn { token, me })
 }
@@ -1655,7 +1661,7 @@ pub(crate) async fn me(
     tx: &mut Tx,
     tenant: &TenantId,
     member: &MemberId,
-    is_admin: bool,
+    role: Role,
     profile: &Value,
 ) -> Result<Value, StoreError> {
     let (people, agents): (i64, i64) = sqlx::query_as(
@@ -1697,7 +1703,8 @@ pub(crate) async fn me(
         "org": org_json(tenant.as_str(), &name(&profile["org_name"]), (people, agents)),
         "orgs": orgs,
         "mfa_enabled": profile["mfa_enabled"].as_bool().unwrap_or(false),
-        "is_admin": is_admin,
+        "is_admin": role.is_admin(),
+        "role": role,
         // ponytail: team names arrive with lane C's `teams.name`; the id stands in until then.
         "teams": teams.iter().map(|t| json!({ "id": t, "name": t })).collect::<Vec<_>>(),
     }))
@@ -2219,6 +2226,35 @@ impl AuthProvider for WorkosAuth {
         // One per user and org in practice; an active one wins if there were ever more.
         ms.sort_by_key(|m| !m.active);
         Ok(ms.into_iter().find(|m| m.org == org))
+    }
+
+    #[tracing::instrument(name = "workos.set_role", skip_all)]
+    async fn set_role(&self, user: &str, org: &str, role: Role) -> Result<(), AuthError> {
+        use workos::organization_membership as om;
+        let p = om::ListOrganizationMembershipsParams {
+            user_id: Some(user.to_owned()),
+            organization_id: Some(org.to_owned()),
+            ..Default::default()
+        };
+        let api = self.client.organization_membership();
+        let list = api
+            .list_organization_memberships(p)
+            .await
+            .map_err(classify)?;
+        let id = list
+            .data
+            .into_iter()
+            .find(|m| m.organization_id == org)
+            .map(|m| m.id)
+            .ok_or(AuthError::NotFound)?;
+        let mut body = om::UpdateOrganizationMembershipParamsBody::new();
+        body.role = Some(om::Role::Single {
+            role_slug: role.as_str().to_owned(),
+        });
+        api.update_organization_membership(&id, om::UpdateOrganizationMembershipParams::new(body))
+            .await
+            .map(|_| ())
+            .map_err(classify)
     }
 
     #[tracing::instrument(name = "workos.memberships", skip_all)]

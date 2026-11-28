@@ -116,7 +116,7 @@ pub(crate) fn person(id: &str, name: Option<String>, email: Option<String>) -> V
 pub(crate) async fn is_admin(tx: &mut Tx, s: &Session) -> Result<bool, StoreError> {
     Ok(sqlx::query_scalar(
         "select exists (select 1 from members where tenant_id = current_setting('mandate.tenant', true) \
-         and id = $1 and is_admin)",
+         and id = $1 and role in ('owner', 'admin'))",
     )
     .bind(s.member.as_str())
     .fetch_one(&mut **tx)

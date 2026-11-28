@@ -140,6 +140,39 @@ impl SignInMethod {
     }
 }
 
+/// A member's org role, as the WorkOS role slug names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Owner,
+    Admin,
+    Member,
+}
+
+impl Role {
+    /// Any slug other than `owner` or `admin` (a custom role, a typo) grants nothing: member.
+    pub fn from_workos(slug: &str) -> Role {
+        match slug {
+            "owner" => Role::Owner,
+            "admin" => Role::Admin,
+            _ => Role::Member,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Owner => "owner",
+            Role::Admin => "admin",
+            Role::Member => "member",
+        }
+    }
+
+    /// Owners can do everything admins can.
+    pub fn is_admin(self) -> bool {
+        matches!(self, Role::Owner | Role::Admin)
+    }
+}
+
 /// Which setting changed; never its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -222,6 +255,14 @@ pub enum Event {
         member: MemberId,
         actor: Actor,
     },
+    /// The member's org role changed (in WorkOS, followed here, or through Mandate).
+    #[serde(rename = "member.role_changed.v1")]
+    MemberRoleChanged {
+        #[schemars(with = "String")]
+        member: MemberId,
+        role: Role,
+        actor: Actor,
+    },
     #[serde(rename = "organization.created.v1")]
     OrganizationCreated { actor: Actor },
     /// A person joined by their own sign-up or first sign-in, not through the directory.
@@ -290,6 +331,7 @@ impl Event {
             Event::MemberCreated { .. } => "member.created.v1",
             Event::MemberUpdated { .. } => "member.updated.v1",
             Event::MemberRemoved { .. } => "member.removed.v1",
+            Event::MemberRoleChanged { .. } => "member.role_changed.v1",
             Event::OrganizationCreated { .. } => "organization.created.v1",
             Event::MemberSignedUp { .. } => "member.signed_up.v1",
             Event::MemberSignedIn { .. } => "member.signed_in.v1",
@@ -326,7 +368,8 @@ impl Event {
         match self {
             Event::MemberCreated { member, actor }
             | Event::MemberUpdated { member, actor }
-            | Event::MemberRemoved { member, actor } => Some((Some(member), actor)),
+            | Event::MemberRemoved { member, actor }
+            | Event::MemberRoleChanged { member, actor, .. } => Some((Some(member), actor)),
             Event::OrganizationCreated { actor } => Some((None, actor)),
             _ => None,
         }
@@ -422,6 +465,11 @@ pub(crate) fn samples() -> Vec<Event> {
             member: m.clone(),
             actor: Actor::System,
         },
+        Event::MemberRoleChanged {
+            member: m.clone(),
+            role: Role::Owner,
+            actor: Actor::Member(m.clone()),
+        },
         Event::OrganizationCreated {
             actor: Actor::Member(m.clone()),
         },
@@ -462,7 +510,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 17, "add every new variant to samples()");
+        assert_eq!(all.len(), 18, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -513,6 +561,8 @@ mod tests {
             "id",
             "method",
             "setting",
+            // member.role_changed: the new role (an enum).
+            "role",
             // email.*: which template (an enum) and the event that caused the send (an id).
             "template",
             "cause",
