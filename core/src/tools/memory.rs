@@ -32,6 +32,8 @@ const SAVES_PER_HOUR: i64 = 60;
 /// What the web lists of one namespace.
 // ponytail: the web shows the newest 100 records of a namespace; paging comes when someone has more.
 pub const WEB_LIST: u8 = 100;
+/// `GetMemoryRecord` calls in flight for one recall or list.
+const FETCH_CONCURRENCY: usize = 8;
 
 /// Who a turn speaks to, so who may see what it recalls (docs/tools.md 3.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +51,14 @@ impl Audience {
             (Audience::Member(m), Some(("m", id))) => m.as_str() == id,
             (Audience::Space(s), Some(("s", id))) => s.as_str() == id,
             _ => false,
+        }
+    }
+
+    /// The store this audience reads: its member's, or its space's.
+    fn owner(&self) -> Owner {
+        match self {
+            Audience::Member(m) => Owner::Member(m.clone()),
+            Audience::Space(s) => Owner::Space(s.clone()),
         }
     }
 }
@@ -141,13 +151,15 @@ pub trait MemoryBackend: Send + Sync {
         text: &str,
         tags: &[Tag],
     ) -> Result<BackendRecord, ToolError>;
-    /// Semantic search with `query`, else the namespace's records; at most `k`.
+    /// Semantic search in `ns` with `query`; at most `k`.
     async fn retrieve(
         &self,
         ns: &Namespace,
-        query: Option<&str>,
+        query: &str,
         k: u8,
     ) -> Result<Vec<Recalled>, ToolError>;
+    /// These records as the backend holds them; one it does not have is left out.
+    async fn fetch(&self, records: &[BackendRecord]) -> Result<Vec<Recalled>, ToolError>;
     /// A record already gone counts as deleted.
     async fn delete(&self, ns: &Namespace, rec: &BackendRecord) -> Result<(), ToolError>;
 }
@@ -260,7 +272,8 @@ impl Memory {
     }
 
     /// The records of `ns` that have a live index row in this tenant whose every tag `audience`
-    /// satisfies, in the backend's order; everything else is dropped and counted.
+    /// satisfies; everything else is dropped and counted. A search keeps the backend's order;
+    /// with no query they are the audience's newest `k` live rows, newest first.
     pub async fn recall_in(
         &self,
         tenant: &TenantId,
@@ -269,19 +282,49 @@ impl Memory {
         query: Option<&str>,
         k: u8,
     ) -> Result<(Vec<Kept>, usize), ToolError> {
-        let found = self.backend.retrieve(ns, query, k).await?;
-        let ids: Vec<String> = found.iter().map(|r| r.record.0.clone()).collect();
-        let mut tx = self.store.begin(tenant).await.map_err(db)?;
-        let rows: Vec<IndexRow> = sqlx::query_as(
-            "select id, backend_record, scope, member, space, visibility, created_at, agent \
-                 from memory_records where tenant_id = current_setting('mandate.tenant', true) \
-                 and backend_record = any($1) and removed_at is null",
-        )
-        .bind(&ids)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(db)?;
-        drop(tx);
+        let (found, rows) = match query {
+            Some(q) => {
+                let found = self.backend.retrieve(ns, q, k).await?;
+                let ids: Vec<String> = found.iter().map(|r| r.record.0.clone()).collect();
+                let mut tx = self.store.begin(tenant).await.map_err(db)?;
+                let rows: Vec<IndexRow> = sqlx::query_as(
+                    "select id, backend_record, scope, member, space, visibility, created_at, agent \
+                     from memory_records where tenant_id = current_setting('mandate.tenant', true) \
+                     and backend_record = any($1) and removed_at is null",
+                )
+                .bind(&ids)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db)?;
+                (found, rows)
+            }
+            None => {
+                // The index picks them: AgentCore's list has no documented order, and removed or
+                // orphan records would take slots.
+                let owner = audience.owner();
+                let mut tx = self.store.begin(tenant).await.map_err(db)?;
+                let rows: Vec<IndexRow> = sqlx::query_as(
+                    "select id, backend_record, scope, member, space, visibility, created_at, agent \
+                     from memory_records where tenant_id = current_setting('mandate.tenant', true) \
+                     and scope = $1 and coalesce(member, space) = $2 and removed_at is null \
+                     and cardinality(visibility) > 0 and visibility <@ $3 \
+                     order by created_at desc, id desc limit $4",
+                )
+                .bind(scope_str(owner.scope()))
+                .bind(owner.id())
+                .bind(vec![Tag::of(&owner).0])
+                .bind(i64::from(k))
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db)?;
+                drop(tx);
+                let recs: Vec<BackendRecord> = rows
+                    .iter()
+                    .map(|r| BackendRecord(r.backend_record.clone()))
+                    .collect();
+                (self.backend.fetch(&recs).await?, rows)
+            }
+        };
         let index: HashMap<String, Row> = rows
             .into_iter()
             .filter_map(|r| {
@@ -297,7 +340,7 @@ impl Memory {
             })
             .collect();
         let total = found.len();
-        let kept: Vec<Kept> = found
+        let mut kept: Vec<Kept> = found
             .into_iter()
             .filter_map(|r| {
                 let row = index.get(&r.record.0)?;
@@ -316,6 +359,10 @@ impl Memory {
             })
             .collect();
         let dropped = total - kept.len();
+        // The backend answers in its own order; the index's is newest first.
+        if query.is_none() {
+            kept.sort_by_key(|r| std::cmp::Reverse(r.saved_at));
+        }
         Ok((kept, dropped))
     }
 
@@ -546,14 +593,10 @@ impl Recall {
         );
         let k = a.limit.unwrap_or(DEFAULT_LIMIT);
         let query = a.query.as_deref().filter(|q| !q.trim().is_empty());
-        let (mut kept, dropped) = m
+        let (kept, dropped) = m
             .recall_in(&who.tenant, &ns, &aud, query, k)
             .await
             .inspect_err(|_| record(&span, "error"))?;
-        // A search keeps the backend's relevance order; a plain recall is newest first.
-        if query.is_none() {
-            kept.sort_by_key(|r| std::cmp::Reverse(r.saved_at));
-        }
         span.record("returned", kept.len());
         span.record("dropped", dropped);
         record(&span, "recalled");
@@ -1052,27 +1095,10 @@ impl MemoryBackend for AgentCoreMemory {
             })
     }
 
-    async fn retrieve(
-        &self,
-        ns: &Namespace,
-        query: Option<&str>,
-        k: u8,
-    ) -> Result<Vec<Recalled>, ToolError> {
+    async fn retrieve(&self, ns: &Namespace, q: &str, k: u8) -> Result<Vec<Recalled>, ToolError> {
         use aws_sdk_bedrockagentcore::types::SearchCriteria;
         // ponytail: no metadataFilters on `visibility` until spike 1 says it needs an indexed key;
         // the core's index filters every record either way.
-        let Some(q) = query else {
-            let out = self
-                .client
-                .list_memory_records()
-                .memory_id(&self.memory_id)
-                .namespace(ns.as_str())
-                .max_results(i32::from(k))
-                .send()
-                .await
-                .map_err(sdk)?;
-            return Ok(summaries(out.memory_record_summaries()));
-        };
         let mut criteria = SearchCriteria::builder()
             .search_query(q)
             .top_k(i32::from(k));
@@ -1093,6 +1119,45 @@ impl MemoryBackend for AgentCoreMemory {
             .await
             .map_err(sdk)?;
         Ok(summaries(out.memory_record_summaries()))
+    }
+
+    async fn fetch(&self, records: &[BackendRecord]) -> Result<Vec<Recalled>, ToolError> {
+        use aws_sdk_bedrockagentcore::types::MemoryContent;
+        use futures::{StreamExt, TryStreamExt};
+        let one = |rec: &BackendRecord| {
+            let call = self
+                .client
+                .get_memory_record()
+                .memory_id(&self.memory_id)
+                .memory_record_id(&rec.0)
+                .send();
+            async move {
+                match call.await {
+                    Ok(out) => Ok(out.memory_record().and_then(|r| match r.content() {
+                        Some(MemoryContent::Text(text)) => Some(Recalled {
+                            record: BackendRecord(r.memory_record_id().to_owned()),
+                            namespaces: r.namespaces().to_vec(),
+                            text: text.clone(),
+                        }),
+                        _ => None,
+                    })),
+                    // Purged already: the index row will follow it out.
+                    Err(e)
+                        if e.as_service_error()
+                            .is_some_and(|s| s.is_resource_not_found_exception()) =>
+                    {
+                        Ok(None)
+                    }
+                    Err(e) => Err(sdk(e)),
+                }
+            }
+        };
+        let found: Vec<Option<Recalled>> = futures::stream::iter(records)
+            .map(one)
+            .buffered(FETCH_CONCURRENCY)
+            .try_collect()
+            .await?;
+        Ok(found.into_iter().flatten().collect())
     }
 
     async fn delete(&self, ns: &Namespace, rec: &BackendRecord) -> Result<(), ToolError> {

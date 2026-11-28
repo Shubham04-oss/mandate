@@ -50,14 +50,14 @@ async fn list(
         Audience::Member(m) => Namespace::member(&session.tenant, m),
         Audience::Space(s) => Namespace::space(&session.tenant, s),
     };
-    let (mut kept, _) = memory
+    // The newest live records by the index, newest first.
+    let (kept, _) = memory
         .recall_in(&session.tenant, &ns, &audience, None, WEB_LIST)
         .await
         .map_err(|e| {
             tracing::warn!(error = %e, "memory list failed");
             ApiError::internal()
         })?;
-    kept.sort_by_key(|r| std::cmp::Reverse(r.saved_at));
     let memories: Vec<Value> = kept
         .into_iter()
         .map(|r| {
