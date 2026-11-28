@@ -142,7 +142,8 @@ thread's agent):
 - Refusals stay refusals.
 - As built (stream B): a guest exists only in a channel `space`. On the web or a direct MCP client
   (no `space`), a speaker who may not use the agent is refused `not_member` as before, and so is
-  anyone who is not a member of the org.
+  anyone who is not a member of the org. Only the gateway and the registry put a `space` in an
+  assertion: `POST /v1/assertions` never does, and answers 400 to a request that names one.
 
 Two org settings, overridable per space, tune this ([settings.md](settings.md)):
 `threads.multiplayer` (`join` by default; `starter_only` forwards only the thread's starter) and
