@@ -62,8 +62,11 @@ fn caller(ctx: &RequestContext<RoleServer>) -> Result<Assertion, ErrorData> {
 }
 
 /// Standard hints from the tool's most conservative effect; the gate stays authoritative.
-fn annotations(effect: Effect) -> ToolAnnotations {
-    let a = ToolAnnotations::new();
+fn annotations(effect: Effect, idempotent: bool) -> ToolAnnotations {
+    let mut a = ToolAnnotations::new();
+    if idempotent {
+        a = a.idempotent(true);
+    }
     match effect {
         Effect::Read => a.read_only(true),
         Effect::Write => a.read_only(false).destructive(false).open_world(false),
@@ -118,7 +121,7 @@ impl ServerHandler for Mcp {
                 };
                 Some(
                     McpTool::new(id.to_string(), t.description(), schema)
-                        .with_annotations(annotations(t.effect(&Value::Null)))
+                        .with_annotations(annotations(t.effect(&Value::Null), t.idempotent()))
                         .with_meta(decision_meta(d)),
                 )
             })
@@ -342,27 +345,31 @@ mod tests {
 
     #[test]
     fn annotations_follow_the_effect() {
-        let r = annotations(Effect::Read);
+        let r = annotations(Effect::Read, false);
         assert_eq!(r.read_only_hint, Some(true));
-        let w = annotations(Effect::Write);
+        let w = annotations(Effect::Write, false);
         assert_eq!(
             (w.read_only_hint, w.destructive_hint, w.open_world_hint),
             (Some(false), Some(false), Some(false))
         );
-        let e = annotations(Effect::External);
+        let e = annotations(Effect::External, false);
         assert_eq!(
             (e.read_only_hint, e.destructive_hint, e.open_world_hint),
             (Some(false), Some(false), Some(true))
         );
-        assert_eq!(annotations(Effect::Delete).destructive_hint, Some(true));
-        // No tool keys its side effect yet, so none claims to be idempotent.
+        assert_eq!(
+            annotations(Effect::Delete, false).destructive_hint,
+            Some(true)
+        );
+        // Only a tool that keys its side effect claims to be idempotent.
         for e in [
             Effect::Read,
             Effect::Write,
             Effect::External,
             Effect::Delete,
         ] {
-            assert_eq!(annotations(e).idempotent_hint, None);
+            assert_eq!(annotations(e, false).idempotent_hint, None);
+            assert_eq!(annotations(e, true).idempotent_hint, Some(true));
         }
     }
 

@@ -4,6 +4,7 @@ use cedar_policy::{
     Authorizer, Context, Decision as CedarDecision, Entities, Entity, EntityUid, PolicySet,
     Request, RestrictedExpression, Schema, ValidationMode, Validator,
 };
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -25,6 +26,27 @@ impl Effect {
             Effect::Write => "write",
             Effect::External => "external",
             Effect::Delete => "delete",
+        }
+    }
+}
+
+/// How far a scheduled run may act (docs/tools.md 4.5), strictest first: `min` is the strictest.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RunMode {
+    ReadOnly,
+    WritesAsk,
+    ReadWrite,
+}
+
+impl RunMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RunMode::ReadOnly => "read_only",
+            RunMode::WritesAsk => "writes_ask",
+            RunMode::ReadWrite => "read_write",
         }
     }
 }
@@ -212,6 +234,20 @@ mod tests {
             "/../policies"
         )))
         .unwrap()
+    }
+
+    #[test]
+    fn the_strictest_run_mode_is_the_least() {
+        use RunMode::*;
+        assert_eq!(ReadWrite.min(WritesAsk).min(ReadWrite), WritesAsk);
+        assert_eq!(
+            [ReadWrite, ReadOnly, WritesAsk].iter().min(),
+            Some(&ReadOnly)
+        );
+        for m in [ReadOnly, WritesAsk, ReadWrite] {
+            assert_eq!(serde_json::to_value(m).unwrap(), m.as_str());
+        }
+        assert!(serde_json::from_str::<RunMode>("\"read-write\"").is_err());
     }
 
     #[test]
