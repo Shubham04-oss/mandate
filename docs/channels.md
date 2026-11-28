@@ -1054,7 +1054,7 @@ Files (stream C unless marked):
 | `agent/lib/core.ts` | `approvalFor`: current and initiator need the same tenant and agent (was: same member too); the current caller must have a member principal; read the decision from each tool's `_meta["mandate/decision"]`, not the description suffix |
 | `agent/agent.ts` | unchanged policy wiring; uses the fresh-token helper |
 | `agent/instructions.md` | the multiplayer rule of section 4, in one or two plain sentences |
-| `agent/lib/env.ts` | refuses to start if `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` or `TWILIO_AUTH_TOKEN` is set; requires the new variables when a channel file is present (E adds its own) |
+| `agent/lib/env.ts` | refuses to start if `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` or `TWILIO_AUTH_TOKEN` is set; requires `MANDATE_CORE_PRIVATE_URL` and `MANDATE_CHANNEL_PROXY_KEY` together or neither (section 13), and both with any Twilio variable (E adds its own) |
 
 Slack channel options:
 
@@ -1190,7 +1190,10 @@ Core (`infra/envs/dev/ecs.tf`, stream D):
 | `MANDATE_QUEUE_APPROVAL_NOTIFY`, `MANDATE_QUEUE_CARD_UPDATE`, `MANDATE_QUEUE_CHANNEL_CLEANUP` | no | section 10.3 |
 
 eve: `MANDATE_CORE_PRIVATE_URL` (`http://core.<ns>:8080`), `MANDATE_CHANNEL_PROXY_KEY`,
-`MANDATE_ASSERTION_PUBLIC_KEY` (existing); E adds `MANDATE_TWILIO_RESIGN_KEY`,
+`MANDATE_ASSERTION_PUBLIC_KEY` (existing). *As built:* the first two come together or not at all,
+as infra sets them only with `channels_enabled`; without them (the core then runs no registry) the
+registry hook reports nothing, the channel files get no forward, and a turn's tools use the
+caller's own `turn` token from the web channel. E adds `MANDATE_TWILIO_RESIGN_KEY`,
 `MANDATE_TWILIO_ACCOUNT_SID`, `MANDATE_WHATSAPP_FROM`, `MANDATE_EVE_TWILIO_WEBHOOK_URL` (all four or
 none; eve refuses `MANDATE_TWILIO_AUTH_TOKEN` and `TWILIO_AUTH_TOKEN`).
 
@@ -1201,7 +1204,8 @@ three new consumers; section 10.3 is D's exact consumer, queue and alarm list. T
 secrets and env (marked E) are wired only when `twilio_account_sid` is also set, so Slack can go live
 before Twilio's secrets have values (an ECS task does not start while a secret it reads is empty).
 The non-secret values are tofu variables: `slack_client_id` (required with `channels_enabled`),
-`twilio_account_sid`, `whatsapp_from`, `twilio_approval_template`.
+`twilio_account_sid`, `whatsapp_from`, `twilio_approval_template` (the last two required, as
+`whatsapp:+<E.164>` and `HX...`, once the SID is set: the plan refuses a partial Twilio config).
 The tunnel and security groups need no change; D adds a tofu test that the tunnel's
 ingress never admits `/private/`.
 

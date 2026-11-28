@@ -445,7 +445,9 @@ a provider secret.
   `MANDATE_CORE_PRIVATE_URL=http://core.mandate-dev.internal:8080` (its own private origin, the
   base of the Slack file and upload URLs it hands eve; without it the core drops file URLs and
   refuses uploads);
-- on eve: `MANDATE_CHANNEL_PROXY_KEY` and `MANDATE_CORE_PRIVATE_URL`;
+- on eve: `MANDATE_CHANNEL_PROXY_KEY` and `MANDATE_CORE_PRIVATE_URL`, together or not at all:
+  eve's start check refuses one without the other, and without both eve runs no channel and no
+  registry report, and its turns use the web's own turn token;
 - the core's task role may create, write, read and delete secrets under `mandate-dev/channels/`
   only, under the environment's KMS key only: that is where it keeps each workspace's bot token,
   created at install and deleted by `channel-cleanup` (never in tofu).
@@ -539,6 +541,8 @@ put twilio-resign-key      "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
 # dev.tfvars: twilio_account_sid       = "AC..."
 #             whatsapp_from            = "whatsapp:+1555..."
 #             twilio_approval_template = "HX..."   # the approved template's content SID
+# The plan refuses an account SID without a whatsapp:+<E.164> sender and an HX... template: the
+# core and eve would not start on a partial Twilio config.
 tofu plan -var-file=dev.tfvars -out=dev.tfplan && tofu apply dev.tfplan
 gh workflow run deploy.yml --ref main
 ```
