@@ -533,11 +533,15 @@ Where the build differs from, or settles, sections 2.1 and 4 to 9:
   take the run (`ApprovalCall::binding_for(Some(run))` binds `agent:<run>`). A refusal of a run that
   is this agent's is audited to its creator; an unknown or another agent's run is refused unaudited
   (no member to account it to).
-- **One-time schedules** are removed (actor `system`) in the firing's transaction as specified; the
-  gate still accepts that run, recognised by `removed_at` equal to the run's `started_at` (one
-  transaction, one `now()`).
+- **One-time schedules** are removed (actor `system`) in the firing's transaction as specified,
+  whether the firing started a run or was skipped (AWS deletes the schedule after it either way); the
+  gate still accepts a started run, recognised by `removed_at` equal to the run's `started_at` (one
+  transaction, one `now()`). Removing it again (`DELETE`, `schedule.cancel`) while that run is open
+  ends the run (`finished_at`, bookkeeping, no second `schedule.removed.v1`), so its next call is
+  refused.
 - **Firings that record nothing:** an unknown schedule, another tenant's id, an older generation, a
-  time the schedule does not produce (span `invalid`) and a stale message (`stale`). Only a schedule
+  time the schedule does not produce or more than a minute ahead (span `invalid`; a future time
+  would take the real firing's unique key) and a stale message (`stale`). Only a schedule
   that exists but is paused, removed, switched off or whose creator may no longer use the agent
   records `skipped_inactive`. An open run (for overlap) is started, unsettled and under two hours
   old.
@@ -552,6 +556,10 @@ Where the build differs from, or settles, sections 2.1 and 4 to 9:
 - **Names:** the `schedule-sync` handler is `ScheduleSync` (not `Sync`, which would shadow the
   marker trait). `schedule.create` outside the web and Slack is refused `not_available`. `PATCH` that
   raises a mode is `422 higher_mode`; `DELETE` of a removed schedule is `204` with no event.
+- **Creation:** `schedule.create` holds a per-tenant advisory lock while it counts and inserts, so
+  concurrent creates cannot pass the per-agent or per-org cap together. It links the approval the
+  gate spent on this call (the `approval_id` of the call's own `run` audit row), never an earlier
+  one: under a standing `schedules.creation = run` it links none.
 - **Wiring:** the `schedule.*` tools, `schedule-sync`, `schedule-run` and the fire reader start only
   when `MANDATE_SCHEDULE_GROUP` is set, and then every schedule variable and `MANDATE_EVE_URL` are
   required. `/v1/schedules` is always served.
