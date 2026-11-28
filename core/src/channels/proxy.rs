@@ -10,7 +10,7 @@ use super::{
 use crate::events::{self, Event, WithheldReason};
 use crate::gate::args_hash;
 use crate::guard::{Guard, NOTICE, screen};
-use crate::ids::{AgentId, MemberId, ToolId};
+use crate::ids::{AgentId, MemberId, SpaceId, ToolId};
 use crate::settings::{self, Streaming};
 use crate::store::{self, AuditEntry, Store, StoreError};
 use axum::extract::{OriginalUri, Path, Request, State};
@@ -484,8 +484,8 @@ impl Proxy {
         };
         let key = thread_ts.map(|t| format!("slack:{channel}:{t}"));
         let mut tx = self.store.begin(&inst.tenant).await?;
-        let thread: Option<(String, Option<Uuid>)> = sqlx::query_as(
-            "select t.agent, t.conversation from channel_threads t \
+        let thread: Option<(String, Option<Uuid>, String)> = sqlx::query_as(
+            "select t.agent, t.conversation, t.space from channel_threads t \
              join channel_spaces s on s.tenant_id = t.tenant_id and s.id = t.space \
              where t.tenant_id = current_setting('mandate.tenant', true) and t.installation = $1 \
                and s.external_id = $2 and ($3::text is null or t.thread_key = $3) \
@@ -496,7 +496,7 @@ impl Proxy {
         .bind(key)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((agent, conversation)) = thread else {
+        let Some((agent, conversation, space)) = thread else {
             tracing::warn!("withheld a message in a channel with no thread");
             return Ok(());
         };
@@ -528,7 +528,7 @@ impl Proxy {
                 approval_id: None,
                 approved_by: None,
             };
-            store::audit(&mut tx, &entry).await?;
+            store::audit_in(&mut tx, &entry, SpaceId::parse(&space).ok().as_ref()).await?;
         }
         let event = Event::MessageWithheld {
             agent,

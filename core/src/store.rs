@@ -552,23 +552,11 @@ pub async fn request_approval(
 }
 
 /// `spaces.guest_tool_calls` for this space (its own row, else the org's): true when guests are
-/// refused rather than asked. Read in the gate's transaction (docs/settings.md).
-// ponytail: reads the settings table directly until `settings::effective` (stream A) lands.
+/// refused rather than asked. Read in the gate's transaction (docs/settings.md); the settings
+/// routes store only valid values.
 pub async fn guests_refused(tx: &mut Tx, space: &SpaceId) -> Result<bool, StoreError> {
-    let value: Option<serde_json::Value> = sqlx::query_scalar(
-        "select value from settings where tenant_id = current_setting('mandate.tenant', true) \
-         and name = 'spaces.guest_tool_calls' \
-         and ((scope = 'space' and scope_id = $1) or (scope = 'org' and scope_id = '')) \
-         order by scope = 'space' desc limit 1",
-    )
-    .bind(space.as_str())
-    .fetch_optional(&mut **tx)
-    .await?;
-    // A stored value that does not parse is the stricter choice.
-    Ok(value.is_some_and(|v| {
-        serde_json::from_value::<crate::settings::GuestToolCalls>(v)
-            .map_or(true, |g| g == crate::settings::GuestToolCalls::Refuse)
-    }))
+    let g = crate::settings::guest_tool_calls(tx, Some(space)).await?;
+    Ok(g == crate::settings::GuestToolCalls::Refuse)
 }
 
 /// A member of this tenant, whatever agents they may use.

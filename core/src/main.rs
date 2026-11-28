@@ -5,10 +5,12 @@ use mandate::api::conversations::{self, Conversations, Resume};
 use mandate::api::{self, ApiState, auth::WorkosAuth};
 use mandate::assertion::{Assertion, TTL_SECS, sign};
 use mandate::channels::credentials::{Cleanup, SecretsManagerStore};
+use mandate::channels::decision::{DecisionKey, Decisions};
 use mandate::channels::identity::SlackApp;
+use mandate::channels::notify::{ApprovalNotify, CardUpdate, Cards};
 use mandate::channels::registry::{Kick, Registry};
-use mandate::channels::slack::{SlackAdapter, SlackApi, SlackHttp, SlackRevoke};
-use mandate::channels::{CoreActions, CredentialStore, Secret, Unwired, gateway, proxy};
+use mandate::channels::slack::{SlackAdapter, SlackApi, SlackDeliver, SlackHttp, SlackRevoke};
+use mandate::channels::{CoreActions, CredentialStore, Deliver, Secret, gateway, proxy};
 use mandate::eve::EveClient;
 use mandate::events::posthog::Posthog;
 use mandate::guard::{BedrockGuard, Guard, Unconfigured};
@@ -415,6 +417,7 @@ fn channels(
         return Ok(None);
     };
     let eve = url::Url::parse(&eve).map_err(|e| format!("MANDATE_EVE_URL: {e}"))?;
+    let guard = conv.guard.clone();
     let file_base = config.private_base.as_ref().map(|b| {
         format!(
             "{}/private/v1/channels/slack/files/",
@@ -427,8 +430,9 @@ fn channels(
         config.slack.clone(),
         config.creds.clone(),
     ));
-    // seam (stream B): replace `Unwired` with `Arc::new(mandate::channels::decision::Decisions::new(..))`.
-    let actions: Arc<dyn CoreActions> = Arc::new(Unwired);
+    let key = DecisionKey::parse(&env("MANDATE_DECISION_KEY")?)
+        .map_err(|e| format!("MANDATE_DECISION_KEY: {e}"))?;
+    let actions: Arc<dyn CoreActions> = Arc::new(Decisions::new(state.store.clone(), key.clone()));
     let gateway = gateway::Gateway::new(
         state.store.clone(),
         state.assertion_signing_key.clone(),
@@ -444,7 +448,7 @@ fn channels(
         config.creds.clone(),
         config.slack.clone(),
         adapter,
-        conv.guard.clone(),
+        guard.clone(),
         config.private_base.clone(),
         Duration::from_secs(1),
     );
@@ -457,15 +461,23 @@ fn channels(
     let routes = gateway::public_routes(gateway)
         .merge(proxy::private_routes(proxy))
         .merge(mandate::channels::registry::private_routes(registry));
-    let consumers = vec![mandate::events::consumer(
-        "channel-cleanup",
-        Cleanup {
-            creds: config.creds.clone(),
-            revokers: vec![Arc::new(SlackRevoke(config.slack.clone()))],
-        },
-    )];
-    // seam (stream B): consumers.push(mandate::events::consumer("approval-notify", mandate::channels::notify::ApprovalNotify::new(..)));
-    // seam (stream B): consumers.push(mandate::events::consumer("card-update", mandate::channels::notify::CardUpdate::new(..)));
+    // One Deliver per kind; stream E adds TwilioDeliver here.
+    let delivers: Vec<Arc<dyn Deliver>> = vec![Arc::new(SlackDeliver::new(
+        config.slack.clone(),
+        config.creds.clone(),
+    ))];
+    let cards = Cards::new(state.store.clone(), delivers, guard, key, &web_origin);
+    let consumers = vec![
+        mandate::events::consumer(
+            "channel-cleanup",
+            Cleanup {
+                creds: config.creds.clone(),
+                revokers: vec![Arc::new(SlackRevoke(config.slack.clone()))],
+            },
+        ),
+        mandate::events::consumer("approval-notify", ApprovalNotify(cards.clone())),
+        mandate::events::consumer("card-update", CardUpdate(cards)),
+    ];
     Ok(Some((routes, consumers)))
 }
 

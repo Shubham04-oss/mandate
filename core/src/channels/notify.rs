@@ -159,34 +159,16 @@ async fn installation(tx: &mut Tx, kind: ChannelKind) -> Result<Option<Installat
 
 /// A member's `approvals.channels`; `None` when they never set it (every linked channel, then
 /// email). A stored value that does not parse reads as the default.
-// ponytail: reads the settings table directly until `settings::effective` (stream A) lands.
 pub async fn approval_channels(
     tx: &mut Tx,
     member: &MemberId,
 ) -> Result<Option<Vec<ApprovalChannel>>, StoreError> {
-    let v: Option<serde_json::Value> = sqlx::query_scalar(
-        "select value from settings where tenant_id = current_setting('mandate.tenant', true) \
-         and scope = 'member' and scope_id = $1 and name = 'approvals.channels'",
-    )
-    .bind(member.as_str())
-    .fetch_optional(&mut **tx)
-    .await?;
-    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
+    crate::settings::approval_channels(tx, member).await
 }
 
 /// `approvals.thread_cards` for this space, else the org's, else the default.
 async fn thread_cards(tx: &mut Tx, space: &SpaceId) -> Result<ThreadCards, StoreError> {
-    let v: Option<serde_json::Value> = sqlx::query_scalar(
-        "select value from settings where tenant_id = current_setting('mandate.tenant', true) \
-         and name = 'approvals.thread_cards' \
-         and ((scope = 'space' and scope_id = $1) or (scope = 'org' and scope_id = '')) \
-         order by scope = 'space' desc limit 1",
-    )
-    .bind(space.as_str())
-    .fetch_optional(&mut **tx)
-    .await?;
-    Ok(v.and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default())
+    crate::settings::thread_cards(tx, Some(space)).await
 }
 
 fn wanted(list: &Option<Vec<ApprovalChannel>>, kind: ChannelKind) -> bool {
