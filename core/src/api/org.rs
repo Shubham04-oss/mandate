@@ -1,5 +1,5 @@
 //! The organization: its members and teams, and the shapes other routes share.
-use crate::api::auth::AuthError;
+use crate::api::auth::{AuthError, AuthProvider};
 use crate::api::session::{Session, follow_role};
 use crate::api::{ApiError, ApiState, Input, ratelimit};
 use crate::events::{Actor, Role};
@@ -89,11 +89,13 @@ fn member_view(id: &str, name: Option<String>, email: Option<String>, role: Role
     v
 }
 
-/// Role changes per caller per minute; each one is a WorkOS round trip under the tenant's lock.
+/// Role changes per caller per minute; each one is a few WorkOS round trips under the tenant's lock.
 const ROLE_CHANGES_PER_MINUTE: i32 = 20;
 
-/// The target's name, email, role and WorkOS user.
-type TargetRow = (Option<String>, Option<String>, String, Option<String>);
+/// A member's name, email, stored role and WorkOS user.
+type MemberRow = (Option<String>, Option<String>, String, Option<String>);
+
+const NOT_IN_ORG: ApiError = ApiError::conflict("This person is no longer in the organization.");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -101,11 +103,12 @@ struct NewRole {
     role: Role,
 }
 
-/// `PATCH /v1/org/members/{id}/role`: 200 with the member. An owner sets any role; an admin moves
-/// people between member and admin only (403 otherwise, and for members). 404 for an id not in
-/// this tenant. 409 `conflict` when it would leave the org with no owner, or when the member has
-/// no WorkOS user yet (never signed in) or WorkOS has no membership for them in this org. WorkOS
-/// is changed first; if it fails nothing changes here.
+/// `PATCH /v1/org/members/{id}/role`: 200 with the member. Decided on WorkOS's current roles: an
+/// owner sets any role; an admin moves people between member and admin only (403 otherwise, and
+/// for members). 404 for an id not in this tenant. 409 `conflict` when it would leave the org with
+/// no WorkOS owner, when the member has no WorkOS user yet (never signed in) or no active WorkOS
+/// membership in this org, or when another role change in the org is under way. WorkOS is changed
+/// first; if it fails nothing changes here.
 #[tracing::instrument(
     name = "org.set_role",
     skip_all,
@@ -133,55 +136,17 @@ async fn set_role(
         return Err(ApiError::rate_limited(secs));
     }
     let mut tx = s.store.begin(&session.tenant).await?;
-    // One role change per tenant at a time, from these checks to commit, so two demotions of the
-    // last two owners cannot both pass the owner count. ponytail: holds a transaction (and a
-    // pooled connection) across the WorkOS call; acceptable for a rate-limited, admin-only action.
-    sqlx::query(
-        "select pg_advisory_xact_lock(hashtextextended('org-role:' || current_setting('mandate.tenant', true), 0))",
-    )
-    .execute(&mut *tx)
-    .await
-    .map_err(StoreError::from)?;
-    let caller = role_in(&mut tx, &session.member)
+    // Stored-state refusals come before the lock, so a refused request never holds it.
+    let (_, _, stored, caller_user) = member_row(&mut tx, &session.member)
         .await?
         .ok_or_else(ApiError::forbidden)?;
-    if !caller.is_admin() {
+    if !Role::from_workos(&stored).is_admin() {
         return Err(ApiError::forbidden());
     }
-    let row: Option<TargetRow> = sqlx::query_as(
-        "select name, email, role, workos_user_id from members \
-         where tenant_id = current_setting('mandate.tenant', true) and id = $1",
-    )
-    .bind(target.as_str())
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(StoreError::from)?;
-    let (name, email, current, user) = row.ok_or_else(ApiError::not_found)?;
-    let current = Role::from_workos(&current);
-    let new = body.role;
-    // Only an owner touches an owner's role or grants owner.
-    if caller != Role::Owner && (current == Role::Owner || new == Role::Owner) {
-        return Err(ApiError::forbidden());
-    }
-    if current == new {
-        tx.commit().await.map_err(StoreError::from)?;
-        return Ok(Json(member_view(target.as_str(), name, email, new)));
-    }
-    if current == Role::Owner {
-        let others: bool = sqlx::query_scalar(
-            "select exists (select 1 from members where tenant_id = current_setting('mandate.tenant', true) \
-             and role = 'owner' and id <> $1)",
-        )
-        .bind(target.as_str())
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(StoreError::from)?;
-        if !others {
-            return Err(ApiError::conflict(
-                "An organization needs at least one owner.",
-            ));
-        }
-    }
+    let caller_user = caller_user.ok_or_else(ApiError::forbidden)?;
+    let (name, email, _, user) = member_row(&mut tx, &target)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
     let user = user.ok_or(ApiError::conflict(
         "This person has not signed in yet. Their role can be changed once they have.",
     ))?;
@@ -195,30 +160,80 @@ async fn set_role(
         tracing::error!("tenant has no workos org");
         ApiError::internal()
     })?;
-    // WorkOS is the source of truth, so it changes first; on failure the transaction rolls back.
-    s.auth
-        .set_role(&user, &org, new)
-        .await
-        .map_err(|e| match e {
-            AuthError::NotFound => {
-                ApiError::conflict("This person is no longer in the organization.")
-            }
+    // One role change per tenant at a time, from WorkOS's reads to commit, so two demotions of
+    // the last two owners cannot both pass the owner count; a busy lock is refused, not queued.
+    // ponytail: holds a transaction (a pooled connection) across WorkOS calls, at most one per
+    // tenant, for a rate-limited admin action.
+    let locked: bool = sqlx::query_scalar(
+        "select pg_try_advisory_xact_lock(hashtextextended('org-role:' || current_setting('mandate.tenant', true), 0))",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(StoreError::from)?;
+    if !locked {
+        return Err(ApiError::conflict(
+            "Another role change is in progress; try again.",
+        ));
+    }
+    // WorkOS's roles, not the stored ones, which follow it only at each person's own re-check.
+    let auth = s.auth.as_ref();
+    let caller = active_role(auth, &caller_user, &org)
+        .await?
+        .ok_or_else(ApiError::forbidden)?;
+    if !caller.is_admin() {
+        return Err(ApiError::forbidden());
+    }
+    let current = active_role(auth, &user, &org).await?.ok_or(NOT_IN_ORG)?;
+    let new = body.role;
+    // Only an owner touches an owner's role or grants owner.
+    if caller != Role::Owner && (current == Role::Owner || new == Role::Owner) {
+        return Err(ApiError::forbidden());
+    }
+    let actor = if current == new {
+        // Nothing to change in WorkOS; a stale stored role still follows it.
+        Actor::System
+    } else {
+        if current == Role::Owner && !auth.active_owners(&org).await?.iter().any(|u| *u != user) {
+            return Err(ApiError::conflict(
+                "An organization needs at least one owner.",
+            ));
+        }
+        auth.set_role(&user, &org, new).await.map_err(|e| match e {
+            AuthError::NotFound => NOT_IN_ORG,
             e => ApiError::from(e),
         })?;
-    follow_role(&mut tx, &target, new, Actor::Member(session.member.clone())).await?;
+        Actor::Member(session.member.clone())
+    };
+    follow_role(&mut tx, &target, new, actor).await?;
+    if target != session.member {
+        follow_role(&mut tx, &session.member, caller, Actor::System).await?;
+    }
     tx.commit().await.map_err(StoreError::from)?;
     Ok(Json(member_view(target.as_str(), name, email, new)))
 }
 
-/// The member's current org role, if they are in the transaction's tenant.
-async fn role_in(tx: &mut Tx, member: &MemberId) -> Result<Option<Role>, StoreError> {
-    let role: Option<String> = sqlx::query_scalar(
-        "select role from members where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+/// The member's name, email, stored role and WorkOS user, if they are in the transaction's tenant.
+async fn member_row(tx: &mut Tx, member: &MemberId) -> Result<Option<MemberRow>, StoreError> {
+    Ok(sqlx::query_as(
+        "select name, email, role, workos_user_id from members \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1",
     )
     .bind(member.as_str())
     .fetch_optional(&mut **tx)
-    .await?;
-    Ok(role.as_deref().map(Role::from_workos))
+    .await?)
+}
+
+/// The user's role in WorkOS, if their membership in `org` is active.
+async fn active_role(
+    auth: &dyn AuthProvider,
+    user: &str,
+    org: &str,
+) -> Result<Option<Role>, AuthError> {
+    Ok(auth
+        .membership(user, org)
+        .await?
+        .filter(|m| m.active)
+        .map(|m| Role::from_workos(&m.role)))
 }
 
 /// `GET /v1/org/teams`. ponytail: `is_admin` is always false; team admins do not exist until

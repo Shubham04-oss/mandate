@@ -18,7 +18,7 @@ use mandate::policy::Effect;
 use mandate::store::{self, Store};
 use mandate::tools::{Catalog, Tool, ToolError};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use time::OffsetDateTime;
@@ -260,33 +260,58 @@ pub async fn outbox(s: &Store, t: &TenantId) -> Vec<(String, Value)> {
     rows.into_iter().map(|(k, d)| (k, d.0)).collect()
 }
 
-/// WorkOS for the org-role routes: only `set_role` is faked, against `memberships`; every other
-/// call fails.
+/// WorkOS for the org-role routes: memberships, roles and owners are faked; every other call
+/// fails.
 #[derive(Default)]
 pub struct Roles {
-    /// `(user, org)` pairs WorkOS has a membership for.
-    pub memberships: Mutex<HashSet<(String, String)>>,
+    /// `(user, org)` to `(role slug, active)`.
+    pub memberships: Mutex<HashMap<(String, String), (String, bool)>>,
     /// Every `set_role` call, in order.
     pub calls: Mutex<Vec<(String, String, Role)>>,
     /// `set_role` fails as if WorkOS were down.
     pub down: AtomicBool,
+    /// `membership` and `active_owners` fail as if WorkOS were down.
+    pub reads_down: AtomicBool,
     /// How long `set_role` takes, to widen a race.
     pub delay_ms: AtomicU64,
 }
 
 impl Roles {
-    pub fn with(memberships: &[(&str, &str)]) -> Arc<Roles> {
+    /// `(user, org, role slug)`, each active.
+    pub fn with(memberships: &[(&str, &str, &str)]) -> Arc<Roles> {
         let r = Roles::default();
-        r.memberships.lock().unwrap().extend(
-            memberships
-                .iter()
-                .map(|(u, o)| ((*u).to_owned(), (*o).to_owned())),
-        );
+        for (u, o, role) in memberships {
+            r.set(u, o, role, true);
+        }
         Arc::new(r)
+    }
+
+    /// Sets a membership as the WorkOS dashboard would.
+    pub fn set(&self, user: &str, org: &str, role: &str, active: bool) {
+        self.memberships
+            .lock()
+            .unwrap()
+            .insert((user.to_owned(), org.to_owned()), (role.to_owned(), active));
+    }
+
+    /// The role slug WorkOS holds for the user in the org.
+    pub fn role(&self, user: &str, org: &str) -> Option<String> {
+        self.memberships
+            .lock()
+            .unwrap()
+            .get(&(user.to_owned(), org.to_owned()))
+            .map(|m| m.0.clone())
     }
 
     pub fn calls(&self) -> Vec<(String, String, Role)> {
         self.calls.lock().unwrap().clone()
+    }
+
+    fn reads(&self) -> Result<(), AuthError> {
+        if self.reads_down.load(Ordering::SeqCst) {
+            return Err(AuthError::Upstream("fake down".into()));
+        }
+        Ok(())
     }
 }
 
@@ -382,8 +407,20 @@ impl AuthProvider for Roles {
     async fn memberships(&self, _: &str) -> Result<Vec<Membership>, AuthError> {
         unfaked()
     }
-    async fn membership(&self, _: &str, _: &str) -> Result<Option<Membership>, AuthError> {
-        unfaked()
+    async fn membership(&self, user: &str, org: &str) -> Result<Option<Membership>, AuthError> {
+        self.reads()?;
+        let key = (user.to_owned(), org.to_owned());
+        Ok(self
+            .memberships
+            .lock()
+            .unwrap()
+            .get(&key)
+            .map(|(role, active)| Membership {
+                org: org.to_owned(),
+                org_name: String::new(),
+                role: role.clone(),
+                active: *active,
+            }))
     }
     async fn set_role(&self, user: &str, org: &str, role: Role) -> Result<(), AuthError> {
         self.calls
@@ -398,11 +435,26 @@ impl AuthProvider for Roles {
             return Err(AuthError::Upstream("fake down".into()));
         }
         let key = (user.to_owned(), org.to_owned());
-        if self.memberships.lock().unwrap().contains(&key) {
-            Ok(())
-        } else {
-            Err(AuthError::NotFound)
+        match self.memberships.lock().unwrap().get_mut(&key) {
+            Some(m) => {
+                m.0 = role.as_str().to_owned();
+                Ok(())
+            }
+            None => Err(AuthError::NotFound),
         }
+    }
+    async fn active_owners(&self, org: &str) -> Result<Vec<String>, AuthError> {
+        self.reads()?;
+        let mut owners: Vec<String> = self
+            .memberships
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|((_, o), (role, active))| o == org && *active && role == "owner")
+            .map(|((u, _), _)| u.clone())
+            .collect();
+        owners.sort();
+        Ok(owners)
     }
     async fn enroll_auth_factor(&self, _: &str) -> Result<TotpEnrollment, AuthError> {
         unfaked()

@@ -208,6 +208,8 @@ pub trait AuthProvider: Send + Sync {
     async fn membership(&self, user: &str, org: &str) -> Result<Option<Membership>, AuthError>;
     /// Sets the user's role slug in exactly `org`; `NotFound` if they have no membership there.
     async fn set_role(&self, user: &str, org: &str, role: Role) -> Result<(), AuthError>;
+    /// WorkOS user ids of the active `owner` memberships in `org`, every page.
+    async fn active_owners(&self, org: &str) -> Result<Vec<String>, AuthError>;
     async fn enroll_auth_factor(&self, user: &str) -> Result<TotpEnrollment, AuthError>;
     /// A new challenge on a factor; its id.
     async fn challenge_factor(&self, factor: &str) -> Result<String, AuthError>;
@@ -2255,6 +2257,38 @@ impl AuthProvider for WorkosAuth {
             .await
             .map(|_| ())
             .map_err(classify)
+    }
+
+    #[tracing::instrument(name = "workos.active_owners", skip_all)]
+    async fn active_owners(&self, org: &str) -> Result<Vec<String>, AuthError> {
+        use futures::TryStreamExt;
+        use workos::organization_membership::ListOrganizationMembershipsParams;
+        let p = ListOrganizationMembershipsParams {
+            organization_id: Some(org.to_owned()),
+            statuses: Some(vec![
+                workos::UserManagementOrganizationMembershipStatuses::Active,
+            ]),
+            limit: Some(100),
+            order: Some(workos::PaginationOrder::Asc),
+            ..Default::default()
+        };
+        let all: Vec<_> = self
+            .client
+            .organization_membership()
+            .list_organization_memberships_auto_paging(p)
+            .try_collect()
+            .await
+            .map_err(classify)?;
+        // Filtered again here: the answer decides whether an org keeps an owner.
+        Ok(all
+            .into_iter()
+            .filter(|m| {
+                m.organization_id == org
+                    && matches!(m.status, workos::UserOrganizationMembershipStatus::Active)
+                    && Role::from_workos(&m.role.slug) == Role::Owner
+            })
+            .map(|m| m.user_id)
+            .collect())
     }
 
     #[tracing::instrument(name = "workos.memberships", skip_all)]

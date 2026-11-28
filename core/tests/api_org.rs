@@ -441,7 +441,11 @@ async fn roles_org(s: &Store) -> (TenantId, String, Arc<Roles>, App) {
         )
         .await;
     }
-    let roles = Roles::with(&[("user_oli", &org), ("user_ada", &org), ("user_max", &org)]);
+    let roles = Roles::with(&[
+        ("user_oli", &org, "owner"),
+        ("user_ada", &org, "admin"),
+        ("user_max", &org, "member"),
+    ]);
     let app = app_with_auth(s.clone(), roles.clone());
     (t, org, roles, app)
 }
@@ -650,12 +654,14 @@ async fn the_last_owner_stays_owner() {
 #[tokio::test]
 #[ignore]
 async fn concurrent_demotions_keep_an_owner() {
+    use mandate::api::auth::AuthProvider;
     let s = app_store().await;
-    let (t, _, roles, app) = roles_org(&s).await;
+    let (t, org, roles, app) = roles_org(&s).await;
     let (st, _) = set_role(&app, &t, "oli", "max", "owner").await;
     assert_eq!(st, StatusCode::OK);
     // Each demotes the other while WorkOS is slow: both would pass if their checks overlapped.
-    // Serialized, the second finds itself demoted (403) or the target the last owner (409).
+    // Serialized, the loser finds the lock busy (409), itself demoted (403) or the target the
+    // last owner (409).
     roles.delay_ms.store(300, Ordering::SeqCst);
     let (a, b) = tokio::join!(
         set_role(&app, &t, "oli", "max", "admin"),
@@ -675,6 +681,7 @@ async fn concurrent_demotions_keep_an_owner() {
         1,
         "{owners:?}"
     );
+    assert_eq!(roles.active_owners(&org).await.unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -748,13 +755,24 @@ async fn a_member_who_never_signed_in_cannot_be_changed_yet() {
 async fn a_workos_failure_changes_nothing() {
     let s = app_store().await;
     let (t, org, roles, app) = roles_org(&s).await;
+    // The update fails.
     roles.down.store(true, Ordering::SeqCst);
     let (st, v) = set_role(&app, &t, "oli", "max", "admin").await;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{v}");
     assert_eq!(role_of(&s, &t, "max").await, "member");
     assert!(role_events(&s, &t).await.is_empty());
-    // WorkOS has no membership for them in this org (they left): refused, nothing changes.
+    assert_eq!(roles.calls().len(), 1);
+    // The reads fail: no update is tried.
     roles.down.store(false, Ordering::SeqCst);
+    roles.reads_down.store(true, Ordering::SeqCst);
+    let (st, v) = set_role(&app, &t, "oli", "max", "admin").await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(roles.calls().len(), 1);
+    roles.reads_down.store(false, Ordering::SeqCst);
+    // WorkOS has no membership for them in this org (they left), or an inactive one: refused.
+    roles.set("user_max", &org, "member", false);
+    let (st, v) = set_role(&app, &t, "oli", "max", "admin").await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
     roles
         .memberships
         .lock()
@@ -764,5 +782,106 @@ async fn a_workos_failure_changes_nothing() {
     assert_eq!(st, StatusCode::CONFLICT, "{v}");
     assert_eq!(role_of(&s, &t, "max").await, "member");
     assert!(role_events(&s, &t).await.is_empty());
-    assert_eq!(roles.calls().len(), 2);
+    assert_eq!(roles.calls().len(), 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_owner_made_in_workos_is_treated_as_owner() {
+    let s = app_store().await;
+    let (t, org, roles, app) = roles_org(&s).await;
+    // Max was made owner in the WorkOS dashboard and has not signed in since: locally an admin.
+    exec(
+        &s,
+        &t,
+        "update members set role = 'admin' where tenant_id = $1 and id = 'max'",
+        &[],
+    )
+    .await;
+    roles.set("user_max", &org, "owner", true);
+    let (st, v) = set_role(&app, &t, "ada", "max", "member").await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(roles.role("user_max", &org).as_deref(), Some("owner"));
+    assert!(roles.calls().is_empty());
+    // An owner can, since Oli is another WorkOS owner.
+    let (st, v) = set_role(&app, &t, "oli", "max", "member").await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(roles.role("user_max", &org).as_deref(), Some("member"));
+    assert_eq!(role_of(&s, &t, "max").await, "member");
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_last_workos_owner_stays_owner_whatever_is_stored() {
+    let s = app_store().await;
+    let (t, org, roles, app) = roles_org(&s).await;
+    // Locally Oli and Max are owners; in WorkOS Max was demoted and only Oli is.
+    exec(
+        &s,
+        &t,
+        "update members set role = 'owner' where tenant_id = $1 and id = 'max'",
+        &[],
+    )
+    .await;
+    roles.set("user_max", &org, "admin", true);
+    let (st, v) = set_role(&app, &t, "oli", "oli", "admin").await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(roles.role("user_oli", &org).as_deref(), Some("owner"));
+    assert!(roles.calls().is_empty());
+    // An inactive owner membership does not count either.
+    roles.set("user_max", &org, "owner", false);
+    let (st, _) = set_role(&app, &t, "oli", "oli", "admin").await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert!(roles.calls().is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_caller_demoted_in_workos_is_refused() {
+    let s = app_store().await;
+    let (t, org, roles, app) = roles_org(&s).await;
+    // Oli is still an owner locally, within the re-check window.
+    roles.set("user_oli", &org, "member", true);
+    let (st, v) = set_role(&app, &t, "oli", "max", "owner").await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+    // Demoted to admin, the owner-only rules apply.
+    roles.set("user_oli", &org, "admin", true);
+    let (st, _) = set_role(&app, &t, "oli", "max", "owner").await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    // No active membership at all.
+    roles.set("user_oli", &org, "owner", false);
+    let (st, _) = set_role(&app, &t, "oli", "max", "admin").await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert!(roles.calls().is_empty());
+    assert_eq!(role_of(&s, &t, "max").await, "member");
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_busy_lock_answers_conflict() {
+    let s = app_store().await;
+    let (t, _, roles, app) = roles_org(&s).await;
+    // Another role change in this tenant holds the lock.
+    let pool = common::admin_pool().await;
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("select pg_advisory_xact_lock(hashtextextended('org-role:' || $1, 0))")
+        .bind(t.as_str())
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let (st, v) = set_role(&app, &t, "oli", "max", "admin").await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(
+        v["error"]["message"],
+        json!("Another role change is in progress; try again.")
+    );
+    assert!(roles.calls().is_empty());
+    // Refusals that need no lock still answer as before.
+    let (st, _) = set_role(&app, &t, "max", "neo", "admin").await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = set_role(&app, &t, "oli", "nobody", "admin").await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    held.rollback().await.unwrap();
+    let (st, _) = set_role(&app, &t, "oli", "max", "admin").await;
+    assert_eq!(st, StatusCode::OK);
 }

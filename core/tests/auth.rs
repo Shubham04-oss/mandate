@@ -1046,6 +1046,20 @@ impl AuthProvider for Fake {
         }
     }
 
+    async fn active_owners(&self, org: &str) -> Result<Vec<String>, AuthError> {
+        self.call(format!("active-owners {org}"));
+        let users = self.users.lock().unwrap();
+        Ok(users
+            .iter()
+            .filter(|u| {
+                u.memberships
+                    .iter()
+                    .any(|m| m.org == org && m.active && m.role == "owner")
+            })
+            .map(|u| u.id.clone())
+            .collect())
+    }
+
     async fn membership(&self, user: &str, org: &str) -> Result<Option<Membership>, AuthError> {
         let ms = self.memberships(user).await?;
         Ok(ms.into_iter().find(|m| m.org == org))

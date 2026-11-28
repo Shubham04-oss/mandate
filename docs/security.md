@@ -52,10 +52,11 @@
 - If WorkOS can't be reached, the stored membership is used for up to 1 hour after the last good
   check, then requests answer 503 until WorkOS answers again. So stale admin rights last at most 1 hour.
 - The org picker comes before sign-in finishes, so it shows no tenant data (no people or agent counts).
-- Roles change only through `PATCH /v1/org/members/{id}/role`, with the caller's role read from the
-  database: an owner sets any role, an admin moves people between member and admin only, a member
-  can't. The last owner can't stop being owner (role changes are serialized per org to keep that
-  true). WorkOS changes first and is the source of truth; a member who never signed in has no
+- In Mandate, roles change through `PATCH /v1/org/members/{id}/role`, decided on WorkOS's current
+  roles (the caller's and the target's), not the stored ones: an owner sets any role, an admin moves
+  people between member and admin only, a member can't. Through Mandate the last WorkOS owner can't
+  stop being owner (role changes are serialized per org to keep that true); WorkOS's dashboard can
+  still do it. WorkOS changes first and is the source of truth; a member who never signed in has no
   WorkOS user, so their role can't be changed until they do.
 
 ## Removal
