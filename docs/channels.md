@@ -199,7 +199,11 @@ turn can start long after its forward token was minted. Renewal needs a live con
 eve session and an open turn by that member, so a leaked token cannot outlive its turn. *As built:*
 a `turn` token reporting `session.started` or `turn.started` must itself be live (no grace), since
 each answer is a fresh turn token and the two could otherwise re-mint each other forever; a
-`session.ended` report takes any signed token for its own session (it mints nothing).
+`session.ended` report takes any signed token for its own session (it mints nothing). The registry
+and renewal run whenever conversations do, channels or not: an approval's answer does not refresh
+eve's held identity (section 17, item 2), so a web turn that waits more than about 4.5 minutes on
+an approval keeps its tools only through renewal, and renewal only knows turns the registry
+recorded (ORY-89, found live).
 
 **eve attribute names** (set by eve's route auth or the route wrapper; overwrite any same-named
 attribute, never merge): `tenant`, `principal`, `member` (absent for an agent principal), `agent`,
@@ -316,7 +320,9 @@ else, and every other tenant, gets 404.
 ### 6.3 Core, private: eve to core (`/private/v1/*`, never through the tunnel)
 
 Every private route refuses a loopback peer (the tunnel's `cloudflared` runs on loopback; eve does
-not), in addition to the tunnel's own `/v1`-only rule.
+not), in addition to the tunnel's own `/v1`-only rule. *As built:* the registry and renewal are
+mounted whenever the conversations are (`MANDATE_EVE_URL`), channels or not (section 5,
+"Renewal"); the channel proxy routes only with channels.
 
 | Method and path | Auth | Request | Response | Errors |
 | --- | --- | --- | --- | --- |
@@ -1088,7 +1094,7 @@ Files (stream C unless marked):
 | `agent/lib/core.ts` | `approvalFor`: current and initiator need the same tenant and agent (was: same member too); the current caller must have a member principal; read the decision from each tool's `_meta["mandate/decision"]`, not the description suffix |
 | `agent/agent.ts` | unchanged policy wiring; uses the fresh-token helper |
 | `agent/instructions.md` | the multiplayer rule of section 4, in one or two plain sentences |
-| `agent/lib/env.ts` | refuses to start if `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` or `TWILIO_AUTH_TOKEN` is set; requires `MANDATE_CORE_PRIVATE_URL` and `MANDATE_CHANNEL_PROXY_KEY` together or neither (section 13), and both with any Twilio variable (E adds its own) |
+| `agent/lib/env.ts` | refuses to start if `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` or `TWILIO_AUTH_TOKEN` is set; requires `MANDATE_CORE_PRIVATE_URL` always, and `MANDATE_CHANNEL_PROXY_KEY` with any Twilio variable (section 13; E adds its own) |
 
 Slack channel options:
 
@@ -1215,7 +1221,7 @@ Core (`infra/envs/dev/ecs.tf`, stream D):
 | `MANDATE_DECISION_KEY` | `core/decision-key` | 32 random bytes; core only |
 | `MANDATE_CREDENTIAL_PREFIX` | no | `mandate-<env>/channels/`; runtime-created secrets, never in tofu |
 | `MANDATE_CREDENTIAL_KMS_KEY` | no | the environment's KMS key ARN; `CreateSecret` must pass it as `KmsKeyId` (IAM refuses any other) |
-| `MANDATE_CORE_PRIVATE_URL` | no | `http://core.<ns>:8080`, the core's private origin as eve reaches it (eve has it already); the file and upload URLs eve is handed point there. Without it the gateway removes file URLs and the proxy refuses uploads. *As built:* in `core_channels_environment`, the same value as eve's, so it is set whenever `channels_enabled` is |
+| `MANDATE_CORE_PRIVATE_URL` | no | `http://core.<ns>:8080`, the core's private origin as eve reaches it (eve has it already); the file and upload URLs eve is handed point there. Without it the gateway removes file URLs and the proxy refuses uploads. *As built:* in `core_channels_environment`, the same value as eve's (which eve always has), so the core has it whenever `channels_enabled` is |
 | `MANDATE_TWILIO_ACCOUNT_SID` | no | (E) |
 | `MANDATE_TWILIO_AUTH_TOKEN` | `core/twilio-auth-token` | (E) |
 | `MANDATE_TWILIO_RESIGN_KEY` | `twilio-resign-key` (core and eve) | (E) |
@@ -1224,10 +1230,14 @@ Core (`infra/envs/dev/ecs.tf`, stream D):
 | `MANDATE_QUEUE_APPROVAL_NOTIFY`, `MANDATE_QUEUE_CARD_UPDATE`, `MANDATE_QUEUE_CHANNEL_CLEANUP` | no | section 10.3 |
 
 eve: `MANDATE_CORE_PRIVATE_URL` (`http://core.<ns>:8080`), `MANDATE_CHANNEL_PROXY_KEY`,
-`MANDATE_ASSERTION_PUBLIC_KEY` (existing). *As built:* the first two come together or not at all,
-as infra sets them only with `channels_enabled`; without them (the core then runs no registry) the
-registry hook reports nothing, the channel files get no forward, and a turn's tools use the
-caller's own `turn` token from the web channel. E adds `MANDATE_TWILIO_RESIGN_KEY`,
+`MANDATE_ASSERTION_PUBLIC_KEY` (existing). *As built:* `MANDATE_CORE_PRIVATE_URL` is required and
+set by infra unconditionally, because the core mounts the registry
+(`/private/v1/sessions/report`) and renewal with the conversations, channels or not, and every turn
+reports there and renews its token there. `MANDATE_CHANNEL_PROXY_KEY` is channel-only: infra sets
+it with `channels_enabled`, and eve requires it with any Twilio variable. (A review fix once made
+the two both-or-neither, so with channels off eve held only the caller's own 5-minute token and
+could not renew it: a late approval read "approved" but its call was denied, and a scheduled web
+run never finished. ORY-89 split them.) E adds `MANDATE_TWILIO_RESIGN_KEY`,
 `MANDATE_TWILIO_ACCOUNT_SID`, `MANDATE_WHATSAPP_FROM`, `MANDATE_EVE_TWILIO_WEBHOOK_URL` (all four or
 none; eve refuses `MANDATE_TWILIO_AUTH_TOKEN` and `TWILIO_AUTH_TOKEN`).
 
@@ -1370,7 +1380,8 @@ Shared seams, each with one owner:
 2. **Does an answer refresh eve's held identity?** eve's docs say a button answer from someone else
    is recorded as the responder and leaves `auth.current` unchanged. Confirm, and confirm that an
    answer through the HTTP channel does not change a Slack-bound session's caller. The contract does
-   not rely on a refresh (renewal covers it).
+   not rely on a refresh (renewal covers it). *Seen live (ORY-89):* a web answer does not refresh
+   it, so renewal must run with channels off too (section 13).
 3. **A web message into a Slack-bound session.** Confirm the reply would render in Slack; the core
    refuses it (`409 other_channel`) and offers a handoff.
 4. **The long-reply upload rewrite.** Confirm eve's snippet upload works through the rewritten

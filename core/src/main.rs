@@ -8,7 +8,6 @@ use mandate::channels::credentials::{Cleanup, SecretsManagerStore};
 use mandate::channels::decision::{DecisionKey, Decisions};
 use mandate::channels::identity::SlackApp;
 use mandate::channels::notify::{ApprovalNotify, CardUpdate, Cards};
-use mandate::channels::registry::{Kick, Registry};
 use mandate::channels::slack::{SlackAdapter, SlackApi, SlackDeliver, SlackHttp, SlackRevoke};
 use mandate::channels::twilio::Twilio;
 use mandate::channels::{CoreActions, CredentialStore, Deliver, Secret, gateway, proxy};
@@ -263,6 +262,11 @@ async fn serve() -> Result<()> {
     if let Some(web_api) = web_api {
         app = app.merge(web_api);
     }
+    // The registry goes with the conversations, channels or not: eve renews a turn's token only
+    // for a turn it reported (ORY-89).
+    if let Some(conv) = &conv {
+        app = app.merge(conversations::registry_routes(conv.clone()));
+    }
     if let Some(routes) = channel_routes {
         app = app.merge(routes);
     }
@@ -406,8 +410,8 @@ fn channels_config(aws: &aws_config::SdkConfig) -> Result<Option<ChannelsConfig>
     }))
 }
 
-/// The gateway's webhooks, the proxy and the registry, and the channel consumers. They need eve
-/// and the web API (for the relay and the link page); without them channels stay off.
+/// The gateway's webhooks, the proxy, and the channel consumers. They need eve and the web API (for
+/// the relay and the link page); without them channels stay off.
 fn channels(
     state: &Arc<AppState>,
     config: &ChannelsConfig,
@@ -464,15 +468,7 @@ fn channels(
         config.private_base.clone(),
         Duration::from_secs(1),
     );
-    let kick: Kick = Arc::new(move |tenant, id| conv.kick(tenant, id));
-    let registry = Registry::new(
-        state.store.clone(),
-        state.assertion_signing_key.clone(),
-        kick,
-    );
-    let mut routes = gateway::public_routes(gateway)
-        .merge(proxy::private_routes(proxy))
-        .merge(mandate::channels::registry::private_routes(registry));
+    let mut routes = gateway::public_routes(gateway).merge(proxy::private_routes(proxy));
     // One Deliver per kind.
     let mut delivers: Vec<Arc<dyn Deliver>> = vec![Arc::new(SlackDeliver::new(
         config.slack.clone(),

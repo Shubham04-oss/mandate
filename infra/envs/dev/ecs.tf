@@ -100,13 +100,11 @@ locals {
     MANDATE_TWILIO_APPROVAL_TEMPLATE = var.twilio_approval_template
     MANDATE_EVE_TWILIO_WEBHOOK_URL   = local.eve_twilio_webhook_url
   } : {})
-  eve_channels_environment = merge(var.channels_enabled ? {
-    MANDATE_CORE_PRIVATE_URL = local.core_private_url
-    } : {}, local.twilio_enabled ? {
+  eve_channels_environment = local.twilio_enabled ? {
     MANDATE_TWILIO_ACCOUNT_SID     = var.twilio_account_sid
     MANDATE_WHATSAPP_FROM          = var.whatsapp_from
     MANDATE_EVE_TWILIO_WEBHOOK_URL = local.eve_twilio_webhook_url
-  } : {})
+  } : {}
   core_environment = merge({
     RDS_CA_PEM         = local.rds_ca_pem
     AWS_REGION         = var.region
@@ -129,11 +127,13 @@ locals {
     POSTHOG_HOST      = local.posthog_host
   } : {}, local.debug_environment, local.email_environment, local.core_channels_environment)
   eve_environment = merge({
-    RDS_CA_PEM             = local.rds_ca_pem
-    PORT                   = "3000"
-    MANDATE_CORE_MCP_URL   = "http://core.${local.internal}:8080/mcp"
-    MANDATE_AI_GATEWAY_URL = var.ai_gateway_url
-    MANDATE_MODEL_DEFAULT  = var.model_default
+    RDS_CA_PEM           = local.rds_ca_pem
+    PORT                 = "3000"
+    MANDATE_CORE_MCP_URL = "http://core.${local.internal}:8080/mcp"
+    # The registry and turn-token renewal, channels or not (ORY-89); the proxy key stays channel-only.
+    MANDATE_CORE_PRIVATE_URL = local.core_private_url
+    MANDATE_AI_GATEWAY_URL   = var.ai_gateway_url
+    MANDATE_MODEL_DEFAULT    = var.model_default
     }, local.otel_environment, var.telemetry_enabled ? {
     OTEL_SERVICE_NAME = "eve"
     POSTHOG_HOST      = local.posthog_host
