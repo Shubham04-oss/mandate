@@ -883,6 +883,104 @@ async fn the_sweep_expires_undecided_approvals_once_and_cards_follow() {
     assert_eq!(reply, ActionReply::Expired);
 }
 
+/// The approval's own `expires_at`, so a test can stand just before or after it.
+async fn expiry_of(t: &TenantId, id: Uuid) -> OffsetDateTime {
+    sqlx::query_scalar("select expires_at from approvals where tenant_id = $1 and id = $2")
+        .bind(t.as_str())
+        .bind(id)
+        .fetch_one(&common::admin_pool().await)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_decision_waiting_on_the_sweep_finds_the_approval_expired() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let id = ask_in(&s, &t, "ann-bot", "bob", json!({}), None).await;
+    let exp = expiry_of(&t, id).await;
+    // The sweep (its clock past expiry) has marked it but not yet committed.
+    let mut sweep = s.begin(&t).await.unwrap();
+    assert_eq!(
+        approvals::expire(&mut sweep, exp + Duration::seconds(1))
+            .await
+            .unwrap(),
+        vec![id]
+    );
+    // A click whose clock is still before expiry waits on the sweep's row lock.
+    let (s2, t2) = (s.clone(), t.clone());
+    let click = tokio::spawn(async move {
+        let mut tx = s2.begin(&t2).await.unwrap();
+        let r = approvals::decide_approval(
+            &mut tx,
+            id,
+            &member("ann"),
+            Decision::Approved,
+            exp - Duration::seconds(1),
+            ChannelKind::Slack,
+        )
+        .await;
+        tx.commit().await.unwrap();
+        r.map(|a| a.state)
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!click.is_finished(), "the click did not wait for the sweep");
+    sweep.commit().await.unwrap();
+    let r = click.await.unwrap();
+    assert!(matches!(r, Err(approvals::DecideError::Expired)), "{r:?}");
+    let ob = outbox(&s, &t).await;
+    assert_eq!(
+        types(&ob, "approval.expired.v1"),
+        vec![json!({ "approval": id })]
+    );
+    assert!(types(&ob, "approval.decided.v1").is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_sweep_skips_an_approval_being_decided_and_then_finds_it_decided() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let id = ask_in(&s, &t, "ann-bot", "bob", json!({}), None).await;
+    let exp = expiry_of(&t, id).await;
+    // A click just before expiry holds the row, uncommitted.
+    let mut click = s.begin(&t).await.unwrap();
+    approvals::decide_approval(
+        &mut click,
+        id,
+        &member("ann"),
+        Decision::Approved,
+        exp - Duration::seconds(1),
+        ChannelKind::Slack,
+    )
+    .await
+    .unwrap();
+    // The sweep, past expiry, skips the locked row rather than waiting on it or expiring it.
+    let after = exp + Duration::seconds(1);
+    let mut sweep = s.begin(&t).await.unwrap();
+    assert!(
+        approvals::expire(&mut sweep, after)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    sweep.commit().await.unwrap();
+    click.commit().await.unwrap();
+    // Its next pass finds it decided.
+    let mut sweep = s.begin(&t).await.unwrap();
+    assert!(
+        approvals::expire(&mut sweep, after)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    sweep.commit().await.unwrap();
+    let ob = outbox(&s, &t).await;
+    assert_eq!(types(&ob, "approval.decided.v1").len(), 1);
+    assert!(types(&ob, "approval.expired.v1").is_empty());
+}
+
 /// A trigger that makes every outbox insert of these types fail for tenants named `tfail-…`.
 async fn failing_publish() {
     let pool = common::admin_pool().await;

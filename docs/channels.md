@@ -761,7 +761,10 @@ writes nothing, so it is a span, not an event.
 <pending> and expires_at <= now() and expired_at is null … for update skip locked`, publishing one
 `approval.expired.v1` per row in that transaction. It changes no access (spending already checks
 `expires_at`); it lets cards update and lets `agent-resume` answer eve `deny`, which closes today's
-ponytail ("an approval that expires undecided resumes nothing").
+ponytail ("an approval that expires undecided resumes nothing"). *As built:* `<pending>` includes
+`expired_at is null`, and both the decision's UPDATE and the sweep's re-check it, so one approval
+is either decided or expired, never both (a decision waiting on the sweep's row lock finds it
+expired; the sweep skips a row a decision holds).
 
 ### 10.2 Catalog entries
 

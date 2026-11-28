@@ -1075,11 +1075,12 @@ async fn conversation_json(tx: &mut Tx, id: Uuid) -> Result<Value, sqlx::Error> 
     // A wait whose latest ask since the member last wrote expired undecided waits for no one:
     // it reads `expired`. An older turn's ask never counts.
     // ponytail: eve's turn stays paused until the member stops it; a sweep could cancel it.
-    let pending = approvals::PENDING;
+    let undecided = approvals::UNDECIDED;
     let q = format!(
         "select json_build_object('id', c.id, 'title', c.title, 'state', \
            case when c.state = 'waiting' and coalesce(( \
-             select {pending} and a.expires_at <= now() from conversation_events e \
+             select {undecided} and (a.expires_at <= now() or a.expired_at is not null) \
+             from conversation_events e \
              join approvals a on a.tenant_id = e.tenant_id and a.id::text = e.data->'approval'->>'id' \
              where e.tenant_id = c.tenant_id and e.conversation = c.id and e.kind = 'approval_wait' \
              and e.seq > coalesce((select max(u.seq) from conversation_events u \
