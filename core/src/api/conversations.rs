@@ -1046,8 +1046,14 @@ const PARTICIPANT: &str = "(c.member = $2 or exists (select 1 from conversation_
      where t.tenant_id = c.tenant_id and t.conversation = c.id and t.member = $2))";
 
 /// The caller's own conversation with an eve session: one eve never started or one that has
-/// finished is 409, not 404.
-async fn mine(store: &store::Store, session: &Session, id: Uuid) -> Result<Conv, ApiError> {
+/// finished is 409, not 404. `writes`: a message, which only a web conversation takes (a cancel
+/// stops a turn on any channel).
+async fn mine(
+    store: &store::Store,
+    session: &Session,
+    id: Uuid,
+    writes: bool,
+) -> Result<Conv, ApiError> {
     let mut tx = store.begin(&session.tenant).await?;
     let row: Option<(String, bool, String)> = sqlx::query_as(
         "select state, finished_at is not null, channel from conversations \
@@ -1061,7 +1067,7 @@ async fn mine(store: &store::Store, session: &Session, id: Uuid) -> Result<Conv,
     drop(tx);
     match row {
         None => return Err(ApiError::not_found()),
-        Some((.., channel)) if channel != "web" => return Err(OTHER_CHANNEL),
+        Some((.., channel)) if writes && channel != "web" => return Err(OTHER_CHANNEL),
         Some((state, ..)) if state == "failed" => return Err(NOT_STARTED),
         Some((_, true, _)) => return Err(ENDED),
         Some(_) => {}
@@ -1526,7 +1532,7 @@ async fn send(
 ) -> Result<StatusCode, ApiError> {
     let text = message(&body)?;
     let id = conversation_id(&raw)?;
-    let c = mine(&api.store, &session, id).await?;
+    let c = mine(&api.store, &session, id, true).await?;
     let key = format!("conversation-send:{}:{}", session.tenant, session.member);
     if let Some(secs) = ratelimit::hit(
         &api.store,
@@ -1568,7 +1574,7 @@ async fn cancel(
     Path(raw): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let id = conversation_id(&raw)?;
-    let c = mine(&api.store, &session, id).await?;
+    let c = mine(&api.store, &session, id, false).await?;
     // Nothing is running: cancelling must not restart the relay or mark the conversation working.
     if !matches!(
         s.state(&session.tenant, id).await?.as_deref(),

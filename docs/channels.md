@@ -281,7 +281,8 @@ started without `threadTs` gets eve's address
 Existing routes change (stream B): `GET /v1/conversations` lists every conversation the member took
 part in (`conversation_turns`) with a new `channel` field; `POST /v1/conversations/{id}/messages`
 on a conversation whose `channel` is not `web` answers `409 other_channel` ("Continue it here to
-reply."), and the web offers `continue`.
+reply."), and the web offers `continue`. `POST /v1/conversations/{id}/cancel` still stops the
+starter's running turn on any channel.
 
 **Handoff** (`continue`): the new conversation gets `handoff_from`, and `conversation.started.v1`
 (with `channel` and `handoff_from`) is published in the transaction that inserts it. Who may: the

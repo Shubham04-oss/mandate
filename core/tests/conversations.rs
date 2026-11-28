@@ -2416,6 +2416,34 @@ async fn a_conversation_on_another_channel_takes_no_web_message() {
 
 #[tokio::test]
 #[ignore]
+async fn the_web_can_stop_a_turn_running_on_another_channel() {
+    let h = harness().await;
+    let t = tenant();
+    let id = slack_conversation(&t).await;
+    sqlx::query("update conversations set state = 'working' where id = $1")
+        .bind(id)
+        .execute(&common::admin_pool().await)
+        .await
+        .unwrap();
+    let (status, body) = call(
+        &h.app(&t, "ann").await,
+        "POST",
+        &format!("/v1/conversations/{id}/cancel"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let cancel = h
+        .fake
+        .seen()
+        .into_iter()
+        .find(|s| s.path.ends_with("/cancel"))
+        .expect("eve was asked to cancel");
+    assert_eq!(cancel.path, "/eve/v1/session/sess_slack/cancel");
+}
+
+#[tokio::test]
+#[ignore]
 async fn everyone_who_took_part_sees_the_conversation_with_its_channel() {
     let h = harness().await;
     let t = tenant();
