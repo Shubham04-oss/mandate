@@ -4,7 +4,8 @@ use crate::api::session::Session;
 use crate::api::{ApiError, ApiState, Input};
 use crate::channels::ChannelKind;
 use crate::events::{self, Event};
-use crate::ids::{MemberId, SpaceId};
+use crate::ids::{AgentId, MemberId, SpaceId};
+use crate::policy::RunMode;
 use crate::store::{StoreError, Tx};
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
@@ -37,10 +38,18 @@ pub enum Name {
     SpacesGuestToolCalls,
     ApprovalsChannels,
     ApprovalsThreadCards,
+    ToolsWebSearch,
+    ToolsMemory,
+    MemorySpaces,
+    ToolsAskMember,
+    AskMemberAccept,
+    ToolsSchedules,
+    SchedulesCreation,
+    SchedulesRunMode,
 }
 
 impl Name {
-    pub const ALL: [Name; 8] = [
+    pub const ALL: [Name; 16] = [
         Name::ChannelsEnabled,
         Name::ChannelsAgent,
         Name::ChannelsStreaming,
@@ -49,6 +58,14 @@ impl Name {
         Name::SpacesGuestToolCalls,
         Name::ApprovalsChannels,
         Name::ApprovalsThreadCards,
+        Name::ToolsWebSearch,
+        Name::ToolsMemory,
+        Name::MemorySpaces,
+        Name::ToolsAskMember,
+        Name::AskMemberAccept,
+        Name::ToolsSchedules,
+        Name::SchedulesCreation,
+        Name::SchedulesRunMode,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -61,6 +78,14 @@ impl Name {
             Name::SpacesGuestToolCalls => "spaces.guest_tool_calls",
             Name::ApprovalsChannels => "approvals.channels",
             Name::ApprovalsThreadCards => "approvals.thread_cards",
+            Name::ToolsWebSearch => "tools.web_search",
+            Name::ToolsMemory => "tools.memory",
+            Name::MemorySpaces => "memory.spaces",
+            Name::ToolsAskMember => "tools.ask_member",
+            Name::AskMemberAccept => "ask_member.accept",
+            Name::ToolsSchedules => "tools.schedules",
+            Name::SchedulesCreation => "schedules.creation",
+            Name::SchedulesRunMode => "schedules.run_mode",
         }
     }
 
@@ -72,11 +97,21 @@ impl Name {
     /// Where it may be set; the first scope is where its default applies.
     pub fn scopes(self) -> &'static [Scope] {
         match self {
-            Name::ChannelsEnabled | Name::ChannelsAgent | Name::ChannelsStreaming => &[Scope::Org],
-            Name::ThreadsMultiplayer | Name::SpacesGuestToolCalls | Name::ApprovalsThreadCards => {
-                &[Scope::Org, Scope::Space]
+            Name::ChannelsEnabled
+            | Name::ChannelsAgent
+            | Name::ChannelsStreaming
+            | Name::ToolsWebSearch
+            | Name::ToolsMemory
+            | Name::ToolsAskMember
+            | Name::ToolsSchedules => &[Scope::Org],
+            Name::ThreadsMultiplayer
+            | Name::SpacesGuestToolCalls
+            | Name::ApprovalsThreadCards
+            | Name::MemorySpaces => &[Scope::Org, Scope::Space],
+            Name::SchedulesCreation | Name::SchedulesRunMode => &[Scope::Org, Scope::Agent],
+            Name::MemberLinkedIdentities | Name::ApprovalsChannels | Name::AskMemberAccept => {
+                &[Scope::Member]
             }
-            Name::MemberLinkedIdentities | Name::ApprovalsChannels => &[Scope::Member],
         }
     }
 
@@ -97,6 +132,14 @@ impl Name {
             Name::SpacesGuestToolCalls => Some(events::Setting::GuestToolCalls),
             Name::ApprovalsChannels => Some(events::Setting::ApprovalChannels),
             Name::ApprovalsThreadCards => Some(events::Setting::ThreadApprovalCards),
+            Name::ToolsWebSearch => Some(events::Setting::WebSearch),
+            Name::ToolsMemory => Some(events::Setting::Memory),
+            Name::MemorySpaces => Some(events::Setting::SpaceMemory),
+            Name::ToolsAskMember => Some(events::Setting::AskMember),
+            Name::AskMemberAccept => Some(events::Setting::AskMemberAccept),
+            Name::ToolsSchedules => Some(events::Setting::Schedules),
+            Name::SchedulesCreation => Some(events::Setting::ScheduleCreation),
+            Name::SchedulesRunMode => Some(events::Setting::ScheduleRunMode),
             Name::ChannelsEnabled | Name::ChannelsAgent | Name::MemberLinkedIdentities => None,
         }
     }
@@ -158,6 +201,47 @@ pub enum ThreadCards {
     Status,
 }
 
+/// The on/off agent-tools settings: `tools.*`, `memory.spaces`, `ask_member.accept`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Switch {
+    #[default]
+    On,
+    Off,
+}
+
+/// `schedules.creation`: whether `schedule.create` waits for a decider or runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Creation {
+    #[default]
+    Ask,
+    Run,
+}
+
+/// `schedules.run_mode`'s default ceiling at org scope (docs/settings.md).
+pub const RUN_MODE_CEILING: RunMode = RunMode::WritesAsk;
+
+impl Name {
+    /// The on/off settings, read with `switch`.
+    fn is_switch(self) -> bool {
+        matches!(
+            self,
+            Name::ToolsWebSearch
+                | Name::ToolsMemory
+                | Name::MemorySpaces
+                | Name::ToolsAskMember
+                | Name::AskMemberAccept
+                | Name::ToolsSchedules
+        )
+    }
+
+    /// A ceiling: the strictest of its scopes is in force, not the most specific.
+    fn ceiling(self) -> bool {
+        self == Name::SchedulesRunMode
+    }
+}
+
 impl Scope {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -194,6 +278,9 @@ impl Name {
             Name::ThreadsMultiplayer => serde_json::to_value(Multiplayer::default()),
             Name::SpacesGuestToolCalls => serde_json::to_value(GuestToolCalls::default()),
             Name::ApprovalsThreadCards => serde_json::to_value(ThreadCards::default()),
+            n if n.is_switch() => serde_json::to_value(Switch::default()),
+            Name::SchedulesCreation => serde_json::to_value(Creation::default()),
+            Name::SchedulesRunMode => serde_json::to_value(RUN_MODE_CEILING),
             _ => Ok(Value::Null),
         };
         v.unwrap_or(Value::Null)
@@ -209,6 +296,14 @@ impl Name {
             Name::ThreadsMultiplayer => is::<Multiplayer>(v),
             Name::SpacesGuestToolCalls => is::<GuestToolCalls>(v),
             Name::ApprovalsThreadCards => is::<ThreadCards>(v),
+            Name::ToolsWebSearch
+            | Name::ToolsMemory
+            | Name::MemorySpaces
+            | Name::ToolsAskMember
+            | Name::AskMemberAccept
+            | Name::ToolsSchedules => is::<Switch>(v),
+            Name::SchedulesCreation => is::<Creation>(v),
+            Name::SchedulesRunMode => is::<RunMode>(v),
             Name::ApprovalsChannels => serde_json::from_value::<Vec<ApprovalChannel>>(v.clone())
                 .is_ok_and(|l| {
                     let mut seen = HashSet::new();
@@ -224,6 +319,7 @@ impl Name {
 pub enum Origin {
     Default,
     Org,
+    Agent,
     Space,
     Member,
 }
@@ -233,18 +329,20 @@ impl Origin {
         match self {
             Origin::Default => "default",
             Origin::Org => "org",
+            Origin::Agent => "agent",
             Origin::Space => "space",
             Origin::Member => "member",
         }
     }
 }
 
-/// What an effective value is read for: the space, member or kind it applies to.
+/// What an effective value is read for: the space, member, agent or kind it applies to.
 #[derive(Debug, Clone, Default)]
 pub struct At<'a> {
     pub space: Option<&'a SpaceId>,
     pub member: Option<&'a MemberId>,
     pub kind: Option<ChannelKind>,
+    pub agent: Option<&'a AgentId>,
 }
 
 async fn stored(
@@ -264,8 +362,9 @@ async fn stored(
     .await?)
 }
 
-/// The value in force for `name` at `at`, most specific first (member, space, org, default), in
-/// the caller's transaction. A stored value that no longer parses counts as unset.
+/// The value in force for `name` at `at`, most specific first (member, space, agent, org,
+/// default), in the caller's transaction; a ceiling is the strictest of its agent value and the
+/// org's (or default). A stored value that no longer parses counts as unset.
 pub async fn effective(
     tx: &mut Tx,
     name: Name,
@@ -278,6 +377,9 @@ pub async fn effective(
     if let (Some(s), true) = (at.space, name.scopes().contains(&Scope::Space)) {
         layers.push((Scope::Space, s.as_str().to_owned(), Origin::Space));
     }
+    if let (Some(a), true) = (at.agent, name.scopes().contains(&Scope::Agent)) {
+        layers.push((Scope::Agent, a.as_str().to_owned(), Origin::Agent));
+    }
     if name.scopes().contains(&Scope::Org) {
         let id = match (name.per_kind(), at.kind) {
             (true, Some(k)) => k.as_str().to_owned(),
@@ -285,6 +387,9 @@ pub async fn effective(
             (false, _) => String::new(),
         };
         layers.push((Scope::Org, id, Origin::Org));
+    }
+    if name.ceiling() {
+        return ceiling(tx, name, layers).await;
     }
     for (scope, id, origin) in layers {
         if let Some(v) = stored(tx, scope, &id, name).await?
@@ -294,6 +399,28 @@ pub async fn effective(
         }
     }
     Ok((name.default_value(at.kind), Origin::Default))
+}
+
+/// The strictest run mode of every layer, the default standing in for an unset org value; on a
+/// tie the broader scope is named, since the narrower one narrowed nothing.
+async fn ceiling(
+    tx: &mut Tx,
+    name: Name,
+    layers: Vec<(Scope, String, Origin)>,
+) -> Result<(Value, Origin), StoreError> {
+    let mut best = (RUN_MODE_CEILING, Origin::Default);
+    // Broadest first, so a tie keeps the broader origin.
+    for (scope, id, origin) in layers.into_iter().rev() {
+        let v = stored(tx, scope, &id, name).await?;
+        if let Some(mode) = v.and_then(|v| serde_json::from_value::<RunMode>(v).ok()) {
+            // The org's value replaces the default; a narrower scope may only lower it.
+            if scope == Scope::Org || mode < best.0 {
+                best = (mode, origin);
+            }
+        }
+    }
+    let value = serde_json::to_value(best.0).unwrap_or(Value::Null);
+    Ok((value, best.1))
 }
 
 async fn typed<T: DeserializeOwned + Default>(
@@ -345,6 +472,36 @@ pub async fn streaming(tx: &mut Tx, kind: ChannelKind) -> Result<Streaming, Stor
     Ok(serde_json::from_value(v).unwrap_or(Streaming::default_for(kind)))
 }
 
+/// An on/off agent-tools setting where it is enforced (`tools.*` for the org, `memory.spaces`
+/// in a space, `ask_member.accept` for a member); a stored value that does not parse is the default.
+pub async fn switch(tx: &mut Tx, name: Name, at: &At<'_>) -> Result<Switch, StoreError> {
+    if !name.is_switch() {
+        // ponytail: a programming error, answered fail-closed rather than with a panic.
+        return Ok(Switch::Off);
+    }
+    typed(tx, name, at).await
+}
+
+/// `schedules.creation` for an agent (the org's when unset): whether `schedule.create` is standing.
+pub async fn schedule_creation(tx: &mut Tx, agent: &AgentId) -> Result<Creation, StoreError> {
+    let at = At {
+        agent: Some(agent),
+        ..At::default()
+    };
+    typed(tx, Name::SchedulesCreation, &at).await
+}
+
+/// `schedules.run_mode` for an agent: the strictest of its value and the org's.
+pub async fn run_mode_ceiling(tx: &mut Tx, agent: &AgentId) -> Result<RunMode, StoreError> {
+    let at = At {
+        agent: Some(agent),
+        ..At::default()
+    };
+    let (v, _) = effective(tx, Name::SchedulesRunMode, &at).await?;
+    // Unparseable cannot come out of `ceiling`; the strictest mode if it ever did.
+    Ok(serde_json::from_value(v).unwrap_or(RunMode::ReadOnly))
+}
+
 /// A member's `approvals.channels`; `None` means the default (every linked channel, then email).
 pub async fn approval_channels(
     tx: &mut Tx,
@@ -383,6 +540,58 @@ struct ListQuery {
 /// The `scope_id` a request names, after the caller's right to it is checked. `name` is `None`
 /// for a read, which any member may do in their org and their own member scope.
 async fn target(
+    tx: &mut Tx,
+    s: &Session,
+    scope: Scope,
+    name: Option<Name>,
+    id: Option<&str>,
+) -> Result<Target, ApiError> {
+    let write = name.is_some();
+    let (scope_id, space, kind) = match scope {
+        Scope::Agent => {
+            if write && !s.is_admin {
+                return Err(ApiError::forbidden());
+            }
+            let agent = id
+                .and_then(|i| AgentId::parse(i).ok())
+                .ok_or_else(ApiError::not_found)?;
+            let exists: bool = sqlx::query_scalar(
+                "select exists (select 1 from agents \
+                 where tenant_id = current_setting('mandate.tenant', true) and id = $1)",
+            )
+            .bind(agent.as_str())
+            .fetch_one(&mut **tx)
+            .await?;
+            if !exists {
+                return Err(ApiError::not_found());
+            }
+            return Ok(Target {
+                scope_id: agent.as_str().to_owned(),
+                space: None,
+                kind: None,
+                agent: Some(agent),
+            });
+        }
+        other => target_place(tx, s, other, name, id).await?,
+    };
+    Ok(Target {
+        scope_id,
+        space,
+        kind,
+        agent: None,
+    })
+}
+
+/// The `scope_id` of a change and what it applies to.
+struct Target {
+    scope_id: String,
+    space: Option<SpaceId>,
+    kind: Option<ChannelKind>,
+    agent: Option<AgentId>,
+}
+
+/// `target` for the org, a space or a member.
+async fn target_place(
     tx: &mut Tx,
     s: &Session,
     scope: Scope,
@@ -436,7 +645,7 @@ async fn list(
     let Query(q) = q.map_err(|_| ApiError::invalid_input())?;
     let scope = Scope::parse(&q.scope).ok_or(REFUSED)?;
     let mut tx = api.store.begin(&s.tenant).await?;
-    let (_, space, _) = target(&mut tx, &s, scope, None, q.id.as_deref()).await?;
+    let t = target(&mut tx, &s, scope, None, q.id.as_deref()).await?;
     let mut items = vec![];
     for name in Name::ALL {
         if name.own_routes() || !name.scopes().contains(&scope) {
@@ -448,9 +657,10 @@ async fn list(
         };
         for kind in kinds {
             let at = At {
-                space: space.as_ref(),
+                space: t.space.as_ref(),
                 member: (scope == Scope::Member).then_some(&s.member),
                 kind,
+                agent: t.agent.as_ref(),
             };
             let (value, origin) = effective(&mut tx, name, &at).await?;
             let mut item =
@@ -487,20 +697,14 @@ fn changeable(scope: &str, name: &str) -> Result<(Scope, Name), ApiError> {
     Ok((scope, name))
 }
 
-async fn publish_change(
-    tx: &mut Tx,
-    s: &Session,
-    name: Name,
-    space: Option<SpaceId>,
-    kind: Option<ChannelKind>,
-) -> Result<(), StoreError> {
+async fn publish_change(tx: &mut Tx, s: &Session, name: Name, t: Target) -> Result<(), StoreError> {
     if let Some(setting) = name.event() {
         let event = Event::SettingChanged {
             by: s.member.clone(),
             setting,
-            space,
-            kind,
-            agent: None,
+            space: t.space,
+            kind: t.kind,
+            agent: t.agent,
         };
         events::publish(tx, event).await?;
     }
@@ -518,8 +722,7 @@ async fn change(
         return Err(REFUSED);
     }
     let mut tx = api.store.begin(&s.tenant).await?;
-    let (scope_id, space, kind) =
-        target(&mut tx, &s, scope, Some(name), body.id.as_deref()).await?;
+    let t = target(&mut tx, &s, scope, Some(name), body.id.as_deref()).await?;
     sqlx::query(
         "insert into settings (tenant_id, scope, scope_id, name, value, updated_by) \
          values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5) \
@@ -527,13 +730,13 @@ async fn change(
          set value = excluded.value, updated_by = excluded.updated_by, updated_at = now()",
     )
     .bind(scope.as_str())
-    .bind(&scope_id)
+    .bind(&t.scope_id)
     .bind(name.as_str())
     .bind(sqlx::types::Json(&body.value))
     .bind(s.member.as_str())
     .execute(&mut *tx)
     .await?;
-    publish_change(&mut tx, &s, name, space, kind).await?;
+    publish_change(&mut tx, &s, name, t).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -548,19 +751,19 @@ async fn reset(
     let Query(q) = q.map_err(|_| ApiError::invalid_input())?;
     let (scope, name) = changeable(&scope, &name)?;
     let mut tx = api.store.begin(&s.tenant).await?;
-    let (scope_id, space, kind) = target(&mut tx, &s, scope, Some(name), q.id.as_deref()).await?;
+    let t = target(&mut tx, &s, scope, Some(name), q.id.as_deref()).await?;
     let gone = sqlx::query(
         "delete from settings where tenant_id = current_setting('mandate.tenant', true) \
          and scope = $1 and scope_id = $2 and name = $3",
     )
     .bind(scope.as_str())
-    .bind(&scope_id)
+    .bind(&t.scope_id)
     .bind(name.as_str())
     .execute(&mut *tx)
     .await?
     .rows_affected();
     if gone > 0 {
-        publish_change(&mut tx, &s, name, space, kind).await?;
+        publish_change(&mut tx, &s, name, t).await?;
     }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
@@ -588,6 +791,25 @@ mod tests {
         assert!(!Name::ApprovalsChannels.valid(&json!(["slack", "slack"])));
         assert!(!Name::ThreadsMultiplayer.valid(&json!("everyone")));
         assert!(!Name::ChannelsEnabled.valid(&json!(true)));
+        // Agent tools: agent scope only where documented.
+        assert!(changeable("agent", "schedules.run_mode").is_ok());
+        assert!(changeable("agent", "schedules.creation").is_ok());
+        assert!(changeable("space", "memory.spaces").is_ok());
+        assert!(changeable("member", "ask_member.accept").is_ok());
+        for (scope, name) in [
+            ("agent", "tools.memory"),
+            ("space", "tools.web_search"),
+            ("org", "ask_member.accept"),
+            ("member", "schedules.run_mode"),
+        ] {
+            assert!(changeable(scope, name).is_err(), "{scope} {name}");
+        }
+        assert!(Name::SchedulesRunMode.valid(&json!("read_only")));
+        assert!(!Name::SchedulesRunMode.valid(&json!("everything")));
+        assert!(Name::SchedulesCreation.valid(&json!("run")));
+        assert!(!Name::SchedulesCreation.valid(&json!("on")));
+        assert!(Name::ToolsWebSearch.valid(&json!("off")));
+        assert!(!Name::ToolsWebSearch.valid(&json!(false)));
     }
 
     /// The settings named in the tables of docs/settings.md, in order.
@@ -626,6 +848,15 @@ mod tests {
         assert_eq!(Multiplayer::default(), Multiplayer::Join);
         assert_eq!(GuestToolCalls::default(), GuestToolCalls::Ask);
         assert_eq!(ThreadCards::default(), ThreadCards::Status);
+        // Agent tools: on by default, schedule creation asks, the run-mode ceiling is writes_ask.
+        for n in Name::ALL.into_iter().filter(|n| n.is_switch()) {
+            assert_eq!(n.default_value(None), json!("on"), "{n:?}");
+        }
+        assert_eq!(Name::SchedulesCreation.default_value(None), json!("ask"));
+        assert_eq!(
+            Name::SchedulesRunMode.default_value(None),
+            json!("writes_ask")
+        );
     }
 
     #[test]

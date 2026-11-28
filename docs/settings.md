@@ -82,21 +82,20 @@ with buttons, whatever `approvals.thread_cards` says.
 
 ## Agent tools
 
-The settings of [the agent tools contract](tools.md) (ORY-89, agent tools phase). *Not built yet:*
-their names are not in backticks until stream T2 adds them to `settings::Name`, because the doc
-test checks every backticked row of this page against that enum; T2 adds the backticks in the
-same commit.
+The settings of [the agent tools contract](tools.md) (ORY-89, agent tools phase). They are typed
+in `settings::Name` and changed through `/v1/settings`; what enforces each lands with its stream
+(T1 to T3, tools.md section 15). Agent scope takes `id` = the agent.
 
 | Setting | Scope | Type and values | Default | Who may change | Enforced in | Event on change |
 | --- | --- | --- | --- | --- | --- | --- |
-| tools.web_search | org | `on`, `off` | `on`; the settings page shows the notice "Search queries are processed outside India" next to it | org admins | `gate` (the built-in grant of `web.search`, tools.md 2.1) | `setting.changed.v1` (`web_search`) |
-| tools.memory | org | `on`, `off` | `on` | org admins | `gate` (the built-in grant of `memory.recall`, `memory.save`, `memory.forget`) | `setting.changed.v1` (`memory`) |
-| memory.spaces | org, overridable per space | `on`: a shared space has its own memory; `off`: only member memory | `on` | org admins (org and space) | `tools::memory` (space-scope save, recall and forget refused `space_memory_off`) | `setting.changed.v1` (`space_memory`, optional `space`) |
-| tools.ask_member | org | `on`, `off` | `on` | org admins | `gate` (the built-in grant of `ask_member`, `members.find`, `member_request.answer`, `pending.*`) | `setting.changed.v1` (`ask_member`) |
-| ask_member.accept | member | `on`: colleagues' agents may ask you; `off`: their asks are refused | `on` | the member | `tools::ask_member` (refused `not_accepting`) | `setting.changed.v1` (`ask_member_accept`) |
-| tools.schedules | org | `on`, `off` | `on` | org admins | `gate` (the built-in grant of `schedule.*`, and every scheduled run's calls); `schedules::fire` (no run starts while off) | `setting.changed.v1` (`schedules`) |
-| schedules.creation | org, overridable per agent | `ask`: `schedule.create` waits for a decider of the agent; `run`: it runs (a standing built-in grant) | `ask` | org admins (org and agent) | `gate` (the `standing` of `schedule.create`'s built-in grant) | `setting.changed.v1` (`schedule_creation`, optional `agent`) |
-| schedules.run_mode | org, overridable per agent | a ceiling: `read_only`, `writes_ask`, `read_write` | `writes_ask` | org admins (org and agent) | `gate` (Cedar `run_mode` = the strictest of the schedule's own mode, the agent's value and the org's value) | `setting.changed.v1` (`schedule_run_mode`, optional `agent`) |
+| `tools.web_search` | org | `on`, `off` | `on`; the settings page shows the notice "Search queries are processed outside India" next to it | org admins | `gate` (the built-in grant of `web.search`, tools.md 2.1) | `setting.changed.v1` (`web_search`) |
+| `tools.memory` | org | `on`, `off` | `on` | org admins | `gate` (the built-in grant of `memory.recall`, `memory.save`, `memory.forget`) | `setting.changed.v1` (`memory`) |
+| `memory.spaces` | org, overridable per space | `on`: a shared space has its own memory; `off`: only member memory | `on` | org admins (org and space) | `tools::memory` (space-scope save, recall and forget refused `space_memory_off`) | `setting.changed.v1` (`space_memory`, optional `space`) |
+| `tools.ask_member` | org | `on`, `off` | `on` | org admins | `gate` (the built-in grant of `ask_member`, `members.find`, `member_request.answer`, `pending.*`) | `setting.changed.v1` (`ask_member`) |
+| `ask_member.accept` | member | `on`: colleagues' agents may ask you; `off`: their asks are refused | `on` | the member | `tools::ask_member` (refused `not_accepting`) | `setting.changed.v1` (`ask_member_accept`) |
+| `tools.schedules` | org | `on`, `off` | `on` | org admins | `gate` (the built-in grant of `schedule.*`, and every scheduled run's calls); `schedules::fire` (no run starts while off) | `setting.changed.v1` (`schedules`) |
+| `schedules.creation` | org, overridable per agent | `ask`: `schedule.create` waits for a decider of the agent; `run`: it runs (a standing built-in grant) | `ask` | org admins (org and agent) | `gate` (the `standing` of `schedule.create`'s built-in grant) | `setting.changed.v1` (`schedule_creation`, optional `agent`) |
+| `schedules.run_mode` | org, overridable per agent | a ceiling: `read_only`, `writes_ask`, `read_write` | `writes_ask` | org admins (org and agent) | `gate` (Cedar `run_mode` = the strictest of the schedule's own mode, the agent's value and the org's value) | `setting.changed.v1` (`schedule_run_mode`, optional `agent`) |
 
 `schedules.run_mode` is a ceiling at both scopes: an agent value narrows the org's and never widens
 it (unlike other settings, where the most specific value wins). The modes, strictest first:
