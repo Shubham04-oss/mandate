@@ -4,11 +4,15 @@ pub mod activity;
 pub mod agents;
 pub mod approvals;
 pub mod auth;
+pub mod browser;
 pub mod conversations;
 pub mod debug;
 pub mod grants;
+pub mod memory;
 pub mod org;
 pub mod ratelimit;
+pub mod requests;
+pub mod schedules;
 pub mod session;
 
 use crate::store::{Store, StoreError};
