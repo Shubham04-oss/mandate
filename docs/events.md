@@ -99,7 +99,9 @@ URLs or AgentCore ids; `hop` is the only number. `schedule-sync`, `schedule-run`
 and `member-request-notify` are the subscribers of tools.md section 9. `agent-resume` wakes the
 asking conversation on a settled member request or tool task, keyed by the event id
 (`wake:<event id>`), and `member-request-notify` sends its email through the `email` subscriber's
-claim in `email_sends`, so neither repeats on a redelivery.
+claim in `email_sends`, so neither repeats on a redelivery. `member-request-notify` also starts a
+delegated request's drafting conversation on `member_request.delegated.v1`, retried while eve is
+down and sent to eve once ([tools.md](tools.md), section 5.7).
 
 ## Adding an event or a subscriber
 

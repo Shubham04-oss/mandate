@@ -40,7 +40,7 @@ const NO_EVE: ApiError = ApiError::new(
 );
 
 /// What the routes share: the store, the screen and guard for answers, and the conversations
-/// (when eve is configured) for delegating.
+/// (when eve is configured, which delegating needs).
 pub struct Requests {
     pub store: Store,
     pub screen: Arc<dyn Screen>,
@@ -251,7 +251,8 @@ pub fn delegation_note(requester: &str, agent: &str, target: &str, r: &Request) 
 }
 
 /// The asked member hands the request to their operator: `working`, and a web conversation of
-/// theirs with their personal operator that opens on the core's note.
+/// theirs with their personal operator that opens on the core's note. `member-request-notify`
+/// starts it from `member_request.delegated.v1`, so an eve outage is retried, not lost.
 async fn delegate(
     axum::extract::State(api): axum::extract::State<Arc<ApiState>>,
     Extension(r): Extension<Arc<Requests>>,
@@ -259,7 +260,9 @@ async fn delegate(
     Path(raw): Path<String>,
 ) -> Result<Response, ApiError> {
     let id = request_id(&raw)?;
-    let conv = r.conversations.clone().ok_or(NO_EVE)?;
+    if r.conversations.is_none() {
+        return Err(NO_EVE);
+    }
     let key = format!("conversation-start:{}:{}", session.tenant, session.member);
     if let Some(secs) = ratelimit::hit(
         &api.store,
@@ -302,9 +305,6 @@ async fn delegate(
     .await?;
     requests::set_delegated(&mut tx, id, opened.id).await?;
     tx.commit().await?;
-    // ponytail: if eve fails here the request stays `working`; the member can still answer it
-    // directly, but cannot delegate it again.
-    conv.start_internal(&session.tenant, &opened).await?;
     let body = json!({ "conversation": opened.id.to_string() });
     Ok((StatusCode::CREATED, Json(body)).into_response())
 }

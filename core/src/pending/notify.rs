@@ -1,12 +1,14 @@
 //! `member-request-notify` (docs/tools.md 5.2): a card on the asked member's DM on every channel
 //! in their `approvals.channels`, through each kind's `Deliver::notice`, and email when listed;
-//! every later state edits the cards. No buttons: answering is on the web.
+//! every later state edits the cards. No buttons: answering is on the web. It also starts a
+//! delegated request's drafting conversation, so SQS retries it while eve is down.
 //!
 //! Never twice: each card is claimed in `channel_messages` (keyed by the event, installation and
 //! member, with `request`), in its own committed transaction, before the provider sees it, as
 //! approval cards are. Previews and email never carry the question.
 use super::State;
 use super::requests::{self, Request};
+use crate::api::conversations::Conversations;
 use crate::channels::{
     ChannelError, ChannelKind, Deliver, Destination, ExternalId, ExternalUser, Installation,
     MessageRef, Notice, NoticeAt, NoticeState,
@@ -28,6 +30,8 @@ pub struct RequestNotify {
     delivers: Vec<Arc<dyn Deliver>>,
     /// The email subscriber, when email is on.
     email: Option<Arc<Email>>,
+    /// The web conversations that start delegated drafts, when eve is configured.
+    drafts: Option<Arc<Conversations>>,
     web_origin: String,
 }
 
@@ -36,12 +40,14 @@ impl RequestNotify {
         store: Store,
         delivers: Vec<Arc<dyn Deliver>>,
         email: Option<Arc<Email>>,
+        drafts: Option<Arc<Conversations>>,
         web_origin: &str,
     ) -> RequestNotify {
         RequestNotify {
             store,
             delivers,
             email,
+            drafts,
             web_origin: web_origin.trim_end_matches('/').to_owned(),
         }
     }
@@ -316,6 +322,44 @@ impl RequestNotify {
         }))
     }
 
+    /// Starts the drafting conversation the delegation committed, while the request is still
+    /// `working`; once eve has its note `opened` finds nothing, so a redelivery sends nothing.
+    async fn start_draft(
+        &self,
+        tx: &mut Tx,
+        env: &Envelope,
+        r: &Request,
+    ) -> Result<(), HandlerError> {
+        let (Some(conv), Some(draft)) = (&self.drafts, r.delegated_conversation) else {
+            return Ok(());
+        };
+        if r.state_at(OffsetDateTime::now_utc()) != State::Working {
+            return Ok(());
+        }
+        let Some(opened) = Conversations::opened(tx, draft).await? else {
+            return Ok(());
+        };
+        let span = tracing::info_span!("pending.draft_start", outcome = tracing::field::Empty);
+        let started = conv
+            .start_internal(&env.tenant, &opened)
+            .instrument(span.clone())
+            .await;
+        match started {
+            Ok(()) => span.record("outcome", "started"),
+            // eve down (or the store): left unstarted for the redelivery.
+            Err(e) if e.status().is_server_error() => {
+                span.record("outcome", "retry");
+                return Err(HandlerError::Retry(format!(
+                    "member-request-notify: {}",
+                    e.code()
+                )));
+            }
+            // eve refused it: `start_internal` marked the conversation failed.
+            Err(_) => span.record("outcome", "refused"),
+        };
+        Ok(())
+    }
+
     /// Edits every card already sent for the request to its state now.
     async fn edit(&self, tx: &mut Tx, env: &Envelope, r: &Request) -> Result<(), HandlerError> {
         let notice = self.notice(tx, r).await?;
@@ -371,20 +415,23 @@ impl Handler for RequestNotify {
         if env.source != Source::core() {
             return Ok(());
         }
-        let (request, created) = match Event::from_envelope(env) {
-            Ok(Event::MemberRequestCreated { request, .. }) => (request, true),
+        let (request, created, delegated) = match Event::from_envelope(env) {
+            Ok(Event::MemberRequestCreated { request, .. }) => (request, true, false),
+            Ok(Event::MemberRequestDelegated { request, .. }) => (request, false, true),
             Ok(
-                Event::MemberRequestDelegated { request, .. }
-                | Event::MemberRequestAnswered { request, .. }
+                Event::MemberRequestAnswered { request, .. }
                 | Event::MemberRequestDeclined { request, .. }
                 | Event::MemberRequestExpired { request }
                 | Event::MemberRequestCancelled { request, .. },
-            ) => (request, false),
+            ) => (request, false, false),
             _ => return Ok(()),
         };
         let Some(r) = requests::load(tx, request, false).await? else {
             return Ok(());
         };
+        if delegated {
+            self.start_draft(tx, env, &r).await?;
+        }
         if !created {
             return self.edit(tx, env, &r).await;
         }
