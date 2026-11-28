@@ -3702,13 +3702,16 @@ async fn member_removed_in_workos_loses_everything_at_the_next_check() {
         let op = personal_operator(&ann);
         let later = OffsetDateTime::now_utc() + Duration::hours(1);
         let admin = common::admin_pool().await;
-        // Grants to her, and one she gave Bob (kept: ORY-93 decision 4).
-        for (kind, id, by) in [
-            ("member", ann.as_str(), "boss"),
-            ("member", "bob", ann.as_str()),
+        // Grants to her and to her agent (by anyone: it comes back on if she returns), and one
+        // she gave Bob (kept: ORY-93 decision 4).
+        for (kind, id, tool, by) in [
+            ("member", ann.as_str(), "web.read_page", "boss"),
+            ("agent", op.as_str(), "web.read_page", ann.as_str()),
+            ("agent", op.as_str(), "web.submit_form", "boss"),
+            ("member", "bob", "web.read_page", ann.as_str()),
         ] {
-            sqlx::query("insert into grants (tenant_id, principal_kind, principal_id, tool, expires_at, granted_by) values ($1, $2, $3, 'web.read_page', $4, $5)")
-                .bind(tenant.as_str()).bind(kind).bind(id).bind(later).bind(by)
+            sqlx::query("insert into grants (tenant_id, principal_kind, principal_id, tool, expires_at, granted_by) values ($1, $2, $3, $4, $5, $6)")
+                .bind(tenant.as_str()).bind(kind).bind(id).bind(tool).bind(later).bind(by)
                 .execute(&admin).await.unwrap();
         }
         sqlx::query("insert into teams (tenant_id, id) values ($1, 'eng')")
@@ -3787,6 +3790,36 @@ async fn member_removed_in_workos_loses_everything_at_the_next_check() {
         assert_eq!(removed[0].0["member"], ann.as_str());
         assert_eq!(removed[0].0["actor"], json!({ "kind": "system" }));
     }
+}
+
+/// WorkOS not knowing the user at all (a 404, as a wrong environment's key gives) signs them out
+/// but removes nothing: only a membership WorkOS lists as gone or inactive does.
+#[tokio::test]
+#[ignore]
+async fn unknown_user_at_the_check_is_signed_out_not_removed() {
+    let h = Harness::new().await;
+    let u = h.user("member");
+    let cookie = signed_in(&h, &u).await;
+    h.fake.users.lock().unwrap().retain(|x| x.id != u.id);
+    age_check(&cookie, Duration::minutes(6), Duration::minutes(6)).await;
+    let r = h.get("/v1/me", Some(&cookie)).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let tenant = tenant_of(&u.memberships[0].org);
+    let admin = common::admin_pool().await;
+    let n: i64 = sqlx::query_scalar("select count(*) from members where tenant_id = $1")
+        .bind(tenant.as_str())
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+    let removed: i64 = sqlx::query_scalar(
+        "select count(*) from outbox where tenant_id = $1 and type = 'member.removed.v1'",
+    )
+    .bind(tenant.as_str())
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(removed, 0);
 }
 
 /// No answer from WorkOS is not an answer: the member is kept (only the grace rules apply).

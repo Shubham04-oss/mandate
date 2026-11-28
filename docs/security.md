@@ -56,7 +56,7 @@
 ## Removal
 
 - A member leaves one way, whatever noticed it (a directory event, a WorkOS membership event in the
-  60-second sync, or the session re-check), in one transaction: grants to them, their unspent
+  60-second sync, or the session re-check), in one transaction: grants to them and to their personal agent, their unspent
   approvals (asked for or given), their team rows and sessions go, their personal agent is disabled,
   and `member.removed.v1` is published. Removal needs WorkOS's current answer for that user in that
   org: an old event for someone active again, or an outage, removes no one.

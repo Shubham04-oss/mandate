@@ -95,14 +95,15 @@ async fn recheck(
     };
     // `Some(is_admin)` while the membership is active; a member or org WorkOS cannot be asked about is not kept.
     // `removed` only on WorkOS's own answer that the membership is gone or inactive.
-    let (active, removed) = match ids {
+    let (active, mut removed) = match ids {
         // Asked for this org exactly: a scan of the user's first page of orgs could miss it.
         (Some(user), Some(org)) => match s.auth.membership(&user, &org).await {
             Ok(m) => {
                 let active = m.filter(|m| m.active).map(|m| m.role == "admin");
                 (active, active.is_none())
             }
-            Err(AuthError::NotFound) => (None, true),
+            // A 404 (also what a wrong environment's key gives) signs out but removes no one.
+            Err(AuthError::NotFound) => (None, false),
             Err(e) => {
                 tracing::warn!(error = %e, "membership re-check failed");
                 return within_grace(session, verified_at, now);
@@ -132,7 +133,7 @@ async fn recheck(
         }
         // Without directory sync this is how removal is noticed (ORY-94): everything goes, not just this session.
         None if removed => {
-            identity::remove_member(&mut tx, &session.member, Actor::System).await?;
+            removed = identity::remove_member(&mut tx, &session.member, Actor::System).await?;
         }
         None => delete(&mut tx, token).await?,
     }

@@ -260,8 +260,8 @@ pub async fn ensure_personal_agent(tx: &mut Tx, member: &MemberId) -> Result<(),
     Ok(())
 }
 
-/// A person who left: no membership, no grants to them, no unspent approval they asked for or
-/// gave, and their personal agent disabled. Others' requests stay: a teammate can still
+/// A person who left: no membership, no grants to them or their personal agent, no unspent
+/// approval they asked for or gave, and their personal agent disabled. Others' requests stay: a teammate can still
 /// approve them. Grants they gave others stay too (ORY-93 decision 4), `granted_by` naming them.
 pub async fn remove_member(tx: &mut Tx, member: &MemberId) -> Result<(), StoreError> {
     let t = "current_setting('mandate.tenant', true)";
@@ -273,6 +273,12 @@ pub async fn remove_member(tx: &mut Tx, member: &MemberId) -> Result<(), StoreEr
         format!(
             "delete from grants where tenant_id = {t} \
              and principal_kind = 'member' and principal_id = $1"
+        ),
+        format!(
+            // Whoever gave them: the agent is enabled again if its owner returns.
+            "delete from grants where tenant_id = {t} and principal_kind = 'agent' \
+             and principal_id in (select id from agents where tenant_id = {t} \
+               and kind = 'personal' and owner_member = $1)"
         ),
         format!("delete from team_members where tenant_id = {t} and member_id = $1"),
         format!("delete from sessions where tenant_id = {t} and member = $1"),
