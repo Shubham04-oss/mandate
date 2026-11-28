@@ -1301,6 +1301,7 @@ Shared seams, each with one owner:
   `continue`, and the approvals inbox's `decided_via`.
 - **Reserved event names** for this work are in 10.4; the settings page has an empty "Agent tools"
   section.
+- **The agent tools phase's contract** (built on these hooks) is [tools.md](tools.md).
 - **More channels** (Teams, Telegram, Discord): a `ChannelKind` variant, a widened check
   constraint, one `Adapter` and one `Deliver`, and eve's channel wrapped with `wrapChannel`.
 
