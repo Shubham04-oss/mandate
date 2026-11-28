@@ -1,4 +1,4 @@
-import { GlassCode, Layout } from "../layout.tsx";
+import { Code, Layout } from "../layout.tsx";
 
 export const subject = "Confirm your email for oryxa";
 
@@ -13,7 +13,6 @@ export default function VerifyEmail(p: {
       assets={p.assets}
       title="Confirm your email"
       preview="One code, and your account is ready."
-      scene="moon-rise-v2"
       headline="Confirm your email."
       sub={
         <>
@@ -21,8 +20,8 @@ export default function VerifyEmail(p: {
           setting up your account.
         </>
       }
-      chip="Confirmation code"
-      feature={<GlassCode code={p.code} expiresIn={p.expiresIn} />}
+      label="Confirmation code"
+      feature={<Code code={p.code} expiresIn={p.expiresIn} />}
       caption={{
         title: "Didn't create an account?",
         body: "You can ignore this email. Nothing is set up without the code.",

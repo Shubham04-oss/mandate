@@ -13,8 +13,8 @@ for (const [name, { placeholders }] of Object.entries(manifest)) {
     test(`${file} fills every placeholder and is ready for Outlook and Gmail`, () => {
       const html = read(file);
       for (const p of placeholders) assert.ok(html.includes(`{{${p}}}`), `missing {{${p}}}`);
-      assert.ok(!/data-vml|<!--\/?\$-->/.test(html), "render markers left behind");
-      assert.ok(html.includes('<v:fill type="frame"'), "no VML picture for Outlook");
+      assert.ok(!/<!--\/?\$-->/.test(html), "render markers left behind");
+      assert.ok(html.includes("<o:PixelsPerInch>96"), "no Outlook settings");
       // Gmail drops <body> styles: a full-width table carries the page colour as attribute and CSS.
       const page = file.endsWith(".light.html") ? "#f3f4fa" : "#04050f";
       assert.ok(
@@ -43,12 +43,17 @@ test("a one-time code is selectable in one tap", () => {
   }
 });
 
-test("every picture an email uses is in the web app, which serves it", () => {
+test("every image an email uses is in the web app, which serves it", () => {
   for (const name of Object.keys(manifest)) {
     for (const file of [`${name}.html`, `${name}.light.html`]) {
-      const pictures = read(file).match(/\/email\/[\w-]+\.jpg/g) ?? [];
-      assert.ok(pictures.length > 0, `${file} uses no picture`);
-      for (const p of pictures)
+      const images = read(file).match(/\/email\/[\w-]+\.(?:png|jpg)/g) ?? [];
+      // The mark and the wordmark, in the email's own field.
+      const field = file.endsWith(".light.html") ? "light" : "night";
+      assert.deepEqual([...new Set(images)].sort(), [
+        `/email/oryxa-mark-${field}.png`,
+        `/email/oryxa-wordmark-${field}.png`,
+      ]);
+      for (const p of images)
         assert.ok(existsSync(`../web/public${p}`), `${p} is not in web/public`);
     }
   }

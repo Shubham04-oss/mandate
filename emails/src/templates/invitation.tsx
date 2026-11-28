@@ -1,4 +1,4 @@
-import { Action, GlassNote, Layout } from "../layout.tsx";
+import { Action, Layout, Note } from "../layout.tsx";
 
 export const subject = "{{inviter}} invited you to {{organization}} on oryxa";
 
@@ -15,12 +15,11 @@ export default function Invitation(p: {
       assets={p.assets}
       title={`Join ${p.organization} on oryxa`}
       preview={`${p.inviter} invited you to work together on oryxa.`}
-      scene="moon-earth-v2"
       headline={`Join ${p.organization} on oryxa.`}
       sub="On oryxa, a teammate's agent answers for them, only after they say yes."
-      chip="Invitation"
+      label="Invitation"
       feature={
-        <GlassNote
+        <Note
           label={`${p.inviter} invited you to`}
           value={p.organization}
           expiresIn={p.expiresIn}
