@@ -720,8 +720,8 @@ Where the build differs from, or settles, the sections above:
   records the session only once eve has the note. eve refusing either call (4xx, gone) marks the
   conversation failed; a transport error or eve 5xx leaves it `working` and unstarted, so
   `opened` still finds it and a redelivery repeats both calls (eve makes one session per caller
-  and operation, and runs the note once per `{id}:{seq}` key). The delegation route starts it
-  inline, so nothing retries a drafting conversation left unstarted yet. `Internal.run` makes the
+  and operation, and runs the note once per `{id}:{seq}` key). The delegation route only commits
+  it; `member-request-notify` starts it from `member_request.delegated.v1` (below). `Internal.run` makes the
   first turn's token an agent principal for that run; T2 adds `schedule_run` to the insert once
   `0031` lands, and the relay's token for a run conversation.
 - **Cards.** `Deliver::notice(inst, NoticeAt::Post(dest) | NoticeAt::Edit(msg), &Notice)` defaults
@@ -732,9 +732,14 @@ Where the build differs from, or settles, the sections above:
   calls `Email::member_request`, which claims in `email_sends` like approval email. New
   `EmailTemplate` value `member_request` and template `member-request` (who asked, through which
   agent, the organization, the link; never the question).
-- **Delegating** opens the drafting conversation in the delegation's transaction; if eve then
-  fails the request stays `working` and can still be answered directly, not delegated again
-  (`ponytail:`). Delegations count against the member's conversation starts per minute.
+- **Delegating** opens the drafting conversation in the delegation's transaction, with
+  `member_request.delegated.v1`, and answers `201 { conversation }` without calling eve.
+  `member-request-notify` starts it (`opened`, then `start_internal`) before editing the cards, and
+  only while the request is still `working`: a request cancelled or expired first is never
+  started. eve down or a 5xx is retried by SQS (20 receives); once eve has the note `opened` finds
+  nothing, so a redelivery sends nothing; eve refusing it marks the conversation failed and the
+  request stays `working`, still answerable directly. The route still answers 503 when eve is not
+  configured. Delegations count against the member's conversation starts per minute.
 
 ## 6. Database
 

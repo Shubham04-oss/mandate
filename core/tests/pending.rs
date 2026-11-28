@@ -88,6 +88,8 @@ struct Seen {
 #[derive(Default)]
 struct FakeEve {
     seen: Mutex<Vec<Seen>>,
+    /// eve answers every message 503, and keeps none of them.
+    down: AtomicBool,
 }
 
 impl FakeEve {
@@ -133,6 +135,12 @@ async fn fake_send(
     headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> (StatusCode, Json<Value>) {
+    if f.down.load(Ordering::SeqCst) {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "ok": false })),
+        );
+    }
     let body = body.map(|b| b.0).unwrap_or_default();
     f.record(format!("/eve/v1/session/{id}"), &headers, body);
     (StatusCode::ACCEPTED, Json(json!({ "ok": true })))
@@ -332,6 +340,31 @@ impl World {
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
+    }
+
+    /// `member-request-notify` with no channels or email: it starts delegated drafts.
+    fn notify(&self) -> RequestNotify {
+        RequestNotify::new(
+            self.store.clone(),
+            vec![],
+            None,
+            Some(self.conv.clone()),
+            "https://app.example.com/",
+        )
+    }
+
+    /// Hands every `member_request.delegated.v1` in `t` to `member-request-notify`.
+    async fn delegated(&self, t: &TenantId) -> Vec<Consumed> {
+        let notify = consumer("member-request-notify", self.notify());
+        let mut out = Vec::new();
+        for raw in self.signed(t, &["member_request.delegated.v1"]).await {
+            out.push(
+                notify
+                    .process(&self.store, &self.keys, &raw, OffsetDateTime::now_utc())
+                    .await,
+            );
+        }
+        out
     }
 
     /// Hands every outbox event of `types` in `t` to `agent-resume`, signed as the publisher signs.
@@ -795,6 +828,7 @@ async fn member_request_answer_always_asks_and_runs_only_in_its_drafting_convers
     let draft = Uuid::parse_str(v["conversation"].as_str().unwrap()).unwrap();
     assert_eq!(state_of(&t, id).await, "working");
     assert_eq!(outbox(&t, "member_request.delegated.v1").await.len(), 1);
+    assert_eq!(w.delegated(&t).await, vec![Consumed::Handled]);
     // The drafting conversation is Ana's, with her operator, opened on the core's note.
     let (member, agent, origin): (String, String, Option<Uuid>) = sqlx::query_as(
         "select member, agent, origin_request from conversations where tenant_id = $1 and id = $2",
@@ -893,6 +927,125 @@ async fn member_request_answer_always_asks_and_runs_only_in_its_drafting_convers
         refused(w.call("member_request.answer", &ana, args).await),
         "settled"
     );
+}
+
+/// The drafting conversation's state and eve session (`''` until eve has its note).
+async fn draft_state(t: &TenantId, draft: Uuid) -> (String, String) {
+    sqlx::query_as("select state, eve_session from conversations where tenant_id = $1 and id = $2")
+        .bind(t.as_str())
+        .bind(draft)
+        .fetch_one(&admin_pool().await)
+        .await
+        .unwrap()
+}
+
+/// Ana delegates `question`, which Bo asked her; returns the request and its drafting conversation.
+async fn delegate(w: &World, t: &TenantId, question: &str) -> (Uuid, Uuid) {
+    let id = w.asked(&who(t, "bo", None), "ana", question).await;
+    let (s, v) = w
+        .web(
+            t,
+            "ana",
+            "POST",
+            &format!("/v1/requests/{id}/delegate"),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    (
+        id,
+        Uuid::parse_str(v["conversation"].as_str().unwrap()).unwrap(),
+    )
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_draft_eve_could_not_start_is_started_by_the_redelivered_event_once() {
+    use mandate::events::Handler;
+    let w = world().await;
+    let t = tenant_named("t");
+    seed(&w.store, &t).await;
+    w.eve.down.store(true, Ordering::SeqCst);
+    // The delegation commits whatever eve does; the draft waits, unstarted.
+    let (id, draft) = delegate(&w, &t, "Is the deck ready?").await;
+    assert_eq!(state_of(&t, id).await, "working");
+    assert_eq!(w.delegated(&t).await, vec![Consumed::Failed]);
+    assert!(w.eve.messages().is_empty());
+    assert_eq!(
+        draft_state(&t, draft).await,
+        ("working".into(), String::new())
+    );
+    // eve is back: the redelivery starts it, with the note sent once.
+    w.eve.down.store(false, Ordering::SeqCst);
+    assert_eq!(w.delegated(&t).await, vec![Consumed::Handled]);
+    let notes = w.eve.messages();
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0].body["message"]
+            .as_str()
+            .unwrap()
+            .contains("Is the deck ready?")
+    );
+    assert_eq!(draft_state(&t, draft).await.1, "wrun_NEW");
+    // Again, through the inbox and past it: nothing more reaches eve.
+    let seen = w.eve.seen().len();
+    assert_eq!(w.delegated(&t).await, vec![Consumed::Skipped]);
+    let (event, data, at): (Uuid, Value, OffsetDateTime) = sqlx::query_as(
+        "select id, data, created_at from outbox where tenant_id = $1 and type = $2",
+    )
+    .bind(t.as_str())
+    .bind("member_request.delegated.v1")
+    .fetch_one(&admin_pool().await)
+    .await
+    .unwrap();
+    let env = Envelope {
+        id: event,
+        source: Source::core(),
+        r#type: EventType::parse("member_request.delegated.v1").unwrap(),
+        tenant: t.clone(),
+        occurred_at: at,
+        data,
+    };
+    let mut tx = w.store.begin(&t).await.unwrap();
+    w.notify().handle(&mut tx, &env).await.unwrap();
+    drop(tx);
+    assert_eq!(w.eve.seen().len(), seen);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_cancelled_or_expired_delegated_request_never_starts_its_draft() {
+    let w = world().await;
+    let t = tenant_named("t");
+    seed(&w.store, &t).await;
+    w.eve.down.store(true, Ordering::SeqCst);
+    let (cancelled, _) = delegate(&w, &t, "Is the deck ready?").await;
+    let (s, _) = w
+        .web(
+            &t,
+            "bo",
+            "POST",
+            &format!("/v1/pending/{cancelled}/cancel"),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (expired, _) = delegate(&w, &t, "Who owns the launch?").await;
+    sqlx::query(
+        "update pending_items set expires_at = now() - interval '1 second' \
+         where tenant_id = $1 and id = $2",
+    )
+    .bind(t.as_str())
+    .bind(expired)
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    w.eve.down.store(false, Ordering::SeqCst);
+    assert_eq!(
+        w.delegated(&t).await,
+        vec![Consumed::Handled, Consumed::Handled]
+    );
+    assert!(w.eve.seen().is_empty(), "{:?}", w.eve.seen());
 }
 
 #[tokio::test]
@@ -1369,6 +1522,7 @@ async fn the_asked_member_gets_one_card_and_one_email_without_the_question_in_ei
             w.store.clone(),
             vec![slack.clone()],
             Some(email),
+            None,
             "https://app.example.com/",
         ),
     );
@@ -1586,6 +1740,7 @@ async fn a_card_posted_while_the_request_settles_is_edited_to_its_state() {
         RequestNotify::new(
             w.store.clone(),
             vec![slack.clone()],
+            None,
             None,
             "https://app.example.com/",
         ),

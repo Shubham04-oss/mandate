@@ -338,6 +338,7 @@ async fn serve() -> Result<()> {
         store.clone(),
         notice_delivers,
         email,
+        conv.clone(),
         &std::env::var("MANDATE_WEB_ORIGIN").unwrap_or_default(),
     );
     consumers.push(mandate::events::consumer("member-request-notify", notify));
