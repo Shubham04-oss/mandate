@@ -1376,6 +1376,7 @@ run "channels_are_off_by_default_and_change_nothing" {
       for e in concat(jsondecode(td.container_definitions)[0].environment, jsondecode(td.container_definitions)[0].secrets) :
       can(regex("^MANDATE_(SLACK_|TWILIO_|WHATSAPP_|EVE_TWILIO_|DECISION_KEY|CHANNEL_PROXY_KEY|CREDENTIAL_|CORE_PRIVATE_URL|QUEUE_(APPROVAL_NOTIFY|CARD_UPDATE|CHANNEL_CLEANUP))", e.name))
     ])])
+    # eve's start check (agents/agent/lib/env.ts) passes without both and then runs no channel.
     error_message = "no channel env or channel secret on the core or eve while channels are off"
   }
   assert {
@@ -1580,11 +1581,20 @@ run "channel_secrets_reach_only_the_tasks_that_read_them" {
 run "twilio_is_wired_only_with_its_account_sid" {
   command = apply
   variables {
-    channels_enabled         = true
-    slack_client_id          = "1234567890.1234567890"
-    twilio_account_sid       = "AC00000000000000000000000000000000"
+    channels_enabled = true
+    slack_client_id  = "1234567890.1234567890"
+    # Fake sids built at test time, so no committed text looks like a real one.
+    twilio_account_sid       = format("AC%032d", 0)
     whatsapp_from            = "whatsapp:+15550000000"
-    twilio_approval_template = "HX00000000000000000000000000000000"
+    twilio_approval_template = format("HX%032d", 0)
+  }
+
+  assert {
+    condition = length([
+      for e in concat(jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].environment, jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].secrets) :
+      e if contains(["MANDATE_CORE_PRIVATE_URL", "MANDATE_CHANNEL_PROXY_KEY"], e.name)
+    ]) == 2
+    error_message = "eve's Twilio channels need the core's private URL and the proxy key (agents/agent/lib/env.ts)"
   }
 
   assert {
@@ -1615,9 +1625,9 @@ run "twilio_is_wired_only_with_its_account_sid" {
       for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment : e.name => e.value
       if startswith(e.name, "MANDATE_TWILIO_") || startswith(e.name, "MANDATE_WHATSAPP_") || startswith(e.name, "MANDATE_EVE_TWILIO_")
       } == {
-      MANDATE_TWILIO_ACCOUNT_SID       = "AC00000000000000000000000000000000"
+      MANDATE_TWILIO_ACCOUNT_SID       = format("AC%032d", 0)
       MANDATE_WHATSAPP_FROM            = "whatsapp:+15550000000"
-      MANDATE_TWILIO_APPROVAL_TEMPLATE = "HX00000000000000000000000000000000"
+      MANDATE_TWILIO_APPROVAL_TEMPLATE = format("HX%032d", 0)
       MANDATE_EVE_TWILIO_WEBHOOK_URL   = "http://eve.mandate-dev.internal:3000/eve/v1/whatsapp/messages"
     }
     error_message = "the core gets the Twilio account, sender, template and the URL it re-signs over"
@@ -1627,7 +1637,7 @@ run "twilio_is_wired_only_with_its_account_sid" {
       for e in jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].environment : e.name => e.value
       if startswith(e.name, "MANDATE_TWILIO_") || startswith(e.name, "MANDATE_WHATSAPP_") || startswith(e.name, "MANDATE_EVE_TWILIO_")
       } == {
-      MANDATE_TWILIO_ACCOUNT_SID     = "AC00000000000000000000000000000000"
+      MANDATE_TWILIO_ACCOUNT_SID     = format("AC%032d", 0)
       MANDATE_WHATSAPP_FROM          = "whatsapp:+15550000000"
       MANDATE_EVE_TWILIO_WEBHOOK_URL = "http://eve.mandate-dev.internal:3000/eve/v1/whatsapp/messages"
     }
@@ -1683,6 +1693,41 @@ run "channels_need_the_slack_client_id" {
   command = plan
   variables {
     channels_enabled = true
+  }
+  expect_failures = [aws_iam_role_policy.core_channels]
+}
+
+# A partial Twilio config would crash-loop the core and eve, so the plan refuses it.
+run "twilio_needs_a_whatsapp_sender" {
+  command = plan
+  variables {
+    channels_enabled         = true
+    slack_client_id          = "1234567890.1234567890"
+    twilio_account_sid       = format("AC%032d", 0)
+    twilio_approval_template = format("HX%032d", 0)
+  }
+  expect_failures = [aws_iam_role_policy.core_channels]
+}
+
+run "twilio_needs_the_sender_as_whatsapp_e164" {
+  command = plan
+  variables {
+    channels_enabled         = true
+    slack_client_id          = "1234567890.1234567890"
+    twilio_account_sid       = format("AC%032d", 0)
+    whatsapp_from            = "+15550000000"
+    twilio_approval_template = format("HX%032d", 0)
+  }
+  expect_failures = [aws_iam_role_policy.core_channels]
+}
+
+run "twilio_needs_the_approval_template" {
+  command = plan
+  variables {
+    channels_enabled   = true
+    slack_client_id    = "1234567890.1234567890"
+    twilio_account_sid = format("AC%032d", 0)
+    whatsapp_from      = "whatsapp:+15550000000"
   }
   expect_failures = [aws_iam_role_policy.core_channels]
 }

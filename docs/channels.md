@@ -222,7 +222,7 @@ authentication. Body limit 1 MiB, timeout 10 s.
 | --- | --- | --- | --- | --- |
 | `POST /v1/channels/slack/events` | Slack v0 signature (`X-Slack-Signature`, `X-Slack-Request-Timestamp` within 5 min) | Events API JSON | `url_verification`: `{ "challenge" }`. Otherwise eve's status and body passed through, or `200` for anything the core handled or dropped | 401 bad signature; 404 unknown or disabled installation; 413; 429; 503 eve unavailable (Slack retries) |
 | `POST /v1/channels/slack/interactions` | same | form `payload=<json>` | `200` empty | same |
-| `POST /v1/channels/twilio/messages` (stream E) | `X-Twilio-Signature` over the public URL (`MANDATE_API_ORIGIN` + path) and the sorted form params | Twilio form | TwiML (eve's, passed through; or the core's own reply) | 401; 403 channel disabled; 413; 429; 503 |
+| `POST /v1/channels/twilio/messages` (stream E) | `X-Twilio-Signature` over the public URL (`MANDATE_API_ORIGIN` + path) and the sorted form params | Twilio form | TwiML: the core's own link prompt, else an empty `<Response/>` (eve's answer is never relayed; eve sends only through the proxy) | 401; 403 channel disabled; 413; 429; 503 |
 
 What the gateway does with a verified request, in order:
 
@@ -1088,7 +1088,7 @@ Files (stream C unless marked):
 | `agent/lib/core.ts` | `approvalFor`: current and initiator need the same tenant and agent (was: same member too); the current caller must have a member principal; read the decision from each tool's `_meta["mandate/decision"]`, not the description suffix |
 | `agent/agent.ts` | unchanged policy wiring; uses the fresh-token helper |
 | `agent/instructions.md` | the multiplayer rule of section 4, in one or two plain sentences |
-| `agent/lib/env.ts` | refuses to start if `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` or `TWILIO_AUTH_TOKEN` is set; requires the new variables when a channel file is present (E adds its own) |
+| `agent/lib/env.ts` | refuses to start if `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` or `TWILIO_AUTH_TOKEN` is set; requires `MANDATE_CORE_PRIVATE_URL` and `MANDATE_CHANNEL_PROXY_KEY` together or neither (section 13), and both with any Twilio variable (E adds its own) |
 
 Slack channel options:
 
@@ -1159,8 +1159,9 @@ eve's Twilio channel verifies `X-Twilio-Signature` with `authToken` and `webhook
 - **Unlinked phones.** A shared number names no tenant, so an unlinked phone has no installation:
   the gateway answers it with a TwiML link prompt (`Adapter::prompt_link` now takes
   `Option<&Installation>`; Slack's needs `Some`), once an hour per phone, and records no event id. A
-  phone linked in an org that has that kind off is `403`. Empty `200` answers become an empty
-  `<Response/>`, which Twilio reads as "no reply".
+  phone linked in an org that has that kind off is `403`. Every other success is answered with an empty
+  `<Response/>` ("no reply"), whatever eve answered the forward: a `<Message>` or `<Redirect>` from
+  eve would skip the proxy's guard, live-thread check and audit.
 - **Clicks.** Only a `ButtonPayload` starting `d1.` is a core action; any other quick reply is
   dropped, and a typed `Body` (even a token) is a message for eve.
 - **Media.** The gateway moves each `MediaUrlN` of this account (`2010-04-01/Accounts/<sid>/Messages/
@@ -1189,8 +1190,14 @@ eve's Twilio channel verifies `X-Twilio-Signature` with `authToken` and `webhook
   SMS; a WhatsApp authentication template fixes it.* Six digits, stored as SHA-256 over the pending
   id, the phone and the code; 10 minutes; the fifth wrong try spends it, as does `taken`. At most
   two sends a minute per member and per phone, three live codes per member, and ten verifies a
-  minute per member (429). A wrong or expired code is `400 wrong_code`; a send Twilio refuses is
-  `503 unavailable` and leaves nothing pending.
+  minute per member (429). Against SMS pumping, codes also have daily caps per UTC day: 5 per
+  phone, 50 per org and 500 per Twilio account, counted for codes about to be sent, the phone's
+  first (`429 daily_limit`). Against slow guessing, a phone that got 10 wrong codes in a day, across
+  codes, members and orgs, is locked until the day ends: no code is sent to it and a pending one,
+  even the right answer, is spent (`429 phone_locked`). The daily counts live in `rate_limits` under
+  the day's end, so no migration. A wrong or expired code is `400 wrong_code`; a send Twilio
+  refuses is `503 unavailable` and leaves nothing pending. *Follow-up: a country allowlist for code
+  sends; `docs/settings.md` has no pattern for an environment-wide list yet.*
 - **Wiring.** Everything Twilio is off unless `MANDATE_TWILIO_ACCOUNT_SID` is set, and then the
   core refuses to start without the token, a 32-byte re-signing key, `whatsapp:<E.164>` and eve's
   URL. `main.rs` takes four short lines (adapters, proxy routes, `Deliver`s, link routes), not one.
@@ -1217,7 +1224,10 @@ Core (`infra/envs/dev/ecs.tf`, stream D):
 | `MANDATE_QUEUE_APPROVAL_NOTIFY`, `MANDATE_QUEUE_CARD_UPDATE`, `MANDATE_QUEUE_CHANNEL_CLEANUP` | no | section 10.3 |
 
 eve: `MANDATE_CORE_PRIVATE_URL` (`http://core.<ns>:8080`), `MANDATE_CHANNEL_PROXY_KEY`,
-`MANDATE_ASSERTION_PUBLIC_KEY` (existing); E adds `MANDATE_TWILIO_RESIGN_KEY`,
+`MANDATE_ASSERTION_PUBLIC_KEY` (existing). *As built:* the first two come together or not at all,
+as infra sets them only with `channels_enabled`; without them (the core then runs no registry) the
+registry hook reports nothing, the channel files get no forward, and a turn's tools use the
+caller's own `turn` token from the web channel. E adds `MANDATE_TWILIO_RESIGN_KEY`,
 `MANDATE_TWILIO_ACCOUNT_SID`, `MANDATE_WHATSAPP_FROM`, `MANDATE_EVE_TWILIO_WEBHOOK_URL` (all four or
 none; eve refuses `MANDATE_TWILIO_AUTH_TOKEN` and `TWILIO_AUTH_TOKEN`).
 
@@ -1228,7 +1238,8 @@ three new consumers; section 10.3 is D's exact consumer, queue and alarm list. T
 secrets and env (marked E) are wired only when `twilio_account_sid` is also set, so Slack can go live
 before Twilio's secrets have values (an ECS task does not start while a secret it reads is empty).
 The non-secret values are tofu variables: `slack_client_id` (required with `channels_enabled`),
-`twilio_account_sid`, `whatsapp_from`, `twilio_approval_template`.
+`twilio_account_sid`, `whatsapp_from`, `twilio_approval_template` (the last two required, as
+`whatsapp:+<E.164>` and `HX...`, once the SID is set: the plan refuses a partial Twilio config).
 The tunnel and security groups need no change; D adds a tofu test that the tunnel's
 ingress never admits `/private/`.
 

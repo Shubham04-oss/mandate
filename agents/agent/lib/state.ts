@@ -2,8 +2,8 @@
 import type { KeyObject } from "node:crypto";
 import { defineState } from "eve/context";
 import { type Assertion, coreKey, readAssertion } from "./assertion.ts";
-import { identityOf } from "./caller.ts";
-import { corePrivateUrl } from "./core.ts";
+import { identityOf, tokenOf } from "./caller.ts";
+import { channelsOn, corePrivateUrl } from "./core.ts";
 
 /** A `turn` token for one member's turn in this session's conversation. */
 export interface TurnGrant {
@@ -85,9 +85,20 @@ interface SessionLike {
   readonly auth: { readonly current: Parameters<typeof identityOf>[0] };
 }
 
-/** The current caller's turn token from session state, renewed and saved when near expiry. */
+/**
+ * The current caller's turn token from session state, renewed and saved when near expiry. Without
+ * channels there is no registry: the caller's own `turn` token, as the web channel hands it.
+ */
 export async function currentGrant(session: SessionLike): Promise<TurnGrant> {
   const key = coreKey();
+  if (!channelsOn()) {
+    const token = tokenOf(session.auth.current);
+    const own = token ? readAssertion(token, key) : null;
+    if (own?.purpose !== "turn" || own.member === undefined) {
+      throw new Error("no turn token for this caller");
+    }
+    return { token: token as string, expires_at: own.expires_at, member: own.member };
+  }
   const held = turnGrant.get();
   const grant = await freshGrant(
     identityOf(session.auth.current, key),

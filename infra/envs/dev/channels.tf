@@ -43,5 +43,13 @@ resource "aws_iam_role_policy" "core_channels" {
       condition     = var.slack_client_id != ""
       error_message = "channels_enabled needs slack_client_id (docs/deploy.md, Channels)"
     }
+    # The core and eve refuse to start on a partial Twilio config, so it never reaches a deploy.
+    precondition {
+      condition = !local.twilio_enabled || (
+        can(regex("^whatsapp:\\+[1-9][0-9]{6,14}$", var.whatsapp_from))
+        && can(regex("^HX[0-9a-fA-F]{32}$", var.twilio_approval_template))
+      )
+      error_message = "twilio_account_sid needs whatsapp_from (whatsapp:+<E.164>) and twilio_approval_template (HX...) (docs/deploy.md, Channels)"
+    }
   }
 }

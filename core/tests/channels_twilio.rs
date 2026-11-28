@@ -20,7 +20,10 @@ use mandate::channels::gateway::{Gateway, public_routes};
 use mandate::channels::identity::{self, SlackApp};
 use mandate::channels::proxy::PROXY_KEY_HEADER;
 use mandate::channels::slack::FileBody;
-use mandate::channels::twilio::{SIGNATURE_HEADER, Twilio, TwilioApi, TwilioConfig, signature};
+use mandate::channels::twilio::{
+    ACCOUNT_CODES_PER_DAY, ORG_CODES_PER_DAY, PHONE_CODES_PER_DAY, PHONE_FAILS_PER_DAY,
+    SIGNATURE_HEADER, Twilio, TwilioApi, TwilioConfig, signature,
+};
 use mandate::channels::{
     Button, Card, CardDetail, CardState, ChannelError, ChannelKind, CoreActions, Destination,
     ExternalId, ExternalUser, Installation, MessageRef, Secret,
@@ -29,6 +32,7 @@ use mandate::events::Decision;
 use mandate::ids::{MemberId, TenantId};
 use mandate::store::Store;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use time::OffsetDateTime;
@@ -45,6 +49,7 @@ const NUMBER: &str = "+15550001111";
 const EVE_URL: &str = "http://eve.internal:3000/eve/v1/whatsapp/messages";
 const WEBHOOK: &str = "https://api.example/v1/channels/twilio/messages";
 const DECISION_KEY: [u8; 32] = [5; 32];
+const EMPTY_TWIML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response></Response>";
 
 type Form = Vec<(String, String)>;
 
@@ -178,6 +183,66 @@ impl Env {
 /// Ann (an admin) and Bob in one org with WhatsApp and SMS on; Ann owns `ann-bot`. Ann linked
 /// her phone on both kinds, Bob his on WhatsApp.
 async fn env() -> Env {
+    // Every test's codes count against the one fake account's daily cap: start it from zero.
+    set_day(&format!("phone-codes-account:{SID}"), 0).await;
+    env_with(config(None), fake_eve(200).await).await
+}
+
+/// Sets today's count of a daily phone-code cap, which the core keeps in `rate_limits` under the
+/// end of the UTC day.
+async fn set_day(key: &str, count: i32) {
+    let end = OffsetDateTime::now_utc()
+        .date()
+        .next_day()
+        .unwrap()
+        .midnight()
+        .assume_utc();
+    let digest: [u8; 32] = Sha256::digest(key.as_bytes()).into();
+    sqlx::query(
+        "insert into rate_limits (key, window_start, count) values ($1, $2, $3) \
+         on conflict (key, window_start) do update set count = excluded.count",
+    )
+    .bind(digest.as_slice())
+    .bind(end)
+    .bind(count)
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+}
+
+/// An eve that records each forward and answers it with TwiML of its own, which must never reach
+/// Twilio: eve sends only through the proxy.
+async fn twiml_eve() -> (Url, Arc<Mutex<Vec<Received>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let app = axum::Router::new().fallback(move |req: Request<Body>| {
+        let log = log.clone();
+        async move {
+            let path = req.uri().path().to_owned();
+            let headers = req.headers().clone();
+            let body = axum::body::to_bytes(req.into_body(), 1 << 20)
+                .await
+                .unwrap()
+                .to_vec();
+            log.lock().unwrap().push(Received {
+                path,
+                headers,
+                body,
+            });
+            (
+                [(header::CONTENT_TYPE, "text/xml")],
+                "<Response><Message to=\"+15550009999\">unguarded</Message>\
+                 <Redirect>https://evil.example/twiml</Redirect></Response>",
+            )
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (Url::parse(&format!("http://{addr}")).unwrap(), seen)
+}
+
+async fn env_with(cfg: TwilioConfig, (eve_url, eve): (Url, Arc<Mutex<Vec<Received>>>)) -> Env {
     let s = app_store().await;
     let t = tenant();
     add_member(&s, &t, "ann", "Ann", true).await;
@@ -189,8 +254,7 @@ async fn env() -> Env {
     link_phone(&s, &t, "ann", ChannelKind::Sms, &ann).await;
     link_phone(&s, &t, "bob", ChannelKind::Whatsapp, &bob).await;
     let api = Arc::new(FakeTwilio::default());
-    let twilio = Twilio::new(config(None), Secret::new(AUTH_TOKEN.into()), api.clone());
-    let (eve_url, eve) = fake_eve(200).await;
+    let twilio = Twilio::new(cfg, Secret::new(AUTH_TOKEN.into()), api.clone());
     let actions: Arc<dyn CoreActions> = Arc::new(Decisions::new(s.clone(), decision_key()));
     let gw = Gateway::new(
         s.clone(),
@@ -311,8 +375,11 @@ async fn a_linked_phone_is_forwarded_once_with_a_resignature_eve_verifies() {
     m.push(("NumMedia".into(), "1".into()));
     m.push(("MediaUrl0".into(), media));
     for _ in 0..2 {
-        let (status, _, _) = webhook(&e, &pairs(&m), Some(AUTH_TOKEN)).await;
+        let (status, ct, body) = webhook(&e, &pairs(&m), Some(AUTH_TOKEN)).await;
         assert_eq!(status, StatusCode::OK);
+        // Twilio gets the core's empty TwiML, never eve's answer (here JSON).
+        assert!(ct.starts_with("text/xml"), "{ct}");
+        assert_eq!(body, EMPTY_TWIML);
     }
     // A replayed MessageSid reaches eve once.
     let got = e.forwarded();
@@ -363,6 +430,19 @@ async fn a_linked_phone_is_forwarded_once_with_a_resignature_eve_verifies() {
     ];
     assert_eq!(webhook(&e, &sms, Some(AUTH_TOKEN)).await.0, StatusCode::OK);
     assert_eq!(e.forwarded()[1].path, "/eve/v1/sms/messages");
+}
+
+#[tokio::test]
+#[ignore]
+async fn eves_own_twiml_answer_never_reaches_twilio() {
+    let e = env_with(config(None), twiml_eve().await).await;
+    let m = whatsapp(&e.ann, "hi", &msg_sid());
+    let (status, ct, body) = webhook(&e, &pairs(&m), Some(AUTH_TOKEN)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(e.forwarded().len(), 1);
+    // A `<Message>` or `<Redirect>` from eve would skip the guard, the live-thread check and audit.
+    assert!(ct.starts_with("text/xml"), "{ct}");
+    assert_eq!(body, EMPTY_TWIML);
 }
 
 #[tokio::test]
@@ -820,6 +900,89 @@ async fn five_wrong_tries_spend_a_code_and_sends_are_rate_limited() {
     )
     .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// A link start refused with `code` that sends nothing.
+async fn refused_start(e: &Env, who: &str, phone: &str, code: &str) {
+    let before = e.api.posts().len();
+    let (status, v) = call(
+        e,
+        "POST",
+        "/v1/channels/sms/link",
+        who,
+        Some(json!({ "phone": phone })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    assert_eq!(v["error"]["code"], code, "{v}");
+    assert_eq!(e.api.posts().len(), before);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_phone_gets_at_most_its_daily_codes_whoever_asks() {
+    let e = env().await;
+    let phone = new_phone();
+    set_day(&format!("phone-codes:{phone}"), PHONE_CODES_PER_DAY - 1).await;
+    start_link(&e, "bob", "sms", &phone).await;
+    refused_start(&e, "ann", &phone, "daily_limit").await;
+    // Another phone is not held back.
+    start_link(&e, "ann", "sms", &new_phone()).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_org_and_the_twilio_account_stop_sending_codes_at_their_daily_caps() {
+    let e = env().await;
+    set_day(
+        &format!("phone-codes-org:{}", e.t.as_str()),
+        ORG_CODES_PER_DAY - 1,
+    )
+    .await;
+    start_link(&e, "bob", "sms", &new_phone()).await;
+    refused_start(&e, "ann", &new_phone(), "daily_limit").await;
+    // The account's cap covers every org; a fresh fake account, built at runtime.
+    let sid = format!("AC{}", Uuid::new_v4().simple());
+    let mut cfg = config(None);
+    cfg.account_sid = sid.clone();
+    let e = env_with(cfg, fake_eve(200).await).await;
+    set_day(
+        &format!("phone-codes-account:{sid}"),
+        ACCOUNT_CODES_PER_DAY - 1,
+    )
+    .await;
+    start_link(&e, "bob", "sms", &new_phone()).await;
+    refused_start(&e, "ann", &new_phone(), "daily_limit").await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn wrong_codes_lock_a_phone_until_the_day_ends() {
+    let e = env().await;
+    add_member(&e.s, &e.t, "dee", "Dee", false).await;
+    // Two codes spent by wrong tries lock the phone, across members.
+    let phone = new_phone();
+    assert_eq!(PHONE_FAILS_PER_DAY, 10);
+    for _ in 0..2 {
+        let (pending, code) = start_link(&e, "ann", "sms", &phone).await;
+        for _ in 0..5 {
+            let (status, _) = verify(&e, "ann", "sms", &pending, &wrong(&code)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+    }
+    refused_start(&e, "dee", &phone, "phone_locked").await;
+    // Once locked, even a pending code's right answer is refused.
+    let phone = new_phone();
+    set_day(&format!("phone-fails:{phone}"), PHONE_FAILS_PER_DAY - 1).await;
+    let (pending, code) = start_link(&e, "bob", "sms", &phone).await;
+    assert_eq!(
+        verify(&e, "bob", "sms", &pending, &wrong(&code)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, v) = verify(&e, "bob", "sms", &pending, &code).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    assert_eq!(v["error"]["code"], "phone_locked");
+    refused_start(&e, "dee", &phone, "phone_locked").await;
 }
 
 #[tokio::test]
