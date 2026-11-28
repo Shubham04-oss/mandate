@@ -895,7 +895,7 @@ Core (`infra/envs/dev/ecs.tf`, T5):
 | --- | --- | --- |
 | `MANDATE_MEMORY_ID` | no | the AgentCore Memory id; memory tools are not listed without it |
 | `MANDATE_MEMORY_STRATEGY_ID` | no | only if spike 1 shows records need a strategy |
-| `MANDATE_SCREEN_GUARDRAIL_ID`, `MANDATE_SCREEN_GUARDRAIL_VERSION` | no | the injection screen; without it memory writes and member requests are refused (fail closed) |
+| `MANDATE_SCREEN_GUARDRAIL_ID`, `MANDATE_SCREEN_GUARDRAIL_VERSION` | no | the injection screen, always set (T5); without it memory writes and member requests are refused (fail closed) |
 | `MANDATE_WEB_SEARCH_REGION` | no | `us-east-1`; `web.search` is not listed without it |
 | `MANDATE_SCHEDULE_GROUP` | no | `mandate-<env>` |
 | `MANDATE_SCHEDULE_TARGET_ARN` | no | the fire queue's ARN |
@@ -911,24 +911,41 @@ IAM, core task role (each statement scoped as shown):
 | Actions | Resource |
 | --- | --- |
 | `bedrock-agentcore:GetBrowserSession`, `UpdateBrowserStream`, `ConnectBrowserLiveViewStream` (added to today's start, stop and automation stream) | the browser ARN |
-| `bedrock-agentcore:BatchCreateMemoryRecords`, `RetrieveMemoryRecords`, `ListMemoryRecords`, `GetMemoryRecord`, `DeleteMemoryRecord` | the memory ARN (namespace condition if spike 1 finds the key) |
-| `kms:Decrypt`, `kms:GenerateDataKey` with `kms:ViaService` = AgentCore | the environment key, if the memory resource needs the caller's key rights (spike 1) |
-| `bedrock-agentcore:InvokeWebSearch` | the us-east-1 web search tool (ARN form: spike 3) |
+| `bedrock-agentcore:BatchCreateMemoryRecords`, `RetrieveMemoryRecords`, `ListMemoryRecords`, `GetMemoryRecord`, `DeleteMemoryRecord` | the memory ARN (namespace condition if spike 1 finds the key; none in tofu yet) |
+| `kms:Decrypt`, `kms:GenerateDataKey` with `kms:ViaService` = AgentCore | the environment key (T5 grants it now so the first live check can pass; drop it if spike 1 shows it is not needed) |
+| `bedrock-agentcore:InvokeWebSearch` | `arn:aws:bedrock-agentcore:us-east-1:aws:tool/web-search.v1` (the form the SDK's `InvokeWebSearch` docs give; spike 6 confirms) |
 | `bedrock:ApplyGuardrail` | the screen guardrail (added to the output guard's statement) |
 | `scheduler:CreateSchedule`, `UpdateSchedule`, `DeleteSchedule`, `GetSchedule` | `arn:aws:scheduler:<region>:<account>:schedule/mandate-<env>/*` |
 | `iam:PassRole` with `iam:PassedToService = scheduler.amazonaws.com` | the scheduler role only |
 | `sqs:ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility`, `GetQueueAttributes` | the fire queue |
 
-The scheduler role is assumable only by `scheduler.amazonaws.com` with `aws:SourceAccount` and a
-source ARN in the group, and may only `sqs:SendMessage` to the fire queue and its delivery DLQ.
+The scheduler role is assumable only by `scheduler.amazonaws.com` with `aws:SourceAccount` and
+`aws:SourceArn` = the schedule group's ARN (the form the Scheduler sends), and may only
+`sqs:SendMessage` to the fire queue and its delivery DLQ. The fire queue's policy allows that role
+and also denies `SendMessage` to every other principal (`aws:PrincipalArn`), so no identity policy
+in the account can forge a firing.
 
 New tofu: `aws_bedrockagentcore_memory` (KMS key = the environment key; no strategy unless spike 1
 needs one), the screen `aws_bedrock_guardrail` and its version, `aws_scheduler_schedule_group`, the
 scheduler role, the fire queue and both DLQs with their policy and alarms, the consumers of section
 9, the IAM above, and three variables, all off by default: `memory_enabled` (memory resource,
-screen guardrail, `memory-purge`, memory env), `web_search_enabled` (search env and IAM),
+`memory-purge`, memory env and IAM), `web_search_enabled` (search env and IAM),
 `schedules_enabled` (everything of section 4). A tofu test checks the fire queue policy admits
 only the scheduler role.
+
+As built (T5), differences from the above:
+
+- **The screen guardrail is not behind `memory_enabled`:** it is always created and its env always
+  set, like the output guard, because `ask_member` and member-request answers (always wired) need
+  it, and a guardrail costs nothing until called.
+- **Memory:** `event_expiry_duration` is 7 days (the provider requires one; the core writes no
+  events). No `indexed_key` for `visibility`: if spike 1 shows `metadataFilters` needs one, add it
+  before records exist, since changing it may replace the memory. Turning `memory_enabled` off
+  deletes the memory and its records.
+- **Browser actions** are not behind a switch (T1's sessions have none).
+- **eve:** no new variables, as above.
+- **Outputs:** `screen_guardrail`, `memory_id`, `schedule_fire_queue` for the live checks in
+  [deploy.md](deploy.md), "Agent tools".
 
 ## 11. Telemetry (ids only)
 

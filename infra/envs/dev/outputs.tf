@@ -63,3 +63,17 @@ output "guardrail" {
 output "recordings_bucket" {
   value = aws_s3_bucket.recordings.bucket
 }
+
+output "screen_guardrail" {
+  value = { id = aws_bedrock_guardrail.screen.guardrail_id, version = aws_bedrock_guardrail_version.screen.version }
+}
+
+# Null while memory_enabled is off.
+output "memory_id" {
+  value = one(aws_bedrockagentcore_memory.main[*].id)
+}
+
+# Null while schedules_enabled is off.
+output "schedule_fire_queue" {
+  value = one(aws_sqs_queue.schedule_fire[*].url)
+}
