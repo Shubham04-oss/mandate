@@ -16,6 +16,19 @@ const NOTHING_WITHOUT_GRANT: &str =
     "permit (principal, action, resource) when { context.granted };";
 const GUEST_NEVER_UNATTENDED: &str =
     "permit (principal, action, resource) when { !context.guest };";
+const READ_ONLY_RUN_ONLY_READS: &str = r#"
+permit (principal, action, resource is Tool)
+when { !(context.scheduled && context.run_mode == "read_only" && resource.effect != "read") };
+"#;
+const SCHEDULED_UNATTENDED_ONLY_READ_WRITE: &str = r#"
+permit (principal, action, resource is Tool)
+when { !(context.scheduled && context.run_mode != "read_write" && resource.effect != "read") };
+"#;
+const SCHEDULED_MODE_KNOWN: &str = r#"
+permit (principal, action, resource)
+when { !context.scheduled || context.run_mode == "read_only"
+       || context.run_mode == "writes_ask" || context.run_mode == "read_write" };
+"#;
 
 fn policies_dir() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../policies"))
@@ -163,6 +176,90 @@ async fn removing_the_guest_forbid_breaks_proof_three() {
     assert_eq!(rest.num_of_policies() + 1, all.num_of_policies());
     let cex = counterexamples(&rest, GUEST_NEVER_UNATTENDED, &["invoke_unattended"]).await;
     assert!(!cex.is_empty(), "proof 3 held without the guest forbid");
+}
+
+/// Every policy but the one with this `@id`, which must exist.
+fn without(id: &str) -> PolicySet {
+    let all = platform();
+    let rest = all.policies().filter(|p| p.annotation("id") != Some(id));
+    let rest = PolicySet::from_policies(rest.cloned()).unwrap();
+    assert_eq!(rest.num_of_policies() + 1, all.num_of_policies(), "{id}");
+    rest
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_read_only_run_is_allowed_only_reads() {
+    if cvc5_missing() {
+        return;
+    }
+    let both = ["invoke", "invoke_unattended"];
+    let cex = counterexamples(&platform(), READ_ONLY_RUN_ONLY_READS, &both).await;
+    assert!(cex.is_empty(), "counterexample:\n{}", cex.join("\n"));
+}
+
+#[tokio::test]
+#[ignore]
+async fn removing_scheduled_read_only_breaks_proof_four() {
+    if cvc5_missing() {
+        return;
+    }
+    let rest = without("scheduled_read_only");
+    let cex = counterexamples(&rest, READ_ONLY_RUN_ONLY_READS, &["invoke"]).await;
+    assert!(!cex.is_empty(), "proof 4 held without its forbid");
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_scheduled_run_is_unattended_beyond_reads_only_in_read_write() {
+    if cvc5_missing() {
+        return;
+    }
+    let cex = counterexamples(
+        &platform(),
+        SCHEDULED_UNATTENDED_ONLY_READ_WRITE,
+        &["invoke_unattended"],
+    )
+    .await;
+    assert!(cex.is_empty(), "counterexample:\n{}", cex.join("\n"));
+}
+
+#[tokio::test]
+#[ignore]
+async fn removing_scheduled_writes_ask_breaks_proof_five() {
+    if cvc5_missing() {
+        return;
+    }
+    let rest = without("scheduled_writes_ask");
+    let cex = counterexamples(
+        &rest,
+        SCHEDULED_UNATTENDED_ONLY_READ_WRITE,
+        &["invoke_unattended"],
+    )
+    .await;
+    assert!(!cex.is_empty(), "proof 5 held without its forbid");
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_unknown_run_mode_is_allowed_nothing() {
+    if cvc5_missing() {
+        return;
+    }
+    let both = ["invoke", "invoke_unattended"];
+    let cex = counterexamples(&platform(), SCHEDULED_MODE_KNOWN, &both).await;
+    assert!(cex.is_empty(), "counterexample:\n{}", cex.join("\n"));
+}
+
+#[tokio::test]
+#[ignore]
+async fn removing_scheduled_mode_known_breaks_proof_six() {
+    if cvc5_missing() {
+        return;
+    }
+    let rest = without("scheduled_mode_known");
+    let cex = counterexamples(&rest, SCHEDULED_MODE_KNOWN, &["invoke"]).await;
+    assert!(!cex.is_empty(), "proof 6 held without its forbid");
 }
 
 // A renamed or misspelled action must fail the proof, not pass it vacuously. Needs no solver.

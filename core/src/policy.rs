@@ -76,6 +76,10 @@ pub struct PolicyInput {
     pub approved: bool,
     /// The speaker may not use the agent (channels.md §4): never unattended.
     pub guest: bool,
+    /// An agent-principal call of a scheduled run (tools.md 4.3).
+    pub scheduled: bool,
+    /// The run's effective mode; `ReadWrite` for a member's turn, which it does not narrow.
+    pub run_mode: RunMode,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -197,6 +201,14 @@ impl Policy {
                 "guest".to_owned(),
                 RestrictedExpression::new_bool(input.guest),
             ),
+            (
+                "scheduled".to_owned(),
+                RestrictedExpression::new_bool(input.scheduled),
+            ),
+            (
+                "run_mode".to_owned(),
+                RestrictedExpression::new_string(input.run_mode.as_str().to_owned()),
+            ),
         ])
         .ok()?;
         let request = Request::new(agent, action, tool, context, Some(&self.schema)).ok()?;
@@ -225,6 +237,8 @@ mod tests {
             standing,
             approved,
             guest: false,
+            scheduled: false,
+            run_mode: RunMode::ReadWrite,
         }
     }
 
@@ -284,6 +298,43 @@ mod tests {
             i.granted = false;
             assert_eq!(p.decide(&i), Decision::Refuse, "{e:?}");
         }
+    }
+
+    #[test]
+    fn a_scheduled_run_is_narrowed_by_its_mode() {
+        use Decision::*;
+        use Effect::*;
+        use RunMode::*;
+        let p = real();
+        // (mode, effect, decision) for a standing grant, not yet approved.
+        let rows = [
+            (ReadOnly, Read, Run),
+            (ReadOnly, Write, Refuse),
+            (ReadOnly, External, Refuse),
+            (ReadOnly, Delete, Refuse),
+            (WritesAsk, Read, Run),
+            (WritesAsk, Write, Ask),
+            (WritesAsk, External, Ask),
+            (WritesAsk, Delete, Ask),
+            (ReadWrite, Read, Run),
+            (ReadWrite, Write, Run),
+            (ReadWrite, External, Ask),
+            (ReadWrite, Delete, Ask),
+        ];
+        for (mode, effect, want) in rows {
+            let mut i = input(true, true, false, effect);
+            i.scheduled = true;
+            i.run_mode = mode;
+            assert_eq!(p.decide(&i), want, "{mode:?} {effect:?}");
+        }
+        // read_write runs a Write only under a standing grant, as a member's turn does.
+        let mut i = input(true, false, false, Write);
+        i.scheduled = true;
+        assert_eq!(p.decide(&i), Ask);
+        // A member's turn is not narrowed by a mode it does not have.
+        let mut i = input(true, true, false, Write);
+        i.run_mode = ReadOnly;
+        assert_eq!(p.decide(&i), Run);
     }
 
     #[test]

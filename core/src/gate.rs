@@ -1,7 +1,7 @@
 //! The gate: the one place a tool call is decided (run, ask, or refuse), audited, failing closed.
 use crate::assertion::{Assertion, Principal};
 use crate::ids::{MemberId, ToolId};
-use crate::policy::{Decision, Effect, Policy, PolicyInput};
+use crate::policy::{Decision, Effect, Policy, PolicyInput, RunMode};
 use crate::store::{self, ApprovalCall, AuditEntry, Store, StoreError, Tx};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
@@ -72,6 +72,9 @@ async fn decide(
         standing,
         approved: false,
         guest,
+        // ponytail: member turns only until T2's run checks set these for an agent principal.
+        scheduled: false,
+        run_mode: RunMode::ReadWrite,
     };
     let refuse = |reason, parents| {
         Ok((
