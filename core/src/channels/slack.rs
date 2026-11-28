@@ -791,6 +791,10 @@ impl Adapter for SlackAdapter {
                 collect(v, &mut out)?;
             }
         }
+        // No separator after the last string, so streamed pieces join into the text people see.
+        if out.ends_with('\n') {
+            out.pop();
+        }
         Ok(out)
     }
 }

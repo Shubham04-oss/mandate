@@ -148,10 +148,51 @@ logs go to CloudWatch only, as before.
   token or a dashboard admin) could add ingress rules into the VPC. Keep that token scoped to this
   account only; tofu reverts such drift on the next apply.
 
+## Channels (ORY-89)
+
+The core is in front of every channel and behind it ([channels.md](channels.md) 3, 5, 7, 8).
+
+- **In, through the gateway only.** A provider webhook is answered only after its signature checks
+  (Slack: HMAC-SHA256 over the raw body, compared in constant time, timestamp within 5 minutes).
+  Then the core maps the workspace to its tenant, the sender to a linked member and the place to an
+  opaque space, and forwards to eve with a `forward` assertion over the exact bytes it sends. eve
+  never sees a provider signature or secret, and accepts nothing without that assertion.
+- **Who is forwarded.** Only a linked member whose member row still exists, in that workspace's own
+  tenant; never a bot, and never channel chatter outside a mention, a DM or a thread the core already
+  bound. An unlinked sender gets one link prompt an hour from the core itself. A provider retry with
+  the same event id reaches eve once.
+- **Clicks are the core's.** An approval button (`mandate:decide`) is handled by the core and never
+  forwarded; eve's own controls are dropped. A typed "yes" never decides: only a signed decision
+  token, from the linked recipient, through a verified provider request.
+- **Each token has one purpose and one acceptor:** `forward` (gateway to eve; the registry trades
+  it for a turn token), `turn` (`/mcp`, the registry, renewal), `answer` (eve's HTTP channel). The
+  registry accepts a report only for the thread, agent, space, tenant and eve channel the token
+  names, and never moves a session from one conversation to another.
+- **Out, through the proxy only.** eve holds a dummy bot token that only selects the installation,
+  plus one proxy key per environment (constant-time compared; not per turn until eve can show the
+  turn, so a compromised eve can post guarded text into any channel with a live thread). Every call
+  is re-checked: a non-loopback peer, a live installation, an allowlisted method, and a channel that
+  heard from a person in the last 24 hours. Impersonation fields are stripped and unfurls are off.
+- **Guarded on the way out.** Every person-visible string of an outgoing message (unknown block
+  types are refused, not passed) passes the output guard; a stream or an edited message is guarded
+  whole, at most once a second. A block or a guard error withholds it (fail closed): the guard's
+  notice takes its place, nothing more of it is sent, and the withholding is audited and published
+  in one transaction.
+- **Tokens.** Each workspace's bot token lives in Secrets Manager under the environment's prefix and
+  KMS key, is cached at most 5 minutes, and is used for one call at a time; `Secret` prints
+  `[redacted]`. Uninstalling or removing an installation turns it off in the transaction that
+  publishes `channel.removed.v1`; `channel-cleanup` then revokes the token and deletes the secret.
+  Slack's upload URLs and file URLs reach eve only as proxy URLs; the proxy fetches only this team's
+  files from `files.slack.com`, resolves Slack's hosts to public addresses only and follows no
+  redirect.
+- **Ids only past the gateway.** Provider ids, phone numbers, message text and tokens never reach an
+  assertion, an event, a span or a log; spaces are `sp-` ids. A member who leaves the org is unlinked
+  in the removal's transaction.
+
 ## What a compromise of each part can do
 
-- **eve:** stall or confuse conversations; request tools the core will refuse. No credentials, no
-  widened access.
+- **eve:** stall or confuse conversations; request tools the core will refuse; post guarded text
+  into a channel with a live thread. No credentials, no widened access.
 - **A browser session:** act within the one task it was opened for, with whatever login that task
   had; recorded.
 - **The web app:** show wrong information; cannot approve without the core verifying the approver.

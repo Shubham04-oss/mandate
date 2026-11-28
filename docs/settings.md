@@ -37,10 +37,15 @@ create table settings (
 ```
 
 API (stream A): `GET /v1/settings?scope=<scope>&id=<id>` returns the effective value of each
-setting in that scope and where it came from (`default`, `org`, `space`, `member`).
-`PUT /v1/settings/<scope>/<name>` with `{ "id"?, "value" }` and `DELETE` (back to the default),
-both with the web API's session and CSRF checks. Settings with their own routes (installations,
-linked identities) are changed there, not here.
+setting in that scope and where it came from (`default`, `org`, `space`, `member`):
+`{ "settings": [{ "name", "kind"?, "value", "source" }] }`. `PUT /v1/settings/<scope>/<name>` with
+`{ "id"?, "value" }` and `DELETE` with `?id=` (back to the next scope up, or the default), both
+with the web API's session and CSRF checks. `id` is the space for `space`, the caller (or absent)
+for `member`, and the kind (`slack`, `whatsapp`, `sms`) for a per-kind org setting
+(`channels.streaming`), which is stored with that kind as its `scope_id`; other org settings take
+no `id`. Org and space settings are changed by org admins only (403 otherwise); an unknown name or
+value, or a scope the setting does not have, is 422. Settings with their own routes
+(installations, linked identities) are changed there, not here.
 
 ## Channels
 

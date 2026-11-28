@@ -106,9 +106,9 @@ Mandate Twilio number per environment, shared by all orgs (owner to confirm, sec
 `<team>:<user>`; phone kinds use E.164 (`+15551234567`). A link whose member is gone or inactive
 counts as unlinked.
 
-**Unlinked senders are never forwarded.** The core answers them itself with a link prompt (Slack
-ephemeral message; WhatsApp or SMS reply), at most once per hour per sender. Bots, including our own
-app, are dropped.
+**Unlinked senders are never forwarded.** The core answers them itself with a link prompt (Slack: a
+DM from the app, since `Adapter::prompt_link` knows the sender but not the channel; WhatsApp or SMS
+reply), at most once per hour per sender. Bots, including our own app, are dropped.
 
 **Which agent answers.** In order: the agent already bound to the thread (`channel_threads.agent`);
 else the installation's agent, if the org set one (a team bot app); else the sender's personal
@@ -233,10 +233,14 @@ What the gateway does with a verified request, in order:
    already has a `channel_threads` row. Plain `message` events that also mention the app are
    dropped (eve gets the `app_mention`).
 10. In one tenant transaction: upsert the space and the thread binding (agent chosen per section 4),
-    touch `last_inbound_at`, record the event id. Commit before forwarding, so the registry and proxy
-    see the binding.
-11. Rewrite file URLs in the body (`url_private`, `url_private_download`, `permalink` on files) to
-    the proxy's file base. Mint a forward assertion over the rewritten body.
+    touch `last_inbound_at`. Commit before forwarding, so the registry and proxy see the binding.
+    *As built:* the event id is recorded once eve answers 2xx (a dropped message records it at
+    once), so a forward that failed with 503 is forwarded again on Slack's retry instead of being
+    lost to the dedupe.
+11. Rewrite file URLs in the body to the proxy's file base: every `files.slack.com` URL on a file
+    object (`url_private`, `url_private_download`, thumbnails) moves to
+    `{MANDATE_CORE_PRIVATE_URL}/private/v1/channels/slack/files/`, and any other URL on it
+    (`permalink`) is removed. Mint a forward assertion over the rewritten body.
 12. Forward: `POST {MANDATE_EVE_URL}/eve/v1/slack` (Twilio: `/eve/v1/whatsapp/messages`) with the
     original content type, `Authorization: Bearer <forward assertion>`, `traceparent`, and no
     `X-Slack-*` header. Twilio: `X-Twilio-Signature` re-signed with `MANDATE_TWILIO_RESIGN_KEY` over
@@ -262,6 +266,14 @@ What the gateway does with a verified request, in order:
 
 The settings routes of [settings.md](settings.md) (`GET /v1/settings`, `PUT` and `DELETE
 /v1/settings/<scope>/<name>`) are stream A's.
+
+*As built (stream A):* the Slack install and link flows, `enable`, installations and identities are
+served. Not yet: the phone link routes (`/v1/channels/{kind}/link` and `/verify`), which need
+Twilio's sender (stream E), and `continue`. `continue` is blocked on the contract: eve's
+`/mandate/v1/sessions` requires a forward token that names a `channel_threads` row for every
+target, a web target has no installation to hang one on, and a Slack DM started without `threadTs`
+gets eve's address `slack:<channel>:key-<sha256(idempotencyKey)[..32]>`, which the core must bind
+before it calls eve. The owner decides the web target's binding before it is built.
 
 Existing routes change (stream B): `GET /v1/conversations` lists every conversation the member took
 part in (`conversation_turns`) with a new `channel` field; `POST /v1/conversations/{id}/messages`
@@ -327,7 +339,11 @@ Initial Slack allowlist (the spike confirms the exact set eve 1.5 uses): `auth.t
 `chat.appendStream`, `chat.stopStream`, `assistant.threads.setStatus`, `assistant.threads.setTitle`,
 `assistant.threads.setSuggestedPrompts`, `reactions.add`, `reactions.remove`,
 `conversations.info`, `conversations.replies`, `files.getUploadURLExternal`,
-`files.completeUploadExternal`.
+`files.completeUploadExternal`, and, read from eve 1.5's Slack code, `chat.getPermalink` and
+`conversations.open`. *As built:* step 4 applies to every call that names a channel (`channel` or
+`channel_id`), reads included, so `conversations.replies` cannot read a channel without a live
+thread; a `chat.update` is guarded and paced like a stream piece (eve 1.5 edits its reply as it
+streams), and a newer edit of the same message replaces one still waiting for its pass.
 
 **How eve authenticates to the proxy:** eve's channel `api.fetch` override adds
 `x-mandate-proxy-key` to every request it sends to the configured bases; eve's docs say that header
@@ -536,7 +552,8 @@ create table channel_threads (
   id uuid not null,
   installation uuid not null,
   space text not null,
-  -- eve's continuation token: Slack "<channel>:<thread_ts>", Twilio "<from>:<to>".
+  -- eve's continuation token as its hooks report it: Slack "slack:<channel>:<thread_ts>" (thread_ts
+  -- is the message's own ts for a new thread, a DM included), Twilio "<from>:<to>".
   thread_key text not null,
   agent text not null,
   conversation uuid,
@@ -842,7 +859,8 @@ pub enum Inbound {
     Lifecycle { install: ExternalId, removed: bool },
     CoreAction { install: InstallKey, sender: ExternalUser, token: String },
     Message { install: InstallKey, sender: Sender, space: (ExternalId, SpaceKind),
-              thread: ThreadKey, event_id: Option<String> },
+              thread: ThreadKey, event_id: Option<String>,
+              opens: bool },  // as landed: a mention or DM may open a thread
     Ignore,
 }
 pub enum InstallKey { Team(ExternalId), Shared }
@@ -1054,6 +1072,7 @@ Core (`infra/envs/dev/ecs.tf`, stream D):
 | `MANDATE_DECISION_KEY` | `core/decision-key` | 32 random bytes; core only |
 | `MANDATE_CREDENTIAL_PREFIX` | no | `mandate-<env>/channels/`; runtime-created secrets, never in tofu |
 | `MANDATE_CREDENTIAL_KMS_KEY` | no | the environment's KMS key ARN; `CreateSecret` must pass it as `KmsKeyId` (IAM refuses any other) |
+| `MANDATE_CORE_PRIVATE_URL` | no | `http://core.<ns>:8080`, the core's private origin as eve reaches it (eve has it already); the file and upload URLs eve is handed point there. Without it the gateway removes file URLs and the proxy refuses uploads (stream D adds it to `core_channels_environment`) |
 | `MANDATE_TWILIO_ACCOUNT_SID` | no | (E) |
 | `MANDATE_TWILIO_AUTH_TOKEN` | `core/twilio-auth-token` | (E) |
 | `MANDATE_TWILIO_RESIGN_KEY` | `twilio-resign-key` (core and eve) | (E) |

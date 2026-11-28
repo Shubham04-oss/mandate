@@ -50,9 +50,15 @@ impl ChannelKind {
 /// Private routes refuse a loopback peer (the tunnel's `cloudflared` runs there; eve does not)
 /// and a request with no known peer at all.
 pub(crate) fn private_peer(ext: &http::Extensions) -> bool {
-    ext.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .is_some_and(|c| {
-            let ip = c.0.ip();
+    use axum::extract::ConnectInfo;
+    use axum::extract::connect_info::MockConnectInfo;
+    use std::net::SocketAddr;
+    // What the `ConnectInfo` extractor reads: the served peer, or a test's mock of it.
+    ext.get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0)
+        .or_else(|| ext.get::<MockConnectInfo<SocketAddr>>().map(|m| m.0))
+        .is_some_and(|peer| {
+            let ip = peer.ip();
             let mapped = match ip {
                 std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map(std::net::IpAddr::V4),
                 v4 => Some(v4),
