@@ -206,6 +206,9 @@ impl Registry {
         if !matches!(a.purpose(), Purpose::Forward | Purpose::Turn) {
             return Err(Refusal::Unauthorized);
         }
+        // ponytail: an agent principal's reports (a scheduled run, tools.md 4.3) are T2's;
+        // refused until then.
+        let member = a.speaker().cloned().ok_or(Refusal::Forbidden)?;
         let session = EveSessionId::parse(&r.session_id).map_err(|_| Refusal::Invalid)?;
         let turn = match (&r.turn_id, r.event) {
             (Some(t), _) => Some(EveSessionId::parse(t).map_err(|_| Refusal::Invalid)?),
@@ -217,7 +220,7 @@ impl Registry {
         let mut tx = self.store.begin(&a.tenant).await?;
         // Another conversation already holds this session: never rebind it.
         let (conv, space) = match a.purpose() {
-            Purpose::Forward => self.by_thread(&mut tx, &a, r, &session).await?,
+            Purpose::Forward => self.by_thread(&mut tx, &a, &member, r, &session).await?,
             _ => self.by_conversation(&mut tx, &a, r, &session).await?,
         };
         let holder: Option<Uuid> = sqlx::query_scalar(
@@ -232,9 +235,7 @@ impl Registry {
             return Err(Refusal::Conflict);
         }
         match (r.event, &turn) {
-            (ReportEvent::TurnStarted, Some(t)) => {
-                turn_started(&mut tx, conv, t, &a.member).await?
-            }
+            (ReportEvent::TurnStarted, Some(t)) => turn_started(&mut tx, conv, t, &member).await?,
             (ReportEvent::TurnSettled, Some(t)) => {
                 sqlx::query(
                     "update conversation_turns set settled_at = now() \
@@ -257,7 +258,8 @@ impl Registry {
         let grant = Assertion {
             tenant: a.tenant.clone(),
             principal: Some(PrincipalKind::Member),
-            member: a.member.clone(),
+            member: Some(member),
+            run: None,
             agent: a.agent.clone(),
             space,
             conversation: Some(conv),
@@ -279,6 +281,7 @@ impl Registry {
         &self,
         tx: &mut Tx,
         a: &Assertion,
+        member: &MemberId,
         r: &Report,
         session: &EveSessionId,
     ) -> Result<(Uuid, Option<SpaceId>), Refusal> {
@@ -331,7 +334,7 @@ impl Registry {
              values (current_setting('mandate.tenant'), $1, $2, $3, $4, '', 'working', $5, $6, $7, $8)",
         )
         .bind(id)
-        .bind(a.member.as_str())
+        .bind(member.as_str())
         .bind(a.agent.as_str())
         .bind(session.as_str())
         .bind(kind.as_str())

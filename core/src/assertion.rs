@@ -19,6 +19,13 @@ pub enum PrincipalKind {
     Agent,
 }
 
+/// Who a verified turn runs as: a member speaking, or the agent itself for one scheduled run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Principal {
+    Member(MemberId),
+    Agent { run: Uuid },
+}
+
 /// What a token is for; each purpose has exactly one acceptor (docs/channels.md, section 5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,8 +66,13 @@ pub struct Assertion {
     pub tenant: TenantId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub principal: Option<PrincipalKind>,
-    pub member: MemberId,
+    /// The speaker; set exactly when the principal is `member`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<MemberId>,
     pub agent: AgentId,
+    /// The `schedule_runs` row an `agent` principal runs for; set exactly then (tools.md 4.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<SpaceId>,
     /// Set on turn and answer tokens once the core knows the conversation.
@@ -82,16 +94,31 @@ impl Assertion {
         self.purpose.unwrap_or(Purpose::Turn)
     }
 
-    pub fn principal(&self) -> PrincipalKind {
+    pub fn principal_kind(&self) -> PrincipalKind {
         self.principal.unwrap_or(PrincipalKind::Member)
     }
 
-    /// The field rules of section 5 that serde alone cannot express.
+    /// Who the turn runs as; `None` only for an assertion `verify` refuses as malformed.
+    pub fn principal(&self) -> Option<Principal> {
+        match (self.principal_kind(), &self.member, self.run) {
+            (PrincipalKind::Member, Some(m), None) => Some(Principal::Member(m.clone())),
+            (PrincipalKind::Agent, None, Some(run)) => Some(Principal::Agent { run }),
+            _ => None,
+        }
+    }
+
+    /// The speaking member; `None` for an agent principal.
+    pub fn speaker(&self) -> Option<&MemberId> {
+        match self.principal() {
+            Some(Principal::Member(_)) => self.member.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The field rules of section 5 (and tools.md 4.3) that serde alone cannot express.
     fn well_formed(&self) -> bool {
         let forward = self.purpose() == Purpose::Forward;
-        // ponytail: `member` is still required, so an agent principal is refused here (fail
-        // closed) until the agent-principal work makes it optional and the gate refuses it.
-        self.principal() == PrincipalKind::Member
+        self.principal().is_some()
             && (forward || (self.thread.is_none() && self.body.is_none()))
             && (!forward || self.thread.is_some())
     }
@@ -168,8 +195,9 @@ mod tests {
         Assertion {
             tenant: TenantId::parse("acme").unwrap(),
             principal: None,
-            member: MemberId::parse("m1").unwrap(),
+            member: Some(MemberId::parse("m1").unwrap()),
             agent: AgentId::parse("a1").unwrap(),
+            run: None,
             space: space.map(|s| SpaceId::parse(s).unwrap()),
             conversation: None,
             thread: None,
@@ -224,7 +252,11 @@ mod tests {
             br#"{"tenant":"acme","member":"m1","agent":"a1","space":"s1","expires_at":1000}"#;
         let a = verify(&raw(json, &key(1)), &key(1).verifying_key(), 0).unwrap();
         assert_eq!(a.purpose(), Purpose::Turn);
-        assert_eq!(a.principal(), PrincipalKind::Member);
+        assert_eq!(a.principal_kind(), PrincipalKind::Member);
+        assert_eq!(
+            a.principal(),
+            Some(Principal::Member(MemberId::parse("m1").unwrap()))
+        );
         // And a token without new fields serializes without them, as eve's verifier expects.
         let wire = serde_json::to_value(sample(None)).unwrap();
         let keys: Vec<_> = wire.as_object().unwrap().keys().cloned().collect();
@@ -292,12 +324,47 @@ mod tests {
                 "{bad:?}"
             );
         }
-        // An agent principal without a member (the contract's wire form) is refused too.
-        let json = br#"{"tenant":"acme","principal":"agent","agent":"a1","expires_at":1000}"#;
+    }
+
+    #[test]
+    fn an_agent_principal_has_a_run_and_no_member_and_a_member_the_reverse() {
+        let vk = key(1).verifying_key();
+        let run = Uuid::from_u128(9);
+        let agent = Assertion {
+            principal: Some(PrincipalKind::Agent),
+            member: None,
+            run: Some(run),
+            ..sample(Some("sp-1"))
+        };
+        let back = verify(&sign(&agent, &key(1)), &vk, 0).unwrap();
+        assert_eq!(back.principal(), Some(Principal::Agent { run }));
+        assert_eq!(back.speaker(), None);
+        assert_eq!(sample(None).speaker().map(MemberId::as_str), Some("m1"));
+        // The contract's wire form (tools.md 4.3) parses as an agent principal.
+        let json = br#"{"tenant":"acme","principal":"agent","agent":"a1",
+            "run":"00000000-0000-0000-0000-000000000009","expires_at":1000}"#;
         assert_eq!(
-            verify_with_grace(&raw(json, &key(1)), &vk, 0, 0),
-            Err(AssertionError::Malformed)
+            verify(&raw(json, &key(1)), &vk, 0).map(|a| a.principal()),
+            Ok(Some(Principal::Agent { run }))
         );
+        for bad in [
+            // An agent principal without a run, or with a member as well.
+            r#"{"tenant":"acme","principal":"agent","agent":"a1","expires_at":1000}"#,
+            r#"{"tenant":"acme","principal":"agent","member":"m1","agent":"a1",
+                "run":"00000000-0000-0000-0000-000000000009","expires_at":1000}"#,
+            // A member principal (stated or by default) without a member, or with a run.
+            r#"{"tenant":"acme","agent":"a1","expires_at":1000}"#,
+            r#"{"tenant":"acme","principal":"member","agent":"a1","expires_at":1000}"#,
+            r#"{"tenant":"acme","member":"m1","agent":"a1",
+                "run":"00000000-0000-0000-0000-000000000009","expires_at":1000}"#,
+            r#"{"tenant":"acme","member":"m1","agent":"a1","run":"nope","expires_at":1000}"#,
+        ] {
+            assert_eq!(
+                verify_with_grace(&raw(bad.as_bytes(), &key(1)), &vk, 0, 0),
+                Err(AssertionError::Malformed),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

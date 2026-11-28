@@ -89,10 +89,11 @@ fn policy() -> Policy {
 fn token(t: &TenantId, expires_at: i64) -> String {
     let a = Assertion {
         tenant: t.clone(),
-        member: MemberId::parse("ann").unwrap(),
+        member: Some(MemberId::parse("ann").unwrap()),
         agent: AgentId::parse("bot").unwrap(),
         space: None,
         principal: None,
+        run: None,
         conversation: None,
         thread: None,
         body: None,
@@ -209,10 +210,11 @@ async fn missing_or_bad_assertion_is_401() {
     let other_key = assertion::sign(
         &Assertion {
             tenant: t.clone(),
-            member: MemberId::parse("ann").unwrap(),
+            member: Some(MemberId::parse("ann").unwrap()),
             agent: AgentId::parse("bot").unwrap(),
             space: None,
             principal: None,
+            run: None,
             conversation: None,
             thread: None,
             body: None,
@@ -361,10 +363,11 @@ async fn mcp_refuses_forward_and_answer_tokens() {
     let t = tenant();
     let base = Assertion {
         tenant: t.clone(),
-        member: MemberId::parse("ann").unwrap(),
+        member: Some(MemberId::parse("ann").unwrap()),
         agent: AgentId::parse("bot").unwrap(),
         space: None,
         principal: None,
+        run: None,
         conversation: Some(Uuid::new_v4()),
         thread: None,
         body: None,
@@ -575,10 +578,11 @@ async fn open_turn(t: &TenantId) -> Uuid {
 fn turn_token(t: &TenantId, member: &str, conversation: Option<Uuid>, expires_at: i64) -> String {
     let a = Assertion {
         tenant: t.clone(),
-        member: MemberId::parse(member).unwrap(),
+        member: Some(MemberId::parse(member).unwrap()),
         agent: AgentId::parse("bot").unwrap(),
         space: Some(mandate::ids::SpaceId::parse("sp-1").unwrap()),
         principal: None,
+        run: None,
         conversation,
         thread: None,
         body: None,
@@ -634,7 +638,7 @@ async fn renewal_gives_a_fresh_turn_token_for_an_open_turn_even_past_expiry() {
     )
     .unwrap();
     assert_eq!(fresh.purpose(), assertion::Purpose::Turn);
-    assert_eq!(fresh.member.as_str(), "ann");
+    assert_eq!(fresh.speaker().unwrap().as_str(), "ann");
     assert_eq!(fresh.conversation, Some(conv));
     assert_eq!(fresh.space.as_ref().map(|s| s.as_str()), Some("sp-1"));
     assert_eq!(body["expires_at"], fresh.expires_at);

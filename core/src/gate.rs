@@ -1,7 +1,7 @@
 //! The gate: the one place a tool call is decided (run, ask, or refuse), audited, failing closed.
-use crate::assertion::{Assertion, PrincipalKind};
+use crate::assertion::{Assertion, Principal};
 use crate::ids::{MemberId, ToolId};
-use crate::policy::{Decision, Effect, Policy, PolicyInput};
+use crate::policy::{Decision, Effect, Policy, PolicyInput, RunMode};
 use crate::store::{self, ApprovalCall, AuditEntry, Store, StoreError, Tx};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
@@ -57,6 +57,7 @@ async fn decide(
     tx: &mut Tx,
     policy: &Policy,
     who: &Assertion,
+    member: &MemberId,
     tool: &ToolId,
     effect: Effect,
     now: OffsetDateTime,
@@ -71,6 +72,9 @@ async fn decide(
         standing,
         approved: false,
         guest,
+        // ponytail: member turns only until T2's run checks set these for an agent principal.
+        scheduled: false,
+        run_mode: RunMode::ReadWrite,
     };
     let refuse = |reason, parents| {
         Ok((
@@ -79,22 +83,18 @@ async fn decide(
             input(parents, false, false, false),
         ))
     };
-    // Until schedules land, nothing runs as the agent itself (channels.md §4).
-    if who.principal() == PrincipalKind::Agent {
-        return refuse("agent_principal", vec![]);
-    }
     let Some(parents) = store::agent_parents(tx, &who.agent).await? else {
         return refuse("unknown_agent", vec![]);
     };
     // Membership now, not at minting: a removal applies on the next call, not after the TTL.
-    let guest = !store::may_use_agent(tx, &who.member, &who.agent).await?;
+    let guest = !store::may_use_agent(tx, member, &who.agent).await?;
     if guest {
         // A guest is a member of this org speaking in a channel space; anywhere else (the web, a
         // direct client) someone who may not use the agent is refused as before.
         let Some(space) = &who.space else {
             return refuse("not_member", parents);
         };
-        if !store::is_member(tx, &who.member).await? {
+        if !store::is_member(tx, member).await? {
             return refuse("not_member", parents);
         }
         if store::guests_refused(tx, space).await? {
@@ -109,10 +109,15 @@ async fn decide(
 }
 
 /// The approval call this assertion's call would ask for or spend.
-fn call<'a>(who: &'a Assertion, tool: &'a ToolId, args: &'a serde_json::Value) -> ApprovalCall<'a> {
+fn call<'a>(
+    who: &'a Assertion,
+    member: &'a MemberId,
+    tool: &'a ToolId,
+    args: &'a serde_json::Value,
+) -> ApprovalCall<'a> {
     ApprovalCall {
         agent: &who.agent,
-        member: &who.member,
+        member,
         tool,
         args,
         conversation: who.conversation,
@@ -128,12 +133,20 @@ async fn run_in_tx(
     args: &serde_json::Value,
     now: OffsetDateTime,
 ) -> Result<Outcome, StoreError> {
+    // ponytail: nothing runs as the agent itself, unaudited (audit has no principal_kind or run
+    // yet), until T2's run checks and 0031 land (tools.md 4.3); no agent token is minted before.
+    let Some(Principal::Member(member)) = who.principal() else {
+        return Ok(Outcome::Refuse {
+            reason: "agent_principal",
+        });
+    };
+    let member = &member;
     let hash = args_hash(args);
-    let (mut d, reason, mut input) = decide(tx, policy, who, tool, effect, now).await?;
+    let (mut d, reason, mut input) = decide(tx, policy, who, member, tool, effect, now).await?;
     let mut spent = None;
     if d == Decision::Ask {
         // Spent in this transaction, so the run and the spend commit together or not at all.
-        spent = store::consume_approval(tx, &call(who, tool, args), now).await?;
+        spent = store::consume_approval(tx, &call(who, member, tool, args), now).await?;
         if spent.is_some() {
             input.approved = true;
             d = policy.decide(&input);
@@ -144,7 +157,7 @@ async fn run_in_tx(
     let (outcome, decision) = match d {
         Decision::Run => (Outcome::Run, "run"),
         Decision::Ask => {
-            let id = store::request_approval(tx, &call(who, tool, args), now).await?;
+            let id = store::request_approval(tx, &call(who, member, tool, args), now).await?;
             approval = Some((id, None));
             (Outcome::Ask { approval: id }, "ask")
         }
@@ -159,13 +172,15 @@ async fn run_in_tx(
         Outcome::Refuse { reason } => Some(reason.to_owned()),
         _ => None,
     };
-    audit(tx, who, tool, hash, decision, reason, approval).await?;
+    audit(tx, who, member, tool, hash, decision, reason, approval).await?;
     Ok(outcome)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn audit(
     tx: &mut Tx,
     who: &Assertion,
+    member: &MemberId,
     tool: &ToolId,
     args_hash: [u8; 32],
     decision: &str,
@@ -176,7 +191,7 @@ async fn audit(
     let approved_by = approved_by.flatten();
     let e = AuditEntry {
         agent: who.agent.clone(),
-        member: who.member.clone(),
+        member: member.clone(),
         tool: tool.clone(),
         args_hash,
         decision: decision.to_owned(),
@@ -210,10 +225,14 @@ pub async fn authorize(
         Err(_) => {
             // Best effort: the database may be the thing that failed.
             let _ = async {
+                let Some(member) = who.speaker() else {
+                    return Ok(());
+                };
                 let mut tx = store.begin(&who.tenant).await?;
                 audit(
                     &mut tx,
                     who,
+                    member,
                     tool,
                     hash,
                     "refuse",
@@ -238,12 +257,16 @@ pub async fn list(
     catalog: &[(ToolId, Effect)],
     now: OffsetDateTime,
 ) -> Vec<(ToolId, Decision)> {
+    // An agent principal is listed nothing until T2's run checks land, as `run_in_tx` refuses it.
+    let Some(member) = who.speaker() else {
+        return vec![];
+    };
     let Ok(mut tx) = store.begin(&who.tenant).await else {
         return vec![];
     };
     let mut out = Vec::new();
     for (tool, effect) in catalog {
-        match decide(&mut tx, policy, who, tool, *effect, now).await {
+        match decide(&mut tx, policy, who, member, tool, *effect, now).await {
             Ok((Decision::Refuse, ..)) | Err(_) => {}
             Ok((d, ..)) => out.push((tool.clone(), d)),
         }

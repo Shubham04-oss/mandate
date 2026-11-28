@@ -217,8 +217,9 @@ impl Conversations {
     ) -> Assertion {
         Assertion {
             tenant: tenant.clone(),
-            member: member.clone(),
+            member: Some(member.clone()),
             agent: agent.clone(),
+            run: None,
             space: space.cloned(),
             principal: None,
             conversation: Some(id),
@@ -514,7 +515,7 @@ impl Conversations {
             return Ok(());
         }
         for (f, p) in facts.iter().zip(prepared) {
-            apply(&mut tx, &self.api, id, &who, f, p, &mut answers).await?;
+            apply(&mut tx, &self.api, id, (&who, &speaker), f, p, &mut answers).await?;
             if f.kind == "delivery.consumed" && c.space.is_some() {
                 // A channel conversation's member messages never pass `send`: log them here.
                 if let Some(text) = consumed_text(&f.data) {
@@ -663,7 +664,8 @@ async fn apply(
     tx: &mut Tx,
     api: &ApiState,
     id: Uuid,
-    who: &Assertion,
+    // The relay's assertion and its speaker, whom `who` names as a member principal.
+    (who, speaker): (&Assertion, &MemberId),
     f: &Fact,
     p: Prepared,
     answers: &mut Vec<(String, bool)>,
@@ -679,7 +681,7 @@ async fn apply(
             let shown = match verdict {
                 Ok(()) => text,
                 Err(reason) => {
-                    withheld(tx, who, text, reason).await?;
+                    withheld(tx, (who, speaker), text, reason).await?;
                     NOTICE
                 }
             };
@@ -714,12 +716,12 @@ async fn apply(
             };
             match decision {
                 Some((Decision::Ask, tool, args)) => {
-                    let approval = ask(tx, who, &tool, &args).await?;
+                    let approval = ask(tx, (who, speaker), &tool, &args).await?;
                     link(tx, approval, id, interaction).await?;
                     // The owner is who reads this conversation, so `can_decide` is theirs.
                     let viewer = Session {
                         tenant: who.tenant.clone(),
-                        member: who.member.clone(),
+                        member: speaker.clone(),
                         is_admin: false,
                     };
                     let view =
@@ -783,7 +785,7 @@ async fn remember(
 /// `message.withheld.v1` in the same transaction.
 async fn withheld(
     tx: &mut Tx,
-    who: &Assertion,
+    (who, speaker): (&Assertion, &MemberId),
     text: &str,
     reason: &str,
 ) -> Result<(), StoreError> {
@@ -798,14 +800,14 @@ async fn withheld(
             // The relay guards what the web shows, whatever channel the conversation is on.
             kind: ChannelKind::Web,
             reason: why,
-            member: Some(who.member.clone()),
+            member: Some(speaker.clone()),
             conversation: who.conversation,
         },
     )
     .await?;
     let entry = AuditEntry {
         agent: who.agent.clone(),
-        member: who.member.clone(),
+        member: speaker.clone(),
         tool: ToolId::parse("guard.output")?,
         args_hash: args_hash(&Value::String(text.to_owned())),
         decision: "refuse".into(),
@@ -831,7 +833,7 @@ fn valid_eve_id(s: &str) -> bool {
 /// The approval the core's gate would ask for, created now so the owner's inbox shows it at once.
 async fn ask(
     tx: &mut Tx,
-    who: &Assertion,
+    (who, speaker): (&Assertion, &MemberId),
     tool: &ToolId,
     args: &Value,
 ) -> Result<Uuid, StoreError> {
@@ -840,7 +842,7 @@ async fn ask(
     // The same call the gate will see from eve: this speaker, conversation, tool and args.
     let call = store::ApprovalCall {
         agent: &who.agent,
-        member: &who.member,
+        member: speaker,
         tool,
         args,
         conversation: who.conversation,
@@ -850,7 +852,7 @@ async fn ask(
         tx,
         &AuditEntry {
             agent: who.agent.clone(),
-            member: who.member.clone(),
+            member: speaker.clone(),
             tool: tool.clone(),
             args_hash: hash,
             decision: "ask".into(),

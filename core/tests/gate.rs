@@ -27,10 +27,11 @@ fn tool(s: &str) -> ToolId {
 fn who(t: &TenantId) -> Assertion {
     Assertion {
         tenant: t.clone(),
-        member: MemberId::parse("ann").unwrap(),
+        member: Some(MemberId::parse("ann").unwrap()),
         agent: AgentId::parse("bot").unwrap(),
         space: None,
         principal: None,
+        run: None,
         conversation: None,
         thread: None,
         body: None,
@@ -251,7 +252,7 @@ async fn database_down_refuses() {
 
 fn as_member(t: &TenantId, m: &str) -> Assertion {
     Assertion {
-        member: MemberId::parse(m).unwrap(),
+        member: Some(MemberId::parse(m).unwrap()),
         agent: AgentId::parse("tbot").unwrap(),
         ..who(t)
     }
@@ -507,7 +508,7 @@ async fn a_team_requesters_own_approval_is_never_spent() {
 /// `bob` speaking to ann's `bot` in channel space `sp-1`: a member of the org who may not use it.
 fn guest(t: &TenantId, space: Option<&str>) -> Assertion {
     Assertion {
-        member: MemberId::parse("bob").unwrap(),
+        member: Some(MemberId::parse("bob").unwrap()),
         space: space.map(|s| mandate::ids::SpaceId::parse(s).unwrap()),
         ..who(t)
     }
@@ -614,7 +615,7 @@ async fn a_non_user_outside_a_space_or_outside_the_org_is_refused() {
     );
     // Someone who is not a member of this org is never a guest.
     let stranger = Assertion {
-        member: MemberId::parse("mallory").unwrap(),
+        member: Some(MemberId::parse("mallory").unwrap()),
         ..guest(&t, Some("sp-1"))
     };
     assert_eq!(
@@ -707,10 +708,14 @@ async fn an_agent_principal_is_refused_until_schedules_land() {
     let s = app_store().await;
     let t = tenant();
     seed(&t, &["docs.read"], true).await;
+    // The contract's shape (tools.md 4.3): a run and no member.
     let agent = Assertion {
         principal: Some(mandate::assertion::PrincipalKind::Agent),
+        member: None,
+        run: Some(Uuid::new_v4()),
         ..who(&t)
     };
+    let now = OffsetDateTime::now_utc();
     let out = authorize(
         &s,
         &policy(),
@@ -718,7 +723,7 @@ async fn an_agent_principal_is_refused_until_schedules_land() {
         &tool("docs.read"),
         Effect::Read,
         &json!({}),
-        OffsetDateTime::now_utc(),
+        now,
     )
     .await;
     assert_eq!(
@@ -727,8 +732,15 @@ async fn an_agent_principal_is_refused_until_schedules_land() {
             reason: "agent_principal"
         }
     );
-    assert_eq!(
-        audit_rows(&s, &t).await,
-        vec![("refuse".to_owned(), Some("agent_principal".to_owned()))]
-    );
+    let l = list(
+        &s,
+        &policy(),
+        &agent,
+        &[(tool("docs.read"), Effect::Read)],
+        now,
+    )
+    .await;
+    assert!(l.is_empty(), "{l:?}");
+    // ponytail: unaudited until T2's 0031 gives audit a principal_kind and run to record.
+    assert_eq!(audit_rows(&s, &t).await, vec![]);
 }

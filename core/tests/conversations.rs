@@ -697,7 +697,11 @@ async fn start_conversation_returns_201_and_starts_eve() {
     );
     let a = assertion_of(&seen[0]);
     assert_eq!(
-        (a.tenant, a.member.as_str(), a.agent.as_str()),
+        (
+            a.tenant.clone(),
+            a.speaker().unwrap().as_str(),
+            a.agent.as_str()
+        ),
         (t.clone(), "ann", "ann-op")
     );
 
@@ -981,7 +985,7 @@ async fn cancel_stops_the_turn() {
         .find(|s| s.path.ends_with("/cancel"))
         .unwrap();
     assert_eq!(cancel.path, "/eve/v1/session/wrun_FAKE01/cancel");
-    assert_eq!(assertion_of(&cancel).member.as_str(), "ann");
+    assert_eq!(assertion_of(&cancel).speaker().unwrap().as_str(), "ann");
     h.fake.push(fact_line(json!([
         { "type": "turn.settled", "data": { "turnId": "turn_0", "outcome": "cancelled" } }
     ])));
@@ -1419,7 +1423,10 @@ async fn approval_decided_resumes_the_turn() {
         json!({ "answers": [{ "interactionId": "int_1", "optionId": "approve" }] })
     );
     let a = assertion_of(&sent[0]);
-    assert_eq!((a.member.as_str(), a.agent.as_str()), ("ann", "ann-op"));
+    assert_eq!(
+        (a.speaker().unwrap().as_str(), a.agent.as_str()),
+        ("ann", "ann-op")
+    );
     finish_turn(&h.fake, true);
     h.settle(&t, &id).await;
     let got = read_sse(&h.app(&t, "ann").await, &id, None, 7).await;
@@ -1653,7 +1660,7 @@ async fn an_approval_is_bound_to_the_conversation_that_asked() {
     assert_eq!(a.len(), 1);
     let token = assertion_of(&a[0]);
     assert_eq!(token.purpose(), assertion::Purpose::Answer);
-    assert_eq!(token.member.as_str(), "ann");
+    assert_eq!(token.speaker().unwrap().as_str(), "ann");
     assert_eq!(
         token.conversation.map(|c| c.to_string()),
         Some(first.clone())
@@ -2362,7 +2369,11 @@ async fn a_forced_eve_error_calls_eves_debug_route_as_the_admin() {
     assert_eq!(call.path, "/mandate/v1/debug/error");
     let a = assertion_of(call);
     assert_eq!(
-        (a.tenant, a.member.as_str(), a.agent.as_str()),
+        (
+            a.tenant.clone(),
+            a.speaker().unwrap().as_str(),
+            a.agent.as_str()
+        ),
         (t, "ann", "debug")
     );
 }
@@ -2471,7 +2482,7 @@ async fn an_approval_that_expires_undecided_answers_eve_deny() {
     // Answered with an `answer` token for the requester, never a turn token.
     let a = assertion_of(&sent[0]);
     assert_eq!(a.purpose(), assertion::Purpose::Answer);
-    assert_eq!(a.member.as_str(), "ann");
+    assert_eq!(a.speaker().unwrap().as_str(), "ann");
     // A redelivery answers nobody again.
     assert_eq!(deliver(&h, &t).await, vec![Outcome::Skipped]);
     assert_eq!(answers(&h).len(), 1);
@@ -2609,7 +2620,10 @@ async fn continue_on_the_web_opens_a_linked_conversation_with_a_guarded_note() {
     assert_eq!(seen[0].path, "/eve/v1/session");
     assert_eq!(seen[0].body, json!({ "operationId": id }));
     let a = assertion_of(&seen[0]);
-    assert_eq!((a.member.as_str(), a.agent.as_str()), ("ann", "ann-op"));
+    assert_eq!(
+        (a.speaker().unwrap().as_str(), a.agent.as_str()),
+        ("ann", "ann-op")
+    );
     assert_eq!(a.conversation, Some(Uuid::parse_str(&id).unwrap()));
     assert_eq!(a.space, None);
     assert_eq!(seen[1].body["idempotencyKey"], format!("{id}:1"));
@@ -2723,7 +2737,10 @@ async fn only_the_owner_or_a_space_participant_may_continue() {
     let (status, body) = continue_on(&h, &t, "bob", source, web.clone()).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let a = assertion_of(&h.fake.seen()[0]);
-    assert_eq!((a.member.as_str(), a.agent.as_str()), ("bob", "bob-op"));
+    assert_eq!(
+        (a.speaker().unwrap().as_str(), a.agent.as_str()),
+        ("bob", "bob-op")
+    );
 
     // A web conversation has no space: only its owner may continue it.
     let mine = Uuid::parse_str(&start(&h, &t, "hello").await).unwrap();

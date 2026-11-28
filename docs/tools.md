@@ -1096,6 +1096,27 @@ pub struct Namespace(String);
 `unwrap` or `expect` outside tests and `main`. AgentCore and Scheduler errors reach the agent as a
 generic failure and the operator log by kind only.
 
+**As the first commits of T2 and T3 landed them** (where they differ from the sketch above):
+
+- `Assertion::principal()` returns `Option<Principal>`, `None` only for an assertion `verify`
+  refuses as malformed; the wire enum stays `PrincipalKind` (`principal_kind()`), and
+  `speaker()` gives the member of a member principal. `member` and `run` are both optional fields.
+- Until T2's run checks and `0031` land, the gate refuses an agent principal `agent_principal`
+  **without** an audit row (audit has no `principal_kind` or `run` yet), lists it nothing, and the
+  registry and renewal refuse it. No agent token is minted before then.
+- `RunMode` lives in `policy.rs` (`events::RunMode` re-exports it). The gate passes
+  `scheduled = false` and `read_write` for every member turn; the three run-mode forbids and proofs
+  4 to 6 are already in `policies/`.
+- `Scheduler`, `ScheduleSpec`, `MemoryBackend` and `Namespace` land with their owners' streams (T2
+  `schedules/`, T1 `tools/memory.rs`), not in the first commit: they need types only those streams
+  define.
+- Settings readers: `settings::switch` (the on/off settings), `schedule_creation` and
+  `run_mode_ceiling`; `effective` reports a ceiling's strictest layer (new `Origin::Agent`).
+- Crates: `aws-sdk-scheduler`; `croner` 5 on `jiff` with a bundled tzdb (the runtime image has no
+  zoneinfo). Spike 8 still has to confirm croner matches EventBridge's occurrences across DST.
+- `Tool::idempotent()` true adds MCP's `idempotentHint`.
+- Stubs declare `api::{memory, browser, schedules, requests}` too, so the streams add routes only.
+
 ## 14. eve side (T4)
 
 Tools appear through MCP with no eve change. What eve needs:
