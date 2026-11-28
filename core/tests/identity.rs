@@ -369,6 +369,9 @@ impl UserLookup for FakeUsers {
             .find(|u| u.0 == user && u.3)
             .map(|u| u.1.clone()))
     }
+    async fn membership_active(&self, user: &str, org: &str) -> Result<bool, IdentityError> {
+        Ok(self.0.iter().any(|u| u.0 == user && u.2 == org))
+    }
 }
 
 /// WorkOS user lookups all fail (an outage).
@@ -380,6 +383,9 @@ impl UserLookup for DownUsers {
         Err(IdentityError::Upstream("outage".into()))
     }
     async fn verified_email(&self, _: &str) -> Result<Option<String>, IdentityError> {
+        Err(IdentityError::Upstream("outage".into()))
+    }
+    async fn membership_active(&self, _: &str, _: &str) -> Result<bool, IdentityError> {
         Err(IdentityError::Upstream("outage".into()))
     }
 }
@@ -1237,4 +1243,84 @@ async fn membership_events_never_create_tenants_or_touch_other_orgs() {
     sync_directory(&s, &last, &nobody()).await.unwrap();
     assert_eq!(s.directory_cursor().await.unwrap(), Some(eid(106)));
     assert_eq!(s.tenant_for_org(&unknown).await.unwrap(), None);
+}
+
+/// Review of ORY-94: the sync replays old events (oldest first, and up to 30 days on its first
+/// run), so a removal stands only if WorkOS still says the membership is not active.
+#[tokio::test]
+#[ignore]
+async fn stale_membership_events_remove_no_one_still_in_the_org() {
+    let _turn = SYNC.lock().await;
+    let s = app_store().await;
+    let o = org();
+    reset_cursor().await;
+    let t = sign_in_tenant(&s, &o, &["user_ANN"]).await;
+    let before = snapshot(&s, &t).await;
+    // Ann was deactivated, then reactivated (or removed, then invited back): active now.
+    let ann_is_back = FakeUsers(vec![(
+        "user_ANN".into(),
+        "user_ANN@example.com".into(),
+        o.clone(),
+        true,
+    )]);
+    let old = source(vec![
+        org_membership(
+            1,
+            "organization_membership.updated",
+            "user_ANN",
+            &o,
+            "inactive",
+        ),
+        org_membership(
+            2,
+            "organization_membership.deleted",
+            "user_ANN",
+            &o,
+            "inactive",
+        ),
+    ]);
+    sync_directory(&s, &old, &ann_is_back).await.unwrap();
+    assert_eq!(s.directory_cursor().await.unwrap(), Some(eid(2)));
+    assert_eq!(snapshot(&s, &t).await, before);
+    assert_eq!(lifecycle(&s, &t).await, []);
+
+    // WorkOS can't confirm: nothing is removed and the event is retried, not passed.
+    let again = source(vec![org_membership(
+        3,
+        "organization_membership.deleted",
+        "user_ANN",
+        &o,
+        "inactive",
+    )]);
+    assert!(sync_directory(&s, &again, &DownUsers).await.is_err());
+    assert_eq!(s.directory_cursor().await.unwrap(), Some(eid(2)));
+    assert_eq!(snapshot(&s, &t).await, before);
+    // Once WorkOS answers that she is gone, she is removed.
+    sync_directory(&s, &again, &nobody()).await.unwrap();
+    assert_eq!(lifecycle(&s, &t).await, [removed("user_ann")]);
+}
+
+/// The same WorkOS user in two orgs: leaving one leaves the other untouched.
+#[tokio::test]
+#[ignore]
+async fn leaving_one_org_keeps_the_member_in_another() {
+    let _turn = SYNC.lock().await;
+    let s = app_store().await;
+    let (a, b) = (org(), org());
+    reset_cursor().await;
+    let ta = sign_in_tenant(&s, &a, &["user_ANN"]).await;
+    let tb = sign_in_tenant(&s, &b, &["user_ANN"]).await;
+    let before = snapshot(&s, &tb).await;
+    let gone = source(vec![org_membership(
+        1,
+        "organization_membership.deleted",
+        "user_ANN",
+        &a,
+        "inactive",
+    )]);
+    assert_eq!(sync_directory(&s, &gone, &nobody()).await.unwrap(), 1);
+    assert_eq!(lifecycle(&s, &ta).await, [removed("user_ann")]);
+    assert_eq!(snapshot(&s, &tb).await, before);
+    assert_eq!(lifecycle(&s, &tb).await, []);
+    assert_eq!(personal_agents(&s, &tb).await, [("user_ann".into(), false)]);
 }

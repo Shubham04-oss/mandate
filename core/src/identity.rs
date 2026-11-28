@@ -105,6 +105,8 @@ pub trait UserLookup: Send + Sync {
     async fn user_by_email(&self, email: &str, org: &str) -> Result<Option<String>, IdentityError>;
     /// The user's email, only if verified.
     async fn verified_email(&self, user: &str) -> Result<Option<String>, IdentityError>;
+    /// Whether WorkOS lists the user's membership in `org` as active now; an unknown user's is not.
+    async fn membership_active(&self, user: &str, org: &str) -> Result<bool, IdentityError>;
 }
 
 #[async_trait]
@@ -134,6 +136,27 @@ impl UserLookup for workos::Client {
             .await
             .map_err(upstream)?;
         Ok(u.email_verified.then_some(u.email))
+    }
+
+    async fn membership_active(&self, user: &str, org: &str) -> Result<bool, IdentityError> {
+        let p = workos::organization_membership::ListOrganizationMembershipsParams {
+            user_id: Some(user.to_owned()),
+            organization_id: Some(org.to_owned()),
+            ..Default::default()
+        };
+        match self
+            .organization_membership()
+            .list_organization_memberships(p)
+            .await
+        {
+            Ok(l) => Ok(l
+                .data
+                .iter()
+                .any(|m| matches!(m.status, workos::UserOrganizationMembershipStatus::Active))),
+            // A deleted user is a definite "gone"; every other failure is retried.
+            Err(workos::Error::Api(a)) if a.status == 404 => Ok(false),
+            Err(e) => Err(upstream(e)),
+        }
     }
 }
 
@@ -663,10 +686,15 @@ async fn prepare(
             };
             // Only sign-in or the directory makes tenants: a membership in an unknown org is passed.
             let tenant = store.tenant_for_org(&org).await?;
-            let change = if tenant.is_some() {
-                change
-            } else {
-                Change::Nothing
+            let change = match change {
+                _ if tenant.is_none() => Change::Nothing,
+                // Events replay oldest first (and far back on a first run): remove only whom
+                // WorkOS still lists as gone, so a stale event cannot undo a later reactivation.
+                Change::RemoveWorkosUser(u) if users.membership_active(&u, &org).await? => {
+                    tracing::info!(id = %e.id, "membership event is stale; member kept");
+                    Change::Nothing
+                }
+                change => change,
             };
             return Ok(Some((tenant, change)));
         }
@@ -811,7 +839,7 @@ async fn apply(
             remove_member(&mut tx, &id, Actor::Directory).await?;
         }
         Change::RemoveWorkosUser(user) => {
-            // Looked up here, in the removal's transaction, so a concurrent sign-in cannot slip past.
+            // Looked up in the removal's transaction; a sign-in racing this is caught by its next re-check.
             if let Some(id) = store::member_for_workos_user(&mut tx, &user).await? {
                 remove_member(&mut tx, &id, Actor::System).await?;
             }

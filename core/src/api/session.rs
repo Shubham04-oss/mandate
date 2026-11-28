@@ -96,12 +96,10 @@ async fn recheck(
     // `Some(is_admin)` while the membership is active; a member or org WorkOS cannot be asked about is not kept.
     // `removed` only on WorkOS's own answer that the membership is gone or inactive.
     let (active, removed) = match ids {
-        (Some(user), Some(org)) => match s.auth.memberships(&user).await {
-            Ok(ms) => {
-                let active = ms
-                    .into_iter()
-                    .find(|m| m.active && m.org == org)
-                    .map(|m| m.role == "admin");
+        // Asked for this org exactly: a scan of the user's first page of orgs could miss it.
+        (Some(user), Some(org)) => match s.auth.membership(&user, &org).await {
+            Ok(m) => {
+                let active = m.filter(|m| m.active).map(|m| m.role == "admin");
                 (active, active.is_none())
             }
             Err(AuthError::NotFound) => (None, true),

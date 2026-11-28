@@ -204,6 +204,8 @@ pub trait AuthProvider: Send + Sync {
     async fn create_organization(&self, name: &str) -> Result<OrgRef, AuthError>;
     async fn create_membership(&self, user: &str, org: &str, role: &str) -> Result<(), AuthError>;
     async fn memberships(&self, user: &str) -> Result<Vec<Membership>, AuthError>;
+    /// The user's membership in exactly `org`, if WorkOS has one (active or not).
+    async fn membership(&self, user: &str, org: &str) -> Result<Option<Membership>, AuthError>;
     async fn enroll_auth_factor(&self, user: &str) -> Result<TotpEnrollment, AuthError>;
     /// A new challenge on a factor; its id.
     async fn challenge_factor(&self, factor: &str) -> Result<String, AuthError>;
@@ -2189,6 +2191,34 @@ impl AuthProvider for WorkosAuth {
             .create_organization_membership(p)
             .await;
         r.map(|_| ()).map_err(classify)
+    }
+
+    #[tracing::instrument(name = "workos.membership", skip_all)]
+    async fn membership(&self, user: &str, org: &str) -> Result<Option<Membership>, AuthError> {
+        let p = workos::organization_membership::ListOrganizationMembershipsParams {
+            user_id: Some(user.to_owned()),
+            organization_id: Some(org.to_owned()),
+            ..Default::default()
+        };
+        let r = self
+            .client
+            .organization_membership()
+            .list_organization_memberships(p)
+            .await
+            .map_err(classify)?;
+        let mut ms: Vec<Membership> = r
+            .data
+            .into_iter()
+            .map(|m| Membership {
+                org_name: m.organization_name.unwrap_or_default(),
+                org: m.organization_id,
+                role: m.role.slug,
+                active: matches!(m.status, workos::UserOrganizationMembershipStatus::Active),
+            })
+            .collect();
+        // One per user and org in practice; an active one wins if there were ever more.
+        ms.sort_by_key(|m| !m.active);
+        Ok(ms.into_iter().find(|m| m.org == org))
     }
 
     #[tracing::instrument(name = "workos.memberships", skip_all)]

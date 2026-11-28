@@ -1025,6 +1025,11 @@ impl AuthProvider for Fake {
             .ok_or(AuthError::NotFound)
     }
 
+    async fn membership(&self, user: &str, org: &str) -> Result<Option<Membership>, AuthError> {
+        let ms = self.memberships(user).await?;
+        Ok(ms.into_iter().find(|m| m.org == org))
+    }
+
     async fn enroll_auth_factor(&self, user: &str) -> Result<TotpEnrollment, AuthError> {
         self.call(format!("enroll {user}"));
         Ok(TotpEnrollment {
