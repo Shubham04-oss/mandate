@@ -81,10 +81,13 @@ locals {
     "twilio-resign-key"         = "MANDATE_TWILIO_RESIGN_KEY" # the core's and eve's
   }
   # The core's channel env (docs/channels.md 13): Slack's client id, the credential store's prefix
-  # and key, and one queue per channel consumer. eve reaches /private/v1/* at the core's private
-  # name; the tunnel never forwards it (edge.tf).
+  # and key, one queue per channel consumer, and its own private origin (the base of the file and
+  # upload URLs it hands eve). eve reaches /private/v1/* at that private name; the tunnel never
+  # forwards it (edge.tf).
   eve_twilio_webhook_url = "http://eve.${local.internal}:3000/eve/v1/whatsapp/messages"
+  core_private_url       = "http://core.${local.internal}:8080"
   core_channels_environment = merge(var.channels_enabled ? {
+    MANDATE_CORE_PRIVATE_URL      = local.core_private_url
     MANDATE_SLACK_CLIENT_ID       = var.slack_client_id
     MANDATE_CREDENTIAL_PREFIX     = local.credential_prefix
     MANDATE_CREDENTIAL_KMS_KEY    = aws_kms_key.main.arn
@@ -98,7 +101,7 @@ locals {
     MANDATE_EVE_TWILIO_WEBHOOK_URL   = local.eve_twilio_webhook_url
   } : {})
   eve_channels_environment = merge(var.channels_enabled ? {
-    MANDATE_CORE_PRIVATE_URL = "http://core.${local.internal}:8080"
+    MANDATE_CORE_PRIVATE_URL = local.core_private_url
     } : {}, local.twilio_enabled ? {
     MANDATE_TWILIO_ACCOUNT_SID     = var.twilio_account_sid
     MANDATE_WHATSAPP_FROM          = var.whatsapp_from

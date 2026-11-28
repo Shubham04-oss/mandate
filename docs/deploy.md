@@ -441,7 +441,10 @@ a provider secret.
   with a dead-letter queue and both alarms) and the core's `MANDATE_QUEUE_*` for them;
 - on the core: `MANDATE_SLACK_CLIENT_SECRET`, `MANDATE_SLACK_SIGNING_SECRET`, `MANDATE_DECISION_KEY`,
   `MANDATE_CHANNEL_PROXY_KEY` (secrets) and `MANDATE_SLACK_CLIENT_ID`,
-  `MANDATE_CREDENTIAL_PREFIX=mandate-dev/channels/`, `MANDATE_CREDENTIAL_KMS_KEY`;
+  `MANDATE_CREDENTIAL_PREFIX=mandate-dev/channels/`, `MANDATE_CREDENTIAL_KMS_KEY`, and
+  `MANDATE_CORE_PRIVATE_URL=http://core.mandate-dev.internal:8080` (its own private origin, the
+  base of the Slack file and upload URLs it hands eve; without it the core drops file URLs and
+  refuses uploads);
 - on eve: `MANDATE_CHANNEL_PROXY_KEY` and `MANDATE_CORE_PRIVATE_URL`;
 - the core's task role may create, write, read and delete secrets under `mandate-dev/channels/`
   only, under the environment's KMS key only: that is where it keeps each workspace's bot token,

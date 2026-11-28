@@ -1101,7 +1101,7 @@ Core (`infra/envs/dev/ecs.tf`, stream D):
 | `MANDATE_DECISION_KEY` | `core/decision-key` | 32 random bytes; core only |
 | `MANDATE_CREDENTIAL_PREFIX` | no | `mandate-<env>/channels/`; runtime-created secrets, never in tofu |
 | `MANDATE_CREDENTIAL_KMS_KEY` | no | the environment's KMS key ARN; `CreateSecret` must pass it as `KmsKeyId` (IAM refuses any other) |
-| `MANDATE_CORE_PRIVATE_URL` | no | `http://core.<ns>:8080`, the core's private origin as eve reaches it (eve has it already); the file and upload URLs eve is handed point there. Without it the gateway removes file URLs and the proxy refuses uploads (stream D adds it to `core_channels_environment`) |
+| `MANDATE_CORE_PRIVATE_URL` | no | `http://core.<ns>:8080`, the core's private origin as eve reaches it (eve has it already); the file and upload URLs eve is handed point there. Without it the gateway removes file URLs and the proxy refuses uploads. *As built:* in `core_channels_environment`, the same value as eve's, so it is set whenever `channels_enabled` is |
 | `MANDATE_TWILIO_ACCOUNT_SID` | no | (E) |
 | `MANDATE_TWILIO_AUTH_TOKEN` | `core/twilio-auth-token` | (E) |
 | `MANDATE_TWILIO_RESIGN_KEY` | `twilio-resign-key` (core and eve) | (E) |

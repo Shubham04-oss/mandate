@@ -1558,6 +1558,14 @@ run "channel_secrets_reach_only_the_tasks_that_read_them" {
     error_message = "the core gets Slack's client id, the credential store's prefix and key, and eve's private URL; no Twilio env"
   }
   assert {
+    condition = (
+      [for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment : e.value if e.name == "MANDATE_CORE_PRIVATE_URL"] == ["http://core.mandate-dev.internal:8080"]
+      && [for e in jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].environment : e.value if e.name == "MANDATE_CORE_PRIVATE_URL"] == ["http://core.mandate-dev.internal:8080"]
+      && startswith([for e in jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].environment : e.value if e.name == "MANDATE_CORE_MCP_URL"][0], "http://core.mandate-dev.internal:8080/")
+    )
+    error_message = "the core gets its own private origin, the one eve reaches it at (as for MCP), as the base of the file and upload URLs it hands eve"
+  }
+  assert {
     condition = {
       for e in jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].environment : e.name => e.value
       if startswith(e.name, "MANDATE_CORE_") || startswith(e.name, "MANDATE_TWILIO_") || startswith(e.name, "MANDATE_SLACK_")
