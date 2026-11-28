@@ -53,6 +53,18 @@
   check, then requests answer 503 until WorkOS answers again. So stale admin rights last at most 1 hour.
 - The org picker comes before sign-in finishes, so it shows no tenant data (no people or agent counts).
 
+## Removal
+
+- A member leaves one way, whatever noticed it (a directory event, a WorkOS membership event in the
+  60-second sync, or the session re-check), in one transaction: grants to them and to their personal agent, their unspent
+  approvals (asked for or given), their team rows and sessions go, their personal agent is disabled,
+  and `member.removed.v1` is published. Removal needs WorkOS's current answer for that user in that
+  org: an old event for someone active again, or an outage, removes no one.
+- Grants a member gave others stay after they leave (`granted_by` still names them), so teammates
+  don't lose access without warning.
+- A deleted team loses its members and grants; its bots are disabled, with their grants and unspent
+  approvals gone.
+
 ## Browser egress
 
 - **Document navigations** (top level, redirect hops, frames) are limited per call to the allowed

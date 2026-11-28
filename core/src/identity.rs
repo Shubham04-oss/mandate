@@ -25,7 +25,7 @@ use workos::user_management::ListUsersParams;
 const KEYS_TTL_SECS: i64 = 600;
 const FORCED_REFRESH_COOLDOWN_SECS: i64 = 60;
 const MAX_TOKEN_LEN: usize = 8192;
-const EVENTS: [&str; 8] = [
+const EVENTS: [&str; 10] = [
     "dsync.user.created",
     "dsync.user.updated",
     "dsync.user.deleted",
@@ -34,6 +34,9 @@ const EVENTS: [&str; 8] = [
     "dsync.group.deleted",
     "dsync.group.user_added",
     "dsync.group.user_removed",
+    // Orgs without directory sync: removals made in WorkOS itself.
+    "organization_membership.updated",
+    "organization_membership.deleted",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -102,6 +105,8 @@ pub trait UserLookup: Send + Sync {
     async fn user_by_email(&self, email: &str, org: &str) -> Result<Option<String>, IdentityError>;
     /// The user's email, only if verified.
     async fn verified_email(&self, user: &str) -> Result<Option<String>, IdentityError>;
+    /// Whether WorkOS lists the user's membership in `org` as active now; an unknown user's is not.
+    async fn membership_active(&self, user: &str, org: &str) -> Result<bool, IdentityError>;
 }
 
 #[async_trait]
@@ -131,6 +136,27 @@ impl UserLookup for workos::Client {
             .await
             .map_err(upstream)?;
         Ok(u.email_verified.then_some(u.email))
+    }
+
+    async fn membership_active(&self, user: &str, org: &str) -> Result<bool, IdentityError> {
+        let p = workos::organization_membership::ListOrganizationMembershipsParams {
+            user_id: Some(user.to_owned()),
+            organization_id: Some(org.to_owned()),
+            ..Default::default()
+        };
+        match self
+            .organization_membership()
+            .list_organization_memberships(p)
+            .await
+        {
+            Ok(l) => Ok(l
+                .data
+                .iter()
+                .any(|m| matches!(m.status, workos::UserOrganizationMembershipStatus::Active))),
+            // A deleted user is a definite "gone"; every other failure is retried.
+            Err(workos::Error::Api(a)) if a.status == 404 => Ok(false),
+            Err(e) => Err(upstream(e)),
+        }
     }
 }
 
@@ -433,6 +459,25 @@ fn display_name(s: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.chars().take(MAX_NAME_CHARS).collect())
 }
 
+/// A WorkOS organization membership: a user's place in an org, with or without directory sync.
+#[derive(Deserialize)]
+struct OrgMembership {
+    user_id: String,
+    organization_id: String,
+    #[serde(default)]
+    status: Option<String>,
+}
+
+const MAX_WORKOS_ID_LEN: usize = 128;
+
+/// A WorkOS id as given (matched exactly, never shown); `None` if it is not one.
+fn workos_id(s: &str) -> Option<&str> {
+    let ok = !s.is_empty()
+        && s.len() <= MAX_WORKOS_ID_LEN
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    ok.then_some(s)
+}
+
 #[derive(Deserialize)]
 struct GroupUser {
     user: DirUser,
@@ -449,6 +494,8 @@ enum Change {
         name: Option<String>,
     },
     RemoveMember(MemberId),
+    /// Whoever in the tenant signs in as this WorkOS user, resolved where it is removed.
+    RemoveWorkosUser(String),
     Team {
         id: TeamId,
         group: String,
@@ -549,12 +596,13 @@ async fn link(
     }
 }
 
-/// `None` for an event type Mandate does not act on; otherwise the org and its change.
+/// `None` for an event type Mandate does not act on; otherwise the org's tenant (`None` if the
+/// org has none and the event must not make one) and its change.
 async fn prepare(
     store: &Store,
     users: &dyn UserLookup,
     e: &EventSchema,
-) -> Result<Option<(TenantId, Change)>, Fail> {
+) -> Result<Option<(Option<TenantId>, Change)>, Fail> {
     let data = serde_json::Value::Object(e.data.clone().into_iter().collect());
     let shape = |err: serde_json::Error| malformed(&err);
     let member_id =
@@ -623,6 +671,33 @@ async fn prepare(
             };
             (org, change)
         }
+        kind @ ("organization_membership.updated" | "organization_membership.deleted") => {
+            let m: OrgMembership = serde_json::from_value(data).map_err(shape)?;
+            let org = m.organization_id;
+            let user = workos_id(&m.user_id)
+                .ok_or_else(|| permanent(Some(&org), "invalid workos user id"))?;
+            // Inactive, pending or missing all count as gone (fail closed).
+            let change = if kind == "organization_membership.updated"
+                && m.status.as_deref() == Some("active")
+            {
+                Change::Nothing
+            } else {
+                Change::RemoveWorkosUser(user.to_owned())
+            };
+            // Only sign-in or the directory makes tenants: a membership in an unknown org is passed.
+            let tenant = store.tenant_for_org(&org).await?;
+            let change = match change {
+                _ if tenant.is_none() => Change::Nothing,
+                // Events replay oldest first (and far back on a first run): remove only whom
+                // WorkOS still lists as gone, so a stale event cannot undo a later reactivation.
+                Change::RemoveWorkosUser(u) if users.membership_active(&u, &org).await? => {
+                    tracing::info!(id = %e.id, "membership event is stale; member kept");
+                    Change::Nothing
+                }
+                change => change,
+            };
+            return Ok(Some((tenant, change)));
+        }
         _ => return Ok(None),
     };
     let tenant = match store.tenant_for_org(&org).await? {
@@ -634,7 +709,7 @@ async fn prepare(
                 .ok_or_else(|| permanent(Some(&org), format!("tenant id {id} is taken")))?
         }
     };
-    Ok(Some((tenant, change)))
+    Ok(Some((Some(tenant), change)))
 }
 
 /// The org's tenant, created as `id` with `organization.created.v1` in the same transaction if
@@ -671,6 +746,22 @@ async fn member_exists(tx: &mut store::Tx, member: &MemberId) -> Result<bool, St
     .await?)
 }
 
+/// The one way a person leaves, whatever noticed it (directory, WorkOS membership, session
+/// re-check). Always removes (fail closed), but records only someone who was a member; true if so.
+pub async fn remove_member(
+    tx: &mut store::Tx,
+    member: &MemberId,
+    actor: Actor,
+) -> Result<bool, StoreError> {
+    let existed = member_exists(tx, member).await?;
+    store::remove_member(tx, member).await?;
+    if existed {
+        let member = member.clone();
+        events::publish(tx, Event::MemberRemoved { member, actor }).await?;
+    }
+    Ok(existed)
+}
+
 /// Which table a directory name belongs to.
 #[derive(Clone, Copy)]
 enum Named {
@@ -703,14 +794,17 @@ async fn set_name(
 }
 
 /// One event, one transaction: the change and the cursor commit together or not at all.
-/// False if another runner already passed this event.
+/// False if another runner already passed this event. Without a tenant only the cursor moves.
 async fn apply(
     store: &Store,
     e: &EventSchema,
-    tenant: &TenantId,
+    tenant: Option<&TenantId>,
     change: Change,
 ) -> Result<bool, StoreError> {
-    let mut tx = store.begin(tenant).await?;
+    let mut tx = match tenant {
+        Some(t) => store.begin(t).await?,
+        None => store.begin_untenanted().await?,
+    };
     if store::cursor_passed(&mut tx, &e.id).await? {
         return Ok(false);
     }
@@ -742,12 +836,12 @@ async fn apply(
             events::publish(&mut tx, event).await?;
         }
         Change::RemoveMember(id) => {
-            // Always removes (fail closed), but records only someone who was a member.
-            let existed = member_exists(&mut tx, &id).await?;
-            store::remove_member(&mut tx, &id).await?;
-            if existed {
-                let actor = Actor::Directory;
-                events::publish(&mut tx, Event::MemberRemoved { member: id, actor }).await?;
+            remove_member(&mut tx, &id, Actor::Directory).await?;
+        }
+        Change::RemoveWorkosUser(user) => {
+            // Looked up in the removal's transaction; a sign-in racing this is caught by its next re-check.
+            if let Some(id) = store::member_for_workos_user(&mut tx, &user).await? {
+                remove_member(&mut tx, &id, Actor::System).await?;
             }
         }
         Change::Team { id, group, name } => {
@@ -791,7 +885,7 @@ async fn apply(
     }
     store::set_directory_cursor(&mut tx, &e.id).await?;
     tx.commit().await?;
-    tracing::info!(event = %e.event, id = %e.id, tenant = %tenant, "directory event applied");
+    tracing::info!(event = %e.event, id = %e.id, tenant = tenant.map(TenantId::as_str), "directory event applied");
     Ok(true)
 }
 
@@ -833,7 +927,7 @@ pub async fn sync_directory(
             // An unknown type is skipped; the next applied event's cursor moves past it.
             Ok(None) => {}
             Ok(Some((tenant, change))) => {
-                if apply(store, &e, &tenant, change).await? {
+                if apply(store, &e, tenant.as_ref(), change).await? {
                     applied += 1;
                 }
             }
@@ -886,6 +980,19 @@ mod tests {
         assert_eq!(slug("a.b c/é"), "a_b_c__");
         assert_eq!(slug(&"X".repeat(80)).len(), 64);
         assert!(TenantId::parse(&slug("directory_user_01E1JG7J09H96KYP8HM9B0G5SJ")).is_ok());
+    }
+
+    #[test]
+    fn workos_ids_are_plain_and_bounded() {
+        assert_eq!(
+            workos_id("user_01E4ZCR3C56J083X43JQXF3JK5"),
+            Some("user_01E4ZCR3C56J083X43JQXF3JK5")
+        );
+        for bad in ["", "user ann", "user_ann@x.com", "usér", "user_%"] {
+            assert_eq!(workos_id(bad), None, "{bad}");
+        }
+        assert!(workos_id(&"a".repeat(MAX_WORKOS_ID_LEN)).is_some());
+        assert!(workos_id(&"a".repeat(MAX_WORKOS_ID_LEN + 1)).is_none());
     }
 
     #[test]

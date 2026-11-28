@@ -260,9 +260,9 @@ pub async fn ensure_personal_agent(tx: &mut Tx, member: &MemberId) -> Result<(),
     Ok(())
 }
 
-/// A person who left: no membership, no grants from or to them, no unspent approval they
-/// asked for or gave, and their personal agent disabled. Others' requests stay: a teammate
-/// can still approve them.
+/// A person who left: no membership, no grants to them or their personal agent, no unspent
+/// approval they asked for or gave, and their personal agent disabled. Others' requests stay: a teammate can still
+/// approve them. Grants they gave others stay too (ORY-93 decision 4), `granted_by` naming them.
 pub async fn remove_member(tx: &mut Tx, member: &MemberId) -> Result<(), StoreError> {
     let t = "current_setting('mandate.tenant', true)";
     for q in [
@@ -272,7 +272,13 @@ pub async fn remove_member(tx: &mut Tx, member: &MemberId) -> Result<(), StoreEr
         ),
         format!(
             "delete from grants where tenant_id = {t} \
-             and ((principal_kind = 'member' and principal_id = $1) or granted_by = $1)"
+             and principal_kind = 'member' and principal_id = $1"
+        ),
+        format!(
+            // Whoever gave them: the agent is enabled again if its owner returns.
+            "delete from grants where tenant_id = {t} and principal_kind = 'agent' \
+             and principal_id in (select id from agents where tenant_id = {t} \
+               and kind = 'personal' and owner_member = $1)"
         ),
         format!("delete from team_members where tenant_id = {t} and member_id = $1"),
         format!("delete from sessions where tenant_id = {t} and member = $1"),
@@ -304,12 +310,27 @@ pub async fn upsert_team(tx: &mut Tx, team: &TeamId, workos_group: &str) -> Resu
     Ok(())
 }
 
+/// A deleted team: no members, no grants to it or its bots, no unspent approval on its bots,
+/// and its bots disabled (kept, not deleted, so their audit and conversations still resolve).
 pub async fn delete_team(tx: &mut Tx, team: &TeamId) -> Result<(), StoreError> {
     let t = "current_setting('mandate.tenant', true)";
+    let bots = format!("select id from agents where tenant_id = {t} and owner_team = $1");
     for q in [
         format!("delete from team_members where tenant_id = {t} and team_id = $1"),
         format!(
             "delete from grants where tenant_id = {t} and principal_kind = 'team' and principal_id = $1"
+        ),
+        format!(
+            "delete from grants where tenant_id = {t} and principal_kind = 'agent' and principal_id in ({bots})"
+        ),
+        format!(
+            "delete from approvals where tenant_id = {t} and used_at is null and agent in ({bots})"
+        ),
+        format!(
+            // A bot an admin disabled keeps that reason.
+            "update agents set disabled = true, \
+             disabled_reason = case when disabled then disabled_reason else 'owner_removed' end \
+             where tenant_id = {t} and owner_team = $1"
         ),
         format!("delete from teams where tenant_id = {t} and id = $1"),
     ] {

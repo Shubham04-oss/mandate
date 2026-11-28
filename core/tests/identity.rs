@@ -15,7 +15,7 @@ use mandate::identity::{
     EventSource, IdentityError, KeySource, TokenVerifier, UserLookup, Workos, WorkosClaims,
     sync_directory,
 };
-use mandate::ids::{AgentId, TenantId};
+use mandate::ids::{AgentId, MemberId, TenantId};
 use mandate::mcp::{AppState, router};
 use mandate::policy::Policy;
 use mandate::store::{self, Store};
@@ -369,6 +369,9 @@ impl UserLookup for FakeUsers {
             .find(|u| u.0 == user && u.3)
             .map(|u| u.1.clone()))
     }
+    async fn membership_active(&self, user: &str, org: &str) -> Result<bool, IdentityError> {
+        Ok(self.0.iter().any(|u| u.0 == user && u.2 == org))
+    }
 }
 
 /// WorkOS user lookups all fail (an outage).
@@ -380,6 +383,9 @@ impl UserLookup for DownUsers {
         Err(IdentityError::Upstream("outage".into()))
     }
     async fn verified_email(&self, _: &str) -> Result<Option<String>, IdentityError> {
+        Err(IdentityError::Upstream("outage".into()))
+    }
+    async fn membership_active(&self, _: &str, _: &str) -> Result<bool, IdentityError> {
         Err(IdentityError::Upstream("outage".into()))
     }
 }
@@ -624,11 +630,13 @@ async fn removed_user_loses_grants_and_pending_approvals() {
         .await
         .unwrap();
     assert_eq!(tm, 0);
-    let grants: Vec<String> = sqlx::query_scalar("select principal_id from grants")
-        .fetch_all(&mut *tx)
-        .await
-        .unwrap();
-    assert_eq!(grants, ["directory_group_eng"]);
+    // The grant to her is gone; the one she gave Bob's agent stays, so teammates keep access.
+    let grants: Vec<String> =
+        sqlx::query_scalar("select principal_id from grants order by principal_id")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(grants, ["bob-bot", "directory_group_eng"]);
     let left: Vec<(String, String, bool)> = sqlx::query(
         "select agent, requested_by, used_at is not null as used from approvals order by used, agent",
     )
@@ -964,4 +972,355 @@ async fn email_changes_relink_and_lookup_outages_do_not_halt_sync() {
         snapshot(&s, &t).await[0],
         "directory_user_bob:directory_user_BOB:"
     );
+}
+
+// ---- WorkOS organization memberships (orgs without directory sync) ----
+
+/// Recorded shape of a WorkOS `organization_membership.*` event (trimmed of attributes Mandate ignores).
+fn org_membership(n: usize, kind: &str, user: &str, org: &str, status: &str) -> Value {
+    event(
+        n,
+        kind,
+        json!({
+            "object": "organization_membership", "id": format!("om_{user}"), "user_id": user,
+            "organization_id": org, "status": status, "role": { "slug": "member" },
+            "custom_attributes": {}, "directory_managed": false,
+            "created_at": "2026-11-01T00:00:00.000Z", "updated_at": "2026-11-01T00:00:00.000Z"
+        }),
+    )
+}
+
+/// A tenant without directory sync whose members were made the way first sign-in makes them:
+/// a member keyed by the WorkOS user, with a personal agent. Returns the tenant.
+async fn sign_in_tenant(s: &Store, org: &str, users: &[&str]) -> TenantId {
+    let t = TenantId::parse(&org.to_lowercase()).unwrap();
+    sqlx::query("insert into tenants (id, workos_org_id) values ($1, $2)")
+        .bind(t.as_str())
+        .bind(org)
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+    let mut tx = s.begin(&t).await.unwrap();
+    for u in users {
+        let m = MemberId::parse(&u.to_lowercase()).unwrap();
+        sqlx::query(
+            "insert into members (tenant_id, id, workos_user_id, email) \
+             values (current_setting('mandate.tenant'), $1, $2, $3)",
+        )
+        .bind(m.as_str())
+        .bind(u)
+        .bind(format!("{u}@example.com"))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        store::ensure_personal_agent(&mut tx, &m).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    t
+}
+
+/// `(type, member, actor kind)` of the tenant's lifecycle events, each with its outbox row.
+async fn lifecycle(s: &Store, t: &TenantId) -> Vec<(String, Option<String>, String)> {
+    let mut tx = s.begin(t).await.unwrap();
+    sqlx::query_as(
+        "select l.type, l.member, l.actor_kind from lifecycle_log l \
+         join outbox o on o.tenant_id = l.tenant_id and o.id = l.event_id and o.type = l.type \
+         order by o.seq",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap()
+}
+
+/// `(member, personal agent disabled)` per member ever given a personal agent, by member.
+async fn personal_agents(s: &Store, t: &TenantId) -> Vec<(String, bool)> {
+    let mut tx = s.begin(t).await.unwrap();
+    sqlx::query_as(
+        "select owner_member, disabled from agents where kind = 'personal' order by owner_member",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap()
+}
+
+fn removed(member: &str) -> (String, Option<String>, String) {
+    (
+        "member.removed.v1".into(),
+        Some(member.into()),
+        "system".into(),
+    )
+}
+
+#[tokio::test]
+#[ignore]
+async fn membership_deleted_removes_a_signed_in_member() {
+    let _turn = SYNC.lock().await;
+    let s = app_store().await;
+    let o = org();
+    reset_cursor().await;
+    let t = sign_in_tenant(&s, &o, &["user_ANN", "user_BOB"]).await;
+    let (ann, bob) = ("user_ann", "user_bob");
+    let later = OffsetDateTime::now_utc() + Duration::hours(1);
+    let mut tx = admin_pool().await.begin().await.unwrap();
+    let ann_agent: String = sqlx::query_scalar(
+        "select id from agents where tenant_id = $1 and kind = 'personal' and owner_member = $2",
+    )
+    .bind(t.as_str())
+    .bind(ann)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("insert into teams (tenant_id, id) values ($1, 'eng')")
+        .bind(t.as_str())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    for m in [ann, bob] {
+        sqlx::query(
+            "insert into team_members (tenant_id, team_id, member_id) values ($1, 'eng', $2)",
+        )
+        .bind(t.as_str())
+        .bind(m)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    for who in [ann, bob] {
+        sqlx::query("insert into grants (tenant_id, principal_kind, principal_id, tool, expires_at, granted_by) values ($1, 'member', $2, 'web.read_page', $3, 'admin')")
+            .bind(t.as_str()).bind(who).bind(later)
+            .execute(&mut *tx).await.unwrap();
+    }
+    for (agent, req) in [(ann_agent.as_str(), ann), ("eng-bot", bob)] {
+        sqlx::query("insert into approvals (tenant_id, id, agent, tool, args, args_hash, requested_by, expires_at) values ($1, $2, $3, 'web.submit_form', '{}', '\\x00', $4, $5)")
+            .bind(t.as_str()).bind(Uuid::new_v4()).bind(agent).bind(req).bind(later)
+            .execute(&mut *tx).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    let gone = source(vec![org_membership(
+        1,
+        "organization_membership.deleted",
+        "user_ANN",
+        &o,
+        "inactive",
+    )]);
+    assert_eq!(sync_directory(&s, &gone, &nobody()).await.unwrap(), 1);
+    assert_eq!(s.directory_cursor().await.unwrap(), Some(eid(1)));
+
+    let mut tx = s.begin(&t).await.unwrap();
+    let members: Vec<String> = sqlx::query_scalar("select id from members order by id")
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(members, [bob]);
+    let tm: Vec<String> = sqlx::query_scalar("select member_id from team_members")
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(tm, [bob]);
+    let grants: Vec<String> =
+        sqlx::query_scalar("select principal_id from grants order by principal_id")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(grants, [bob]);
+    let requested: Vec<String> = sqlx::query_scalar("select requested_by from approvals")
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(requested, [bob]);
+    drop(tx);
+    assert_eq!(
+        personal_agents(&s, &t).await,
+        [(ann.into(), true), (bob.into(), false)]
+    );
+    assert_eq!(lifecycle(&s, &t).await, [removed(ann)]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn membership_deactivated_removes_and_active_update_changes_nothing() {
+    let _turn = SYNC.lock().await;
+    let s = app_store().await;
+    let o = org();
+    reset_cursor().await;
+    let t = sign_in_tenant(&s, &o, &["user_ANN", "user_BOB"]).await;
+    let before = snapshot(&s, &t).await;
+
+    // A role change or reactivation: still a member, nothing to do.
+    let active = source(vec![org_membership(
+        1,
+        "organization_membership.updated",
+        "user_ANN",
+        &o,
+        "active",
+    )]);
+    sync_directory(&s, &active, &nobody()).await.unwrap();
+    assert_eq!(s.directory_cursor().await.unwrap(), Some(eid(1)));
+    assert_eq!(snapshot(&s, &t).await, before);
+    assert_eq!(lifecycle(&s, &t).await, []);
+
+    let deactivated = source(vec![org_membership(
+        2,
+        "organization_membership.updated",
+        "user_ANN",
+        &o,
+        "inactive",
+    )]);
+    assert_eq!(
+        sync_directory(&s, &deactivated, &nobody()).await.unwrap(),
+        1
+    );
+    assert_eq!(snapshot(&s, &t).await[0], "user_bob::user_BOB");
+    assert_eq!(
+        personal_agents(&s, &t).await,
+        [("user_ann".into(), true), ("user_bob".into(), false)]
+    );
+    assert_eq!(lifecycle(&s, &t).await, [removed("user_ann")]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn membership_events_never_create_tenants_or_touch_other_orgs() {
+    let _turn = SYNC.lock().await;
+    let s = app_store().await;
+    let (o, unknown) = (org(), org());
+    reset_cursor().await;
+    // Ann is a member here. Event numbers are this test's own: dead letters are keyed by id.
+    let t = sign_in_tenant(&s, &o, &["user_ANN"]).await;
+    let deleted = "organization_membership.deleted";
+    let mut missing_user = org_membership(104, deleted, "x", &o, "inactive");
+    missing_user["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("user_id");
+    let src = source(vec![
+        // Her membership in an org Mandate does not know.
+        org_membership(101, deleted, "user_ANN", &unknown, "inactive"),
+        // A user with no member in this tenant.
+        org_membership(102, deleted, "user_NOBODY", &o, "inactive"),
+        org_membership(
+            103,
+            "organization_membership.updated",
+            "user_NOBODY",
+            &o,
+            "inactive",
+        ),
+        missing_user,
+        org_membership(105, deleted, "user ANN@x", &o, "inactive"),
+    ]);
+    sync_directory(&s, &src, &nobody()).await.unwrap();
+    assert_eq!(s.directory_cursor().await.unwrap(), Some(eid(105)));
+    assert_eq!(s.tenant_for_org(&unknown).await.unwrap(), None);
+    assert_eq!(snapshot(&s, &t).await[0], "user_ann::user_ANN");
+    assert_eq!(lifecycle(&s, &t).await, []);
+    let url = std::env::var("DATABASE_URL").unwrap();
+    let mut c = PgConnection::connect(&url).await.unwrap();
+    let dead: Vec<(String, Option<String>, String)> = sqlx::query_as(
+        "select event_id, org_id, error from directory_dead_letters where event_id = any($1) order by event_id",
+    )
+    .bind((101..=105).map(eid).collect::<Vec<_>>())
+    .fetch_all(&mut c)
+    .await
+    .unwrap();
+    assert_eq!(
+        dead,
+        [
+            (
+                eid(104),
+                None,
+                "malformed data (data error at line 0 column 0)".into()
+            ),
+            (eid(105), Some(o.clone()), "invalid workos user id".into()),
+        ],
+        "only the malformed ones, never quoting the value"
+    );
+
+    // The cursor also moves when the last event is for an unknown org.
+    let last = source(vec![org_membership(
+        106, deleted, "user_ANN", &unknown, "inactive",
+    )]);
+    sync_directory(&s, &last, &nobody()).await.unwrap();
+    assert_eq!(s.directory_cursor().await.unwrap(), Some(eid(106)));
+    assert_eq!(s.tenant_for_org(&unknown).await.unwrap(), None);
+}
+
+/// Review of ORY-94: the sync replays old events (oldest first, and up to 30 days on its first
+/// run), so a removal stands only if WorkOS still says the membership is not active.
+#[tokio::test]
+#[ignore]
+async fn stale_membership_events_remove_no_one_still_in_the_org() {
+    let _turn = SYNC.lock().await;
+    let s = app_store().await;
+    let o = org();
+    reset_cursor().await;
+    let t = sign_in_tenant(&s, &o, &["user_ANN"]).await;
+    let before = snapshot(&s, &t).await;
+    // Ann was deactivated, then reactivated (or removed, then invited back): active now.
+    let ann_is_back = FakeUsers(vec![(
+        "user_ANN".into(),
+        "user_ANN@example.com".into(),
+        o.clone(),
+        true,
+    )]);
+    let old = source(vec![
+        org_membership(
+            1,
+            "organization_membership.updated",
+            "user_ANN",
+            &o,
+            "inactive",
+        ),
+        org_membership(
+            2,
+            "organization_membership.deleted",
+            "user_ANN",
+            &o,
+            "inactive",
+        ),
+    ]);
+    sync_directory(&s, &old, &ann_is_back).await.unwrap();
+    assert_eq!(s.directory_cursor().await.unwrap(), Some(eid(2)));
+    assert_eq!(snapshot(&s, &t).await, before);
+    assert_eq!(lifecycle(&s, &t).await, []);
+
+    // WorkOS can't confirm: nothing is removed and the event is retried, not passed.
+    let again = source(vec![org_membership(
+        3,
+        "organization_membership.deleted",
+        "user_ANN",
+        &o,
+        "inactive",
+    )]);
+    assert!(sync_directory(&s, &again, &DownUsers).await.is_err());
+    assert_eq!(s.directory_cursor().await.unwrap(), Some(eid(2)));
+    assert_eq!(snapshot(&s, &t).await, before);
+    // Once WorkOS answers that she is gone, she is removed.
+    sync_directory(&s, &again, &nobody()).await.unwrap();
+    assert_eq!(lifecycle(&s, &t).await, [removed("user_ann")]);
+}
+
+/// The same WorkOS user in two orgs: leaving one leaves the other untouched.
+#[tokio::test]
+#[ignore]
+async fn leaving_one_org_keeps_the_member_in_another() {
+    let _turn = SYNC.lock().await;
+    let s = app_store().await;
+    let (a, b) = (org(), org());
+    reset_cursor().await;
+    let ta = sign_in_tenant(&s, &a, &["user_ANN"]).await;
+    let tb = sign_in_tenant(&s, &b, &["user_ANN"]).await;
+    let before = snapshot(&s, &tb).await;
+    let gone = source(vec![org_membership(
+        1,
+        "organization_membership.deleted",
+        "user_ANN",
+        &a,
+        "inactive",
+    )]);
+    assert_eq!(sync_directory(&s, &gone, &nobody()).await.unwrap(), 1);
+    assert_eq!(lifecycle(&s, &ta).await, [removed("user_ann")]);
+    assert_eq!(snapshot(&s, &tb).await, before);
+    assert_eq!(lifecycle(&s, &tb).await, []);
+    assert_eq!(personal_agents(&s, &tb).await, [("user_ann".into(), false)]);
 }

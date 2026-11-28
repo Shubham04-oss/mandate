@@ -1025,6 +1025,11 @@ impl AuthProvider for Fake {
             .ok_or(AuthError::NotFound)
     }
 
+    async fn membership(&self, user: &str, org: &str) -> Result<Option<Membership>, AuthError> {
+        let ms = self.memberships(user).await?;
+        Ok(ms.into_iter().find(|m| m.org == org))
+    }
+
     async fn enroll_auth_factor(&self, user: &str) -> Result<TotpEnrollment, AuthError> {
         self.call(format!("enroll {user}"));
         Ok(TotpEnrollment {
@@ -3678,6 +3683,163 @@ async fn removed_or_inactive_member_is_signed_out() {
         let r = h.get("/v1/me", Some(&cookie)).await;
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
     }
+}
+
+/// ORY-94: without directory sync, the re-check is how removal is noticed, so it removes
+/// everything the member holds, not just the session.
+#[tokio::test]
+#[ignore]
+async fn member_removed_in_workos_loses_everything_at_the_next_check() {
+    let h = Harness::new().await;
+    for gone in [
+        (|u: &mut FakeUser| u.memberships.clear()) as fn(&mut FakeUser),
+        |u| u.memberships[0].active = false,
+    ] {
+        let u = h.user("member");
+        let cookie = signed_in(&h, &u).await;
+        let tenant = tenant_of(&u.memberships[0].org);
+        let ann = MemberId::parse(&u.id).unwrap();
+        let op = personal_operator(&ann);
+        let later = OffsetDateTime::now_utc() + Duration::hours(1);
+        let admin = common::admin_pool().await;
+        // Grants to her and to her agent (by anyone: it comes back on if she returns), and one
+        // she gave Bob (kept: ORY-93 decision 4).
+        for (kind, id, tool, by) in [
+            ("member", ann.as_str(), "web.read_page", "boss"),
+            ("agent", op.as_str(), "web.read_page", ann.as_str()),
+            ("agent", op.as_str(), "web.submit_form", "boss"),
+            ("member", "bob", "web.read_page", ann.as_str()),
+        ] {
+            sqlx::query("insert into grants (tenant_id, principal_kind, principal_id, tool, expires_at, granted_by) values ($1, $2, $3, $4, $5, $6)")
+                .bind(tenant.as_str()).bind(kind).bind(id).bind(tool).bind(later).bind(by)
+                .execute(&admin).await.unwrap();
+        }
+        sqlx::query("insert into teams (tenant_id, id) values ($1, 'eng')")
+            .bind(tenant.as_str())
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query(
+            "insert into team_members (tenant_id, team_id, member_id) values ($1, 'eng', $2)",
+        )
+        .bind(tenant.as_str())
+        .bind(ann.as_str())
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query("insert into approvals (tenant_id, id, agent, tool, args, args_hash, requested_by, expires_at) values ($1, $2, $3, 'web.submit_form', '{}', '\\x00', $4, $5)")
+            .bind(tenant.as_str()).bind(Uuid::new_v4()).bind(op.as_str()).bind(ann.as_str()).bind(later)
+            .execute(&admin).await.unwrap();
+
+        h.fake.update(&u.id, gone);
+        age_check(&cookie, Duration::minutes(6), Duration::minutes(6)).await;
+        let r = h.get("/v1/me", Some(&cookie)).await;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+        let count = |sql: &'static str| {
+            let admin = admin.clone();
+            let t = tenant.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(sql)
+                    .bind(t.as_str())
+                    .fetch_one(&admin)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(
+            count("select count(*) from members where tenant_id = $1").await,
+            0
+        );
+        assert_eq!(
+            count("select count(*) from team_members where tenant_id = $1").await,
+            0
+        );
+        assert_eq!(
+            count("select count(*) from approvals where tenant_id = $1").await,
+            0
+        );
+        assert_eq!(
+            count("select count(*) from sessions where tenant_id = $1").await,
+            0
+        );
+        let grants: Vec<(String, String)> =
+            sqlx::query_as("select principal_id, granted_by from grants where tenant_id = $1")
+                .bind(tenant.as_str())
+                .fetch_all(&admin)
+                .await
+                .unwrap();
+        assert_eq!(grants, [("bob".to_owned(), ann.to_string())]);
+        let disabled: (bool, Option<String>) = sqlx::query_as(
+            "select disabled, disabled_reason from agents where tenant_id = $1 and id = $2",
+        )
+        .bind(tenant.as_str())
+        .bind(op.as_str())
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert_eq!(disabled, (true, Some("owner_removed".into())));
+        let removed: Vec<sqlx::types::Json<Value>> = sqlx::query_scalar(
+            "select data from outbox where tenant_id = $1 and type = 'member.removed.v1'",
+        )
+        .bind(tenant.as_str())
+        .fetch_all(&admin)
+        .await
+        .unwrap();
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].0["member"], ann.as_str());
+        assert_eq!(removed[0].0["actor"], json!({ "kind": "system" }));
+    }
+}
+
+/// WorkOS not knowing the user at all (a 404, as a wrong environment's key gives) signs them out
+/// but removes nothing: only a membership WorkOS lists as gone or inactive does.
+#[tokio::test]
+#[ignore]
+async fn unknown_user_at_the_check_is_signed_out_not_removed() {
+    let h = Harness::new().await;
+    let u = h.user("member");
+    let cookie = signed_in(&h, &u).await;
+    h.fake.users.lock().unwrap().retain(|x| x.id != u.id);
+    age_check(&cookie, Duration::minutes(6), Duration::minutes(6)).await;
+    let r = h.get("/v1/me", Some(&cookie)).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let tenant = tenant_of(&u.memberships[0].org);
+    let admin = common::admin_pool().await;
+    let n: i64 = sqlx::query_scalar("select count(*) from members where tenant_id = $1")
+        .bind(tenant.as_str())
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+    let removed: i64 = sqlx::query_scalar(
+        "select count(*) from outbox where tenant_id = $1 and type = 'member.removed.v1'",
+    )
+    .bind(tenant.as_str())
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(removed, 0);
+}
+
+/// No answer from WorkOS is not an answer: the member is kept (only the grace rules apply).
+#[tokio::test]
+#[ignore]
+async fn workos_outage_removes_nobody() {
+    let h = Harness::new().await;
+    let u = h.user("member");
+    let cookie = signed_in(&h, &u).await;
+    *h.fake.memberships_down.lock().unwrap() = true;
+    age_check(&cookie, Duration::minutes(61), Duration::minutes(6)).await;
+    let r = h.get("/v1/me", Some(&cookie)).await;
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let tenant = tenant_of(&u.memberships[0].org);
+    let n: i64 = sqlx::query_scalar("select count(*) from members where tenant_id = $1")
+        .bind(tenant.as_str())
+        .fetch_one(&common::admin_pool().await)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
 }
 
 #[tokio::test]
