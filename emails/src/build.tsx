@@ -85,7 +85,7 @@ async function plainText(el: React.ReactElement) {
 }
 
 const preview = process.argv.includes("--preview");
-// The pictures live in the web app (web/public/email), which serves them at app.oryxa.in/email.
+// The logo images live in the web app (web/public/email), which serves them at app.oryxa.in/email.
 const assets = preview
   ? "../../web/public/email"
   : (process.env.EMAIL_ASSETS ?? "https://app.oryxa.in/email");
