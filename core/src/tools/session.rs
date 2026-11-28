@@ -27,6 +27,8 @@ const PER_TENANT: i64 = 10;
 const MAX_TEXT_CHARS: usize = 100_000;
 const MAX_ACTIONS: usize = 20;
 const MAX_FIELD_CHARS: usize = 2000;
+// An open's start, insert and visit, then a bounded close and stop, end before the 60 s MCP timeout.
+const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(50);
 
 /// What a running session is to AgentCore: never sent to eve, an event or a span.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +111,7 @@ pub struct Row {
     pub conversation: Option<Uuid>,
     pub backend_session: String,
     pub page_target: String,
+    /// The hosts it may load, the opened one first.
     pub hosts: Vec<String>,
     pub state: String,
     pub expires_at: OffsetDateTime,
@@ -200,6 +203,75 @@ async fn stop_now(
             }
         }
         Err(e) => tracing::warn!(error = %e, "browser session stop failed; the sweep retries"),
+    }
+}
+
+/// Closes a half-opened session's row (if it was recorded) and stops it at AgentCore; what fails
+/// is left to the sweep (a row) or AgentCore's own TTL (no row).
+async fn abandon(
+    store: &Store,
+    backend: &dyn SessionBackend,
+    tenant: &TenantId,
+    id: Uuid,
+    session: &str,
+) {
+    let closed = async {
+        let mut tx = store.begin(tenant).await?;
+        close(&mut tx, id, "error").await?;
+        tx.commit().await?;
+        Ok::<_, StoreError>(())
+    };
+    if let Err(e) = closed.await {
+        tracing::warn!(error = %e, "browser session close not recorded");
+    }
+    stop_now(store, backend, tenant, id, session).await;
+}
+
+/// A session being opened, until its first visit succeeds: abandoned inline on an error, or in a
+/// spawned task when the call is dropped (the MCP timeout), so it never runs unrecorded or open.
+struct Abandon {
+    store: Store,
+    backend: Arc<dyn SessionBackend>,
+    tenant: TenantId,
+    id: Uuid,
+    /// AgentCore's session id; `None` once disarmed or abandoned.
+    session: Option<String>,
+}
+
+impl Abandon {
+    fn disarm(mut self) {
+        self.session = None;
+    }
+
+    async fn now(mut self) {
+        if let Some(s) = self.session.take() {
+            abandon(
+                &self.store,
+                self.backend.as_ref(),
+                &self.tenant,
+                self.id,
+                &s,
+            )
+            .await;
+        }
+    }
+}
+
+impl Drop for Abandon {
+    fn drop(&mut self) {
+        let Some(session) = self.session.take() else {
+            return;
+        };
+        let (store, backend) = (self.store.clone(), self.backend.clone());
+        let (tenant, id) = (self.tenant.clone(), self.id);
+        match tokio::runtime::Handle::try_current() {
+            Ok(rt) => {
+                rt.spawn(async move {
+                    abandon(&store, backend.as_ref(), &tenant, id, &session).await;
+                });
+            }
+            Err(_) => tracing::warn!("no runtime to stop the browser session; it runs to its TTL"),
+        }
     }
 }
 
@@ -295,9 +367,16 @@ impl Sessions {
 
     async fn open(&self, who: &Assertion, url: Url) -> Result<Value, ToolError> {
         let member = who.speaker().ok_or(ToolError::Refused("agent_principal"))?;
+        // Start, insert and visit share one deadline, so the call ends before the MCP timeout.
+        let deadline = tokio::time::Instant::now() + OPEN_TIMEOUT;
+        let timed_out = || ToolError::Backend("browser open timed out".into());
         // Same split as `effect`: a Read open may only ever reach the read allowlist.
         let hosts = if self.is_read(&url) {
-            self.read_hosts.clone()
+            // The opened host first: the web's view shows `hosts[0]` as the session's host.
+            let opened = url.host_str().unwrap_or_default();
+            let mut hosts = vec![opened.to_owned()];
+            hosts.extend(self.read_hosts.iter().filter(|h| *h != opened).cloned());
+            hosts
         } else {
             super::browser::own_host(&url)
         };
@@ -308,7 +387,17 @@ impl Sessions {
         }
         drop(tx);
         let id = Uuid::new_v4();
-        let started = self.backend.start(id).await?;
+        let started = tokio::time::timeout_at(deadline, self.backend.start(id))
+            .await
+            .map_err(|_| timed_out())??;
+        // Armed until the visit succeeds: a failure or a dropped call closes the row and stops it.
+        let guard = Abandon {
+            store: self.store.clone(),
+            backend: self.backend.clone(),
+            tenant: who.tenant.clone(),
+            id,
+            session: Some(started.session.clone()),
+        };
         let expires_at = OffsetDateTime::now_utc() + TTL;
         let insert = async {
             let mut tx = self.store.begin(&who.tenant).await?;
@@ -330,31 +419,33 @@ impl Sessions {
             tx.commit().await?;
             Ok::<_, StoreError>(())
         };
-        if let Err(e) = insert.await {
-            // Unrecorded, so nothing else would stop it.
-            let _ = self.backend.stop(&started.session).await;
-            return Err(db(e));
+        match tokio::time::timeout_at(deadline, insert).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                guard.now().await;
+                return Err(db(e));
+            }
+            Err(_) => {
+                guard.now().await;
+                return Err(timed_out());
+            }
         }
-        match self.backend.visit(&started, &url, &hosts).await {
-            Ok(page) => {
+        let visit = self.backend.visit(&started, &url, &hosts);
+        match tokio::time::timeout_at(deadline, visit).await {
+            Ok(Ok(page)) => {
+                guard.disarm();
                 let mut out = page_json(page);
                 out["session"] = json!(id.to_string());
                 out["expires_at"] = json!(ts(expires_at));
                 Ok(out)
             }
-            Err(e) => {
-                let mut tx = self.store.begin(&who.tenant).await.map_err(db)?;
-                close(&mut tx, id, "error").await.map_err(db)?;
-                tx.commit().await.map_err(db)?;
-                stop_now(
-                    &self.store,
-                    self.backend.as_ref(),
-                    &who.tenant,
-                    id,
-                    &started.session,
-                )
-                .await;
+            Ok(Err(e)) => {
+                guard.now().await;
                 Err(e)
+            }
+            Err(_) => {
+                guard.now().await;
+                Err(timed_out())
             }
         }
     }
@@ -406,9 +497,7 @@ impl Sessions {
         let member = who.speaker().ok_or(ToolError::Refused("agent_principal"))?;
         let mut tx = self.store.begin(&who.tenant).await.map_err(db)?;
         let row = self.own(&mut tx, who, id, false).await?;
-        self.backend
-            .set_automation(&row.backend_session, false)
-            .await?;
+        // The writes go first, so a failed one never leaves automation off on an `open` row.
         sqlx::query(
             "update browser_sessions set state = 'human', last_used_at = now() \
              where tenant_id = current_setting('mandate.tenant', true) and id = $1",
@@ -430,7 +519,20 @@ impl Sessions {
         pending::create_handoff(&mut tx, &item, id)
             .await
             .map_err(db)?;
-        tx.commit().await.map_err(db)?;
+        self.backend
+            .set_automation(&row.backend_session, false)
+            .await?;
+        if let Err(e) = tx.commit().await {
+            // The row is still `open`: give the agent its browser back.
+            if let Err(undo) = self
+                .backend
+                .set_automation(&row.backend_session, true)
+                .await
+            {
+                tracing::warn!(error = %undo, "browser automation not restored after a failed handoff");
+            }
+            return Err(db(e));
+        }
         let mut out = pending::result(task, pending::Kind::ToolTask, row.expires_at);
         out["takeover_url"] = json!(format!("{}/browser/{id}", self.web_origin));
         Ok(out)

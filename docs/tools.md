@@ -263,7 +263,7 @@ Caps: 500 live records per member, 2,000 per space (`limit`); 60 saves an hour p
 
 **Recall** (`memory.recall`): the namespaces this audience may read (the member's, or the space's
 when `memory.spaces` is on), `RetrieveMemoryRecords` on each exact namespace with the query (no
-query: `ListMemoryRecords`, newest first), then keep only records whose `memoryRecordId` has a live
+query: the audience's newest live index rows, each read with `GetMemoryRecord`), then keep only records whose `memoryRecordId` has a live
 index row in this tenant whose every tag this audience satisfies. Anything else is dropped and
 counted. Records go to eve as data; the instructions say so (section 14).
 
@@ -332,6 +332,20 @@ Where the build differs from, or settles, the sections above:
 - **Recall** also drops a record whose namespace (as AgentCore returns it) is not the audience's
   own, and sends no `metadataFilters` until spike 1 shows `visibility` needs an indexed key. The
   web's `GET /v1/memory` shows a namespace's newest 100 records.
+- **Plain recall and the web list** (tools review) take the newest live `memory_records` rows for
+  the audience from the index and read each with `GetMemoryRecord` (8 at a time), because
+  `ListMemoryRecords` has no documented order and removed or orphan records would take slots.
+  `MemoryBackend::retrieve` is search only; `fetch` reads given records.
+- **Opening within the MCP timeout** (tools review): start, insert and visit share one 50 s
+  deadline. From `start` until the visit succeeds a guard is armed: an error, the deadline or a
+  dropped call closes the row (`error`, if it was recorded) and stops the session, so none runs
+  unrecorded or stays `open` against the per-conversation limit.
+- **Handoff order** (tools review): the state change and the task are written first, then
+  automation is turned off, then the commit; a failed commit turns automation back on.
+- **Live view for deciders** (tools review): only a pending `web.session.act` approval the opener
+  asked for from the session's conversation lets its deciders watch; anyone can name a session id.
+- **The view's host** is `hosts[0]`: `open` puts the opened host first, a read allowlist session's
+  too (no new column).
 - **`memory-purge`** on `member.removed.v1` also marks that member's index rows removed (bookkeeping,
   no event; `removed_by` null). `MANDATE_MEMORY_STRATEGY_ID` is read when set.
 - **Screening.** `guard::screen_stored(screen, guard, text)` runs the screen and then the output

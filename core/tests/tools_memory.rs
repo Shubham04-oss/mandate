@@ -32,7 +32,8 @@ type Case = (Arc<dyn Screen>, Arc<dyn Guard>, &'static str);
 #[derive(Default)]
 struct FakeMemory {
     records: Mutex<Vec<Stored>>,
-    /// Returned by every retrieve on top of the namespace's own records (planted).
+    /// Returned by every retrieve on top of the namespace's own records, and by a fetch that
+    /// asks for their id (planted).
     planted: Mutex<Vec<Recalled>>,
     puts: Mutex<usize>,
     deletes: Mutex<Vec<String>>,
@@ -59,12 +60,7 @@ impl MemoryBackend for FakeMemory {
         Ok(BackendRecord(rec))
     }
 
-    async fn retrieve(
-        &self,
-        ns: &Namespace,
-        _: Option<&str>,
-        k: u8,
-    ) -> Result<Vec<Recalled>, ToolError> {
+    async fn retrieve(&self, ns: &Namespace, _: &str, k: u8) -> Result<Vec<Recalled>, ToolError> {
         let mut out: Vec<Recalled> = self.planted.lock().unwrap().clone();
         out.extend(
             self.records
@@ -79,6 +75,32 @@ impl MemoryBackend for FakeMemory {
                 }),
         );
         out.truncate(k as usize);
+        Ok(out)
+    }
+
+    async fn fetch(&self, records: &[BackendRecord]) -> Result<Vec<Recalled>, ToolError> {
+        let wanted = |id: &str| records.iter().any(|r| r.0 == id);
+        // A planted record with a wanted id comes back too, as a lying backend would send it.
+        let mut out: Vec<Recalled> = self
+            .planted
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| wanted(&r.record.0))
+            .cloned()
+            .collect();
+        out.extend(
+            self.records
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| wanted(&r.1))
+                .map(|r| Recalled {
+                    record: BackendRecord(r.1.clone()),
+                    namespaces: vec![r.0.clone()],
+                    text: r.2.clone(),
+                }),
+        );
         Ok(out)
     }
 
@@ -512,6 +534,47 @@ async fn planted_and_removed_records_are_dropped_from_recall() {
         ),
     ];
     assert_eq!(w.recall(&ann).await, vec!["kept"]);
+    // A search gets every planted record back from the backend, and drops them too.
+    let out = w
+        .tool("memory.recall")
+        .call(&ann, json!({ "query": "anything" }))
+        .await
+        .unwrap();
+    let texts: Vec<&str> = out["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, vec!["kept"]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_plain_recall_and_the_web_list_give_the_newest_live_records() {
+    let w = world().await;
+    let t = tenant_named("t");
+    seed(&t).await;
+    let ann = who(&t, "ann", "ann-bot", None);
+    let mut ids = Vec::new();
+    for i in 0..40 {
+        let out = w
+            .save(&ann, json!({ "text": format!("note {i}") }))
+            .await
+            .unwrap();
+        ids.push(out["id"].as_str().unwrap().to_owned());
+    }
+    // The two newest are forgotten: they take no slot.
+    for id in &ids[38..] {
+        w.forget(&ann, id).await.unwrap();
+    }
+    let newest: Vec<String> = (33..38).rev().map(|i| format!("note {i}")).collect();
+    assert_eq!(w.recall(&ann).await, newest);
+    let aud = mandate::tools::memory::Audience::Member(MemberId::parse("ann").unwrap());
+    let ns = Namespace::member(&t, &MemberId::parse("ann").unwrap());
+    let (kept, _) = w.memory.recall_in(&t, &ns, &aud, None, 5).await.unwrap();
+    let texts: Vec<String> = kept.into_iter().map(|k| k.text).collect();
+    assert_eq!(texts, newest);
 }
 
 #[tokio::test]

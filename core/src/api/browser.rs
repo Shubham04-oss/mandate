@@ -33,7 +33,8 @@ pub fn routes(sessions: Arc<Sessions>) -> Router<Arc<ApiState>> {
 }
 
 /// Who may see a session: its opener, or a decider of a pending `web.session.act` approval that
-/// names it (so they can watch before approving).
+/// the opener asked for from the session's conversation and that names it (so they can watch
+/// before approving).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Viewer {
     Opener,
@@ -45,14 +46,18 @@ async fn viewer(tx: &mut Tx, row: &Row, session: &Session) -> Result<Option<View
         return Ok(Some(Viewer::Opener));
     }
     let now = OffsetDateTime::now_utc();
+    // Only the opener's own ask from the session's conversation: anyone can name a session id.
     let pending: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "select a.id from approvals a where a.tenant_id = current_setting('mandate.tenant', true) \
          and a.tool = 'web.session.act' and a.args->>'session' = $1 and a.agent = $2 \
+         and a.requested_by = $4 and a.conversation is not distinct from $5 \
          and {PENDING} and a.expires_at > $3"
     )))
     .bind(row.id.to_string())
     .bind(&row.agent)
     .bind(now)
+    .bind(&row.member)
+    .bind(row.conversation.map(|c| c.to_string()))
     .fetch_all(&mut **tx)
     .await?;
     for a in pending {
@@ -95,6 +100,7 @@ async fn view(
     };
     Ok(Json(json!({
         "state": state,
+        // `open` puts the opened host first, a read allowlist session's too.
         "host": row.hosts.first(),
         "expires_at": ts(row.expires_at),
     })))
