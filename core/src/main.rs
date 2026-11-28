@@ -14,15 +14,18 @@ use mandate::channels::twilio::Twilio;
 use mandate::channels::{CoreActions, CredentialStore, Deliver, Secret, gateway, proxy};
 use mandate::eve::EveClient;
 use mandate::events::posthog::Posthog;
-use mandate::guard::{BedrockGuard, Guard, Unconfigured};
+use mandate::guard::{BedrockGuard, BedrockScreen, Guard, Screen, Unconfigured};
 use mandate::identity::{Workos, sync_directory};
 use mandate::ids::{AgentId, MemberId, SpaceId, TenantId};
 use mandate::mcp::{AppState, router};
 use mandate::policy::Policy;
 use mandate::store::Store;
-use mandate::tools::Catalog;
 use mandate::tools::agentcore::AgentCoreBrowser;
 use mandate::tools::browser::{BrowserBackend, ReadPage, SubmitForm};
+use mandate::tools::memory::{AgentCoreMemory, Memory, Purge};
+use mandate::tools::search::{AgentCoreSearch, WebSearch};
+use mandate::tools::session::{self, Sessions};
+use mandate::tools::{Catalog, Tool};
 use std::error::Error;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -212,12 +215,25 @@ async fn serve() -> Result<()> {
     let store = Store::connect(&env("DATABASE_URL")?).await?;
 
     let aws = aws_config::load_defaults(aws_config::BehaviorVersion::latest()).await;
-    let backend: Arc<dyn BrowserBackend> = Arc::new(AgentCoreBrowser::new(&aws, browser_id));
+    let browser = Arc::new(AgentCoreBrowser::new(&aws, browser_id));
+    let backend: Arc<dyn BrowserBackend> = browser.clone();
     let hosts = read_hosts(&std::env::var("MANDATE_READ_HOSTS").unwrap_or_default());
-    let catalog = Catalog::new(vec![
+    let sessions = Arc::new(Sessions {
+        store: store.clone(),
+        backend: browser,
+        read_hosts: hosts.clone(),
+    });
+    let memory = memory(&store, &aws);
+    let mut tools: Vec<Arc<dyn Tool>> = vec![
         Arc::new(ReadPage::new(backend.clone(), hosts)),
         Arc::new(SubmitForm::new(backend)),
-    ]);
+    ];
+    tools.extend(session::tools(sessions.clone()));
+    if let Some(m) = &memory {
+        tools.extend(mandate::tools::memory::tools(m.clone()));
+    }
+    tools.extend(web_search(&store, &aws));
+    let catalog = Catalog::new(tools);
 
     let workos = match (env("WORKOS_API_KEY"), env("WORKOS_CLIENT_ID")) {
         (Ok(key), Ok(client_id)) => Some((workos::Client::new(key), client_id)),
@@ -241,7 +257,8 @@ async fn serve() -> Result<()> {
         workos: workos.map(|(client, id)| Arc::new(Workos::new(client, id))),
     });
     let channels_config = channels_config(&aws)?;
-    let (web_api, conv) = web_api(&state, &aws, channels_config.as_ref())?.unzip();
+    let t1 = (memory.clone(), sessions.clone());
+    let (web_api, conv) = web_api(&state, &aws, channels_config.as_ref(), t1)?.unzip();
     let conv = conv.flatten();
     let mut consumers: Vec<_> = conv
         .clone()
@@ -255,11 +272,18 @@ async fn serve() -> Result<()> {
     let (channel_routes, channel_consumers) = channels.unzip();
     consumers.extend(channel_consumers.into_iter().flatten());
     consumers.extend(posthog()?);
+    consumers.extend(
+        memory.map(|m| mandate::events::consumer("memory-purge", Purge(m.backend.clone()))),
+    );
     let (email, feedback) = email(&store, &aws, workos_client)?.unzip();
     consumers.extend(email);
     let mut events = mandate::events::start(&store, &aws, consumers).await?;
     events.extend(feedback.flatten());
     events.push(mandate::api::approvals::spawn_expiry_sweep(store.clone()));
+    events.push(session::spawn_sweep(
+        store.clone(),
+        sessions.backend.clone(),
+    ));
     let mut app = router(state).route("/healthz", axum::routing::get(|| async { "ok" }));
     if let Some(web_api) = web_api {
         app = app.merge(web_api);
@@ -291,6 +315,66 @@ async fn serve() -> Result<()> {
     served?;
     tracing::info!("stopped");
     Ok(())
+}
+
+/// The output guard for text the core stores or sends out (memory, search queries); without a
+/// guardrail nothing passes.
+fn output_guard(aws: &aws_config::SdkConfig) -> Arc<dyn Guard> {
+    match (
+        env("MANDATE_GUARDRAIL_ID"),
+        env("MANDATE_GUARDRAIL_VERSION"),
+    ) {
+        (Ok(id), Ok(version)) => Arc::new(BedrockGuard::new(aws, id, version)),
+        _ => Arc::new(Unconfigured),
+    }
+}
+
+/// AgentCore Memory and its tools; off unless `MANDATE_MEMORY_ID` is set. Without the screen
+/// guardrail every write is refused (fail closed).
+fn memory(store: &Store, aws: &aws_config::SdkConfig) -> Option<Arc<Memory>> {
+    let Ok(id) = env("MANDATE_MEMORY_ID") else {
+        tracing::info!("MANDATE_MEMORY_ID not set: memory tools are off");
+        return None;
+    };
+    let screen: Arc<dyn Screen> = match (
+        env("MANDATE_SCREEN_GUARDRAIL_ID"),
+        env("MANDATE_SCREEN_GUARDRAIL_VERSION"),
+    ) {
+        (Ok(id), Ok(version)) => Arc::new(BedrockScreen::new(aws, id, version)),
+        _ => {
+            tracing::warn!("MANDATE_SCREEN_GUARDRAIL_ID not set: every memory write is refused");
+            Arc::new(Unconfigured)
+        }
+    };
+    // An empty value reads as unset, as an unwired tofu variable leaves it.
+    let strategy = env("MANDATE_MEMORY_STRATEGY_ID")
+        .ok()
+        .filter(|s| !s.is_empty());
+    Some(Arc::new(Memory {
+        store: store.clone(),
+        backend: Arc::new(AgentCoreMemory::new(aws, id, strategy)),
+        screen,
+        guard: output_guard(aws),
+    }))
+}
+
+/// `web.search` on AgentCore Web Search in its own region; off unless `MANDATE_WEB_SEARCH_REGION`
+/// is set.
+fn web_search(store: &Store, aws: &aws_config::SdkConfig) -> Option<Arc<dyn Tool>> {
+    let Ok(region) = env("MANDATE_WEB_SEARCH_REGION") else {
+        tracing::info!("MANDATE_WEB_SEARCH_REGION not set: web.search is off");
+        return None;
+    };
+    let config = aws
+        .clone()
+        .into_builder()
+        .region(aws_config::Region::new(region))
+        .build();
+    Some(Arc::new(WebSearch::new(
+        store.clone(),
+        Arc::new(AgentCoreSearch::new(&config)),
+        output_guard(aws),
+    )))
 }
 
 /// Product events to PostHog; off unless `POSTHOG_API_KEY` is set.
@@ -508,6 +592,7 @@ fn web_api(
     state: &Arc<AppState>,
     aws: &aws_config::SdkConfig,
     channels: Option<&ChannelsConfig>,
+    (memory, sessions): (Option<Arc<Memory>>, Arc<Sessions>),
 ) -> Result<Option<(axum::Router, Option<Arc<Conversations>>)>> {
     let (Ok(key), Ok(client_id), Ok(web_origin), Ok(api_origin)) = (
         env("WORKOS_API_KEY"),
@@ -553,6 +638,13 @@ fn web_api(
         if let Some(t) = &c.twilio {
             web = web.merge(api::with_routes(t.web_routes(), api_state.clone()));
         }
+    }
+    web = web.merge(api::with_routes(
+        api::browser::routes(sessions),
+        api_state.clone(),
+    ));
+    if let Some(m) = memory {
+        web = web.merge(api::with_routes(api::memory::routes(m), api_state.clone()));
     }
     let conv = agent_conversations(state, &api_state, aws)?;
     if let Some(conv) = &conv {

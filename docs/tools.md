@@ -299,6 +299,45 @@ strength `HIGH`, called with `ApplyGuardrail` source `INPUT`. `guard.rs` gains a
 memory writes, `ask_member` questions and member-request answers, each together with the output
 guard. Screening tool results (pages, search results) is not in this phase.
 
+### 3.6 As T1 landed it
+
+Where the build differs from, or settles, the sections above:
+
+- **Tool refusals.** A tool refuses with `ToolError::Refused(reason)` (`tools/mod.rs`), which
+  `mcp.rs` shows as `refused: <reason>` like a gate refusal (a two-line change to T2's files). The
+  gate's audit row for the call stands; the tool's refusal is in its span. `space` scope outside a
+  shared space is an invalid argument, not a refusal.
+- **`tools.*` switches are the gate's alone.** The tools do not read `tools.memory` or
+  `tools.web_search` themselves, because a `grants` row grants a `Builtin` tool even with the
+  setting off (2.1). Until T2's gate applies `Tool::grant`, these tools need a `grants` row like
+  any other; with the switch off and no row they are neither listed nor run either way.
+  `memory.spaces` is enforced in `tools::memory`, as settings.md says.
+- **Handoff waits for T3.** `web.session.handoff` checks the session as every call does, then
+  refuses `not_yet_available` (`ponytail:`); `release` does not yet complete a task, and the sweep
+  and `web.session.close` do not yet end one. No `tool_task.*` event is published until
+  `0032_pending.sql` and `pending::create` land.
+- **Schema.** `browser_sessions` gains `page_target` (the CDP target of the core's tab, so a later
+  call reconnects to that tab) and `stopped_at` (set once AgentCore confirmed the stop; the sweep
+  stops every closed row without it, which is how a removal's or a failed stop's sessions end), with
+  the grant for it. `memory_records` gains an index for the hourly cap.
+- **Opening** starts the session and creates its tab in one CDP connection, records the row, then
+  navigates in a second; a failed navigation closes the row (`error`) and stops the session. Each
+  later call reconnects through `GetBrowserSession`'s automation endpoint (spike 2); the host block
+  and popup watch are installed per call, so between calls nothing intercepts the page.
+  `act` waits up to 3 seconds for a click's or key's navigation before it reads.
+- **Audience.** `memory::audience` is `None` for an agent principal until T2's `0031` names a run's
+  creator; memory refuses it `agent_principal`. An unknown space has no audience (`not_found`).
+- **Recall** also drops a record whose namespace (as AgentCore returns it) is not the audience's
+  own, and sends no `metadataFilters` until spike 1 shows `visibility` needs an indexed key. The
+  web's `GET /v1/memory` shows a namespace's newest 100 records.
+- **`memory-purge`** on `member.removed.v1` also marks that member's index rows removed (bookkeeping,
+  no event; `removed_by` null). `MANDATE_MEMORY_STRATEGY_ID` is read when set.
+- **Screening.** `guard::screen_stored(screen, guard, text)` runs the screen and then the output
+  guard; any block or error is `screened_out`. Without `MANDATE_SCREEN_GUARDRAIL_ID` every write is
+  refused (`guard::Unconfigured`).
+- **Search** counts its 30 a minute per tenant in the sign-in rate-limit table (a hash of
+  `web_search:<tenant>`, one-minute windows), and puts `notice` on each result and the whole result.
+
 ## 4. Schedules
 
 ### 4.1 Rules
@@ -597,6 +636,8 @@ create table browser_sessions (
   conversation uuid,
   -- AgentCore's session id; never sent to eve.
   backend_session text not null,
+  -- The CDP target of the tab the core drives, so a later call reconnects to the same tab.
+  page_target text not null,
   -- Hosts it may navigate to, fixed at open.
   hosts text[] not null,
   state text not null check (state in ('open', 'human', 'closed')),
@@ -606,10 +647,14 @@ create table browser_sessions (
   closed_at timestamptz,
   closed_reason text check (closed_reason in ('agent', 'idle', 'expired', 'conversation_finished',
     'member_removed', 'error')),
+  -- Set once AgentCore confirmed the stop; a closed row without it is stopped by the sweep.
+  stopped_at timestamptz,
   primary key (tenant_id, id)
 );
 create index browser_sessions_open on browser_sessions (tenant_id, conversation)
   where state <> 'closed';
+create index browser_sessions_unstopped on browser_sessions (tenant_id)
+  where stopped_at is null;
 
 -- The index of every memory record the core wrote; AgentCore holds the text. Recall returns only
 -- records with a live row here whose tags the audience satisfies.
@@ -636,6 +681,8 @@ create table memory_records (
 );
 create unique index memory_records_live on memory_records
   (tenant_id, scope, coalesce(member, space), content_hash) where removed_at is null;
+-- The hourly save cap per writer.
+create index memory_records_writer on memory_records (tenant_id, written_by, created_at);
 ```
 
 ```sql
@@ -760,7 +807,7 @@ migration):
 ```sql
 -- 0030
 grant select, insert on browser_sessions, memory_records to :"role";
-grant update (state, last_used_at, closed_at, closed_reason) on browser_sessions to :"role";
+grant update (state, last_used_at, closed_at, closed_reason, stopped_at) on browser_sessions to :"role";
 grant update (removed_at, removed_by) on memory_records to :"role";
 -- 0031
 grant select, insert on schedules, schedule_runs to :"role";

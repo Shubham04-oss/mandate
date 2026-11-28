@@ -195,6 +195,51 @@ The core is in front of every channel and behind it ([channels.md](channels.md) 
   assertion, an event, a span or a log; spaces are `sp-` ids. A member who leaves the org is unlinked
   in the removal's transaction.
 
+## Agent tools (ORY-89)
+
+Browser sessions, memory, web search and the injection screen ([tools.md](tools.md) 3). The core
+mediates every call; eve holds no AWS credentials and calls none of these.
+
+- **A browser session is its opener's.** A session outlives one call (30 minutes at most) but is
+  driven only by the speaker who opened it, through the same agent, in the same conversation; any
+  other caller is told it does not exist. One call drives it at a time (the row is locked), and only
+  on the hosts fixed at open: the read allowlist for a read, else that one host. Every page load,
+  redirect hop and frame to another host is blocked before it is sent, a popup fails the call, and a
+  `navigate` action off those hosts is refused before the browser is touched.
+- **Acting asks, and the approval is for that session.** `web.session.act` is External, so a person
+  approves the exact actions; the session id is in the approval's binding, so it cannot be spent on
+  another session.
+- **Person in control.** Only the opener takes over (automation off) and gives control back; while
+  they drive, every agent call but close is refused. Takeover and release are audited. The live
+  view URL is a bearer credential: it goes only to the opener or a decider of a pending approval
+  naming the session, lives 300 seconds, is sent `no-store`, and never reaches eve, a tool result,
+  an event, a span or a log. The AgentCore session id never leaves the core either.
+- **Sessions end.** The sweep closes sessions past their TTL, idle 10 minutes, or whose
+  conversation finished, and stops them at AgentCore; a member's removal closes theirs in the
+  removal transaction. A call that is cancelled drops its CDP connection without stopping the
+  session; AgentCore's own TTL is the backstop for anything the core misses.
+- **Memory is scoped by the core, never by eve.** Namespaces are built from the assertion's ids
+  only (`/mandate/t/<tenant>/m/<member>/`, `/s/<space>/`). A web conversation or a DM is its
+  member's audience; a shared space is the space's. Every record carries visibility tags fixed at
+  write, and recall returns only records with a live index row in this tenant whose tags the
+  audience satisfies and whose namespace is the audience's own: a planted, removed or foreign
+  record is dropped. A guest never writes or forgets member memory, and space memory is written only
+  in a shared space with `memory.spaces` on.
+- **Memory writes are screened, fail closed.** Every saved text passes the injection screen (the
+  `PROMPT_ATTACK` guardrail, source `INPUT`) and the output guard (credentials, personal data); a
+  block, an error or a timeout writes nothing. Recalled memory reaches eve only as a tool result,
+  marked as information.
+- **Forgetting asks and is immediate.** `memory.forget` is a Delete, so it always asks, even under a
+  standing grant. Recall stops at the commit that publishes `memory.removed.v1`; `memory-purge`
+  then deletes the record from AgentCore, and a removed member's records with it.
+- **Search leaves India, guarded.** A `web.search` query passes the output guard before it is sent
+  (a block sends nothing), and every result says that queries are processed outside India. Results
+  are untrusted data; the core fetches none of their URLs. Queries and results never reach an event,
+  a span or a log; 30 searches a minute per organization.
+- **Events in the transaction.** A save and a forget publish their event in the transaction that
+  changes the index, or neither happens. Events carry ids only: never memory text, queries, URLs or
+  AgentCore ids.
+
 ## What a compromise of each part can do
 
 - **eve:** stall or confuse conversations; request tools the core will refuse; post guarded text
