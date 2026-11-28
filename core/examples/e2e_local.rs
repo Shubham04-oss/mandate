@@ -15,7 +15,6 @@ use ed25519_dalek::pkcs8::DecodePrivateKey;
 use mandate::api::conversations::{self, Conversations, Resume};
 use mandate::api::requests::Requests;
 use mandate::api::{self, ApiState, auth::WorkosAuth};
-use mandate::channels::registry::{Kick, Registry};
 use mandate::eve::EveClient;
 use mandate::guard::{Guard, GuardError, Screen, Verdict};
 use mandate::ids::{MemberId, TenantId};
@@ -92,7 +91,7 @@ impl MemoryBackend for MapMemory {
     async fn retrieve(
         &self,
         ns: &Namespace,
-        _: Option<&str>,
+        _: &str,
         k: u8,
     ) -> std::result::Result<Vec<Recalled>, ToolError> {
         let m = self
@@ -107,6 +106,25 @@ impl MemoryBackend for MapMemory {
                 record: BackendRecord(rec),
                 namespaces: vec![ns.as_str().to_owned()],
                 text,
+            })
+            .collect())
+    }
+
+    async fn fetch(
+        &self,
+        records: &[BackendRecord],
+    ) -> std::result::Result<Vec<Recalled>, ToolError> {
+        let m = self
+            .0
+            .lock()
+            .map_err(|_| ToolError::Backend("lock".into()))?;
+        Ok(m.iter()
+            .flat_map(|(ns, rows)| rows.iter().map(move |(rec, text)| (ns, rec, text)))
+            .filter(|(_, rec, _)| records.iter().any(|r| r.0 == **rec))
+            .map(|(ns, rec, text)| Recalled {
+                record: BackendRecord(rec.clone()),
+                namespaces: vec![ns.clone()],
+                text: text.clone(),
             })
             .collect())
     }
@@ -290,7 +308,13 @@ async fn serve(store: Store) -> Result<()> {
         ),
         mandate::events::consumer(
             "member-request-notify",
-            RequestNotify::new(store.clone(), vec![], None, &env("MANDATE_WEB_ORIGIN")?),
+            RequestNotify::new(
+                store.clone(),
+                vec![],
+                None,
+                Some(conv.clone()),
+                &env("MANDATE_WEB_ORIGIN")?,
+            ),
         ),
     ];
     // MANDATE_EVENT_BUS must be unset: events go to these consumers in this process.
@@ -301,13 +325,10 @@ async fn serve(store: Store) -> Result<()> {
         .behavior_version(aws_config::BehaviorVersion::latest())
         .build();
     let events = mandate::events::start(&store, &aws, consumers).await?;
-    // The registry eve reports sessions and turns to when it runs with channels on.
-    let kick_conv = conv.clone();
-    let kick: Kick = Arc::new(move |tenant, id| kick_conv.kick(tenant, id));
-    let registry = Registry::new(store.clone(), state.assertion_signing_key.clone(), kick);
+    // The registry eve reports sessions and turns to, channels or not, as `serve` mounts it.
     let app = router(state)
         .route("/healthz", axum::routing::get(|| async { "ok" }))
-        .merge(mandate::channels::registry::private_routes(registry))
+        .merge(conversations::registry_routes(conv.clone()))
         .merge(web);
     let bind = env("MANDATE_BIND")?;
     let listener = tokio::net::TcpListener::bind(&bind).await?;

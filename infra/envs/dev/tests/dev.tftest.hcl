@@ -1445,12 +1445,26 @@ run "channels_are_off_by_default_and_change_nothing" {
     error_message = "with channels_enabled false there is no channel consumer, queue or alarm, and no credential-store permission"
   }
   assert {
-    condition = !anytrue([for td in [aws_ecs_task_definition.core, aws_ecs_task_definition.eve] : anytrue([
+    condition = !anytrue([for task, td in { core = aws_ecs_task_definition.core, eve = aws_ecs_task_definition.eve } : anytrue([
       for e in concat(jsondecode(td.container_definitions)[0].environment, jsondecode(td.container_definitions)[0].secrets) :
-      can(regex("^MANDATE_(SLACK_|TWILIO_|WHATSAPP_|EVE_TWILIO_|DECISION_KEY|CHANNEL_PROXY_KEY|CREDENTIAL_|CORE_PRIVATE_URL|QUEUE_(APPROVAL_NOTIFY|CARD_UPDATE|CHANNEL_CLEANUP))", e.name))
+      can(regex("^MANDATE_(SLACK_|TWILIO_|WHATSAPP_|EVE_TWILIO_|DECISION_KEY|CHANNEL_PROXY_KEY|CREDENTIAL_|QUEUE_(APPROVAL_NOTIFY|CARD_UPDATE|CHANNEL_CLEANUP))", e.name))
+      # The core's own private origin is the base of channel file URLs; eve's is always set (below).
+      || (task == "core" && e.name == "MANDATE_CORE_PRIVATE_URL")
     ])])
-    # eve's start check (agents/agent/lib/env.ts) passes without both and then runs no channel.
+    # eve's start check (agents/agent/lib/env.ts) passes without the proxy key and then runs no channel.
     error_message = "no channel env or channel secret on the core or eve while channels are off"
+  }
+  assert {
+    condition = [
+      for e in jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].environment : e.value if e.name == "MANDATE_CORE_PRIVATE_URL"
+    ] == ["http://core.mandate-dev.internal:8080"]
+    # Without it eve cannot report turns or renew their tokens: a late approval never runs (ORY-89).
+    error_message = "eve gets the core's private URL (registry and renewal) with channels off"
+  }
+  assert {
+    condition = !anytrue([for p in ["/private/v1/sessions/report", "/private/v1/assertions/renew", "/private/"] :
+    can(regex(cloudflare_zero_trust_tunnel_cloudflared_config.api.config.ingress[0].path, p))])
+    error_message = "the tunnel never admits the registry or renewal with channels off"
   }
   assert {
     condition = length(setintersection(toset(flatten([

@@ -5,6 +5,7 @@ use crate::api::session::{self, Session};
 use crate::api::{ApiError, ApiState, Input, approvals, ratelimit};
 use crate::assertion::{Assertion, Purpose, TTL_SECS, sign};
 use crate::channels::ChannelKind;
+use crate::channels::registry::{self, Kick, Registry};
 use crate::eve::{EveClient, EveError, EveSessionId, Fact, Record, StartTarget};
 use crate::events::{self, Decision as Decided, Envelope, Handler, HandlerError, Source};
 use crate::gate::{self, args_hash};
@@ -2147,4 +2148,15 @@ pub fn routes(conv: Arc<Conversations>) -> Router<Arc<ApiState>> {
         .route("/v1/conversations/{id}/cancel", post(cancel))
         .route("/v1/conversations/{id}/continue", post(continue_on))
         .layer(Extension(conv))
+}
+
+/// eve's session registry (`/private/v1/sessions/report`), mounted with the conversations whether
+/// or not channels are on: renewal (`mcp::router`) only renews a turn the registry recorded.
+pub fn registry_routes(conv: Arc<Conversations>) -> Router {
+    let (store, signing) = (
+        conv.app.store.clone(),
+        conv.app.assertion_signing_key.clone(),
+    );
+    let kick: Kick = Arc::new(move |tenant, id| conv.kick(tenant, id));
+    registry::private_routes(Registry::new(store, signing, kick))
 }

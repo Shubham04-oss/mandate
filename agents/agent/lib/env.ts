@@ -3,11 +3,10 @@
 import { loadPublicKey } from "#lib/assertion.ts";
 import { posthogConfig } from "#lib/posthog.ts";
 
-const URLS = ["MANDATE_AI_GATEWAY_URL", "MANDATE_CORE_MCP_URL"];
+// The core's private URL always: every turn reports to its registry and renews its token there,
+// channels or not (ORY-89).
+const URLS = ["MANDATE_AI_GATEWAY_URL", "MANDATE_CORE_MCP_URL", "MANDATE_CORE_PRIVATE_URL"];
 const REQUIRED = ["MANDATE_AI_GATEWAY_KEY", "MANDATE_MODEL_DEFAULT"];
-// Channels (the registry hook, Slack, Twilio): both or neither. Infra sets them only with
-// channels_enabled; without them the hook and the channels are inert (lib/core.ts channelsOn).
-const CHANNELS = ["MANDATE_CORE_PRIVATE_URL", "MANDATE_CHANNEL_PROXY_KEY"];
 // eve holds no provider secret: the core verifies providers and its proxy holds their tokens.
 const FORBIDDEN = [
   "SLACK_BOT_TOKEN",
@@ -34,12 +33,9 @@ export function envProblems(env: NodeJS.ProcessEnv): string[] {
     else if (!URL.canParse(env[name])) problems.push(`${name} is not a valid URL`);
   }
   for (const name of REQUIRED) if (!env[name]) problems.push(`${name} is not set`);
-  if ([...CHANNELS, ...TWILIO].some((name) => env[name])) {
-    for (const name of CHANNELS) if (!env[name]) problems.push(`${name} is not set`);
-    const core = env.MANDATE_CORE_PRIVATE_URL;
-    if (core && !URL.canParse(core)) problems.push("MANDATE_CORE_PRIVATE_URL is not a valid URL");
-  }
   if (TWILIO.some((name) => env[name])) {
+    // The proxy key is channel-only (infra sets it with channels_enabled); Twilio needs it.
+    if (!env.MANDATE_CHANNEL_PROXY_KEY) problems.push("MANDATE_CHANNEL_PROXY_KEY is not set");
     for (const name of TWILIO) if (!env[name]) problems.push(`${name} is not set`);
     const from = env.MANDATE_WHATSAPP_FROM;
     if (from && !/^whatsapp:\+[1-9]\d{6,14}$/.test(from)) {

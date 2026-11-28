@@ -219,7 +219,8 @@ impl WithheldReason {
 #[serde(rename_all = "snake_case")]
 pub enum EmailTemplate {
     ApprovalRequested,
-    /// A member asked the recipient something through their agent (docs/tools.md 5.2).
+    // A member asked the recipient something through their agent (docs/tools.md 5.2). Not a doc
+    // comment: schemars would emit `oneOf` for it, which the contract check rejects as non-additive.
     MemberRequest,
 }
 

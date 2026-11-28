@@ -18,8 +18,8 @@ What it builds (`infra/envs/dev`, OpenTofu):
 | CI | IAM role for the deploy workflow through GitHub OIDC (no long-lived keys) |
 
 Only `/v1/*` and `/healthz` are reachable from the internet (the tunnel's ingress rules; anything
-else is a 404 at Cloudflare); the MCP server (`/mcp`) and the channel proxy and registry
-(`/private/v1/*`) answer only eve over the private network. Nothing listens on a public address: the core's security group admits only eve.
+else is a 404 at Cloudflare); the MCP server (`/mcp`), the conversation registry and token
+renewal, and the channel proxy (`/private/v1/*`) answer only eve over the private network. Nothing listens on a public address: the core's security group admits only eve.
 
 ## 0. You need
 
@@ -445,9 +445,10 @@ a provider secret.
   `MANDATE_CORE_PRIVATE_URL=http://core.mandate-dev.internal:8080` (its own private origin, the
   base of the Slack file and upload URLs it hands eve; without it the core drops file URLs and
   refuses uploads);
-- on eve: `MANDATE_CHANNEL_PROXY_KEY` and `MANDATE_CORE_PRIVATE_URL`, together or not at all:
-  eve's start check refuses one without the other, and without both eve runs no channel and no
-  registry report, and its turns use the web's own turn token;
+- on eve: `MANDATE_CHANNEL_PROXY_KEY` (the channel proxy's key; eve's start check requires it with
+  any Twilio variable). eve has `MANDATE_CORE_PRIVATE_URL=http://core.mandate-dev.internal:8080`
+  whatever the switch: every turn reports to the core's registry and renews its token there, and
+  without it a turn waiting more than about 4.5 minutes on an approval loses its tools (ORY-89);
 - the core's task role may create, write, read and delete secrets under `mandate-dev/channels/`
   only, under the environment's KMS key only: that is where it keeps each workspace's bot token,
   created at install and deleted by `channel-cleanup` (never in tofu).

@@ -57,9 +57,9 @@ export MANDATE_WEB_ORIGIN=http://localhost:5173 MANDATE_EVE_URL=http://$IP:3000
 # eve
 export WORKFLOW_POSTGRES_URL=postgres://<user>:<pw>@localhost:5432/e2e_eve
 export MANDATE_ASSERTION_PUBLIC_KEY=$K/assertion.pub.pem MANDATE_CORE_MCP_URL=http://$IP:8080/mcp
+# Required, channels or not: eve reports to the registry and renews turn tokens there (ORY-89).
+export MANDATE_CORE_PRIVATE_URL=http://$IP:8080
 export EVE_TELEMETRY_DISABLED=1 PORT=3000
-# Optional, production-like with channels on: eve reports to the registry and renews turn tokens.
-export MANDATE_CORE_PRIVATE_URL=http://$IP:8080 MANDATE_CHANNEL_PROXY_KEY=<43+ random chars>
 # MANDATE_TEST_ANTHROPIC_API_KEY must already be in the environment.
 ```
 
@@ -99,9 +99,9 @@ approval decided after the turn token's five minutes; `ask_member` answered by t
 (insert a `schedules` row with `run_at` a few minutes ahead and `run_mode` `read_only`, then
 `e2e_local fire --tenant t-e2e --schedule <id>`).
 
-Run the approval-after-five-minutes and scheduled-run flows both with and without
-`MANDATE_CORE_PRIVATE_URL`/`MANDATE_CHANNEL_PROXY_KEY` on eve: without them eve has no registry,
-so it cannot renew a turn token and a run's turn never settles.
+The approval-after-five-minutes and scheduled-run flows exercise turn-token renewal: eve reports
+each turn to the registry and renews through `MANDATE_CORE_PRIVATE_URL`, which it refuses to
+start without. `MANDATE_CHANNEL_PROXY_KEY` is needed only with Twilio, and channels are off here.
 
 Sonnet 5.5 rejects non-default `temperature`/`top_p`/`top_k`, a forced `tool_choice` and disabled
 thinking; eve sends none of them (`agents/test/model.test.ts` checks the request).

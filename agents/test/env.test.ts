@@ -16,7 +16,6 @@ const good = {
   MANDATE_MODEL_DEFAULT: "dynamic/test",
   MANDATE_ASSERTION_PUBLIC_KEY: ed25519,
   MANDATE_CORE_PRIVATE_URL: "http://core.internal:8080",
-  MANDATE_CHANNEL_PROXY_KEY: "test-proxy-key",
 };
 
 const posthogOn = { POSTHOG_API_KEY: "phc_test", POSTHOG_HOST: "https://eu.i.posthog.com" };
@@ -100,42 +99,46 @@ const twilio = {
   MANDATE_EVE_TWILIO_WEBHOOK_URL: "http://eve.internal:3000/eve/v1/whatsapp/messages",
 };
 
+// Infra sets the proxy key only with channels_enabled (infra/envs/dev/ecs.tf, iam.tf).
+const channels = { MANDATE_CHANNEL_PROXY_KEY: "test-proxy-key" };
+
 test("Twilio's variables come all together or not at all", () => {
-  assert.deepEqual(envProblems({ ...good, ...twilio }), []);
+  assert.deepEqual(envProblems({ ...good, ...channels, ...twilio }), []);
   for (const name of Object.keys(twilio)) {
-    assert.deepEqual(envProblems({ ...good, ...twilio, [name]: "" }), [`${name} is not set`]);
+    assert.deepEqual(envProblems({ ...good, ...channels, ...twilio, [name]: "" }), [
+      `${name} is not set`,
+    ]);
   }
-  const [p, ...rest] = envProblems({ ...good, ...twilio, MANDATE_WHATSAPP_FROM: "+15550001111" });
+  const from = { MANDATE_WHATSAPP_FROM: "+15550001111" };
+  const [p, ...rest] = envProblems({ ...good, ...channels, ...twilio, ...from });
   assert.equal(rest.length, 0);
   assert.ok(p?.startsWith("MANDATE_WHATSAPP_FROM is not"), p);
   assert.ok(!p?.includes("+1555"), p);
 });
 
-// Infra sets both only with channels_enabled (infra/envs/dev/ecs.tf, iam.tf).
-const { MANDATE_CORE_PRIVATE_URL: url, MANDATE_CHANNEL_PROXY_KEY: _, ...noChannels } = good;
-
-test("without channels, eve starts with neither the core's private URL nor the proxy key", () => {
-  assert.deepEqual(envProblems(noChannels), []);
-  const r = spawnSync(process.execPath, ["agent/lib/env.ts"], {
-    cwd: new URL("..", import.meta.url),
-    env: noChannels,
-    encoding: "utf8",
-  });
-  assert.equal(r.status, 0, r.stderr);
-});
-
-test("the channel variables come both or neither, and Twilio needs both", () => {
-  assert.deepEqual(envProblems({ ...noChannels, MANDATE_CORE_PRIVATE_URL: url }), [
-    "MANDATE_CHANNEL_PROXY_KEY is not set",
-  ]);
-  assert.deepEqual(envProblems({ ...noChannels, MANDATE_CHANNEL_PROXY_KEY: "k" }), [
+test("the core's private URL is required channels or not; the proxy key only with channels", () => {
+  // Channels off: the registry and renewal still need the private URL (ORY-89).
+  const { MANDATE_CORE_PRIVATE_URL: _, ...noPrivate } = good;
+  assert.deepEqual(envProblems(noPrivate), ["MANDATE_CORE_PRIVATE_URL is not set"]);
+  assert.deepEqual(envProblems({ ...noPrivate, ...channels }), [
     "MANDATE_CORE_PRIVATE_URL is not set",
   ]);
-  assert.deepEqual(envProblems({ ...noChannels, ...twilio }), [
+  assert.deepEqual(envProblems({ ...good, ...channels }), []);
+  // Twilio needs both.
+  assert.deepEqual(envProblems({ ...good, ...twilio }), ["MANDATE_CHANNEL_PROXY_KEY is not set"]);
+  assert.deepEqual(envProblems({ ...noPrivate, ...channels, ...twilio }), [
     "MANDATE_CORE_PRIVATE_URL is not set",
-    "MANDATE_CHANNEL_PROXY_KEY is not set",
   ]);
   assert.deepEqual(envProblems({ ...good, MANDATE_CORE_PRIVATE_URL: "not a url" }), [
     "MANDATE_CORE_PRIVATE_URL is not a valid URL",
   ]);
+  // Nothing set: the script names every required variable and exits non-zero.
+  const r = spawnSync(process.execPath, ["agent/lib/env.ts"], {
+    cwd: new URL("..", import.meta.url),
+    env: { PATH: process.env.PATH },
+    encoding: "utf8",
+  });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /MANDATE_CORE_PRIVATE_URL is not set/);
+  assert.doesNotMatch(r.stderr, /MANDATE_CHANNEL_PROXY_KEY/);
 });

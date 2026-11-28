@@ -14,7 +14,7 @@ use futures::StreamExt;
 use http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use mandate::api::approvals::{Decision, decide_approval};
-use mandate::api::conversations::{Conversations, Internal, Resume, routes};
+use mandate::api::conversations::{Conversations, Internal, Resume, registry_routes, routes};
 use mandate::api::{self, ApiState};
 use mandate::assertion::{self, Assertion};
 use mandate::eve::{EveClient, EveSessionId, Record};
@@ -3013,4 +3013,96 @@ async fn a_note_eve_did_not_take_is_sent_again_once_on_redelivery() {
     assert!(!still_unstarted(&h, &t, id).await);
     WebRuns::start(&h.conv, &t, id).await.unwrap();
     assert_eq!(sends(&h), 2);
+}
+
+/// One JSON POST to a private route from eve's address (never loopback, which is the tunnel).
+async fn post_private(
+    app: &axum::Router,
+    path: &str,
+    bearer: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let mut req = Request::post(path)
+        .header("authorization", format!("Bearer {bearer}"))
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let eve: std::net::SocketAddr = "10.0.3.7:41000".parse().unwrap();
+    req.extensions_mut().insert(axum::extract::ConnectInfo(eve));
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// Channels off (docs/channels.md 13, ORY-89): eve still reports a web turn to the registry and
+/// renews its token past expiry, so an approval decided after five minutes still runs.
+#[tokio::test]
+#[ignore]
+async fn without_channels_eve_reports_its_turn_and_renews_its_token() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let id = start(&h, &t, "hello").await;
+    let started = h.fake.seen()[0].bearer.clone().unwrap();
+    // The core's routes as `serve` mounts them with conversations on and channels off.
+    let app = mandate::mcp::router(h.conv.app.clone()).merge(registry_routes(h.conv.clone()));
+    let report = |event: &str| json!({ "event": event, "session_id": "wrun_FAKE01", "channel": "http", "turn_id": "turn_1" });
+    let (status, body) = post_private(
+        &app,
+        "/private/v1/sessions/report",
+        &started,
+        report("turn.started"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["conversation"], id);
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let held = assertion::verify(
+        body["assertion"].as_str().unwrap(),
+        &key().verifying_key(),
+        now,
+    )
+    .unwrap();
+    // An hour later (a turn waiting on an approval) the held token has expired: renewed in grace.
+    let expired = assertion::sign(
+        &Assertion {
+            expires_at: now - 3600,
+            ..held
+        },
+        &key(),
+    );
+    let renew = json!({ "session_id": "wrun_FAKE01" });
+    let (status, body) = post_private(
+        &app,
+        "/private/v1/assertions/renew",
+        &expired,
+        renew.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let fresh = assertion::verify(
+        body["assertion"].as_str().unwrap(),
+        &key().verifying_key(),
+        now,
+    )
+    .unwrap();
+    assert_eq!(fresh.purpose(), assertion::Purpose::Turn);
+    assert_eq!(fresh.member.as_ref().map(|m| m.as_str()), Some("ann"));
+    assert_eq!(fresh.conversation.map(|c| c.to_string()), Some(id));
+    // Once the turn settles there is nothing left to renew.
+    let fresh_token = body["assertion"].as_str().unwrap();
+    let (status, _) = post_private(
+        &app,
+        "/private/v1/sessions/report",
+        fresh_token,
+        report("turn.settled"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = post_private(&app, "/private/v1/assertions/renew", &expired, renew).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
