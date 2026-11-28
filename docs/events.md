@@ -45,7 +45,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `approval.requested.v1` | `approval`, `agent` | `store::request_approval`, for a new approval only | `posthog`, `email`, `approval-notify` |
 | `approval.decided.v1` | `approval`, `decision`, `by`, + optional `via` | `api::approvals::decide_approval` | `agent-resume`, `card-update`, `posthog` |
 | `approval.expired.v1` | `approval` | the expiry sweep (`api::approvals`) | `agent-resume`, `card-update`, `posthog` |
-| `conversation.started.v1` | `conversation`, + optional `channel`, `handoff_from` | `api::conversations` (start), `channels::registry` (report, handoff) | `posthog` |
+| `conversation.started.v1` | `conversation`, + optional `channel`, `handoff_from` | `api::conversations` (start, web handoff), `channels::registry` (report) | `posthog` |
 | `conversation.session_replaced.v1` | `conversation` | `channels::registry` | `posthog` |
 | `conversation.joined.v1` | `conversation`, `member` | `channels::registry` (turn report) | `posthog` |
 | `conversation.finished.v1` | `conversation` | `api::conversations` (finish) | `posthog` |

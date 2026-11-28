@@ -2476,3 +2476,336 @@ async fn an_approval_that_expires_undecided_answers_eve_deny() {
     assert_eq!(deliver(&h, &t).await, vec![Outcome::Skipped]);
     assert_eq!(answers(&h).len(), 1);
 }
+
+/// A Slack conversation of ann's operator in a shared space, with its stored, guarded log: the
+/// given messages, then a tool row and an approval wait. Seeded as the superuser, as the registry
+/// and relay would have written it.
+async fn slack_source(t: &TenantId, messages: &[(&str, &str)]) -> Uuid {
+    let pool = common::admin_pool().await;
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "insert into conversations (tenant_id, id, member, agent, eve_session, title, state, channel, space) \
+         values ($1, $2, 'ann', 'ann-op', 'wrun_SLACK1', '', 'idle', 'slack', 'sp-0123456789abcdef0123456789abcdef')",
+    )
+    .bind(t.as_str())
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut log: Vec<(&str, Value)> = messages
+        .iter()
+        .map(|(role, text)| ("message", json!({ "role": role, "text": text })))
+        .collect();
+    log.push((
+        "tool",
+        json!({ "name": "browser.submit_form", "status": "completed" }),
+    ));
+    log.push((
+        "approval_wait",
+        json!({ "approval": { "id": "a-planted", "tool": "browser.submit_form" } }),
+    ));
+    for (seq, (kind, data)) in log.into_iter().enumerate() {
+        sqlx::query(
+            "insert into conversation_events (tenant_id, conversation, seq, kind, data) \
+             values ($1, $2, $3, $4, $5)",
+        )
+        .bind(t.as_str())
+        .bind(id)
+        .bind(seq as i64 + 1)
+        .bind(kind)
+        .bind(sqlx::types::Json(data))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    id
+}
+
+/// `member` took a turn in conversation `id`.
+async fn took_part(t: &TenantId, id: Uuid, member: &str) {
+    sqlx::query(
+        "insert into conversation_turns (tenant_id, conversation, turn_id, principal_kind, member) \
+         values ($1, $2, $3, 'member', $4)",
+    )
+    .bind(t.as_str())
+    .bind(id)
+    .bind(format!("turn_{member}"))
+    .bind(member)
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+}
+
+async fn conversation_count(h: &Harness, t: &TenantId) -> i64 {
+    let mut tx = h.store.begin(t).await.unwrap();
+    sqlx::query_scalar("select count(*) from conversations")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap()
+}
+
+async fn continue_on(
+    h: &Harness,
+    t: &TenantId,
+    member: &str,
+    id: Uuid,
+    body: Value,
+) -> (StatusCode, Value) {
+    call(
+        &h.app(t, member).await,
+        "POST",
+        &format!("/v1/conversations/{id}/continue"),
+        Some(body),
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore]
+async fn continue_on_the_web_opens_a_linked_conversation_with_a_guarded_note() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let source = slack_source(
+        &t,
+        &[
+            ("user", "Book the Friday flight"),
+            ("assistant", "Booked: seat 12A"),
+        ],
+    )
+    .await;
+    let (status, body) = continue_on(&h, &t, "ann", source, json!({ "channel": "web" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["conversation"].as_str().unwrap().to_owned();
+    assert_ne!(id, source.to_string());
+
+    // A web conversation of ann's, linked to the source, and the web can say so.
+    let (status, one) = call(
+        &h.app(&t, "ann").await,
+        "GET",
+        &format!("/v1/conversations/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(one["channel"], "web");
+    assert_eq!(one["title"], "Continued from Slack");
+    assert_eq!(
+        one["continued_from"],
+        json!({ "id": source.to_string(), "channel": "slack" })
+    );
+    let mut tx = h.store.begin(&t).await.unwrap();
+    let row: (String, String, Option<Uuid>) =
+        sqlx::query_as("select member, agent, handoff_from from conversations where id = $1::uuid")
+            .bind(&id)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    drop(tx);
+    assert_eq!(row, ("ann".into(), "ann-op".into(), Some(source)));
+
+    // Opened through the web path: a session, then the note as its first message.
+    let seen = h.fake.seen();
+    assert_eq!(seen[0].path, "/eve/v1/session");
+    assert_eq!(seen[0].body, json!({ "operationId": id }));
+    let a = assertion_of(&seen[0]);
+    assert_eq!((a.member.as_str(), a.agent.as_str()), ("ann", "ann-op"));
+    assert_eq!(a.conversation, Some(Uuid::parse_str(&id).unwrap()));
+    assert_eq!(a.space, None);
+    assert_eq!(seen[1].body["idempotencyKey"], format!("{id}:1"));
+    let note = seen[1].body["message"].as_str().unwrap().to_owned();
+    assert!(note.contains(&source.to_string()), "{note}");
+    assert!(note.contains("Slack"), "{note}");
+    assert!(
+        note.ends_with("Member: Book the Friday flight\nAgent: Booked: seat 12A"),
+        "{note}"
+    );
+    // Messages only: no tool, approval or anything else of the source's log.
+    assert!(
+        !note.contains("browser.submit_form") && !note.contains("a-planted"),
+        "{note}"
+    );
+    // The summary passed the guard as a whole.
+    assert!(
+        h.guard
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s == "Member: Book the Friday flight\nAgent: Booked: seat 12A")
+    );
+
+    // Its event in the same transaction: the channel and the link, nothing else.
+    assert_eq!(
+        outbox(&h.store, &t).await,
+        vec![(
+            "conversation.started.v1".to_owned(),
+            json!({ "conversation": id, "channel": "web", "handoff_from": source.to_string() })
+        )]
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn continue_withholds_a_summary_the_guard_blocks() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let source = slack_source(
+        &t,
+        &[("user", "my key is SECRET-123"), ("assistant", "Noted")],
+    )
+    .await;
+    let (status, body) = continue_on(&h, &t, "ann", source, json!({ "channel": "web" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let note = h.fake.seen()[1].body["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(note.contains(&source.to_string()), "{note}");
+    assert!(
+        !note.contains("SECRET") && !note.contains("Noted"),
+        "{note}"
+    );
+    // The new conversation's log never holds the withheld text either.
+    let mut tx = h.store.begin(&t).await.unwrap();
+    let n: i64 = sqlx::query_scalar(
+        "select count(*) from conversation_events where conversation = $1::uuid \
+         and data::text like '%SECRET%'",
+    )
+    .bind(body["conversation"].as_str().unwrap())
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(n, 0);
+}
+
+#[tokio::test]
+#[ignore]
+async fn only_the_owner_or_a_space_participant_may_continue() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    sqlx::query(
+        "insert into agents (tenant_id, id, kind, owner_member, name) values ($1, 'bob-op', 'personal', 'bob', 'Bob')",
+    )
+    .bind(t.as_str())
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+    let web = json!({ "channel": "web" });
+    let source = slack_source(&t, &[("user", "hi")]).await;
+
+    // Another member of the tenant who never spoke there: 404, nothing opened.
+    let (status, _) = continue_on(&h, &t, "bob", source, web.clone()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // The same member id in another tenant: 404.
+    let other = tenant();
+    seed(&other).await;
+    let (status, _) = continue_on(&h, &other, "ann", source, web.clone()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // Signed out: 401.
+    let (status, _) = call(
+        &h.anon(),
+        "POST",
+        &format!("/v1/conversations/{source}/continue"),
+        Some(web.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(h.fake.seen().is_empty());
+    assert_eq!(conversation_count(&h, &t).await, 1);
+    assert!(outbox(&h.store, &t).await.is_empty());
+    assert!(outbox(&h.store, &other).await.is_empty());
+
+    // A participant in the channel space may, with their own operator.
+    took_part(&t, source, "bob").await;
+    let (status, body) = continue_on(&h, &t, "bob", source, web.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let a = assertion_of(&h.fake.seen()[0]);
+    assert_eq!((a.member.as_str(), a.agent.as_str()), ("bob", "bob-op"));
+
+    // A web conversation has no space: only its owner may continue it.
+    let mine = Uuid::parse_str(&start(&h, &t, "hello").await).unwrap();
+    took_part(&t, mine, "bob").await;
+    let (status, _) = continue_on(&h, &t, "bob", mine, web.clone()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = continue_on(&h, &t, "ann", mine, web).await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+#[ignore]
+async fn continue_on_a_channel_is_a_clear_409_for_now() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let source = slack_source(&t, &[("user", "hi")]).await;
+    for channel in ["slack", "whatsapp", "sms"] {
+        let (status, body) =
+            continue_on(&h, &t, "ann", source, json!({ "channel": channel })).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{channel}");
+        assert_eq!(body["error"]["code"], "handoff_unavailable");
+    }
+    // An unknown channel, an extra field or no channel is invalid input.
+    for b in [
+        json!({ "channel": "teams" }),
+        json!({ "channel": "web", "x": 1 }),
+        json!({}),
+    ] {
+        let (status, _) = continue_on(&h, &t, "ann", source, b).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    assert!(h.fake.seen().is_empty());
+    assert_eq!(conversation_count(&h, &t).await, 1);
+    assert!(outbox(&h.store, &t).await.is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_failed_publish_opens_no_continued_conversation() {
+    // Migrated first, so the outbox exists for the trigger.
+    let h = harness().await;
+    let pool = common::admin_pool().await;
+    let mut c = pool.acquire().await.unwrap();
+    // The lock the channel tests take around their outbox triggers.
+    sqlx::query("select pg_advisory_lock(4243)")
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "create or replace function test_fail_handoff() returns trigger language plpgsql as $$ \
+         begin if new.tenant_id like 'thoff-%' and new.type = 'conversation.started.v1' \
+         then raise exception 'publish failed (test)'; end if; return new; end $$; \
+         drop trigger if exists test_fail_handoff on outbox; \
+         create trigger test_fail_handoff before insert on outbox \
+         for each row execute function test_fail_handoff();",
+    )
+    .execute(&mut *c)
+    .await
+    .unwrap();
+    sqlx::query("select pg_advisory_unlock(4243)")
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    let t = TenantId::parse(&format!(
+        "thoff-{}",
+        &Uuid::new_v4().simple().to_string()[..12]
+    ))
+    .unwrap();
+    seed(&t).await;
+    let source = slack_source(&t, &[("user", "hi")]).await;
+    let (status, _) = continue_on(&h, &t, "ann", source, json!({ "channel": "web" })).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    // The row and its first message rolled back with the event; eve was never called.
+    assert_eq!(conversation_count(&h, &t).await, 1);
+    let mut tx = h.store.begin(&t).await.unwrap();
+    let logged: i64 =
+        sqlx::query_scalar("select count(*) from conversation_events where conversation <> $1")
+            .bind(source)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(logged, 0);
+    assert!(h.fake.seen().is_empty());
+}

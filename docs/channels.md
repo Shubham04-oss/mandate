@@ -265,29 +265,45 @@ What the gateway does with a verified request, in order:
 | `POST /v1/channels/{kind}/link` | member | `{ "phone": "+15551234567" }` | `202 { "pending": "<uuid>" }`; the code is sent synchronously through Twilio (an event never carries a code) | 409 `not_installed`; 422 phone; 429 |
 | `POST /v1/channels/{kind}/link/verify` | member | `{ "pending", "code" }` | `204` | 400 wrong code (5 tries, 10 min); 409 `taken` (said only after the code proves the phone); 429 |
 | `DELETE /v1/channels/identities/{kind}` | member | — | `204` | 404 |
-| `POST /v1/conversations/{id}/continue` | participant | `{ "channel": "web" \| "slack" \| "whatsapp" \| "sms" }` | `201 { "conversation": "<uuid>" }` | 404; 409 `not_linked`, `channel_off`; 503 eve |
+| `POST /v1/conversations/{id}/continue` | the source's owner, or a participant in its channel space | `{ "channel": "web" \| "slack" \| "whatsapp" \| "sms" }` | `201 { "conversation": "<uuid>" }` | 400; 403 `no_access` (no personal operator); 404; 409 `handoff_unavailable` (any channel target, for now), later `not_linked`, `channel_off`; 429; 503 eve |
 
 The settings routes of [settings.md](settings.md) (`GET /v1/settings`, `PUT` and `DELETE
 /v1/settings/<scope>/<name>`) are stream A's.
 
 *As built (stream A):* the Slack install and link flows, `enable`, installations and identities are
 served. Not yet: the phone link routes (`/v1/channels/{kind}/link` and `/verify`), which need
-Twilio's sender (stream E), and `continue`. `continue` is blocked on the contract: eve's
-`/mandate/v1/sessions` requires a forward token that names a `channel_threads` row for every
-target, a web target has no installation to hang one on, and a Slack DM started without `threadTs`
-gets eve's address `slack:<channel>:key-<sha256(idempotencyKey)[..32]>`, which the core must bind
-before it calls eve. The owner decides the web target's binding before it is built.
+Twilio's sender (stream E), and `continue` (built since, for the web only: below). A channel target
+is blocked on the contract: eve's `/mandate/v1/sessions` requires a forward token that names a
+`channel_threads` row, and a Slack DM started without `threadTs` gets eve's address
+`slack:<channel>:key-<sha256(idempotencyKey)[..32]>`, which the core must bind before it calls eve.
 
 Existing routes change (stream B): `GET /v1/conversations` lists every conversation the member took
 part in (`conversation_turns`) with a new `channel` field; `POST /v1/conversations/{id}/messages`
 on a conversation whose `channel` is not `web` answers `409 other_channel` ("Continue it here to
 reply."), and the web offers `continue`.
 
-**Handoff** (`continue`): the new conversation gets `handoff_from`. The core builds history from its
-own `conversation_events` (member messages and guarded assistant text only, the last 50 entries,
-at most 32 KiB), binds a thread on the target (Slack: the member's DM with the app, opened with
-`conversations.open`; phone: the member's number), and asks eve to start a session there
-(`POST /mandate/v1/sessions`, 6.4). The registry then reports it like any session.
+**Handoff** (`continue`): the new conversation gets `handoff_from`, and `conversation.started.v1`
+(with `channel` and `handoff_from`) is published in the transaction that inserts it. Who may: the
+member who owns the source conversation, or, for a conversation in a channel space, anyone who took
+a turn in it (`conversation_turns`). A web conversation has no space, so only its owner may. Anyone
+else, and every other tenant, gets 404.
+
+- **To the web** (built; the coordinator's decision): no `/mandate/v1/sessions`. The core opens a
+  new web conversation exactly as `POST /v1/conversations` does (`EveClient::create`, then `send`),
+  owned by the requester and with the requester's personal operator (the only agent the web speaks
+  to; a team bot's thread continues with your own operator). Its first message is a context note the
+  core writes from the source's stored, guarded log: the source's id and channel, then its last
+  `message` entries (member messages and the assistant text the relay let through; never tool rows,
+  approvals or provider data), at most 50 entries and 8 KiB, marked as information, not
+  instructions. The summary is screened by the output guard as a whole; if it is withheld, the note
+  keeps only the ids. The title is the source's, or "Continued from Slack". Conversation responses
+  carry `continued_from: { "id", "channel" }` (or `null`), so the web can show "continued from
+  Slack". Rate-limited with starts.
+- **To a channel** (not built): `409 handoff_unavailable`. The design: bind a thread on the target
+  (Slack: the member's DM with the app, opened with `conversations.open` through the proxy's
+  credentials; phone: the member's number), and ask eve to start a session there
+  (`POST /mandate/v1/sessions`, 6.4) with the same history; the registry then reports it like any
+  session.
 
 ### 6.3 Core, private: eve to core (`/private/v1/*`, never through the tunnel)
 
@@ -759,7 +775,7 @@ publishes each.
 | `channel.removed.v1` | `installation`, `kind`, `actor` | `channels::identity` (admin), `channels::gateway` (Slack lifecycle) | `channel-cleanup`, `posthog` | A |
 | `channel_identity.linked.v1` | `member`, `kind` | `channels::identity` (link callback, verify) | `posthog` | A |
 | `channel_identity.unlinked.v1` | `member`, `kind`, `actor` | `channels::identity` (unlink; member removal in directory sync) | `posthog` | A |
-| `conversation.started.v1` | `conversation`, + optional `channel`, `handoff_from` | `api::conversations` (start), `channels::registry` (report, handoff) | `posthog` | A (registry), B (start) |
+| `conversation.started.v1` | `conversation`, + optional `channel`, `handoff_from` | `api::conversations` (start, web handoff), `channels::registry` (report) | `posthog` | A (registry), B (start) |
 | `conversation.session_replaced.v1` | `conversation` | `channels::registry` | `posthog` | A |
 | `conversation.joined.v1` | `conversation`, `member` | `channels::registry` (turn report) | `posthog` | A |
 | `approval.decided.v1` | `approval`, `decision`, `by`, + optional `via` | `api::approvals::decide_approval` | `agent-resume`, `card-update`, `posthog` | B |
@@ -826,7 +842,7 @@ core/src/channels/
                       public_routes(), web_routes(), private_routes()
   gateway.rs      (A) the inbound pipeline of 6.1
   proxy.rs        (A) the outbound pipeline of 6.3 and the guard of section 7
-  registry.rs     (A) session reports, handoff (`continue`)
+  registry.rs     (A) session reports (the web handoff, `continue`, is in `api::conversations`)
   identity.rs     (A) install and link flows, sender lookup
   credentials.rs  (A) CredentialStore trait, SecretsManagerStore, Cleanup consumer
   slack.rs        (A) SlackAdapter (verify, parse, rewrite, method table, text extraction), SlackDeliver
@@ -1302,3 +1318,7 @@ Shared seams, each with one owner:
 7. **Approval notifications default to every linked channel at once** (`approvals.channels`); the
    order a member sets is kept for escalation later, not used yet.
 8. **Approvals pending when 0028 ships** cannot be spent and are asked again.
+9. **A handoff to the web** (decided by the coordinator, built): a new web conversation with the
+   requester's own operator, opened by the web path, its first message a guarded note from the
+   source's stored log; the two are linked by `handoff_from`. A handoff to Slack, WhatsApp or SMS
+   answers `409 handoff_unavailable` until the core opens the target's thread itself (6.2).
