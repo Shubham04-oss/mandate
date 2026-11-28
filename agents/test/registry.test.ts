@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { readAssertion } from "../agent/lib/assertion.ts";
 import { type Report, report } from "../agent/lib/registry.ts";
 import {
+  currentGrant,
   freshGrant,
   MIN_LEFT_SECS,
   postCore,
@@ -16,6 +17,7 @@ import {
   forger,
   NOW,
   OTHER_RUN,
+  PEM,
   RUN,
   runTurn,
   signed,
@@ -125,6 +127,27 @@ test("a settled turn is reported with the held turn token and returns nothing", 
   assert.equal(calls[0]?.auth, `Bearer ${issued}`);
 });
 
+test("a session's end is reported with the held token as it is, however long expired", async () => {
+  const calls: Call[] = [];
+  // eve ends an idle session days after its last turn; the core accepts the old token for this.
+  const old = turn({ conversation: CONVERSATION, expires_at: NOW - 30 * 86_400 });
+  const held = { token: old, expires_at: NOW - 30 * 86_400, member: "ann" };
+  const ended: Report = {
+    event: "session.ended",
+    session_id: "wrun_1",
+    channel: "channel:slack",
+    continuation_token: "slack:C1:1.0",
+  };
+  const got = await report(ended, { token: null, identity: null }, held, {
+    base: BASE,
+    key: core.publicKey,
+    fetch: coreAnswering(200, {}, calls),
+  });
+  assert.equal(got, null);
+  assert.equal(calls[0]?.auth, `Bearer ${old}`);
+  assert.deepEqual(calls[0]?.body, ended);
+});
+
 const ann = readAssertion(issued, core.publicKey);
 const held: TurnGrant = { token: issued, expires_at: NOW + 300, member: "ann" };
 const never = async (): Promise<TurnGrant> => {
@@ -216,4 +239,41 @@ test("a core call never follows a redirect with its bearer", async () => {
     return new Response("{}");
   }) as typeof fetch);
   assert.equal(redirect, "error");
+});
+
+test("without channels the hook reports nothing and a turn uses the caller's own turn token", async () => {
+  const saved = process.env.MANDATE_CORE_PRIVATE_URL;
+  process.env.MANDATE_ASSERTION_PUBLIC_KEY ??= PEM;
+  delete process.env.MANDATE_CORE_PRIVATE_URL;
+  try {
+    const { default: hook } = await import("../agent/hooks/registry.ts");
+    // No context is read and no core is called: the core runs no registry without channels.
+    const events = hook.events as Record<string, (e: unknown, ctx: unknown) => Promise<void>>;
+    for (const name of ["session.started", "turn.started", "turn.settled", "session.ended"]) {
+      await events[name]?.({ data: { turnId: "turn_1" } }, {});
+    }
+    const session = (token: string) => ({
+      id: "wrun_1",
+      auth: { current: { attributes: { assertion: token } } },
+    });
+    const own = turn({ conversation: CONVERSATION });
+    assert.deepEqual(await currentGrant(session(own)), {
+      token: own,
+      expires_at: NOW + 300,
+      member: "ann",
+    });
+    // A scheduled run's own turn token stands in for the run.
+    const run = runTurn();
+    assert.deepEqual(await currentGrant(session(run)), {
+      token: run,
+      expires_at: NOW + 300,
+      run: RUN,
+    });
+    // Only the caller's turn token stands in: never a forward or answer token, nor a forged one.
+    for (const t of [forward, turn({ purpose: "answer" }), turn({}, forger.privateKey)]) {
+      await assert.rejects(currentGrant(session(t)));
+    }
+  } finally {
+    if (saved !== undefined) process.env.MANDATE_CORE_PRIVATE_URL = saved;
+  }
 });

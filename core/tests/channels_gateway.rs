@@ -341,6 +341,42 @@ async fn an_unlinked_sender_is_never_forwarded_and_is_prompted_once() {
 
 #[tokio::test]
 #[ignore]
+async fn an_unlinked_sender_is_prompted_only_for_a_message_that_would_be_forwarded() {
+    let e = env().await;
+    let plain = |ts: &str, thread: &str| {
+        json!({ "type": "message", "user": "UBOB", "channel": "C1", "channel_type": "channel",
+                "ts": ts, "thread_ts": thread, "text": "chatter" })
+    };
+    let prompts = |e: &Env| {
+        e.slack
+            .calls()
+            .into_iter()
+            .filter(|c| c.method == "chat.postMessage")
+            .count()
+    };
+    // Ordinary channel chatter: recorded, never prompted.
+    assert_eq!(event(&e, plain("7.1", "7.1"), "Ev7a").await, StatusCode::OK);
+    assert_eq!(prompts(&e), 0);
+    let mut tx = e.s.begin(&e.t).await.unwrap();
+    let recorded: bool =
+        sqlx::query_scalar("select exists (select 1 from channel_inbound where event_id = 'Ev7a')")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+    assert!(recorded);
+    // In a thread the agent is bound to, the same message would be forwarded: prompted.
+    assert_eq!(
+        event(&e, mention("UANN", "7.2"), "Ev7b").await,
+        StatusCode::OK
+    );
+    assert_eq!(event(&e, plain("7.3", "7.2"), "Ev7c").await, StatusCode::OK);
+    assert_eq!(prompts(&e), 1);
+    assert_eq!(forwarded(&e).len(), 1, "only Ann's mention");
+}
+
+#[tokio::test]
+#[ignore]
 async fn bots_and_removed_members_are_never_forwarded() {
     let e = env().await;
     let bot = json!({ "type": "message", "bot_id": "B1", "channel": "C1", "channel_type": "channel",

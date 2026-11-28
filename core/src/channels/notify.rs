@@ -365,6 +365,22 @@ impl Cards {
         };
         let id = Uuid::new_v4();
         let mut claim = self.store.begin(&env.tenant).await?;
+        // A card for an approval decided since `plan` would read "pending" forever: skip it. The
+        // share lock holds a decision back until this claim commits.
+        // ponytail: a decision landing while the provider takes the card is not edited onto it
+        // (`card-update` only sees cards already sent).
+        let pending: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "select 1 from approvals a where a.tenant_id = current_setting('mandate.tenant', true) \
+             and a.id = $1 and {} and a.expires_at > $2 for share",
+            approvals::PENDING
+        )))
+        .bind(p.card.approval)
+        .bind(OffsetDateTime::now_utc())
+        .fetch_optional(&mut *claim)
+        .await?;
+        if pending.is_none() {
+            return Ok(true);
+        }
         let claimed = sqlx::query(
             "insert into channel_messages (tenant_id, id, installation, approval, member, cause) \
              values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5) on conflict do nothing",

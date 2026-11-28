@@ -11,6 +11,7 @@ use aws_sdk_secretsmanager::operation::create_secret::builders::CreateSecretFlue
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 /// Provider tokens. A narrow interface on purpose: the vault work replaces the implementation.
@@ -233,15 +234,15 @@ impl Handler for Cleanup {
         let Ok(Event::ChannelRemoved { installation, .. }) = Event::from_envelope(env) else {
             return Ok(());
         };
-        let row: Option<(String, Option<String>)> = sqlx::query_as(
-            "select kind, credential_ref from channel_installations \
+        let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+            "select kind, credential_ref, external_id from channel_installations \
              where tenant_id = current_setting('mandate.tenant', true) and id = $1",
         )
         .bind(installation)
         .fetch_optional(&mut **tx)
         .await
         .map_err(StoreError::from)?;
-        let Some((kind, Some(_))) = row else {
+        let Some((kind, Some(_), external)) = row else {
             return Ok(());
         };
         let key = CredentialKey {
@@ -251,7 +252,12 @@ impl Handler for Cleanup {
         let retry = |what: &str| HandlerError::Retry(format!("channel cleanup: {what}"));
         match self.creds.get(&key).await {
             Ok(token) => {
-                if let Some(r) = self.revokers.iter().find(|r| r.kind().as_str() == kind) {
+                let held = self
+                    .held_by_reinstall(tx, &kind, external.as_deref(), &token)
+                    .await?;
+                if let Some(r) = self.revokers.iter().find(|r| r.kind().as_str() == kind)
+                    && !held
+                {
                     r.revoke(&token).await.map_err(|_| retry("revoke failed"))?;
                 }
             }
@@ -271,6 +277,52 @@ impl Handler for Cleanup {
         .await
         .map_err(StoreError::from)?;
         Ok(())
+    }
+}
+
+impl Cleanup {
+    /// True when a live installation of the same workspace holds this very token: Slack can hand a
+    /// reinstall the removed one's token, and revoking it would cut the reinstall off.
+    // ponytail: a reinstall landing between this check and the revoke still loses its token.
+    async fn held_by_reinstall(
+        &self,
+        tx: &mut Tx,
+        kind: &str,
+        external: Option<&str>,
+        token: &Secret,
+    ) -> Result<bool, HandlerError> {
+        let Some(external) = external else {
+            return Ok(false);
+        };
+        // Routes are global and only live installations have one (removal deletes it).
+        let live: Option<(String, Uuid)> = sqlx::query_as(
+            "select tenant_id, installation from channel_installation_routes \
+             where kind = $1 and external_id = $2",
+        )
+        .bind(kind)
+        .bind(external)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(StoreError::from)?;
+        let Some((tenant, installation)) = live else {
+            return Ok(false);
+        };
+        let Ok(tenant) = TenantId::parse(&tenant) else {
+            return Ok(false);
+        };
+        let key = CredentialKey {
+            tenant,
+            installation,
+        };
+        match self.creds.get(&key).await {
+            Ok(held) => Ok(bool::from(
+                held.expose().as_bytes().ct_eq(token.expose().as_bytes()),
+            )),
+            Err(CredentialError::NotFound) => Ok(false),
+            Err(CredentialError::Unavailable) => Err(HandlerError::Retry(
+                "channel cleanup: store unavailable".into(),
+            )),
+        }
     }
 }
 

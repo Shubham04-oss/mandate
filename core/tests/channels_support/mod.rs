@@ -108,10 +108,11 @@ impl SlackApi for FakeSlack {
             .unwrap_or(json!({ "ok": false })))
     }
 
-    async fn file(&self, token: &Secret, path: &str) -> Result<FileBody, ChannelError> {
+    async fn file(&self, token: &Secret, url: &Url) -> Result<FileBody, ChannelError> {
+        assert_eq!(url.host_str(), Some("files.slack.com"));
         self.calls.lock().unwrap().push(Call {
             token: token.expose().to_owned(),
-            method: format!("file:{path}"),
+            method: format!("file:{}", url.path().trim_start_matches('/')),
             fields: Map::new(),
         });
         Ok(FileBody {

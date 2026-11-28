@@ -11,13 +11,14 @@ use http_body_util::BodyExt;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use mandate::assertion;
+use mandate::gate::{self, Outcome};
 use mandate::identity::{
     EventSource, IdentityError, KeySource, TokenVerifier, UserLookup, Workos, WorkosClaims,
     sync_directory,
 };
-use mandate::ids::{AgentId, TenantId};
+use mandate::ids::{AgentId, MemberId, TeamId, TenantId, ToolId};
 use mandate::mcp::{AppState, router};
-use mandate::policy::Policy;
+use mandate::policy::{Effect, Policy};
 use mandate::store::{self, Store};
 use mandate::tools::Catalog;
 use serde_json::{Value, json};
@@ -516,7 +517,7 @@ async fn assertion_only_for_own_or_team_agents() {
     let ann = rs256("k1", claims("user_ann", &o, now + 600));
 
     for agent in ["ann-bot", "eng-bot"] {
-        let (status, body) = exchange(&app, &ann, json!({ "agent": agent, "space": "s1" })).await;
+        let (status, body) = exchange(&app, &ann, json!({ "agent": agent })).await;
         assert_eq!(status, StatusCode::OK, "{agent}: {body}");
         let a = assertion::verify(
             body["assertion"].as_str().unwrap(),
@@ -527,7 +528,7 @@ async fn assertion_only_for_own_or_team_agents() {
         assert_eq!(a.tenant, t);
         assert_eq!(a.speaker().unwrap().as_str(), "directory_user_ann");
         assert_eq!(a.agent, AgentId::parse(agent).unwrap());
-        assert_eq!(a.space.as_ref().map(|s| s.as_str()), Some("s1"));
+        assert_eq!(a.space, None);
         assert!((now + 300..=now + 302).contains(&a.expires_at));
         assert_eq!(body["expires_at"], json!(a.expires_at));
     }
@@ -569,6 +570,73 @@ async fn assertion_only_for_own_or_team_agents() {
     let expired = rs256("k1", claims("user_ann", &o, now - 1));
     let (status, _) = exchange(&app, &expired, json!({ "agent": "ann-bot" })).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// The gate with an exchange-minted token (channels.md §4): only the gateway and registry place a
+/// call in a space, so a direct client never reaches the guest path.
+#[tokio::test]
+#[ignore]
+async fn a_client_cannot_name_a_space_so_a_removed_member_is_refused() {
+    let _turn = SYNC.lock().await;
+    let s = app_store().await;
+    let o = org();
+    let ann_user = || FakeUsers(vec![authkit("user_ann", "directory_user_ANN", &o, true)]);
+    let t = seed_directory(&s, &o, &ann_user()).await;
+    let (_, v) = verifier(vec![jwks(&["k1"])]);
+    let app = app(s.clone(), v, ann_user());
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let ann = rs256("k1", claims("user_ann", &o, now + 600));
+    let space = "sp-0123456789abcdef0123456789abcdef";
+    let (status, _) = exchange(&app, &ann, json!({ "agent": "eng-bot", "space": space })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = exchange(&app, &ann, json!({ "agent": "eng-bot" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let a = assertion::verify(
+        body["assertion"].as_str().unwrap(),
+        &SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        now,
+    )
+    .unwrap();
+    assert_eq!(a.space, None);
+    // Ann leaves Eng while her token is still in date.
+    let mut tx = s.begin(&t).await.unwrap();
+    store::set_team_member(
+        &mut tx,
+        &TeamId::parse("directory_group_eng").unwrap(),
+        &MemberId::parse("directory_user_ann").unwrap(),
+        false,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let policy = Policy::load(Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../policies"
+    )))
+    .unwrap();
+    let out = gate::authorize(
+        &s,
+        &policy,
+        &a,
+        &ToolId::parse("web.submit_form").unwrap(),
+        Effect::External,
+        &json!({}),
+        OffsetDateTime::now_utc(),
+    )
+    .await;
+    assert_eq!(
+        out,
+        Outcome::Refuse {
+            reason: "not_member"
+        }
+    );
+    // Refused, not asked: no approval card for anyone.
+    let mut tx = s.begin(&t).await.unwrap();
+    let asked: i64 = sqlx::query_scalar("select count(*) from approvals")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(asked, 0);
 }
 
 #[tokio::test]

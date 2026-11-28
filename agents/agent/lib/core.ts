@@ -15,6 +15,14 @@ export function coreMcpUrl(): string {
   return url;
 }
 
+/**
+ * Whether the environment runs channels: infra sets the core's private URL (with the proxy key)
+ * only with `channels_enabled`, and only then does the core run the registry (docs/channels.md 13).
+ */
+export function channelsOn(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.MANDATE_CORE_PRIVATE_URL);
+}
+
 /** The core's private base URL (registry, renewal, channel proxy); never through the tunnel. */
 export function corePrivateUrl(env: NodeJS.ProcessEnv = process.env): string {
   const url = env.MANDATE_CORE_PRIVATE_URL;

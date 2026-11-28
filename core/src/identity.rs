@@ -2,7 +2,7 @@
 //! mirrors the customer's directory, so a person removed there loses access on the next sync.
 use crate::assertion::{Assertion, TTL_SECS, sign};
 use crate::events::{self, Actor, Event};
-use crate::ids::{AgentId, MemberId, SpaceId, TeamId, TenantId};
+use crate::ids::{AgentId, MemberId, TeamId, TenantId};
 use crate::mcp::AppState;
 use crate::store::{self, Store, StoreError};
 use async_trait::async_trait;
@@ -265,8 +265,10 @@ impl Workos {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ExchangeRequest {
     agent: AgentId,
+    /// Refused when present: only the gateway and registry place a call in a space, and a space
+    /// opens the guest path (channels.md §4).
     #[serde(default)]
-    space: Option<SpaceId>,
+    space: Option<serde::de::IgnoredAny>,
 }
 
 /// `POST /v1/assertions`: a WorkOS access token in, a Mandate assertion for one agent out.
@@ -278,6 +280,9 @@ pub(crate) async fn exchange(
     let Some(workos) = &s.workos else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    if req.space.is_some() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let Some(token) = headers
         .get(http::header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
@@ -349,7 +354,7 @@ async fn issue(
         member: Some(member),
         agent: req.agent,
         run: None,
-        space: req.space,
+        space: None,
         principal: None,
         conversation: None,
         thread: None,

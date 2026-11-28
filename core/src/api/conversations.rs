@@ -501,12 +501,15 @@ impl Conversations {
         facts: &[Fact],
         calls: &mut HashMap<String, (ToolId, Value)>,
     ) -> Result<(), ConversationError> {
-        let speaker = speaker(&self.app.store, tenant, c).await?;
-        let who = self.who(tenant, &speaker, &c.agent, c.at(), Purpose::Turn);
+        let speakers = speakers(&self.app.store, tenant, c, facts).await?;
+        let whos: Vec<Assertion> = facts
+            .iter()
+            .map(|f| self.who(tenant, speakers.of(f), &c.agent, c.at(), Purpose::Turn))
+            .collect();
         // Network and policy work first, outside the transaction that holds the row lock.
         let mut prepared = Vec::with_capacity(facts.len());
-        for f in facts {
-            prepared.push(self.prepare(&who, id, f, calls).await?);
+        for (f, who) in facts.iter().zip(&whos) {
+            prepared.push(self.prepare(who, id, f, calls).await?);
         }
         let mut answers = Vec::new();
         let mut tx = self.app.store.begin(tenant).await?;
@@ -514,8 +517,9 @@ impl Conversations {
         if lock(&mut tx, id).await? != Some(index as i64) {
             return Ok(());
         }
-        for (f, p) in facts.iter().zip(prepared) {
-            apply(&mut tx, &self.api, id, (&who, &speaker), f, p, &mut answers).await?;
+        for ((f, p), who) in facts.iter().zip(prepared).zip(&whos) {
+            let speaker = speakers.of(f);
+            apply(&mut tx, &self.api, id, (who, speaker), f, p, &mut answers).await?;
             if f.kind == "delivery.consumed" && c.space.is_some() {
                 // A channel conversation's member messages never pass `send`: log them here.
                 if let Some(text) = consumed_text(&f.data) {
@@ -534,7 +538,7 @@ impl Conversations {
         .await?;
         tx.commit().await?;
         // ponytail: an answer lost between this commit and eve leaves the turn waiting until cancelled.
-        for (interaction, approve) in answers {
+        for (interaction, approve, speaker) in answers {
             self.eve
                 .answer(
                     &self.answer_token(tenant, c, &speaker),
@@ -668,7 +672,7 @@ async fn apply(
     (who, speaker): (&Assertion, &MemberId),
     f: &Fact,
     p: Prepared,
-    answers: &mut Vec<(String, bool)>,
+    answers: &mut Vec<(String, bool, MemberId)>,
 ) -> Result<(), ConversationError> {
     let d = &f.data;
     match (f.kind.as_str(), p) {
@@ -732,8 +736,10 @@ async fn apply(
                     push(tx, id, "approval_wait", json!({ "approval": view })).await?;
                 }
                 // The core lets it run unattended; its MCP gate decides again when eve calls.
-                Some((Decision::Run, ..)) => answers.push((interaction.to_owned(), true)),
-                _ => answers.push((interaction.to_owned(), false)),
+                Some((Decision::Run, ..)) => {
+                    answers.push((interaction.to_owned(), true, speaker.clone()))
+                }
+                _ => answers.push((interaction.to_owned(), false, speaker.clone())),
             }
         }
         ("interaction.settled", _) => {
@@ -998,28 +1004,68 @@ async fn load(
     }))
 }
 
-/// Who the relay acts for on a line: the speaker of the conversation's open turn (else its latest
-/// turn), or the starter when eve reported no turn (a web conversation before the registry).
-// ponytail: eve's facts carry no turn id on `interaction.opened`, so the newest open turn stands
-// in for it; eve runs one turn at a time per session (`steer` with `principal: "match"`).
-async fn speaker(
+/// The eve turn a fact belongs to: its `scope.turnId`, else a turn event's own `turnId`.
+fn turn_of(f: &Fact) -> Option<&str> {
+    f.scope["turnId"]
+        .as_str()
+        .or_else(|| f.data["turnId"].as_str())
+}
+
+/// Who the relay acts for on each fact of a line.
+struct Speakers {
+    by_turn: HashMap<String, MemberId>,
+    /// For a fact whose turn is unknown: the newest turn's member (settled or not, so a turn eve
+    /// never settled cannot claim later lines), or the starter when eve reported no turn (a web
+    /// conversation before the registry).
+    newest: MemberId,
+}
+
+impl Speakers {
+    fn of(&self, f: &Fact) -> &MemberId {
+        turn_of(f)
+            .and_then(|t| self.by_turn.get(t))
+            .unwrap_or(&self.newest)
+    }
+}
+
+async fn speakers(
     store: &store::Store,
     tenant: &TenantId,
     c: &Conv,
-) -> Result<MemberId, StoreError> {
+    facts: &[Fact],
+) -> Result<Speakers, StoreError> {
+    let turns: Vec<String> = facts
+        .iter()
+        .filter_map(|f| turn_of(f).map(str::to_owned))
+        .collect();
     let mut tx = store.begin(tenant).await?;
-    let m: Option<String> = sqlx::query_scalar(
-        "select member from conversation_turns where tenant_id = current_setting('mandate.tenant', true) \
-         and conversation = $1 and principal_kind = 'member' \
-         order by settled_at is null desc, started_at desc limit 1",
+    // The line's own turns, then the newest turn (`turn_id` null) for facts naming none.
+    let rows: Vec<(Option<String>, String)> = sqlx::query_as(
+        "select turn_id, member from conversation_turns \
+           where tenant_id = current_setting('mandate.tenant', true) and conversation = $1 \
+           and principal_kind = 'member' and turn_id = any($2) \
+         union all (select null, member from conversation_turns \
+           where tenant_id = current_setting('mandate.tenant', true) and conversation = $1 \
+           and principal_kind = 'member' order by started_at desc limit 1)",
     )
     .bind(c.id)
-    .fetch_optional(&mut *tx)
+    .bind(&turns)
+    .fetch_all(&mut *tx)
     .await?;
-    Ok(match m {
-        Some(m) => MemberId::parse(&m)?,
-        None => c.member.clone(),
-    })
+    let mut s = Speakers {
+        by_turn: HashMap::new(),
+        newest: c.member.clone(),
+    };
+    for (turn, member) in rows {
+        let member = MemberId::parse(&member)?;
+        match turn {
+            Some(t) => {
+                s.by_turn.insert(t, member);
+            }
+            None => s.newest = member,
+        }
+    }
+    Ok(s)
 }
 
 /// The text a member sent, from eve's `delivery.consumed` parts, capped like a web message.
@@ -1048,8 +1094,14 @@ const PARTICIPANT: &str = "(c.member = $2 or exists (select 1 from conversation_
      where t.tenant_id = c.tenant_id and t.conversation = c.id and t.member = $2))";
 
 /// The caller's own conversation with an eve session: one eve never started or one that has
-/// finished is 409, not 404.
-async fn mine(store: &store::Store, session: &Session, id: Uuid) -> Result<Conv, ApiError> {
+/// finished is 409, not 404. `writes`: a message, which only a web conversation takes (a cancel
+/// stops a turn on any channel).
+async fn mine(
+    store: &store::Store,
+    session: &Session,
+    id: Uuid,
+    writes: bool,
+) -> Result<Conv, ApiError> {
     let mut tx = store.begin(&session.tenant).await?;
     let row: Option<(String, bool, String)> = sqlx::query_as(
         "select state, finished_at is not null, channel from conversations \
@@ -1063,7 +1115,7 @@ async fn mine(store: &store::Store, session: &Session, id: Uuid) -> Result<Conv,
     drop(tx);
     match row {
         None => return Err(ApiError::not_found()),
-        Some((.., channel)) if channel != "web" => return Err(OTHER_CHANNEL),
+        Some((.., channel)) if writes && channel != "web" => return Err(OTHER_CHANNEL),
         Some((state, ..)) if state == "failed" => return Err(NOT_STARTED),
         Some((_, true, _)) => return Err(ENDED),
         Some(_) => {}
@@ -1077,11 +1129,12 @@ async fn conversation_json(tx: &mut Tx, id: Uuid) -> Result<Value, sqlx::Error> 
     // A wait whose latest ask since the member last wrote expired undecided waits for no one:
     // it reads `expired`. An older turn's ask never counts.
     // ponytail: eve's turn stays paused until the member stops it; a sweep could cancel it.
-    let pending = approvals::PENDING;
+    let undecided = approvals::UNDECIDED;
     let q = format!(
         "select json_build_object('id', c.id, 'title', c.title, 'state', \
            case when c.state = 'waiting' and coalesce(( \
-             select {pending} and a.expires_at <= now() from conversation_events e \
+             select {undecided} and (a.expires_at <= now() or a.expired_at is not null) \
+             from conversation_events e \
              join approvals a on a.tenant_id = e.tenant_id and a.id::text = e.data->'approval'->>'id' \
              where e.tenant_id = c.tenant_id and e.conversation = c.id and e.kind = 'approval_wait' \
              and e.seq > coalesce((select max(u.seq) from conversation_events u \
@@ -1527,7 +1580,7 @@ async fn send(
 ) -> Result<StatusCode, ApiError> {
     let text = message(&body)?;
     let id = conversation_id(&raw)?;
-    let c = mine(&api.store, &session, id).await?;
+    let c = mine(&api.store, &session, id, true).await?;
     let key = format!("conversation-send:{}:{}", session.tenant, session.member);
     if let Some(secs) = ratelimit::hit(
         &api.store,
@@ -1569,7 +1622,7 @@ async fn cancel(
     Path(raw): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let id = conversation_id(&raw)?;
-    let c = mine(&api.store, &session, id).await?;
+    let c = mine(&api.store, &session, id, false).await?;
     // Nothing is running: cancelling must not restart the relay or mark the conversation working.
     if !matches!(
         s.state(&session.tenant, id).await?.as_deref(),

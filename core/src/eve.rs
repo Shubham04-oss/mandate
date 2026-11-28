@@ -100,6 +100,9 @@ pub struct Fact {
     pub kind: String,
     #[serde(default)]
     pub data: Value,
+    /// The turn, run or call it belongs to (`turnId` on every event of a turn).
+    #[serde(default)]
+    pub scope: Value,
 }
 
 #[derive(Debug, Clone, PartialEq)]

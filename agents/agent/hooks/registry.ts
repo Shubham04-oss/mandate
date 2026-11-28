@@ -3,11 +3,13 @@
 import { defineHook, type HookContext } from "eve/hooks";
 import { coreKey } from "#lib/assertion.ts";
 import { identityOf, tokenOf } from "#lib/caller.ts";
-import { corePrivateUrl } from "#lib/core.ts";
+import { channelsOn, corePrivateUrl } from "#lib/core.ts";
 import { type RegistryEvent, report } from "#lib/registry.ts";
 import { turnGrant } from "#lib/state.ts";
 
 async function send(event: RegistryEvent, ctx: HookContext, turnId?: string): Promise<void> {
+  // Without channels the core runs no registry; turns use the caller's own token (state.ts).
+  if (!channelsOn()) return;
   const key = coreKey();
   const current = ctx.session.auth.current;
   const grant = await report(

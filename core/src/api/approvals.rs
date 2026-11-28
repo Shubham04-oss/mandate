@@ -93,8 +93,16 @@ const MAY_DECIDE: &str = concat!(
     decider!(),
     ")"
 );
-pub(crate) const PENDING: &str =
-    "a.approved_by is null and a.denied_by is null and a.used_at is null";
+macro_rules! undecided {
+    () => {
+        "a.approved_by is null and a.denied_by is null and a.used_at is null"
+    };
+}
+/// Neither decided nor spent; it may have expired.
+pub(crate) const UNDECIDED: &str = undecided!();
+/// Still open to a decision: undecided and not swept, so a decision and the expiry sweep that
+/// race on one row can never both commit.
+pub(crate) const PENDING: &str = concat!(undecided!(), " and a.expired_at is null");
 
 /// A member who may decide an approval, and where to tell them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -260,7 +268,10 @@ fn state_of(r: &sqlx::postgres::PgRow, now: OffsetDateTime) -> Result<State, sql
             State::Used
         } else if set("denied_by")? {
             State::Denied
-        } else if r.try_get::<OffsetDateTime, _>("expires_at")? <= now {
+        } else if r.try_get::<OffsetDateTime, _>("expires_at")? <= now
+            || r.try_get::<Option<OffsetDateTime>, _>("expired_at")?
+                .is_some()
+        {
             State::Expired
         } else if set("approved_by")? {
             State::Approved
@@ -278,7 +289,7 @@ pub async fn load(
 ) -> Result<Option<Approval>, StoreError> {
     let Some(r) = sqlx::query(
         "select a.id, a.agent, a.tool, a.args, a.requested_by, a.requested_at, a.expires_at, \
-         a.approved_by, a.approved_at, a.denied_by, a.denied_at, a.used_at, a.conversation, \
+         a.approved_by, a.approved_at, a.denied_by, a.denied_at, a.used_at, a.expired_at, a.conversation, \
          a.decided_via from approvals a where a.tenant_id = current_setting('mandate.tenant', true) and a.id = $1",
     )
     .bind(approval)
@@ -329,10 +340,10 @@ fn channel_kind(s: &str) -> Option<ChannelKind> {
 /// checks `expires_at`); it lets cards update and `agent-resume` answer eve.
 pub async fn expire(tx: &mut Tx, now: OffsetDateTime) -> Result<Vec<Uuid>, StoreError> {
     let ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "update approvals set expired_at = $1 where tenant_id = current_setting('mandate.tenant', true) \
-         and id in (select a.id from approvals a where a.tenant_id = current_setting('mandate.tenant', true) \
-           and {PENDING} and a.expires_at <= $1 and a.expired_at is null for update skip locked) \
-         returning id"
+        "update approvals a set expired_at = $1 where a.tenant_id = current_setting('mandate.tenant', true) \
+         and a.id in (select a.id from approvals a where a.tenant_id = current_setting('mandate.tenant', true) \
+           and {PENDING} and a.expires_at <= $1 for update skip locked) \
+         and {PENDING} returning a.id"
     )))
     .bind(now)
     .fetch_all(&mut **tx)
@@ -397,7 +408,7 @@ pub fn routes() -> axum::Router<Arc<ApiState>> {
 fn view_sql(filter: &str) -> String {
     format!(
         "select a.id, a.agent, a.tool, a.args, a.requested_by, a.requested_at, a.expires_at, \
-         a.approved_by, a.denied_by, a.used_at, coalesce(a.approved_at, a.denied_at) as decided_at, \
+         a.approved_by, a.denied_by, a.used_at, a.expired_at, coalesce(a.approved_at, a.denied_at) as decided_at, \
          a.conversation, a.decided_via, \
          rm.name as rm_name, rm.email as rm_email, dm.name as dm_name, dm.email as dm_email, \
          {MAY_DECIDE} as may_decide, {AGENT_COLS} \

@@ -24,6 +24,9 @@ use tracing::field::Empty;
 use uuid::Uuid;
 
 const MAX_BODY: usize = 16 * 1024;
+// eve ends a session after 30 idle days; a conversation quiet that long has lost its session.
+// ponytail: fixed here; read it from eve if eve's idle end becomes configurable.
+const EVE_IDLE_END: &str = "30 days";
 
 /// Starts (or nudges) the relay of a conversation: `Conversations::kick` in the server.
 pub type Kick = Arc<dyn Fn(&TenantId, Uuid) + Send + Sync>;
@@ -82,7 +85,8 @@ pub enum Refusal {
     Conflict,
     #[error("malformed report")]
     Invalid,
-    #[error(transparent)]
+    // A fixed message: the database error is logged, never sent to eve.
+    #[error("the report could not be recorded")]
     Store(#[from] StoreError),
 }
 
@@ -129,35 +133,64 @@ struct Conv {
     finished: bool,
     agent: String,
     space: Option<String>,
+    /// Quiet past eve's idle end, so eve has ended its session.
+    idle: bool,
 }
 
 async fn conversation(tx: &mut Tx, id: Uuid) -> Result<Option<Conv>, sqlx::Error> {
-    let row: Option<(Uuid, String, bool, String, Option<String>)> = sqlx::query_as(
-        "select id, eve_session, finished_at is not null, agent, space from conversations \
-         where tenant_id = current_setting('mandate.tenant', true) and id = $1 for update",
+    let row: Option<(Uuid, String, bool, String, Option<String>, bool)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "select id, eve_session, finished_at is not null, agent, space, \
+               updated_at < now() - interval '{EVE_IDLE_END}' from conversations \
+             where tenant_id = current_setting('mandate.tenant', true) and id = $1 for update"
+        )))
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?;
+    Ok(
+        row.map(|(id, eve_session, finished, agent, space, idle)| Conv {
+            id,
+            eve_session,
+            finished,
+            agent,
+            space,
+            idle,
+        }),
+    )
+}
+
+/// Finishes a conversation whose eve session ended; `conversation.finished.v1` in the same
+/// transaction, once.
+async fn finish(tx: &mut Tx, id: Uuid) -> Result<(), Refusal> {
+    let first: Option<Uuid> = sqlx::query_scalar(
+        "update conversations set finished_at = now(), state = 'idle', updated_at = now() \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1 and finished_at is null \
+         returning id",
     )
     .bind(id)
     .fetch_optional(&mut **tx)
     .await?;
-    Ok(row.map(|(id, eve_session, finished, agent, space)| Conv {
-        id,
-        eve_session,
-        finished,
-        agent,
-        space,
-    }))
+    if first.is_some() {
+        events::publish(tx, Event::ConversationFinished { conversation: id }).await?;
+    }
+    Ok(())
 }
 
 /// A thread's conversation as eve reports it: the same session, a first session (bound now), or
-/// a replacement for a stranded one. Anything else is another conversation's session.
+/// a replacement for a stranded one. Anything else is another conversation's session. With
+/// `bind` false (an end) only the same session matches.
 async fn attach(
     tx: &mut Tx,
     c: &Conv,
     session: &EveSessionId,
     predecessor: Option<&str>,
+    bind: bool,
 ) -> Result<bool, Refusal> {
     if c.eve_session == session.as_str() {
         return Ok(true);
+    }
+    if !bind {
+        return Ok(false);
     }
     // ponytail: the core records a web or handoff session after eve creates it, and eve reports
     // it first, so an unset session is bound by its first report.
@@ -201,9 +234,19 @@ impl Registry {
     /// One report, checked and mirrored in one transaction; the answer eve gets.
     pub async fn report(&self, token: &str, r: &Report) -> Result<Value, Refusal> {
         let now = OffsetDateTime::now_utc().unix_timestamp();
-        let a = verify_with_grace(token, &self.verifying, now, RENEW_GRACE)
+        // An end mints nothing and rebinds nothing, so a token long expired (eve's idle end comes
+        // a month after its last turn) still ends its own session.
+        let grace = match r.event {
+            ReportEvent::SessionEnded => i64::MAX,
+            _ => RENEW_GRACE,
+        };
+        let a = verify_with_grace(token, &self.verifying, now, grace)
             .map_err(|_| Refusal::Unauthorized)?;
         if !matches!(a.purpose(), Purpose::Forward | Purpose::Turn) {
+            return Err(Refusal::Unauthorized);
+        }
+        // A turn token mints another only while live, or the two could re-mint each other forever.
+        if a.purpose() == Purpose::Turn && r.event.started() && now >= a.expires_at {
             return Err(Refusal::Unauthorized);
         }
         // ponytail: an agent principal's reports (a scheduled run, tools.md 4.3) are T2's;
@@ -315,12 +358,17 @@ impl Registry {
         let mut handoff_from = None;
         if let Some(id) = bound {
             let c = conversation(tx, id).await?.ok_or(Refusal::Forbidden)?;
-            if attach(tx, &c, session, r.predecessor.as_deref()).await? {
+            let bind = r.event != ReportEvent::SessionEnded;
+            if attach(tx, &c, session, r.predecessor.as_deref(), bind).await? {
                 return Ok((c.id, space));
             }
-            // eve ended the thread's session (30 idle days): a new one is a new conversation.
+            // eve ended the thread's session (30 idle days): a new one is a new conversation. One
+            // whose end never reached the core is ended once it has been quiet that long.
             if !c.finished {
-                return Err(Refusal::Conflict);
+                if !(r.event == ReportEvent::SessionStarted && c.idle) {
+                    return Err(Refusal::Conflict);
+                }
+                finish(tx, c.id).await?;
             }
             handoff_from = Some(c.id);
         }
@@ -390,14 +438,17 @@ impl Registry {
         if c.agent != a.agent.as_str() || (r.event.started() && c.finished) {
             return Err(Refusal::Forbidden);
         }
-        if !attach(tx, &c, session, r.predecessor.as_deref()).await? {
+        let bind = r.event != ReportEvent::SessionEnded;
+        if !attach(tx, &c, session, r.predecessor.as_deref(), bind).await? {
             return Err(Refusal::Conflict);
         }
-        let space = match (&a.space, &c.space) {
-            (Some(s), _) => Some(s.clone()),
-            (None, Some(s)) => Some(SpaceId::parse(s).map_err(StoreError::from)?),
-            (None, None) => None,
-        };
+        // The conversation's own space, never one the token names.
+        let space = c
+            .space
+            .as_deref()
+            .map(SpaceId::parse)
+            .transpose()
+            .map_err(StoreError::from)?;
         Ok((c.id, space))
     }
 }
@@ -484,4 +535,18 @@ pub fn private_routes(reg: Arc<Registry>) -> Router {
     Router::new()
         .route("/private/v1/sessions/report", post(report))
         .with_state(reg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_store_failure_tells_eve_nothing_about_the_database() {
+        let e = Refusal::from(sqlx::Error::Protocol(
+            "relation conversations is locked".into(),
+        ));
+        assert_eq!(e.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!e.to_string().contains("conversations"), "{e}");
+    }
 }
