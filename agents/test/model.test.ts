@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { context, trace } from "@opentelemetry/api";
-import { jsonSchema, streamText, tool } from "ai";
-import { activeTraceId, aigMetadata, gatewayModel, withMetadata } from "../agent/lib/model.ts";
+import { generateText, jsonSchema, streamText, tool } from "ai";
+import {
+  activeTraceId,
+  aigMetadata,
+  gatewayModel,
+  testModel,
+  withMetadata,
+} from "../agent/lib/model.ts";
 import { StackContextManager } from "./stack-context.ts";
 
 const URL = "https://gateway.example/v1/acct/gw/compat";
@@ -161,4 +167,63 @@ test("every model request through the gateway carries the metadata", async () =>
   assert.equal(seen.length, 1);
   assert.equal(seen[0].get("cf-aig-authorization"), "Bearer cf-token");
   assert.deepEqual(JSON.parse(seen[0].get("cf-aig-metadata") ?? ""), { ...ids, trace_id: TRACE });
+});
+
+test("the test-only switch is off without its key, so production stays on the gateway", () => {
+  assert.equal(testModel({}), null);
+  assert.equal(testModel({ MANDATE_TEST_ANTHROPIC_API_KEY: "" }), null);
+  assert.equal(testModel({ MANDATE_TEST_ANTHROPIC_MODEL: "claude-x" }), null);
+});
+
+test("with the test key, turns go straight to api.anthropic.com with that key", async () => {
+  const seen: { url: string; headers: Headers; body: Record<string, unknown> }[] = [];
+  const fetchFn = (async (url: string, init: RequestInit) => {
+    seen.push({ url, headers: new Headers(init.headers), body: JSON.parse(String(init.body)) });
+    return Response.json({
+      id: "msg_1",
+      type: "message",
+      role: "assistant",
+      model: "claude-sonnet-5-5",
+      content: [{ type: "text", text: "ok" }],
+      stop_reason: "end_turn",
+      stop_sequence: null,
+      usage: { input_tokens: 1, output_tokens: 1 },
+    });
+  }) as typeof fetch;
+  const key = "sk-test-not-real";
+  const before = process.env.ANTHROPIC_BASE_URL;
+  process.env.ANTHROPIC_BASE_URL = "http://elsewhere.invalid";
+  try {
+    for (const [env, want] of [
+      [{ MANDATE_TEST_ANTHROPIC_API_KEY: key }, "claude-sonnet-5-5"],
+      [
+        { MANDATE_TEST_ANTHROPIC_API_KEY: key, MANDATE_TEST_ANTHROPIC_MODEL: "claude-x" },
+        "claude-x",
+      ],
+    ] as const) {
+      seen.length = 0;
+      const model = testModel(env, fetchFn);
+      assert.ok(model);
+      const { text } = await generateText({
+        model,
+        prompt: "hi",
+        tools: { t: tool({ inputSchema: jsonSchema({ type: "object" }) }) },
+      });
+      assert.equal(text, "ok");
+      assert.equal(seen.length, 1);
+      // Never the container's ANTHROPIC_BASE_URL.
+      assert.equal(seen[0].url, "https://api.anthropic.com/v1/messages");
+      assert.equal(seen[0].headers.get("x-api-key"), key);
+      assert.equal(seen[0].body.model, want);
+      // Sonnet 5.5 rejects sampling overrides, forced tool choice and disabled thinking.
+      for (const k of ["temperature", "top_p", "top_k", "thinking"]) {
+        assert.equal(k in seen[0].body, false, k);
+      }
+      const choice = seen[0].body.tool_choice as { type: string } | undefined;
+      assert.ok(choice === undefined || choice.type === "auto");
+    }
+  } finally {
+    if (before === undefined) delete process.env.ANTHROPIC_BASE_URL;
+    else process.env.ANTHROPIC_BASE_URL = before;
+  }
 });
