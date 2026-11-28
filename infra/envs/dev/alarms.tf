@@ -50,14 +50,37 @@ resource "aws_cloudwatch_metric_alarm" "email_feedback_dlq" {
   ok_actions         = [aws_sns_topic.alarms.arn]
 }
 
+# The same for schedule firings the core could not read, and ones the Scheduler could not deliver (schedules.tf).
+resource "aws_cloudwatch_metric_alarm" "schedule_dlq" {
+  for_each = var.schedules_enabled ? {
+    "schedule-fire"    = aws_sqs_queue.schedule_fire_dead_letter[0].name
+    "schedule-deliver" = aws_sqs_queue.schedule_deliver_dead_letter[0].name
+  } : {}
+  alarm_name          = "${local.name}-${each.key}-dlq-not-empty"
+  alarm_description   = "Messages in ${each.value}: scheduled runs are not starting"
+  namespace           = "AWS/SQS"
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  dimensions          = { QueueName = each.value }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  # SQS stops reporting for an idle queue; an idle DLQ is the healthy state.
+  treat_missing_data = "notBreaching"
+  alarm_actions      = [aws_sns_topic.alarms.arn]
+  ok_actions         = [aws_sns_topic.alarms.arn]
+}
+
 # A consumer that stopped reading: its oldest message is older than its retries would leave it
 # (receive limit x 60 s visibility, plus 5 minutes), and never under 15 minutes. The posthog queue
 # retries for 50 minutes, email and the channel queues for 20, by design (events.tf). Only posthog may go unread on
-# purpose (its consumer runs once telemetry is on). The SES feedback queue (email.tf) is read too.
+# purpose (its consumer runs once telemetry is on). The SES feedback and schedule fire queues are read too.
 resource "aws_cloudwatch_metric_alarm" "consumer_stuck" {
   for_each = merge(
     { for k, q in aws_sqs_queue.consumer : k => q.name if k != "posthog" || var.telemetry_enabled },
     var.email_enabled ? { "email-feedback" = aws_sqs_queue.email_feedback[0].name } : {},
+    var.schedules_enabled ? { "schedule-fire" = aws_sqs_queue.schedule_fire[0].name } : {},
   )
   alarm_name          = "${local.name}-${each.key}-consumer-stuck"
   alarm_description   = "The oldest message in ${each.value} has outlived its retries: its consumer is stuck or down"

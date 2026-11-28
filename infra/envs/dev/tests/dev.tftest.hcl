@@ -32,6 +32,12 @@ mock_provider "aws" {
   mock_resource "aws_kms_key" {
     defaults = { arn = "arn:aws:kms:ap-south-1:000000000000:key/mock" }
   }
+  mock_resource "aws_bedrockagentcore_memory" {
+    defaults = { arn = "arn:aws:bedrock-agentcore:ap-south-1:000000000000:memory/mandate_dev-mock", id = "mandate_dev-mock" }
+  }
+  mock_resource "aws_scheduler_schedule_group" {
+    defaults = { arn = "arn:aws:scheduler:ap-south-1:000000000000:schedule-group/mandate-dev" }
+  }
 }
 mock_provider "awscc" {
   mock_resource "awscc_eventsv2_event_bus" {
@@ -215,6 +221,62 @@ override_resource {
 override_resource {
   target = aws_sqs_queue.dead_letter["channel-cleanup"]
   values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-channel-cleanup-dlq.fifo" }
+}
+override_resource {
+  target = aws_sqs_queue.consumer["member-request-notify"]
+  values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-member-request-notify.fifo", url = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-member-request-notify.fifo" }
+}
+override_resource {
+  target = aws_sqs_queue.dead_letter["member-request-notify"]
+  values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-member-request-notify-dlq.fifo" }
+}
+override_resource {
+  target = aws_sqs_queue.consumer["memory-purge"]
+  values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-memory-purge.fifo", url = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-memory-purge.fifo" }
+}
+override_resource {
+  target = aws_sqs_queue.dead_letter["memory-purge"]
+  values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-memory-purge-dlq.fifo" }
+}
+override_resource {
+  target = aws_sqs_queue.consumer["schedule-sync"]
+  values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-schedule-sync.fifo", url = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-schedule-sync.fifo" }
+}
+override_resource {
+  target = aws_sqs_queue.dead_letter["schedule-sync"]
+  values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-schedule-sync-dlq.fifo" }
+}
+override_resource {
+  target = aws_sqs_queue.consumer["schedule-run"]
+  values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-schedule-run.fifo", url = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-schedule-run.fifo" }
+}
+override_resource {
+  target = aws_sqs_queue.dead_letter["schedule-run"]
+  values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-schedule-run-dlq.fifo" }
+}
+override_resource {
+  target = aws_sqs_queue.schedule_fire[0]
+  values = {
+    arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-schedule-fire.fifo"
+    url = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-schedule-fire.fifo"
+    id  = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-schedule-fire.fifo"
+  }
+}
+override_resource {
+  target = aws_sqs_queue.schedule_fire_dead_letter[0]
+  values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-schedule-fire-dlq.fifo" }
+}
+override_resource {
+  target = aws_sqs_queue.schedule_deliver_dead_letter[0]
+  values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-schedule-deliver-dlq" }
+}
+override_resource {
+  target = aws_iam_role.scheduler[0]
+  values = { arn = "arn:aws:iam::000000000000:role/mandate-dev-scheduler" }
+}
+override_resource {
+  target = aws_bedrock_guardrail.screen
+  values = { guardrail_arn = "arn:aws:bedrock:ap-south-1:000000000000:guardrail/screen", guardrail_id = "screen" }
 }
 override_resource {
   target = aws_sqs_queue.email_feedback[0]
@@ -705,8 +767,8 @@ run "each_consumer_has_a_fifo_queue_with_a_dead_letter_queue" {
   command = apply
 
   assert {
-    condition     = keys(aws_sqs_queue.consumer) == ["agent-resume", "posthog"] && alltrue([for q in aws_sqs_queue.consumer : q.fifo_queue && q.sqs_managed_sse_enabled])
-    error_message = "one encrypted FIFO queue per consumer: agent-resume and posthog"
+    condition     = keys(aws_sqs_queue.consumer) == ["agent-resume", "member-request-notify", "posthog"] && alltrue([for q in aws_sqs_queue.consumer : q.fifo_queue && q.sqs_managed_sse_enabled])
+    error_message = "one encrypted FIFO queue per consumer: agent-resume, member-request-notify and posthog"
   }
   assert {
     condition = toset(jsondecode(awscc_eventsv2_subscriber.consumer["posthog"].filter_configuration.filters[0].pattern)["aws:DetailType"]) == toset([
@@ -717,6 +779,10 @@ run "each_consumer_has_a_fifo_queue_with_a_dead_letter_queue" {
       "channel.installed.v1", "channel.updated.v1", "channel.removed.v1", "channel_identity.linked.v1",
       "channel_identity.unlinked.v1", "conversation.session_replaced.v1", "conversation.joined.v1",
       "approval.expired.v1", "notification.sent.v1", "message.withheld.v1",
+      "memory.written.v1", "memory.removed.v1", "schedule.created.v1", "schedule.updated.v1",
+      "schedule.removed.v1", "schedule.fired.v1", "member_request.created.v1", "member_request.delegated.v1",
+      "member_request.answered.v1", "member_request.declined.v1", "member_request.expired.v1",
+      "member_request.cancelled.v1", "tool_task.created.v1", "tool_task.completed.v1",
     ]) && awscc_eventsv2_subscriber.consumer["posthog"].filter_configuration.filters[0].scope == "SYSTEM_METADATA"
     error_message = "posthog receives every core event type, matched on the trusted detail type"
   }
@@ -724,13 +790,14 @@ run "each_consumer_has_a_fifo_queue_with_a_dead_letter_queue" {
     condition = {
       for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment : e.name => e.value if startswith(e.name, "MANDATE_QUEUE_")
       } == {
-      MANDATE_QUEUE_AGENT_RESUME = aws_sqs_queue.consumer["agent-resume"].url
-      MANDATE_QUEUE_POSTHOG      = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-posthog.fifo"
+      MANDATE_QUEUE_AGENT_RESUME          = aws_sqs_queue.consumer["agent-resume"].url
+      MANDATE_QUEUE_POSTHOG               = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-posthog.fifo"
+      MANDATE_QUEUE_MEMBER_REQUEST_NOTIFY = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-member-request-notify.fifo"
     }
     error_message = "the core gets one MANDATE_QUEUE_<NAME> per consumer, posthog included even with telemetry off"
   }
   assert {
-    condition     = keys(aws_cloudwatch_metric_alarm.dlq) == ["agent-resume", "posthog"]
+    condition     = keys(aws_cloudwatch_metric_alarm.dlq) == ["agent-resume", "member-request-notify", "posthog"]
     error_message = "the posthog dead-letter queue has an alarm too"
   }
   assert {
@@ -747,8 +814,11 @@ run "each_consumer_has_a_fifo_queue_with_a_dead_letter_queue" {
   assert {
     # For PutEvents the DATA scope is EventBridge's envelope (detail is nested), so match the
     # trusted aws:DetailType system field instead.
-    condition     = awscc_eventsv2_subscriber.consumer["agent-resume"].filter_configuration.filters[0].scope == "SYSTEM_METADATA" && jsondecode(awscc_eventsv2_subscriber.consumer["agent-resume"].filter_configuration.filters[0].pattern) == { "aws:DetailType" = ["approval.decided.v1", "approval.expired.v1"] }
-    error_message = "agent-resume receives approval.decided.v1 and approval.expired.v1 (it answers eve deny on expiry), matched on the trusted detail type"
+    condition = awscc_eventsv2_subscriber.consumer["agent-resume"].filter_configuration.filters[0].scope == "SYSTEM_METADATA" && jsondecode(awscc_eventsv2_subscriber.consumer["agent-resume"].filter_configuration.filters[0].pattern) == { "aws:DetailType" = [
+      "approval.decided.v1", "approval.expired.v1", "member_request.answered.v1", "member_request.declined.v1",
+      "member_request.expired.v1", "tool_task.completed.v1",
+    ] }
+    error_message = "agent-resume receives approval decisions and expiries (it answers eve deny on expiry), and the ends of member requests and tool tasks (docs/tools.md 9), matched on the trusted detail type"
   }
   assert {
     condition     = jsondecode(aws_sqs_queue.consumer["agent-resume"].redrive_policy).maxReceiveCount == 5 && jsondecode(aws_sqs_queue.consumer["posthog"].redrive_policy).maxReceiveCount == 50
@@ -769,7 +839,7 @@ run "the_core_may_publish_and_consume_and_nothing_more" {
       {
         Effect   = "Allow"
         Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueAttributes"]
-        Resource = [aws_sqs_queue.consumer["agent-resume"].arn, "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-posthog.fifo"]
+        Resource = [aws_sqs_queue.consumer["agent-resume"].arn, "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-member-request-notify.fifo", "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-posthog.fifo"]
       },
     ]
     error_message = "the core publishes to its bus and reads its consumer queues; nothing else"
@@ -831,22 +901,25 @@ run "the_core_uses_its_browser_and_guardrail_only" {
   assert {
     condition = jsondecode(aws_iam_role_policy.core_tools.policy).Statement == [
       {
-        Effect   = "Allow"
-        Action   = ["bedrock-agentcore:StartBrowserSession", "bedrock-agentcore:StopBrowserSession", "bedrock-agentcore:ConnectBrowserAutomationStream"]
+        Effect = "Allow"
+        Action = [
+          "bedrock-agentcore:StartBrowserSession", "bedrock-agentcore:StopBrowserSession", "bedrock-agentcore:ConnectBrowserAutomationStream",
+          "bedrock-agentcore:GetBrowserSession", "bedrock-agentcore:UpdateBrowserStream", "bedrock-agentcore:ConnectBrowserLiveViewStream",
+        ]
         Resource = aws_bedrockagentcore_browser.main.browser_arn
       },
       {
         Effect   = "Allow"
         Action   = "bedrock:ApplyGuardrail"
-        Resource = aws_bedrock_guardrail.main.guardrail_arn
+        Resource = [aws_bedrock_guardrail.main.guardrail_arn, "arn:aws:bedrock:ap-south-1:000000000000:guardrail/screen"]
       },
     ]
-    error_message = "one browser, one guardrail; no live view until sessions outlive a call"
+    error_message = "one browser (sessions, takeover and live view) and the two guardrails; nothing else"
   }
   assert {
-    condition = alltrue([for k in ["MANDATE_BROWSER_ID", "MANDATE_GUARDRAIL_ID", "MANDATE_GUARDRAIL_VERSION"] :
+    condition = alltrue([for k in ["MANDATE_BROWSER_ID", "MANDATE_GUARDRAIL_ID", "MANDATE_GUARDRAIL_VERSION", "MANDATE_SCREEN_GUARDRAIL_ID", "MANDATE_SCREEN_GUARDRAIL_VERSION"] :
     contains([for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment : e.name], k)])
-    error_message = "the core's task definition carries the browser and guardrail ids"
+    error_message = "the core's task definition carries the browser and both guardrails' ids"
   }
   assert {
     condition     = jsondecode(aws_iam_role_policy.browser_recordings.policy).Statement[0].Resource == "${aws_s3_bucket.recordings.arn}/recordings/*"
@@ -913,11 +986,11 @@ run "alarms_cover_every_dlq_and_service_with_no_default_subscriber" {
     error_message = "a service that reports nothing is down"
   }
   assert {
-    condition     = keys(aws_cloudwatch_metric_alarm.consumer_stuck) == ["agent-resume"]
+    condition     = keys(aws_cloudwatch_metric_alarm.consumer_stuck) == ["agent-resume", "member-request-notify"]
     error_message = "every consumer queue that is read has a stuck alarm; the unread posthog queue has none while telemetry is off"
   }
   assert {
-    condition     = alltrue([for a in aws_cloudwatch_metric_alarm.consumer_stuck : a.metric_name == "ApproximateAgeOfOldestMessage" && a.threshold == 900])
+    condition     = alltrue([for a in aws_cloudwatch_metric_alarm.consumer_stuck : a.metric_name == "ApproximateAgeOfOldestMessage"]) && aws_cloudwatch_metric_alarm.consumer_stuck["agent-resume"].threshold == 900
     error_message = "a stuck consumer with the default 5 receives is one whose oldest message is over 15 minutes old"
   }
   assert {
@@ -997,7 +1070,7 @@ run "the_collector_is_the_only_way_out_for_telemetry" {
   }
 
   assert {
-    condition     = keys(aws_cloudwatch_metric_alarm.consumer_stuck) == ["agent-resume", "posthog"]
+    condition     = keys(aws_cloudwatch_metric_alarm.consumer_stuck) == ["agent-resume", "member-request-notify", "posthog"]
     error_message = "with telemetry on, the posthog queue is read, so it gets a stuck alarm too"
   }
   assert {
@@ -1256,16 +1329,16 @@ run "the_core_sends_only_as_the_domain_through_its_configuration_set" {
 
   assert {
     condition = (
-      keys(aws_sqs_queue.consumer) == ["agent-resume", "email", "posthog"]
+      keys(aws_sqs_queue.consumer) == ["agent-resume", "email", "member-request-notify", "posthog"]
       && jsondecode(awscc_eventsv2_subscriber.consumer["email"].filter_configuration.filters[0].pattern) == { "aws:DetailType" = ["approval.requested.v1"] }
       && jsondecode(aws_sqs_queue.consumer["email"].redrive_policy).maxReceiveCount == 20
-      && keys(aws_cloudwatch_metric_alarm.dlq) == ["agent-resume", "email", "posthog"]
+      && keys(aws_cloudwatch_metric_alarm.dlq) == ["agent-resume", "email", "member-request-notify", "posthog"]
     )
     error_message = "the email consumer takes approval.requested.v1, rides out about 20 minutes of SES outage, and its DLQ alarms"
   }
   assert {
     condition = (
-      keys(aws_cloudwatch_metric_alarm.consumer_stuck) == ["agent-resume", "email", "email-feedback"]
+      keys(aws_cloudwatch_metric_alarm.consumer_stuck) == ["agent-resume", "email", "email-feedback", "member-request-notify"]
       && aws_cloudwatch_metric_alarm.consumer_stuck["email"].threshold == 20 * 60 + 300
       && aws_cloudwatch_metric_alarm.consumer_stuck["email"].dimensions == tomap({ QueueName = "mandate-dev-email.fifo" })
       && aws_cloudwatch_metric_alarm.consumer_stuck["email-feedback"].threshold == 900
@@ -1399,7 +1472,7 @@ run "channels_add_three_consumers_each_with_a_queue_a_dlq_and_both_alarms" {
   }
 
   assert {
-    condition     = keys(aws_sqs_queue.consumer) == ["agent-resume", "approval-notify", "card-update", "channel-cleanup", "posthog"]
+    condition     = keys(aws_sqs_queue.consumer) == ["agent-resume", "approval-notify", "card-update", "channel-cleanup", "member-request-notify", "posthog"]
     error_message = "channels add exactly approval-notify, card-update and channel-cleanup (docs/channels.md 10.3)"
   }
   assert {
@@ -1449,7 +1522,7 @@ run "channels_add_three_consumers_each_with_a_queue_a_dlq_and_both_alarms" {
     error_message = "every channel dead-letter queue alarms"
   }
   assert {
-    condition = keys(aws_cloudwatch_metric_alarm.consumer_stuck) == ["agent-resume", "approval-notify", "card-update", "channel-cleanup"] && {
+    condition = keys(aws_cloudwatch_metric_alarm.consumer_stuck) == ["agent-resume", "approval-notify", "card-update", "channel-cleanup", "member-request-notify"] && {
       for k in ["approval-notify", "card-update", "channel-cleanup"] : k => [aws_cloudwatch_metric_alarm.consumer_stuck[k].alarm_name, aws_cloudwatch_metric_alarm.consumer_stuck[k].threshold]
       } == {
       "approval-notify" = ["mandate-dev-approval-notify-consumer-stuck", 1500]
@@ -1462,11 +1535,12 @@ run "channels_add_three_consumers_each_with_a_queue_a_dlq_and_both_alarms" {
     condition = {
       for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment : e.name => e.value if startswith(e.name, "MANDATE_QUEUE_")
       } == {
-      MANDATE_QUEUE_AGENT_RESUME    = aws_sqs_queue.consumer["agent-resume"].url
-      MANDATE_QUEUE_POSTHOG         = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-posthog.fifo"
-      MANDATE_QUEUE_APPROVAL_NOTIFY = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-approval-notify.fifo"
-      MANDATE_QUEUE_CARD_UPDATE     = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-card-update.fifo"
-      MANDATE_QUEUE_CHANNEL_CLEANUP = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-channel-cleanup.fifo"
+      MANDATE_QUEUE_AGENT_RESUME          = aws_sqs_queue.consumer["agent-resume"].url
+      MANDATE_QUEUE_POSTHOG               = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-posthog.fifo"
+      MANDATE_QUEUE_MEMBER_REQUEST_NOTIFY = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-member-request-notify.fifo"
+      MANDATE_QUEUE_APPROVAL_NOTIFY       = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-approval-notify.fifo"
+      MANDATE_QUEUE_CARD_UPDATE           = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-card-update.fifo"
+      MANDATE_QUEUE_CHANNEL_CLEANUP       = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-channel-cleanup.fifo"
     }
     error_message = "the core gets MANDATE_QUEUE_<NAME> for each channel consumer"
   }
@@ -1477,6 +1551,7 @@ run "channels_add_three_consumers_each_with_a_queue_a_dlq_and_both_alarms" {
       "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-approval-notify.fifo",
       "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-card-update.fifo",
       "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-channel-cleanup.fifo",
+      "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-member-request-notify.fifo",
     ])
     error_message = "the core reads the channel consumer queues, and never their dead-letter queues"
   }
@@ -1728,5 +1803,303 @@ run "eve_reaches_the_private_routes_and_the_tunnel_never_does" {
       && cloudflare_zero_trust_tunnel_cloudflared_config.api.config.ingress[1].path == null
     )
     error_message = "one forwarding rule; everything else is a 404 at Cloudflare"
+  }
+}
+
+run "agent_tools_are_off_by_default_and_change_nothing" {
+  command = apply
+
+  assert {
+    condition = (
+      length(aws_bedrockagentcore_memory.main) == 0 && length(aws_iam_role_policy.core_memory) == 0
+      && length(aws_iam_role_policy.core_web_search) == 0
+      && length(aws_scheduler_schedule_group.main) == 0 && length(aws_iam_role.scheduler) == 0
+      && length(aws_iam_role_policy.scheduler) == 0 && length(aws_iam_role_policy.core_schedules) == 0
+      && length(aws_sqs_queue.schedule_fire) == 0 && length(aws_sqs_queue.schedule_fire_dead_letter) == 0
+      && length(aws_sqs_queue.schedule_deliver_dead_letter) == 0 && length(aws_sqs_queue_policy.schedule_fire) == 0
+      && length(aws_cloudwatch_metric_alarm.schedule_dlq) == 0 && !contains(keys(aws_cloudwatch_metric_alarm.consumer_stuck), "schedule-fire")
+      && length(setintersection(toset(keys(aws_sqs_queue.consumer)), toset(["memory-purge", "schedule-sync", "schedule-run"]))) == 0
+      && length(setintersection(toset(keys(awscc_eventsv2_subscriber.consumer)), toset(["memory-purge", "schedule-sync", "schedule-run"]))) == 0
+    )
+    error_message = "with memory, web search and schedules off there is no memory, scheduler, fire queue, tool consumer or tool permission"
+  }
+  assert {
+    condition = !anytrue([
+      for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment :
+      can(regex("^MANDATE_(MEMORY_|WEB_SEARCH_|SCHEDULE_|QUEUE_(MEMORY_PURGE|SCHEDULE_SYNC|SCHEDULE_RUN)$)", e.name))
+    ])
+    error_message = "no memory, search or schedule env on the core while they are off, so the core lists none of their tools"
+  }
+}
+
+run "member_requests_are_always_wired" {
+  command = apply
+
+  assert {
+    condition = jsondecode(awscc_eventsv2_subscriber.consumer["member-request-notify"].filter_configuration.filters[0].pattern) == { "aws:DetailType" = [
+      "member_request.created.v1", "member_request.delegated.v1", "member_request.answered.v1",
+      "member_request.declined.v1", "member_request.expired.v1", "member_request.cancelled.v1",
+    ] } && awscc_eventsv2_subscriber.consumer["member-request-notify"].filter_configuration.filters[0].scope == "SYSTEM_METADATA"
+    error_message = "member-request-notify takes every member_request type of docs/tools.md 9, matched on the trusted detail type"
+  }
+  assert {
+    condition = (
+      aws_sqs_queue.consumer["member-request-notify"].name == "mandate-dev-member-request-notify.fifo"
+      && jsondecode(aws_sqs_queue.consumer["member-request-notify"].redrive_policy) == { deadLetterTargetArn = aws_sqs_queue.dead_letter["member-request-notify"].arn, maxReceiveCount = 20 }
+      && aws_cloudwatch_metric_alarm.consumer_stuck["member-request-notify"].threshold == 1500
+      && aws_cloudwatch_metric_alarm.dlq["member-request-notify"].dimensions["QueueName"] == "mandate-dev-member-request-notify-dlq.fifo"
+    )
+    error_message = "member-request-notify keeps 20 receives (Slack and SES are outside), alarms stuck after 1500 s, and its DLQ alarms"
+  }
+}
+
+run "the_screen_guardrail_screens_prompt_attacks_only" {
+  command = apply
+
+  assert {
+    condition     = [for f in aws_bedrock_guardrail.screen.content_policy_config[0].filters_config : [f.type, f.input_strength, f.output_strength]] == [["PROMPT_ATTACK", "HIGH", "NONE"]]
+    error_message = "the injection screen is the PROMPT_ATTACK filter alone, at HIGH on input (docs/tools.md 3.5)"
+  }
+  assert {
+    condition = (
+      length(aws_bedrock_guardrail.screen.sensitive_information_policy_config) == 0 && length(aws_bedrock_guardrail.screen.topic_policy_config) == 0
+      && aws_bedrock_guardrail.screen.name == "mandate-dev-screen"
+    )
+    error_message = "the screen is its own guardrail, separate from the output guard"
+  }
+}
+
+run "memory_is_one_encrypted_resource_only_the_core_reaches" {
+  command = apply
+  variables {
+    memory_enabled = true
+  }
+
+  assert {
+    condition = (
+      aws_bedrockagentcore_memory.main[0].name == "mandate_dev" && aws_bedrockagentcore_memory.main[0].encryption_key_arn == aws_kms_key.main.arn
+      && aws_bedrockagentcore_memory.main[0].memory_execution_role_arn == null && length(aws_bedrockagentcore_memory.main[0].indexed_key) == 0
+    )
+    error_message = "one memory under the environment's key, with no execution role, so no strategy extracts anything the core did not screen"
+  }
+  assert {
+    condition = jsondecode(aws_iam_role_policy.core_memory[0].policy).Statement == [
+      {
+        Effect = "Allow"
+        Action = [
+          "bedrock-agentcore:BatchCreateMemoryRecords", "bedrock-agentcore:RetrieveMemoryRecords", "bedrock-agentcore:ListMemoryRecords",
+          "bedrock-agentcore:GetMemoryRecord", "bedrock-agentcore:DeleteMemoryRecord",
+        ]
+        Resource = "arn:aws:bedrock-agentcore:ap-south-1:000000000000:memory/mandate_dev-mock"
+      },
+      {
+        Effect    = "Allow"
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = aws_kms_key.main.arn
+        Condition = { StringEquals = { "kms:ViaService" = "bedrock-agentcore.ap-south-1.amazonaws.com" } }
+      },
+    ]
+    error_message = "the core reads and writes records of this memory only (no CreateEvent, no control plane), and the key only through AgentCore"
+  }
+  assert {
+    condition     = aws_iam_role_policy.core_memory[0].role == aws_iam_role.core_task.name
+    error_message = "memory permissions belong to the core's task role; eve never touches AgentCore Memory"
+  }
+  assert {
+    condition     = jsondecode(awscc_eventsv2_subscriber.consumer["memory-purge"].filter_configuration.filters[0].pattern) == { "aws:DetailType" = ["memory.removed.v1", "member.removed.v1"] }
+    error_message = "memory-purge takes memory.removed.v1 and member.removed.v1"
+  }
+  assert {
+    condition = (
+      jsondecode(aws_sqs_queue.consumer["memory-purge"].redrive_policy) == { deadLetterTargetArn = aws_sqs_queue.dead_letter["memory-purge"].arn, maxReceiveCount = 20 }
+      && aws_cloudwatch_metric_alarm.consumer_stuck["memory-purge"].threshold == 1500 && contains(keys(aws_cloudwatch_metric_alarm.dlq), "memory-purge")
+    )
+    error_message = "memory-purge keeps 20 receives, alarms stuck after 1500 s, and its DLQ alarms"
+  }
+  assert {
+    condition = {
+      for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment : e.name => e.value if contains(["MANDATE_MEMORY_ID", "MANDATE_QUEUE_MEMORY_PURGE"], e.name)
+      } == {
+      MANDATE_MEMORY_ID          = "mandate_dev-mock"
+      MANDATE_QUEUE_MEMORY_PURGE = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-memory-purge.fifo"
+    }
+    error_message = "the core gets the memory id and the memory-purge queue"
+  }
+  assert {
+    condition     = contains(one([for st in jsondecode(aws_iam_role_policy.core_events.policy).Statement : st.Resource if contains(flatten([st.Action]), "sqs:ReceiveMessage")]), "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-memory-purge.fifo")
+    error_message = "the core reads the memory-purge queue"
+  }
+}
+
+run "web_search_reaches_one_tool_in_us_east_1_only" {
+  command = apply
+  variables {
+    web_search_enabled = true
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_role_policy.core_web_search[0].policy).Statement == [{
+      Effect   = "Allow"
+      Action   = "bedrock-agentcore:InvokeWebSearch"
+      Resource = "arn:aws:bedrock-agentcore:us-east-1:aws:tool/web-search.v1"
+    }] && aws_iam_role_policy.core_web_search[0].role == aws_iam_role.core_task.name
+    error_message = "the core may invoke the AWS-owned web search tool in us-east-1 and nothing else"
+  }
+  assert {
+    condition = [
+      for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment : e.value if e.name == "MANDATE_WEB_SEARCH_REGION"
+    ] == ["us-east-1"]
+    error_message = "the core's search client points at us-east-1"
+  }
+  assert {
+    condition     = length(aws_bedrockagentcore_memory.main) == 0 && length(aws_scheduler_schedule_group.main) == 0
+    error_message = "web search turns on nothing else"
+  }
+}
+
+run "schedules_send_only_through_their_role_to_their_queue" {
+  command = apply
+  variables {
+    schedules_enabled = true
+  }
+
+  assert {
+    condition     = aws_scheduler_schedule_group.main[0].name == "mandate-dev"
+    error_message = "one schedule group, mandate-<env>"
+  }
+  assert {
+    condition = (
+      aws_sqs_queue.schedule_fire[0].name == "mandate-dev-schedule-fire.fifo" && aws_sqs_queue.schedule_fire[0].fifo_queue
+      && aws_sqs_queue.schedule_fire[0].content_based_deduplication && aws_sqs_queue.schedule_fire[0].sqs_managed_sse_enabled
+      && aws_sqs_queue.schedule_fire[0].visibility_timeout_seconds == 60
+      && jsondecode(aws_sqs_queue.schedule_fire[0].redrive_policy) == { deadLetterTargetArn = aws_sqs_queue.schedule_fire_dead_letter[0].arn, maxReceiveCount = 5 }
+      && aws_sqs_queue.schedule_fire_dead_letter[0].name == "mandate-dev-schedule-fire-dlq.fifo" && aws_sqs_queue.schedule_fire_dead_letter[0].fifo_queue
+      && aws_sqs_queue.schedule_deliver_dead_letter[0].name == "mandate-dev-schedule-deliver-dlq" && aws_sqs_queue.schedule_deliver_dead_letter[0].fifo_queue != true
+    )
+    error_message = "the fire queue is encrypted FIFO with content-based dedupe, 60 s visibility and 5 receives to its own DLQ; the delivery DLQ is standard"
+  }
+  assert {
+    condition = jsondecode(aws_iam_role.scheduler[0].assume_role_policy).Statement == [{
+      Effect    = "Allow"
+      Principal = { Service = "scheduler.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+      Condition = { StringEquals = {
+        "aws:SourceAccount" = "000000000000"
+        "aws:SourceArn"     = "arn:aws:scheduler:ap-south-1:000000000000:schedule-group/mandate-dev"
+      } }
+    }]
+    error_message = "only the Scheduler assumes the scheduler role, for schedules in this account's group"
+  }
+  assert {
+    condition = jsondecode(aws_iam_role_policy.scheduler[0].policy).Statement == [{
+      Effect   = "Allow"
+      Action   = "sqs:SendMessage"
+      Resource = ["arn:aws:sqs:ap-south-1:000000000000:mandate-dev-schedule-fire.fifo", "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-schedule-deliver-dlq"]
+    }]
+    error_message = "the scheduler role may only send to the fire queue and its delivery DLQ"
+  }
+  assert {
+    condition = jsondecode(aws_sqs_queue_policy.schedule_fire[0].policy).Statement == [
+      {
+        Effect    = "Allow"
+        Principal = { AWS = "arn:aws:iam::000000000000:role/mandate-dev-scheduler" }
+        Action    = "sqs:SendMessage"
+        Resource  = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-schedule-fire.fifo"
+      },
+      {
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "sqs:SendMessage"
+        Resource  = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-schedule-fire.fifo"
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = "arn:aws:iam::000000000000:role/mandate-dev-scheduler" } }
+      },
+    ] && aws_sqs_queue_policy.schedule_fire[0].queue_url == aws_sqs_queue.schedule_fire[0].url
+    error_message = "the fire queue admits SendMessage from the scheduler role only, and denies every other principal"
+  }
+  assert {
+    condition = jsondecode(aws_iam_role_policy.core_schedules[0].policy).Statement == [
+      {
+        Effect   = "Allow"
+        Action   = ["scheduler:CreateSchedule", "scheduler:UpdateSchedule", "scheduler:DeleteSchedule", "scheduler:GetSchedule"]
+        Resource = "arn:aws:scheduler:ap-south-1:000000000000:schedule/mandate-dev/*"
+      },
+      {
+        Effect    = "Allow"
+        Action    = "iam:PassRole"
+        Resource  = "arn:aws:iam::000000000000:role/mandate-dev-scheduler"
+        Condition = { StringEquals = { "iam:PassedToService" = "scheduler.amazonaws.com" } }
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueAttributes"]
+        Resource = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-schedule-fire.fifo"
+      },
+    ] && aws_iam_role_policy.core_schedules[0].role == aws_iam_role.core_task.name
+    error_message = "the core manages schedules in its group only, passes only the scheduler role and only to the Scheduler, and reads the fire queue"
+  }
+  assert {
+    condition = {
+      for k in ["schedule-sync", "schedule-run"] : k => [
+        jsondecode(awscc_eventsv2_subscriber.consumer[k].filter_configuration.filters[0].pattern),
+        jsondecode(aws_sqs_queue.consumer[k].redrive_policy).maxReceiveCount,
+        aws_cloudwatch_metric_alarm.consumer_stuck[k].threshold,
+        aws_cloudwatch_metric_alarm.dlq[k].alarm_name,
+      ]
+      } == {
+      "schedule-sync" = [{ "aws:DetailType" = ["schedule.created.v1", "schedule.updated.v1", "schedule.removed.v1"] }, 20, 1500, "mandate-dev-schedule-sync-dlq-not-empty"]
+      "schedule-run"  = [{ "aws:DetailType" = ["schedule.fired.v1"] }, 5, 900, "mandate-dev-schedule-run-dlq-not-empty"]
+    }
+    error_message = "schedule-sync (20 receives, stuck at 1500 s) and schedule-run (5, 900 s) take their types of docs/tools.md 9, each with a DLQ alarm"
+  }
+  assert {
+    condition = (
+      { for k, a in aws_cloudwatch_metric_alarm.schedule_dlq : k => a.dimensions["QueueName"] } == {
+        "schedule-fire"    = "mandate-dev-schedule-fire-dlq.fifo"
+        "schedule-deliver" = "mandate-dev-schedule-deliver-dlq"
+      }
+      && aws_cloudwatch_metric_alarm.consumer_stuck["schedule-fire"].dimensions["QueueName"] == "mandate-dev-schedule-fire.fifo"
+      && aws_cloudwatch_metric_alarm.consumer_stuck["schedule-fire"].threshold == 900
+    )
+    error_message = "both schedule DLQs alarm when not empty, and the fire queue alarms on a 15-minute-old message"
+  }
+  assert {
+    condition = {
+      for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment : e.name => e.value
+      if startswith(e.name, "MANDATE_SCHEDULE_") || contains(["MANDATE_QUEUE_SCHEDULE_SYNC", "MANDATE_QUEUE_SCHEDULE_RUN"], e.name)
+      } == {
+      MANDATE_SCHEDULE_GROUP      = "mandate-dev"
+      MANDATE_SCHEDULE_TARGET_ARN = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-schedule-fire.fifo"
+      MANDATE_SCHEDULE_ROLE_ARN   = "arn:aws:iam::000000000000:role/mandate-dev-scheduler"
+      MANDATE_SCHEDULE_DLQ_ARN    = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-schedule-deliver-dlq"
+      MANDATE_SCHEDULE_FIRE_QUEUE = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-schedule-fire.fifo"
+      MANDATE_QUEUE_SCHEDULE_SYNC = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-schedule-sync.fifo"
+      MANDATE_QUEUE_SCHEDULE_RUN  = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-schedule-run.fifo"
+    }
+    error_message = "the core gets the group, the fire queue, the scheduler role, the delivery DLQ and its two consumer queues"
+  }
+}
+
+run "all_agent_tools_on_add_exactly_the_consumers_of_the_contract" {
+  command = apply
+  variables {
+    memory_enabled     = true
+    web_search_enabled = true
+    schedules_enabled  = true
+  }
+
+  assert {
+    condition     = keys(aws_sqs_queue.consumer) == ["agent-resume", "member-request-notify", "memory-purge", "posthog", "schedule-run", "schedule-sync"]
+    error_message = "the agent tools add member-request-notify, memory-purge, schedule-sync and schedule-run, no more (docs/tools.md 9)"
+  }
+  assert {
+    condition     = keys(aws_cloudwatch_metric_alarm.dlq) == keys(aws_sqs_queue.dead_letter) && keys(aws_cloudwatch_metric_alarm.consumer_stuck) == ["agent-resume", "member-request-notify", "memory-purge", "schedule-fire", "schedule-run", "schedule-sync"]
+    error_message = "every new queue alarms: DLQ not empty, and stuck"
+  }
+  assert {
+    condition = !anytrue([
+      for e in jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].environment :
+      can(regex("^MANDATE_(MEMORY_|WEB_SEARCH_|SCHEDULE_|SCREEN_|QUEUE_)", e.name))
+    ]) && aws_ecs_task_definition.eve.task_role_arn == null
+    error_message = "eve gets no tool env and no AWS role: it reaches memory, search and schedules only through the core"
   }
 }
