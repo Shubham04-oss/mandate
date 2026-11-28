@@ -1,4 +1,4 @@
-// Five layout tryouts for the approval email (ORY-92), each in dark and light, for the owner to
+// Six layout tryouts for the approval email (ORY-92), each in dark and light, for the owner to
 // pick from. Not built or sent: prototypes/render.tsx renders them for screenshots.
 // ponytail: data-measure spans are for the contrast script only; drop them in the real template.
 import { Body, Container, Head, Html, Link, Preview, Text } from "@react-email/components";
@@ -32,7 +32,7 @@ const SUPPORT = "support@oryxa.in";
 const attrs = (a: Record<string, string>) => a as Record<string, string>;
 
 /** Header, the tryout's own middle, the caption and the footer: everything but the middle is shared. */
-function Shell({ p, children }: { p: Props; children: ReactNode }) {
+function Shell({ p, children, closing }: { p: Props; children: ReactNode; closing?: ReactNode }) {
   const f = useField();
   return (
     <Html lang="en">
@@ -77,6 +77,7 @@ function Shell({ p, children }: { p: Props; children: ReactNode }) {
                   <Text style={{ ...sub, marginTop: 6, color: f.ink2 }}>
                     {`You approve requests for ${p.agent} in ${p.organization}.`}
                   </Text>
+                  {closing}
                   <div style={{ ...nebulaLine, margin: "48px 0 28px" }} />
                   <Wordmark size={17} color={f.strong} />
                   <Text style={{ ...foot, marginTop: 12, color: f.ink3 }}>
@@ -360,12 +361,41 @@ export function TryoutE(p: Props) {
   );
 }
 
+// F. Everything to act on comes first; the picture closes the email, just above the footer, as
+// the site ends each page on a scene. Dark: its top fades up out of the night; light: a rounded
+// window, since a night sky can't fade into a light page cleanly.
+export function TryoutF(p: Props) {
+  const f = useField();
+  const c = useCard();
+  const dark = f.name === "dark";
+  return (
+    <Shell
+      p={p}
+      closing={
+        dark ? (
+          <Picture src={`${p.proto}/f-bottom-night.jpg`} radius={0} marginTop={40} />
+        ) : (
+          <Picture src={`${p.assets}/moon-dawn-v2-light.jpg`} radius={20} marginTop={40} />
+        )
+      }
+    >
+      <Chip style={{ ...usePageChip(), margin: "32px 0 0" }} />
+      <div style={{ ...c.box, borderRadius: 18, padding: "20px 24px", marginTop: 12 }}>
+        <Note p={p} label={c.label} title={c.title} expiry={c.expiry} />
+      </div>
+      <Ledger rows={rows(p)} />
+      <Action href={p.url}>Review the request</Action>
+    </Shell>
+  );
+}
+
 export const tryouts = {
   a: { title: "A. Current look, fixed", component: TryoutA },
   b: { title: "B. Picture as a banner", component: TryoutB },
   c: { title: "C. Card first, small picture", component: TryoutC },
   d: { title: "D. No picture", component: TryoutD },
   e: { title: "E. Picture with a fade", component: TryoutE },
+  f: { title: "F. Picture at the bottom", component: TryoutF },
 } as const;
 
 const dot: CSSProperties = {

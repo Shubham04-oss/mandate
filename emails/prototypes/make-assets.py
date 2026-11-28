@@ -72,7 +72,25 @@ def fade(field):
     save(im, f"e-fade-{field}.jpg")
 
 
+def bottom_night():
+    """F: the unfaded picture fading into the night page at its top, sides and (briefly) foot, so
+    it sits at the email's foot with no edge and the ground stays mostly whole."""
+    im = load("light")
+    w, h = im.size
+    px = im.load()
+    for y in range(h):
+        # Mostly the top, where the sky rises out of the page; a short fade at the foot too.
+        ty = max(max(0.0, 1 - y / (h * 0.42)) ** 1.6, max(0.0, (y - h * 0.86) / (h * 0.14)) ** 1.4)
+        for x in range(w):
+            tx = max(0.0, 1 - min(x, w - 1 - x) / (w * 0.12)) ** 1.6
+            t = max(ty, tx)
+            if t > 0:
+                px[x, y] = mix(px[x, y], PAGE["night"], t)
+    save(im, "f-bottom-night.jpg")
+
+
 taller_light()
+bottom_night()
 for f in ("night", "light"):
     strip(f)
     fade(f)
