@@ -33,6 +33,12 @@ struct FakeBrowser {
     calls: Mutex<Vec<String>>,
     stopped: Mutex<Vec<String>>,
     fail_visit: bool,
+    /// How long `start` takes (a slow AgentCore).
+    start_delay: std::time::Duration,
+    /// `visit` never returns.
+    hang_visit: bool,
+    /// Notified as `start` returns.
+    started: tokio::sync::Notify,
 }
 
 impl FakeBrowser {
@@ -56,6 +62,8 @@ fn page(host: &str) -> SessionPage {
 impl SessionBackend for FakeBrowser {
     async fn start(&self, id: Uuid) -> Result<Started, ToolError> {
         self.log(format!("start {id}"));
+        tokio::time::sleep(self.start_delay).await;
+        self.started.notify_one();
         Ok(Started {
             session: format!("be-{id}"),
             page_target: "target-1".into(),
@@ -70,6 +78,9 @@ impl SessionBackend for FakeBrowser {
         self.log(format!("visit {} {}", s.session, hosts.join(",")));
         if self.fail_visit {
             return Err(ToolError::Backend("redirected to a disallowed url".into()));
+        }
+        if self.hang_visit {
+            std::future::pending::<()>().await;
         }
         Ok(page(url.host_str().unwrap()))
     }
@@ -538,6 +549,224 @@ async fn a_failed_open_closes_and_stops_its_session() {
         (state.as_str(), reason.as_deref(), stopped),
         ("closed", Some("error"), true)
     );
+}
+
+/// The conversation's rows that still count against its open limit.
+async fn unclosed(t: &TenantId) -> i64 {
+    sqlx::query_scalar(
+        "select count(*) from browser_sessions where tenant_id = $1 and state <> 'closed'",
+    )
+    .bind(t.as_str())
+    .fetch_one(&admin_pool().await)
+    .await
+    .unwrap()
+}
+
+/// Waits (up to 5 s) for the cleanup a dropped open spawns.
+async fn stopped_soon(w: &World, session: &str) -> bool {
+    for _ in 0..50 {
+        if w.backend
+            .stopped
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s == session)
+        {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    false
+}
+
+/// The backend session `start` made in this world (the only one).
+fn started_session(w: &World) -> String {
+    let calls = w.backend.calls();
+    let id = calls[0].strip_prefix("start ").unwrap();
+    format!("be-{id}")
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_open_dropped_right_after_start_stops_its_session() {
+    let w = World::new().await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    let ann = who(&t, "ann", "ann-bot", Some(Uuid::new_v4()));
+    let tool = w.tool("web.session.open");
+    let open = tool.call(&ann, json!({ "url": "https://a.example.com/" }));
+    // The caller goes away (the MCP timeout) as soon as AgentCore has started the session.
+    tokio::select! {
+        biased;
+        r = open => panic!("the open finished first: {r:?}"),
+        () = w.backend.started.notified() => {}
+    }
+    let session = started_session(&w);
+    assert!(stopped_soon(&w, &session).await, "{session} still runs");
+    assert_eq!(unclosed(&t).await, 0);
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_open_dropped_during_its_visit_closes_and_stops_its_session() {
+    let w = World::with(FakeBrowser {
+        hang_visit: true,
+        ..FakeBrowser::default()
+    })
+    .await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    let ann = who(&t, "ann", "ann-bot", Some(Uuid::new_v4()));
+    let open = w.call(
+        "web.session.open",
+        &ann,
+        json!({ "url": "https://a.example.com/" }),
+    );
+    let dropped = tokio::time::timeout(std::time::Duration::from_secs(2), open).await;
+    assert!(dropped.is_err(), "{dropped:?}");
+    let session = started_session(&w);
+    assert!(stopped_soon(&w, &session).await, "{session} still runs");
+    // Closed, so it no longer counts against the conversation's two.
+    assert_eq!(unclosed(&t).await, 0);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_slow_open_ends_before_the_mcp_timeout_and_cleans_up() {
+    // Start takes 30 s and the visit never returns: one 50 s deadline covers both.
+    let w = World::with(FakeBrowser {
+        start_delay: std::time::Duration::from_secs(30),
+        hang_visit: true,
+        ..FakeBrowser::default()
+    })
+    .await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    let ann = who(&t, "ann", "ann-bot", Some(Uuid::new_v4()));
+    let open = w.call(
+        "web.session.open",
+        &ann,
+        json!({ "url": "https://a.example.com/" }),
+    );
+    // Under the 60 s MCP handler timeout.
+    let r = tokio::time::timeout(std::time::Duration::from_secs(58), open)
+        .await
+        .expect("the open outlived the MCP timeout");
+    assert!(matches!(r, Err(ToolError::Backend(_))), "{r:?}");
+    let session = started_session(&w);
+    assert!(w.backend.stopped.lock().unwrap().contains(&session));
+    let (state, reason, stopped): (String, Option<String>, bool) = sqlx::query_as(
+        "select state, closed_reason, stopped_at is not null from browser_sessions where tenant_id = $1",
+    )
+    .bind(t.as_str())
+    .fetch_one(&admin_pool().await)
+    .await
+    .unwrap();
+    assert_eq!(
+        (state.as_str(), reason.as_deref(), stopped),
+        ("closed", Some("error"), true)
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_failed_handoff_write_leaves_the_agent_driving() {
+    let w = World::new().await;
+    // Fails the handoff's task event for tenants named `thofail-…`.
+    sqlx::raw_sql(
+        "create or replace function test_fail_handoff_publish() returns trigger language plpgsql as $$ \
+         begin if new.tenant_id like 'thofail-%' and new.type = 'tool_task.created.v1' \
+         then raise exception 'publish failed (test)'; end if; return new; end $$; \
+         create or replace trigger test_fail_handoff_publish before insert on outbox \
+         for each row execute function test_fail_handoff_publish();",
+    )
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    let t = TenantId::parse(&format!("thofail-{}", Uuid::new_v4().simple())).unwrap();
+    seed(&w.store, &t).await;
+    let ann = who(&t, "ann", "ann-bot", Some(Uuid::new_v4()));
+    let id = w.open(&ann, "https://shop.example.com/").await;
+    let h = json!({ "session": id, "reason": "sign in" });
+    let r = w.call("web.session.handoff", &ann, h).await;
+    assert!(matches!(r, Err(ToolError::Backend(_))), "{r:?}");
+    assert_eq!(state_of(&t, &id).await.0, "open");
+    // AgentCore's automation is still on: the agent can keep driving.
+    let last = w
+        .backend
+        .calls()
+        .into_iter()
+        .rfind(|c| c.starts_with("automation "));
+    assert!(
+        last.as_deref().is_none_or(|c| c.ends_with(" true")),
+        "automation left off: {last:?}"
+    );
+    w.call("web.session.read", &ann, json!({ "session": id }))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_handoff_whose_commit_fails_turns_automation_back_on() {
+    let w = World::new().await;
+    // Fails at commit, after AgentCore was told, for tenants named `thocommit-…`.
+    sqlx::raw_sql(
+        "create or replace function test_fail_handoff_commit() returns trigger language plpgsql as $$ \
+         begin if new.tenant_id like 'thocommit-%' \
+         then raise exception 'commit failed (test)'; end if; return new; end $$; \
+         drop trigger if exists test_fail_handoff_commit on tool_tasks; \
+         create constraint trigger test_fail_handoff_commit after insert on tool_tasks \
+         deferrable initially deferred for each row execute function test_fail_handoff_commit();",
+    )
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    let t = TenantId::parse(&format!("thocommit-{}", Uuid::new_v4().simple())).unwrap();
+    seed(&w.store, &t).await;
+    let ann = who(&t, "ann", "ann-bot", Some(Uuid::new_v4()));
+    let id = w.open(&ann, "https://shop.example.com/").await;
+    let h = json!({ "session": id, "reason": "sign in" });
+    let r = w.call("web.session.handoff", &ann, h).await;
+    assert!(matches!(r, Err(ToolError::Backend(_))), "{r:?}");
+    assert_eq!(state_of(&t, &id).await.0, "open");
+    let automation: Vec<String> = w
+        .backend
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("automation "))
+        .collect();
+    assert_eq!(
+        automation,
+        vec![
+            format!("automation be-{id} false"),
+            format!("automation be-{id} true")
+        ]
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_web_shows_the_host_a_read_session_opened() {
+    let w = World::new().await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    let ann = who(&t, "ann", "ann-bot", Some(Uuid::new_v4()));
+    // The second read host: the view must not show the first.
+    let id = w.open(&ann, "https://wiki.example.com/page").await;
+    let (st, _, view) = web(
+        &w,
+        "GET",
+        &format!("/v1/browser/sessions/{id}"),
+        &t,
+        Some("ann"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(view["host"], "wiki.example.com");
+    // The session may still reach every read host.
+    let calls = w.backend.calls();
+    assert!(calls[1].contains("docs.example.com"), "{calls:?}");
 }
 
 fn policy() -> Policy {

@@ -46,6 +46,7 @@ async fn viewer(tx: &mut Tx, row: &Row, session: &Session) -> Result<Option<View
         return Ok(Some(Viewer::Opener));
     }
     let now = OffsetDateTime::now_utc();
+    // Only the opener's own ask from the session's conversation: anyone can name a session id.
     let pending: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "select a.id from approvals a where a.tenant_id = current_setting('mandate.tenant', true) \
          and a.tool = 'web.session.act' and a.args->>'session' = $1 and a.agent = $2 \
@@ -99,6 +100,7 @@ async fn view(
     };
     Ok(Json(json!({
         "state": state,
+        // `open` puts the opened host first, a read allowlist session's too.
         "host": row.hosts.first(),
         "expires_at": ts(row.expires_at),
     })))
