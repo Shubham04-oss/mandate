@@ -11,6 +11,7 @@ pub mod registry;
 pub mod slack;
 
 pub use credentials::{CredentialError, CredentialKey, CredentialStore, Secret};
+pub use gateway::Unwired;
 
 use crate::events::Decision;
 use crate::ids::{AgentId, MemberId, SpaceId, TenantId};
@@ -44,6 +45,20 @@ impl ChannelKind {
             ChannelKind::Sms => "sms",
         }
     }
+}
+
+/// Private routes refuse a loopback peer (the tunnel's `cloudflared` runs there; eve does not)
+/// and a request with no known peer at all.
+pub(crate) fn private_peer(ext: &http::Extensions) -> bool {
+    ext.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .is_some_and(|c| {
+            let ip = c.0.ip();
+            let mapped = match ip {
+                std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map(std::net::IpAddr::V4),
+                v4 => Some(v4),
+            };
+            !ip.is_loopback() && !mapped.is_some_and(|m| m.is_loopback())
+        })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +155,9 @@ pub enum Inbound {
         space: (ExternalId, SpaceKind),
         thread: ThreadKey,
         event_id: Option<String>,
+        /// A mention or a DM, which may start a thread; otherwise only a bound thread's
+        /// follow-up is forwarded.
+        opens: bool,
     },
     Ignore,
 }

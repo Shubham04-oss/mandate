@@ -1,6 +1,6 @@
 //! The core's client for eve's private session API. eve is untrusted: every answer is parsed
 //! into checked types, and nothing it says decides access.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fmt;
 use std::time::Duration;
@@ -53,6 +53,44 @@ impl fmt::Display for EveSessionId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+/// Where `POST /mandate/v1/sessions` starts a session (docs/channels.md 6.4). No `Debug`: it
+/// holds provider ids.
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum StartTarget {
+    Web,
+    Slack {
+        #[serde(rename = "teamId")]
+        team_id: String,
+        #[serde(rename = "channelId")]
+        channel_id: String,
+        #[serde(rename = "threadTs", skip_serializing_if = "Option::is_none")]
+        thread_ts: Option<String>,
+    },
+    Whatsapp {
+        #[serde(rename = "phoneNumber")]
+        phone_number: String,
+    },
+    Sms {
+        #[serde(rename = "phoneNumber")]
+        phone_number: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+/// One entry of the history a started session carries, from the core's own guarded record.
+#[derive(Clone, Serialize)]
+pub struct HistoryEntry {
+    pub role: Role,
+    pub text: String,
 }
 
 /// One event of a stored stream line.
@@ -186,6 +224,26 @@ impl EveClient {
         let path = format!("/eve/v1/session/{session}");
         let body = json!({ "answers": [{ "interactionId": interaction, "optionId": option }] });
         self.post(assertion, &path, body).await.map(drop)
+    }
+
+    /// Starts a session on a channel (a handoff, later schedules) with a `forward` token naming
+    /// its thread; a repeat with the same `key` starts it once. eve answers the session id when
+    /// it has one.
+    #[tracing::instrument(name = "eve.start", skip_all)]
+    pub async fn start(
+        &self,
+        assertion: &str,
+        target: &StartTarget,
+        message: Option<&str>,
+        history: &[HistoryEntry],
+        key: &str,
+    ) -> Result<Option<EveSessionId>, EveError> {
+        let mut body = json!({ "target": target, "history": history, "idempotencyKey": key });
+        if let Some(m) = message {
+            body["message"] = json!(m);
+        }
+        let v = self.post(assertion, "/mandate/v1/sessions", body).await?;
+        v["sessionId"].as_str().map(EveSessionId::parse).transpose()
     }
 
     #[tracing::instrument(name = "eve.cancel", skip_all)]

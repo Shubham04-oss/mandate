@@ -4,6 +4,11 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use mandate::api::conversations::{self, Conversations, Resume};
 use mandate::api::{self, ApiState, auth::WorkosAuth};
 use mandate::assertion::{Assertion, TTL_SECS, sign};
+use mandate::channels::credentials::{Cleanup, SecretsManagerStore};
+use mandate::channels::identity::SlackApp;
+use mandate::channels::registry::{Kick, Registry};
+use mandate::channels::slack::{SlackAdapter, SlackApi, SlackHttp, SlackRevoke};
+use mandate::channels::{CoreActions, CredentialStore, Secret, Unwired, gateway, proxy};
 use mandate::eve::EveClient;
 use mandate::events::posthog::Posthog;
 use mandate::guard::{BedrockGuard, Guard, Unconfigured};
@@ -231,12 +236,20 @@ async fn serve() -> Result<()> {
         assertion_signing_key: signing,
         workos: workos.map(|(client, id)| Arc::new(Workos::new(client, id))),
     });
-    let (web_api, conv) = web_api(&state, &aws)?.unzip();
+    let channels_config = channels_config(&aws)?;
+    let (web_api, conv) = web_api(&state, &aws, channels_config.as_ref())?.unzip();
+    let conv = conv.flatten();
     let mut consumers: Vec<_> = conv
-        .flatten()
+        .clone()
         .map(|c| mandate::events::consumer("agent-resume", Resume(c)))
         .into_iter()
         .collect();
+    let channels = match &channels_config {
+        Some(config) => channels(&state, config, conv.clone())?,
+        None => None,
+    };
+    let (channel_routes, channel_consumers) = channels.unzip();
+    consumers.extend(channel_consumers.into_iter().flatten());
     consumers.extend(posthog()?);
     let (email, feedback) = email(&store, &aws, workos_client)?.unzip();
     consumers.extend(email);
@@ -245,6 +258,9 @@ async fn serve() -> Result<()> {
     let mut app = router(state).route("/healthz", axum::routing::get(|| async { "ok" }));
     if let Some(web_api) = web_api {
         app = app.merge(web_api);
+    }
+    if let Some(routes) = channel_routes {
+        app = app.merge(routes);
     }
     // Last, so it wraps every route and reads its matched pattern.
     let app = app.layer(axum::middleware::from_fn(mandate::telemetry::http_span));
@@ -337,11 +353,127 @@ fn email(
     )))
 }
 
+/// What the channels need from the environment (docs/channels.md 13); off unless
+/// `MANDATE_SLACK_SIGNING_SECRET` is set.
+struct ChannelsConfig {
+    signing_secret: Secret,
+    client_id: String,
+    client_secret: Secret,
+    proxy_key: Secret,
+    creds: Arc<dyn CredentialStore>,
+    slack: Arc<dyn SlackApi>,
+    /// eve's view of the core's private origin (`MANDATE_CORE_PRIVATE_URL`): file and upload URLs
+    /// eve is handed point there.
+    private_base: Option<String>,
+}
+
+fn channels_config(aws: &aws_config::SdkConfig) -> Result<Option<ChannelsConfig>> {
+    let Ok(signing_secret) = env("MANDATE_SLACK_SIGNING_SECRET") else {
+        tracing::info!("MANDATE_SLACK_SIGNING_SECRET not set: channels are off");
+        return Ok(None);
+    };
+    let proxy_key = env("MANDATE_CHANNEL_PROXY_KEY")?;
+    // 32 random bytes, base64url: anything shorter is not the key deploy.md makes.
+    if proxy_key.len() < 43 {
+        return Err("MANDATE_CHANNEL_PROXY_KEY is shorter than 32 random bytes".into());
+    }
+    let private_base = env("MANDATE_CORE_PRIVATE_URL").ok();
+    if private_base.is_none() {
+        tracing::warn!("MANDATE_CORE_PRIVATE_URL not set: eve gets no Slack file or upload URLs");
+    }
+    let creds: Arc<dyn CredentialStore> = Arc::new(SecretsManagerStore::new(
+        aws,
+        env("MANDATE_CREDENTIAL_PREFIX")?,
+        env("MANDATE_CREDENTIAL_KMS_KEY")?,
+    ));
+    Ok(Some(ChannelsConfig {
+        signing_secret: Secret::new(signing_secret),
+        client_id: env("MANDATE_SLACK_CLIENT_ID")?,
+        client_secret: Secret::new(env("MANDATE_SLACK_CLIENT_SECRET")?),
+        proxy_key: Secret::new(proxy_key),
+        creds,
+        slack: Arc::new(SlackHttp::new()?),
+        private_base,
+    }))
+}
+
+/// The gateway's webhooks, the proxy and the registry, and the channel consumers. They need eve
+/// and the web API (for the relay and the link page); without them channels stay off.
+fn channels(
+    state: &Arc<AppState>,
+    config: &ChannelsConfig,
+    conv: Option<Arc<Conversations>>,
+) -> Result<Option<(axum::Router, Vec<mandate::events::Consumer>)>> {
+    let (Some(conv), Ok(eve), Ok(web_origin), Ok(api_origin)) = (
+        conv,
+        env("MANDATE_EVE_URL"),
+        env("MANDATE_WEB_ORIGIN"),
+        env("MANDATE_API_ORIGIN"),
+    ) else {
+        tracing::warn!("channels need eve and the web API configured: channels are off");
+        return Ok(None);
+    };
+    let eve = url::Url::parse(&eve).map_err(|e| format!("MANDATE_EVE_URL: {e}"))?;
+    let file_base = config.private_base.as_ref().map(|b| {
+        format!(
+            "{}/private/v1/channels/slack/files/",
+            b.trim_end_matches('/')
+        )
+    });
+    let adapter = Arc::new(SlackAdapter::new(
+        config.signing_secret.clone(),
+        file_base,
+        config.slack.clone(),
+        config.creds.clone(),
+    ));
+    // seam (stream B): replace `Unwired` with `Arc::new(mandate::channels::decision::Decisions::new(..))`.
+    let actions: Arc<dyn CoreActions> = Arc::new(Unwired);
+    let gateway = gateway::Gateway::new(
+        state.store.clone(),
+        state.assertion_signing_key.clone(),
+        eve,
+        actions,
+        vec![adapter.clone()],
+        api_origin,
+        &web_origin,
+    )?;
+    let proxy = proxy::Proxy::new(
+        state.store.clone(),
+        config.proxy_key.clone(),
+        config.creds.clone(),
+        config.slack.clone(),
+        adapter,
+        conv.guard.clone(),
+        config.private_base.clone(),
+        Duration::from_secs(1),
+    );
+    let kick: Kick = Arc::new(move |tenant, id| conv.kick(tenant, id));
+    let registry = Registry::new(
+        state.store.clone(),
+        state.assertion_signing_key.clone(),
+        kick,
+    );
+    let routes = gateway::public_routes(gateway)
+        .merge(proxy::private_routes(proxy))
+        .merge(mandate::channels::registry::private_routes(registry));
+    let consumers = vec![mandate::events::consumer(
+        "channel-cleanup",
+        Cleanup {
+            creds: config.creds.clone(),
+            revokers: vec![Arc::new(SlackRevoke(config.slack.clone()))],
+        },
+    )];
+    // seam (stream B): consumers.push(mandate::events::consumer("approval-notify", mandate::channels::notify::ApprovalNotify::new(..)));
+    // seam (stream B): consumers.push(mandate::events::consumer("card-update", mandate::channels::notify::CardUpdate::new(..)));
+    Ok(Some((routes, consumers)))
+}
+
 /// The web app's API, and the agent conversations when eve is configured; off unless WorkOS
 /// and both origins are configured.
 fn web_api(
     state: &Arc<AppState>,
     aws: &aws_config::SdkConfig,
+    channels: Option<&ChannelsConfig>,
 ) -> Result<Option<(axum::Router, Option<Arc<Conversations>>)>> {
     let (Ok(key), Ok(client_id), Ok(web_origin), Ok(api_origin)) = (
         env("WORKOS_API_KEY"),
@@ -368,6 +500,23 @@ fn web_api(
         debug_routes: std::env::var("MANDATE_DEBUG_ROUTES").as_deref() == Ok("1"),
     });
     let mut web = api::router(api_state.clone());
+    web = web.merge(api::with_routes(
+        mandate::settings::routes(),
+        api_state.clone(),
+    ));
+    if let Some(c) = channels {
+        let app = Arc::new(SlackApp {
+            client_id: c.client_id.clone(),
+            client_secret: c.client_secret.clone(),
+            slack: c.slack.clone(),
+            creds: c.creds.clone(),
+            api_origin: api_origin.clone(),
+        });
+        web = web.merge(api::with_routes(
+            mandate::channels::identity::web_routes(app),
+            api_state.clone(),
+        ));
+    }
     let conv = agent_conversations(state, &api_state, aws)?;
     if let Some(conv) = &conv {
         web = web.merge(api::with_routes(
