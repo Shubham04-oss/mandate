@@ -2,7 +2,7 @@
 //! Each call is re-checked (proxy key, installation, method, live thread), guarded on the way
 //! out, and only then sent with the installation's real token, which eve never sees.
 use super::identity;
-use super::slack::{ApiBody, DUMMY_TOKEN_PREFIX, SlackApi};
+use super::slack::{ApiBody, DUMMY_TOKEN_PREFIX, FILES_ORIGIN, SlackApi, strip_fetched_urls};
 use super::{
     Adapter, ChannelError, ChannelKind, CredentialKey, CredentialStore, ExternalId, InstallKey,
     Installation, Outbound, Secret, private_peer,
@@ -42,6 +42,14 @@ const UPLOADS_PATH: &str = "/private/v1/channels/slack/uploads/";
 // Fields that would let a message pass as someone else, or make Slack fetch a URL the model chose.
 const STRIPPED: &[&str] = &["username", "icon_url", "icon_emoji", "as_user", "token"];
 const UNFURLS: &[&str] = &["chat.postMessage", "chat.postEphemeral", "chat.update"];
+// Every key a Slack method names its target channel by (`channels` is a comma-separated list).
+const CHANNEL_KEYS: &[&str] = &["channel", "channel_id", "channels"];
+// The only methods that may name no channel; every other one must name exactly one live channel.
+const NO_CHANNEL: &[&str] = &[
+    "auth.test",
+    "files.getUploadURLExternal",
+    "conversations.open",
+];
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -56,6 +64,14 @@ fn refused(reason: &str) -> Response {
 struct Upload {
     url: Url,
     installation: Uuid,
+    file: String,
+    at: Instant,
+}
+
+/// An upload the guard blocked: no channel is known until eve completes it, so it is audited then.
+struct Blocked {
+    reason: &'static str,
+    hash: [u8; 32],
     at: Instant,
 }
 
@@ -90,6 +106,7 @@ pub struct Proxy {
     tokens: Mutex<HashMap<Uuid, (Secret, Instant)>>,
     // ponytail: one core task; the upload and stream maps move to a table when the core runs more.
     uploads: Mutex<HashMap<String, Upload>>,
+    blocked: Mutex<HashMap<(Uuid, String), Blocked>>,
     messages: Mutex<HashMap<MsgKey, Arc<Slot>>>,
 }
 
@@ -122,6 +139,7 @@ impl Proxy {
             pace,
             tokens: Mutex::new(HashMap::new()),
             uploads: Mutex::new(HashMap::new()),
+            blocked: Mutex::new(HashMap::new()),
             messages: Mutex::new(HashMap::new()),
         })
     }
@@ -235,21 +253,17 @@ impl Proxy {
         for f in STRIPPED {
             body.fields.remove(*f);
         }
-        let channel = body
-            .str("channel")
-            .or_else(|| body.str("channel_id"))
-            .map(str::to_owned);
-        match &channel {
-            Some(c) => {
-                if !self.live_channel(inst, c).await? {
+        strip_fetched_urls(&mut body.fields);
+        let channel = match targets(body).as_deref() {
+            Some([]) if NO_CHANNEL.contains(&rule.name) => None,
+            Some([one]) => {
+                if !self.live_channel(inst, one).await? {
                     return Ok(("refused", refused("channel_not_bound")));
                 }
+                Some(one.clone())
             }
-            None if rule.write && rule.name != "files.completeUploadExternal" => {
-                return Ok(("refused", refused("invalid")));
-            }
-            None => {}
-        }
+            _ => return Ok(("refused", refused("invalid"))),
+        };
         if UNFURLS.contains(&rule.name) {
             body.fields.insert("unfurl_links".into(), json!(false));
             body.fields.insert("unfurl_media".into(), json!(false));
@@ -259,6 +273,17 @@ impl Proxy {
             return Ok(("refused", refused("invalid")));
         };
         let channel = channel.unwrap_or_default();
+        if rule.name == "files.completeUploadExternal" {
+            let blocked = self.take_blocked(inst, body);
+            if !blocked.is_empty() {
+                let thread_ts = body.str("thread_ts").map(str::to_owned);
+                for b in blocked {
+                    self.withhold(inst, &channel, thread_ts.as_deref(), b.reason, &b.hash)
+                        .await?;
+                }
+                return Ok(("withheld", refused("withheld")));
+            }
+        }
         if rule.stream || rule.name == "chat.update" {
             return self.piece(inst, rule, &channel, body, text).await;
         }
@@ -267,7 +292,7 @@ impl Proxy {
             && let Err(reason) = screen(self.guard.as_ref(), &text).await
         {
             let thread_ts = body.str("thread_ts").map(str::to_owned);
-            self.withhold(inst, &channel, thread_ts.as_deref(), reason, &text)
+            self.withhold(inst, &channel, thread_ts.as_deref(), reason, &hash(&text))
                 .await?;
             if matches!(rule.name, "chat.postMessage" | "chat.postEphemeral") {
                 for f in ["blocks", "attachments", "markdown_text"] {
@@ -300,6 +325,9 @@ impl Proxy {
         let Some(real) = answer["upload_url"].as_str() else {
             return true;
         };
+        let Some(file) = answer["file_id"].as_str().map(str::to_owned) else {
+            return false;
+        };
         let (Ok(url), Some(base)) = (Url::parse(real), &self.private_base) else {
             return false;
         };
@@ -315,10 +343,34 @@ impl Proxy {
             Upload {
                 url,
                 installation: inst.id,
+                file,
                 at: Instant::now(),
             },
         );
         true
+    }
+
+    /// The blocked uploads among the files a `files.completeUploadExternal` shares, taken once.
+    fn take_blocked(&self, inst: &Installation, body: &ApiBody) -> Vec<Blocked> {
+        let mut blocked = locked(&self.blocked);
+        let before = blocked.len();
+        blocked.retain(|_, b| b.at.elapsed() < UPLOAD_TTL);
+        if blocked.len() < before {
+            // ponytail: kept in process; an upload eve never completes is dropped unaudited.
+            tracing::warn!(
+                dropped = before - blocked.len(),
+                "withheld uploads were never completed"
+            );
+        }
+        let ids = body
+            .fields
+            .get("files")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f["id"].as_str());
+        ids.filter_map(|id| blocked.remove(&(inst.id, id.to_owned())))
+            .collect()
     }
 
     fn slot(&self, key: MsgKey) -> Arc<Slot> {
@@ -391,7 +443,8 @@ impl Proxy {
             && let Err(reason) = screen(self.guard.as_ref(), &full).await
         {
             msg.withheld = true;
-            self.withhold(inst, channel, None, reason, &full).await?;
+            self.withhold(inst, channel, None, reason, &hash(&full))
+                .await?;
             self.replace_with_notice(inst, channel, &ts, rule.stream)
                 .await;
             return Ok(("withheld", refused("withheld")));
@@ -422,7 +475,7 @@ impl Proxy {
             && let Err(reason) = screen(self.guard.as_ref(), &text).await
         {
             let thread_ts = body.str("thread_ts").map(str::to_owned);
-            self.withhold(inst, channel, thread_ts.as_deref(), reason, &text)
+            self.withhold(inst, channel, thread_ts.as_deref(), reason, &hash(&text))
                 .await?;
             return Ok(("withheld", refused("withheld")));
         }
@@ -476,7 +529,7 @@ impl Proxy {
         channel: &str,
         thread_ts: Option<&str>,
         reason: &'static str,
-        text: &str,
+        hash: &[u8; 32],
     ) -> Result<(), StoreError> {
         let reason = match reason {
             "guard_blocked" => WithheldReason::GuardBlocked,
@@ -522,7 +575,7 @@ impl Proxy {
                 agent: agent.clone(),
                 member: m.clone(),
                 tool: ToolId::parse("guard.output")?,
-                args_hash: args_hash(&Value::String(text.to_owned())),
+                args_hash: *hash,
                 decision: "withheld".into(),
                 reason: Some(reason.as_str().to_owned()),
                 approval_id: None,
@@ -551,14 +604,14 @@ impl Proxy {
         let Some(team) = inst.external_id.as_ref() else {
             return StatusCode::FORBIDDEN.into_response();
         };
-        if !team_file(path, team.as_str()) {
+        let Some(url) = team_file(path, team.as_str()) else {
             return StatusCode::FORBIDDEN.into_response();
-        }
+        };
         let token = match self.token(&inst).await {
             Ok(t) => t,
             Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         };
-        match self.slack.file(&token, path).await {
+        match self.slack.file(&token, &url).await {
             Ok(f) => {
                 let mut r = f.bytes.into_response();
                 if let Some(ct) = f.content_type.and_then(|c| c.parse().ok()) {
@@ -582,12 +635,12 @@ impl Proxy {
             let mut uploads = locked(&self.uploads);
             match uploads.get(id) {
                 Some(u) if u.installation == inst.id && u.at.elapsed() < UPLOAD_TTL => {
-                    uploads.remove(id).map(|u| u.url)
+                    uploads.remove(id)
                 }
                 _ => None,
             }
         };
-        let Some(url) = found else {
+        let Some(Upload { url, file, .. }) = found else {
             return StatusCode::NOT_FOUND.into_response();
         };
         let content_type = req
@@ -604,11 +657,14 @@ impl Proxy {
             Err(_) => Err("guard_blocked"),
         };
         if let Err(reason) = verdict {
-            let text = String::from_utf8_lossy(&bytes);
-            if let Err(e) = self.withhold(&inst, "", None, reason, &text).await {
-                tracing::error!(error = %e, "withheld upload not recorded");
-            }
-            return refused("withheld");
+            // Never sent; eve is told it went, so its completion names the channel to audit in.
+            let blocked = Blocked {
+                reason,
+                hash: hash(&String::from_utf8_lossy(&bytes)),
+                at: Instant::now(),
+            };
+            locked(&self.blocked).insert((inst.id, file), blocked);
+            return (StatusCode::OK, "OK").into_response();
         }
         let token = match self.token(&inst).await {
             Ok(t) => t,
@@ -629,22 +685,56 @@ impl Proxy {
     }
 }
 
-/// A `files.slack.com` path for this team's files only: `files-pri/<team>-<file>/...` (or the
-/// thumbnail and download forms), with nothing that could leave that origin or directory.
-pub fn team_file(path: &str, team: &str) -> bool {
+/// The text hash a withheld message is audited by (the text itself is never stored).
+fn hash(text: &str) -> [u8; 32] {
+    args_hash(&Value::String(text.to_owned()))
+}
+
+/// Every channel a body names across its channel keys, each once; `None` if a key is not a string.
+fn targets(body: &ApiBody) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for key in CHANNEL_KEYS {
+        let Some(v) = body.fields.get(*key) else {
+            continue;
+        };
+        let v = v.as_str()?;
+        let names = match *key {
+            "channels" => v.split(',').map(str::trim).collect(),
+            _ => vec![v],
+        };
+        for n in names {
+            if !out.iter().any(|o| o == n) {
+                out.push(n.to_owned());
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The `files.slack.com` URL of a path to this team's files only: `files-pri/<team>-<file>/...`
+/// (or the thumbnail and download forms), with nothing that could leave that origin or directory.
+/// The URL returned is both the one checked and the one fetched.
+pub fn team_file(path: &str, team: &str) -> Option<Url> {
     let mut parts = path.split('/');
     let (Some(root), Some(owner)) = (parts.next(), parts.next()) else {
-        return false;
+        return None;
     };
     let clean = !path.contains("..")
         && !path.contains("//")
         && !path.contains('\\')
         && !path.contains(['?', '#', '@'])
         && path.bytes().all(|b| b.is_ascii_graphic());
-    clean
+    let ours = clean
         && matches!(root, "files-pri" | "files-tmb")
         && owner.strip_prefix(team).is_some_and(|r| r.starts_with('-'))
-        && parts.next().is_some_and(|p| !p.is_empty())
+        && parts.next().is_some_and(|p| !p.is_empty());
+    let url = Url::parse(FILES_ORIGIN).ok()?.join(path).ok()?;
+    // Parsing resolves `%2e` dot segments: a path it changes in any way is refused.
+    let same = url.path().strip_prefix('/') == Some(path)
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.host_str() == Some("files.slack.com");
+    (ours && same).then_some(url)
 }
 
 async fn api(State(p): State<Arc<Proxy>>, Path(method): Path<String>, req: Request) -> Response {
@@ -702,7 +792,7 @@ mod tests {
             "files-tmb/T1-F1-abc/a_64.png",
             "files-pri/T1-F1/a%20b.txt",
         ] {
-            assert!(team_file(ok, "T1"), "{ok}");
+            assert!(team_file(ok, "T1").is_some(), "{ok}");
         }
         for bad in [
             "files-pri/T2-F1/a.txt",
@@ -715,9 +805,13 @@ mod tests {
             "files-pri/T1-F1/a.txt?x=1",
             "files-pri/T1-F1//a",
             "files-pri/T1-F1/a b",
+            "files-pri/T1-F1/%2e%2e/%2e%2e/files-pri/T2-F2/a.txt",
+            "files-pri/T1-F1/.%2e/.%2e/files-pri/T2-F2/a.txt",
+            "files-pri/T1-F1/%2E./%2E./files-pri/T2-F2/a.txt",
+            "files-pri/T1-F1/%2e/a.txt",
             "",
         ] {
-            assert!(!team_file(bad, "T1"), "{bad}");
+            assert!(team_file(bad, "T1").is_none(), "{bad}");
         }
     }
 }

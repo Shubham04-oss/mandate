@@ -137,8 +137,8 @@ pub trait SlackApi: Send + Sync {
     ) -> Result<Value, ChannelError>;
     /// An OAuth or OpenID code exchange: the client credentials are in the form, no token.
     async fn exchange(&self, method: &str, form: &[(&str, &str)]) -> Result<Value, ChannelError>;
-    /// A `files.slack.com` path, at most `MAX_FILE_BYTES`.
-    async fn file(&self, token: &Secret, path: &str) -> Result<FileBody, ChannelError>;
+    /// A `files.slack.com` URL the proxy checked, at most `MAX_FILE_BYTES`.
+    async fn file(&self, token: &Secret, url: &Url) -> Result<FileBody, ChannelError>;
     /// The bytes of a `files.getUploadURLExternal` upload, to the URL Slack gave.
     async fn upload(
         &self,
@@ -269,10 +269,10 @@ impl SlackApi for SlackHttp {
         Self::json(res).await
     }
 
-    async fn file(&self, token: &Secret, path: &str) -> Result<FileBody, ChannelError> {
+    async fn file(&self, token: &Secret, url: &Url) -> Result<FileBody, ChannelError> {
         let mut res = self
             .http
-            .get(format!("{FILES_ORIGIN}{path}"))
+            .get(url.clone())
             .bearer_auth(token.expose())
             .send()
             .await
@@ -800,6 +800,17 @@ impl Adapter for SlackAdapter {
     }
 }
 
+/// Removes what Slack would fetch from legacy attachments (`image_url`, `thumb_url`, `*_icon`
+/// and any other `*_url`), as `icon_url` and unfurls are: the model never picks a URL Slack loads.
+pub fn strip_fetched_urls(fields: &mut Map<String, Value>) {
+    let Some(Value::Array(attachments)) = fields.get_mut("attachments") else {
+        return;
+    };
+    for a in attachments.iter_mut().filter_map(Value::as_object_mut) {
+        a.retain(|k, _| !(k.ends_with("_url") || k.ends_with("_icon")));
+    }
+}
+
 /// Escapes text for Slack mrkdwn, so a display name cannot mention or link.
 pub fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -1019,7 +1030,7 @@ mod tests {
         async fn exchange(&self, _: &str, _: &[(&str, &str)]) -> Result<Value, ChannelError> {
             Err(ChannelError::Unreachable)
         }
-        async fn file(&self, _: &Secret, _: &str) -> Result<FileBody, ChannelError> {
+        async fn file(&self, _: &Secret, _: &Url) -> Result<FileBody, ChannelError> {
             Err(ChannelError::Unreachable)
         }
         async fn upload(
@@ -1261,6 +1272,22 @@ mod tests {
         // A body without files is forwarded byte for byte.
         let plain = br#"{"event":{"type":"message"}, "x": 1}"#;
         assert_eq!(adapter().rewrite_inbound(plain).unwrap(), plain.to_vec());
+    }
+
+    #[test]
+    fn attachment_urls_slack_would_fetch_are_stripped() {
+        let mut f = json!({ "text": "t", "attachments": [{
+            "text": "a", "title_link": "https://example.com", "image_url": "https://x/i",
+            "thumb_url": "https://x/t", "author_icon": "https://x/a", "footer_icon": "https://x/f"
+        }, "not an object"] });
+        let Value::Object(m) = &mut f else {
+            panic!("object")
+        };
+        strip_fetched_urls(m);
+        assert_eq!(
+            f["attachments"],
+            json!([{ "text": "a", "title_link": "https://example.com" }, "not an object"])
+        );
     }
 
     #[test]
