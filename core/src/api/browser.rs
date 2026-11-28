@@ -1,2 +1,221 @@
-//! `/v1/browser/sessions/...`: live view, takeover and release (docs/tools.md, section 7).
-//! Owned by stream T1; a stub until it lands, with no behaviour.
+//! `/v1/browser/sessions/...`: a session's state, its live view, takeover and release (docs/tools.md
+//! 3.2 and 7). The live view URL is a bearer credential: it goes to the asking person's browser
+//! only, `no-store`, and never to eve, a tool result, an event, a span or a log.
+use super::session::Session;
+use super::{ApiError, ApiState};
+use crate::api::approvals::{PENDING, decider_members};
+use crate::gate::args_hash;
+use crate::ids::{AgentId, ToolId};
+use crate::store::{self, AuditEntry, StoreError, Tx};
+use crate::tools::session::{Row, Sessions, lock};
+use axum::extract::Path;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Extension, Json, Router};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime};
+use tracing::field::Empty;
+use uuid::Uuid;
+
+const LIVE_VIEW: Duration = Duration::seconds(300);
+const CLOSED: ApiError = ApiError::conflict("This browser session has ended.");
+
+pub fn routes(sessions: Arc<Sessions>) -> Router<Arc<ApiState>> {
+    Router::new()
+        .route("/v1/browser/sessions/{id}", get(view))
+        .route("/v1/browser/sessions/{id}/live", post(live))
+        .route("/v1/browser/sessions/{id}/takeover", post(takeover))
+        .route("/v1/browser/sessions/{id}/release", post(release))
+        .layer(Extension(sessions))
+}
+
+/// Who may see a session: its opener, or a decider of a pending `web.session.act` approval that
+/// names it (so they can watch before approving).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Viewer {
+    Opener,
+    Decider,
+}
+
+async fn viewer(tx: &mut Tx, row: &Row, session: &Session) -> Result<Option<Viewer>, StoreError> {
+    if row.member == session.member.as_str() {
+        return Ok(Some(Viewer::Opener));
+    }
+    let now = OffsetDateTime::now_utc();
+    let pending: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select a.id from approvals a where a.tenant_id = current_setting('mandate.tenant', true) \
+         and a.tool = 'web.session.act' and a.args->>'session' = $1 and a.agent = $2 \
+         and {PENDING} and a.expires_at > $3"
+    )))
+    .bind(row.id.to_string())
+    .bind(&row.agent)
+    .bind(now)
+    .fetch_all(&mut **tx)
+    .await?;
+    for a in pending {
+        if decider_members(tx, a, now).await?.contains(&session.member) {
+            return Ok(Some(Viewer::Decider));
+        }
+    }
+    Ok(None)
+}
+
+/// The row, locked, if this caller may see it; anything else is 404.
+async fn find(tx: &mut Tx, session: &Session, raw: &str) -> Result<(Row, Viewer), ApiError> {
+    let id = Uuid::parse_str(raw).map_err(|_| ApiError::not_found())?;
+    let row = lock(tx, id).await?.ok_or_else(ApiError::not_found)?;
+    let v = viewer(tx, &row, session)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    Ok((row, v))
+}
+
+fn ended(row: &Row) -> bool {
+    row.state == "closed" || row.lapsed(OffsetDateTime::now_utc())
+}
+
+fn ts(t: OffsetDateTime) -> String {
+    t.format(&Rfc3339).unwrap_or_default()
+}
+
+async fn view(
+    Extension(s): Extension<Arc<Sessions>>,
+    session: Session,
+    Path(raw): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = s.store.begin(&session.tenant).await?;
+    let (row, _) = find(&mut tx, &session, &raw).await?;
+    let state = if ended(&row) {
+        "closed"
+    } else {
+        row.state.as_str()
+    };
+    Ok(Json(json!({
+        "state": state,
+        "host": row.hosts.first(),
+        "expires_at": ts(row.expires_at),
+    })))
+}
+
+/// A presigned live view URL for 300 s; the row lock is released before AgentCore is asked.
+async fn live(
+    Extension(s): Extension<Arc<Sessions>>,
+    session: Session,
+    Path(raw): Path<String>,
+) -> Result<Response, ApiError> {
+    let span = tracing::info_span!("browser.session", op = "live", outcome = Empty);
+    let mut tx = s.store.begin(&session.tenant).await?;
+    let (row, _) = find(&mut tx, &session, &raw).await?;
+    drop(tx);
+    if ended(&row) {
+        span.record("outcome", "closed");
+        return Err(CLOSED);
+    }
+    let url = s
+        .backend
+        .live_url(&row.backend_session)
+        .await
+        .map_err(|e| {
+            span.record("outcome", "error");
+            // The error is ours (kind only), never the URL.
+            tracing::warn!(error = %e, "live view failed");
+            ApiError::internal()
+        })?;
+    span.record("outcome", "ok");
+    let body = json!({ "url": url, "expires_at": ts(OffsetDateTime::now_utc() + LIVE_VIEW) });
+    let mut r = Json(body).into_response();
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(r)
+}
+
+/// Audits a person's takeover or release as a call of `tool` on the session.
+async fn audit(tx: &mut Tx, row: &Row, session: &Session, tool: &str) -> Result<(), ApiError> {
+    let tool = ToolId::parse(tool).map_err(|_| ApiError::internal())?;
+    let agent = AgentId::parse(&row.agent).map_err(|_| ApiError::internal())?;
+    let e = AuditEntry {
+        agent,
+        member: session.member.clone(),
+        tool,
+        args_hash: args_hash(&json!({ "session": row.id.to_string() })),
+        decision: "run".into(),
+        reason: None,
+        approval_id: None,
+        approved_by: None,
+    };
+    store::audit(tx, &e).await?;
+    Ok(())
+}
+
+/// Only the opener takes control: automation off, `state = human`; the agent is then refused
+/// `human_in_control` until they release it.
+async fn takeover(
+    Extension(s): Extension<Arc<Sessions>>,
+    session: Session,
+    Path(raw): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    switch(&s, &session, &raw, false).await
+}
+
+/// Only the opener gives control back: automation on, `state = open`.
+// ponytail: completing a waiting handoff task (`done`) lands with T3's pending items.
+async fn release(
+    Extension(s): Extension<Arc<Sessions>>,
+    session: Session,
+    Path(raw): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    switch(&s, &session, &raw, true).await
+}
+
+async fn switch(
+    s: &Sessions,
+    session: &Session,
+    raw: &str,
+    to_agent: bool,
+) -> Result<StatusCode, ApiError> {
+    let op = if to_agent { "release" } else { "takeover" };
+    let span = tracing::info_span!("browser.session", op, outcome = Empty);
+    let mut tx = s.store.begin(&session.tenant).await?;
+    let (row, v) = find(&mut tx, session, raw).await?;
+    if v != Viewer::Opener {
+        return Err(ApiError::not_found());
+    }
+    let from = if to_agent { "human" } else { "open" };
+    if ended(&row) || row.state != from {
+        span.record("outcome", "conflict");
+        return Err(if ended(&row) {
+            CLOSED
+        } else {
+            ApiError::conflict("The browser session is not in that state.")
+        });
+    }
+    s.backend
+        .set_automation(&row.backend_session, to_agent)
+        .await
+        .map_err(|e| {
+            span.record("outcome", "error");
+            tracing::warn!(error = %e, "browser stream update failed");
+            ApiError::internal()
+        })?;
+    let to = if to_agent { "open" } else { "human" };
+    sqlx::query(
+        "update browser_sessions set state = $2, last_used_at = now() \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+    )
+    .bind(row.id)
+    .bind(to)
+    .execute(&mut *tx)
+    .await?;
+    let tool = if to_agent {
+        "browser.release"
+    } else {
+        "browser.takeover"
+    };
+    audit(&mut tx, &row, session, tool).await?;
+    tx.commit().await?;
+    span.record("outcome", "ok");
+    Ok(StatusCode::NO_CONTENT)
+}

@@ -70,7 +70,7 @@ pub fn check_url(url: &Url) -> Result<(), ToolError> {
     Ok(())
 }
 
-fn parse_url(args: &Value) -> Result<Url, ToolError> {
+pub(crate) fn parse_url(args: &Value) -> Result<Url, ToolError> {
     let raw = args
         .get("url")
         .and_then(Value::as_str)
@@ -91,7 +91,7 @@ fn parse_fields(args: &Value) -> Result<BTreeMap<String, String>, ToolError> {
 }
 
 /// NUL in any key or string would be cut short or rejected by C-string APIs downstream.
-fn reject_nul(v: &Value) -> Result<(), ToolError> {
+pub(crate) fn reject_nul(v: &Value) -> Result<(), ToolError> {
     let bad = || {
         Err(ToolError::InvalidArgs(
             "arguments must not contain NUL".into(),
@@ -111,7 +111,7 @@ fn reject_nul(v: &Value) -> Result<(), ToolError> {
 }
 
 /// The one host of an already checked URL.
-fn own_host(url: &Url) -> Vec<String> {
+pub(crate) fn own_host(url: &Url) -> Vec<String> {
     url.host_str().map(str::to_owned).into_iter().collect()
 }
 
@@ -160,7 +160,7 @@ impl SubmitForm {
     }
 }
 
-fn tool_id(s: &str) -> ToolId {
+pub(crate) fn tool_id(s: &str) -> ToolId {
     // Constant, known-valid ids; a failure here is a programming error caught by every test.
     ToolId::parse(s).unwrap_or_else(|_| unreachable!("static tool id {s}"))
 }

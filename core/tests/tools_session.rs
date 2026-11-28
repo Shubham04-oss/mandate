@@ -1,0 +1,798 @@
+//! Browser sessions (docs/tools.md 3.2, 7 and 12). Live tests: need DATABASE_URL (a superuser),
+//! run with `--ignored`. AgentCore is a fake; nothing leaves the machine.
+mod api_support;
+mod common;
+use api_support::{WEB, add_member, sign_in, state, team_agent};
+use async_trait::async_trait;
+use axum::body::Body;
+use common::{admin_pool, app_store};
+use http::StatusCode;
+use http_body_util::BodyExt;
+use mandate::assertion::Assertion;
+use mandate::gate::{Outcome, authorize};
+use mandate::identity::{EventSource, IdentityError, UserLookup, sync_directory};
+use mandate::ids::{AgentId, MemberId, TenantId, ToolId};
+use mandate::policy::{Effect, Policy};
+use mandate::store::Store;
+use mandate::tools::session::{
+    Action, SessionBackend, SessionPage, Sessions, Started, close_for_member, sweep, tools,
+};
+use mandate::tools::{Tool, ToolError};
+use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use time::OffsetDateTime;
+use tower::ServiceExt;
+use url::Url;
+use uuid::Uuid;
+
+const LIVE: &str = "https://live.example/presigned?X-Amz-Signature=planted-live-secret";
+
+#[derive(Default)]
+struct FakeBrowser {
+    calls: Mutex<Vec<String>>,
+    stopped: Mutex<Vec<String>>,
+    fail_visit: bool,
+}
+
+impl FakeBrowser {
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+    fn log(&self, s: String) {
+        self.calls.lock().unwrap().push(s);
+    }
+}
+
+fn page(host: &str) -> SessionPage {
+    SessionPage {
+        title: "Title".into(),
+        text: "Text".into(),
+        host: host.into(),
+    }
+}
+
+#[async_trait]
+impl SessionBackend for FakeBrowser {
+    async fn start(&self, id: Uuid) -> Result<Started, ToolError> {
+        self.log(format!("start {id}"));
+        Ok(Started {
+            session: format!("be-{id}"),
+            page_target: "target-1".into(),
+        })
+    }
+    async fn visit(
+        &self,
+        s: &Started,
+        url: &Url,
+        hosts: &[String],
+    ) -> Result<SessionPage, ToolError> {
+        self.log(format!("visit {} {}", s.session, hosts.join(",")));
+        if self.fail_visit {
+            return Err(ToolError::Backend("redirected to a disallowed url".into()));
+        }
+        Ok(page(url.host_str().unwrap()))
+    }
+    async fn read(&self, s: &Started, hosts: &[String]) -> Result<SessionPage, ToolError> {
+        self.log(format!("read {}", s.session));
+        Ok(page(&hosts[0]))
+    }
+    async fn act(
+        &self,
+        s: &Started,
+        actions: &[Action],
+        hosts: &[String],
+    ) -> Result<SessionPage, ToolError> {
+        self.log(format!("act {} {}", s.session, actions.len()));
+        Ok(page(&hosts[0]))
+    }
+    async fn stop(&self, session: &str) -> Result<(), ToolError> {
+        self.stopped.lock().unwrap().push(session.to_owned());
+        Ok(())
+    }
+    async fn set_automation(&self, session: &str, enabled: bool) -> Result<(), ToolError> {
+        self.log(format!("automation {session} {enabled}"));
+        Ok(())
+    }
+    async fn live_url(&self, _: &str) -> Result<String, ToolError> {
+        Ok(LIVE.into())
+    }
+}
+
+struct World {
+    store: Store,
+    backend: Arc<FakeBrowser>,
+    sessions: Arc<Sessions>,
+    tools: Vec<Arc<dyn Tool>>,
+}
+
+impl World {
+    async fn new() -> World {
+        Self::with(FakeBrowser::default()).await
+    }
+
+    async fn with(fake: FakeBrowser) -> World {
+        let store = app_store().await;
+        let backend = Arc::new(fake);
+        let sessions = Arc::new(Sessions {
+            store: store.clone(),
+            backend: backend.clone(),
+            read_hosts: vec!["docs.example.com".into(), "wiki.example.com".into()],
+        });
+        World {
+            tools: tools(sessions.clone()),
+            store,
+            backend,
+            sessions,
+        }
+    }
+
+    fn tool(&self, id: &str) -> Arc<dyn Tool> {
+        self.tools
+            .iter()
+            .find(|t| t.id().as_str() == id)
+            .unwrap()
+            .clone()
+    }
+
+    async fn call(&self, id: &str, who: &Assertion, args: Value) -> Result<Value, ToolError> {
+        self.tool(id).call(who, args).await
+    }
+
+    async fn open(&self, who: &Assertion, url: &str) -> String {
+        let out = self
+            .call("web.session.open", who, json!({ "url": url }))
+            .await
+            .unwrap();
+        out["session"].as_str().unwrap().to_owned()
+    }
+}
+
+fn tenant() -> TenantId {
+    TenantId::parse(&format!("t-{}", Uuid::new_v4().simple())).unwrap()
+}
+
+fn who(t: &TenantId, member: &str, agent: &str, conversation: Option<Uuid>) -> Assertion {
+    Assertion {
+        tenant: t.clone(),
+        member: Some(MemberId::parse(member).unwrap()),
+        agent: AgentId::parse(agent).unwrap(),
+        space: None,
+        principal: None,
+        run: None,
+        conversation,
+        thread: None,
+        body: None,
+        purpose: None,
+        expires_at: 0,
+    }
+}
+
+async fn seed(s: &Store, t: &TenantId) {
+    for m in ["ann", "bob"] {
+        add_member(s, t, m, m, false).await;
+        api_support::personal_agent(s, t, &format!("{m}-bot"), m).await;
+    }
+}
+
+fn refused(r: Result<Value, ToolError>) -> &'static str {
+    match r {
+        Err(ToolError::Refused(reason)) => reason,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+async fn state_of(t: &TenantId, id: &str) -> (String, Option<String>, bool) {
+    sqlx::query_as(
+        "select state, closed_reason, stopped_at is not null from browser_sessions \
+         where tenant_id = $1 and id = $2::uuid",
+    )
+    .bind(t.as_str())
+    .bind(id)
+    .fetch_one(&admin_pool().await)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn open_splits_read_hosts_from_one_external_host_and_returns_the_host_only() {
+    let w = World::new().await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    let ann = who(&t, "ann", "ann-bot", Some(Uuid::new_v4()));
+    let open = w.tool("web.session.open");
+    assert_eq!(
+        open.effect(&json!({ "url": "https://docs.example.com/a" })),
+        Effect::Read
+    );
+    assert_eq!(
+        open.effect(&json!({ "url": "https://shop.example.com/a" })),
+        Effect::External
+    );
+    let out = w
+        .call(
+            "web.session.open",
+            &ann,
+            json!({ "url": "https://docs.example.com/a?token=x" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out["host"], "docs.example.com");
+    assert!(!out.to_string().contains("token=x"));
+    assert!(out["expires_at"].is_string());
+    w.open(&ann, "https://shop.example.com/cart").await;
+    let calls = w.backend.calls();
+    assert!(
+        calls[1].ends_with(" docs.example.com,wiki.example.com"),
+        "{calls:?}"
+    );
+    assert!(calls[3].ends_with(" shop.example.com"), "{calls:?}");
+    // Neither the AgentCore session id nor a live view URL reaches the agent.
+    assert!(out.get("live_view_url").is_none());
+    assert!(!out.to_string().contains("be-"));
+}
+
+#[tokio::test]
+#[ignore]
+async fn another_tenant_agent_conversation_or_speaker_finds_nothing() {
+    let w = World::new().await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    let conv = Uuid::new_v4();
+    let ann = who(&t, "ann", "ann-bot", Some(conv));
+    let id = w.open(&ann, "https://docs.example.com/").await;
+    let args = json!({ "session": id });
+    let t2 = tenant();
+    seed(&w.store, &t2).await;
+    let mut other_agent = ann.clone();
+    other_agent.agent = AgentId::parse("bob-bot").unwrap();
+    for stranger in [
+        who(&t2, "ann", "ann-bot", Some(conv)),
+        other_agent,
+        who(&t, "ann", "ann-bot", Some(Uuid::new_v4())),
+        who(&t, "ann", "ann-bot", None),
+        who(&t, "bob", "ann-bot", Some(conv)),
+    ] {
+        for tool in [
+            "web.session.read",
+            "web.session.close",
+            "web.session.handoff",
+        ] {
+            let mut a = args.clone();
+            if tool == "web.session.handoff" {
+                a["reason"] = json!("log in");
+            }
+            assert_eq!(
+                refused(w.call(tool, &stranger, a).await),
+                "not_found",
+                "{tool}"
+            );
+        }
+        let act = json!({ "session": id, "actions": [{ "type": "press", "key": "Enter" }] });
+        assert_eq!(
+            refused(w.call("web.session.act", &stranger, act).await),
+            "not_found"
+        );
+    }
+    // The opener still has it.
+    w.call("web.session.read", &ann, args).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore]
+async fn act_stays_on_the_sessions_hosts() {
+    let w = World::new().await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    let ann = who(&t, "ann", "ann-bot", Some(Uuid::new_v4()));
+    let id = w.open(&ann, "https://shop.example.com/").await;
+    let off = json!({ "session": id, "actions": [
+        { "type": "click", "selector": "#buy" },
+        { "type": "navigate", "url": "https://evil.example.net/?d=secret" }
+    ] });
+    let r = w.call("web.session.act", &ann, off).await;
+    assert!(matches!(r, Err(ToolError::InvalidArgs(_))), "{r:?}");
+    assert!(!w.backend.calls().iter().any(|c| c.starts_with("act")));
+    let on = json!({ "session": id, "actions": [
+        { "type": "navigate", "url": "https://shop.example.com/checkout" }
+    ] });
+    w.call("web.session.act", &ann, on).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore]
+async fn while_a_person_drives_every_agent_call_but_close_is_refused() {
+    let w = World::new().await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    let ann = who(&t, "ann", "ann-bot", Some(Uuid::new_v4()));
+    let id = w.open(&ann, "https://shop.example.com/").await;
+    sqlx::query(
+        "update browser_sessions set state = 'human' where tenant_id = $1 and id = $2::uuid",
+    )
+    .bind(t.as_str())
+    .bind(&id)
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    let s = json!({ "session": id });
+    assert_eq!(
+        refused(w.call("web.session.read", &ann, s.clone()).await),
+        "human_in_control"
+    );
+    let act = json!({ "session": id, "actions": [{ "type": "click", "selector": "a" }] });
+    assert_eq!(
+        refused(w.call("web.session.act", &ann, act).await),
+        "human_in_control"
+    );
+    let h = json!({ "session": id, "reason": "sign in" });
+    assert_eq!(
+        refused(w.call("web.session.handoff", &ann, h).await),
+        "human_in_control"
+    );
+    // Close ends it (and would cancel a handoff); closing again is done.
+    assert_eq!(
+        w.call("web.session.close", &ann, s.clone()).await.unwrap()["closed"],
+        true
+    );
+    assert_eq!(
+        state_of(&t, &id).await,
+        ("closed".into(), Some("agent".into()), true)
+    );
+    assert_eq!(
+        w.call("web.session.close", &ann, s.clone()).await.unwrap()["closed"],
+        true
+    );
+    assert_eq!(
+        refused(w.call("web.session.read", &ann, s).await),
+        "not_found"
+    );
+    assert_eq!(*w.backend.stopped.lock().unwrap(), vec![format!("be-{id}")]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn handoff_is_not_available_until_pending_items_land() {
+    let w = World::new().await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    let ann = who(&t, "ann", "ann-bot", Some(Uuid::new_v4()));
+    let id = w.open(&ann, "https://shop.example.com/").await;
+    let h = json!({ "session": id, "reason": "sign in" });
+    assert_eq!(
+        refused(w.call("web.session.handoff", &ann, h).await),
+        "not_yet_available"
+    );
+    assert_eq!(state_of(&t, &id).await.0, "open");
+}
+
+#[tokio::test]
+#[ignore]
+async fn two_open_sessions_per_conversation() {
+    let w = World::new().await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    let ann = who(&t, "ann", "ann-bot", Some(Uuid::new_v4()));
+    w.open(&ann, "https://a.example.com/").await;
+    let second = w.open(&ann, "https://b.example.com/").await;
+    let r = w
+        .call(
+            "web.session.open",
+            &ann,
+            json!({ "url": "https://c.example.com/" }),
+        )
+        .await;
+    assert_eq!(refused(r), "limit");
+    w.call("web.session.close", &ann, json!({ "session": second }))
+        .await
+        .unwrap();
+    w.open(&ann, "https://c.example.com/").await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_failed_open_closes_and_stops_its_session() {
+    let w = World::with(FakeBrowser {
+        fail_visit: true,
+        ..FakeBrowser::default()
+    })
+    .await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    let ann = who(&t, "ann", "ann-bot", Some(Uuid::new_v4()));
+    let r = w
+        .call(
+            "web.session.open",
+            &ann,
+            json!({ "url": "https://a.example.com/" }),
+        )
+        .await;
+    assert!(matches!(r, Err(ToolError::Backend(_))));
+    let (state, reason, stopped): (String, Option<String>, bool) = sqlx::query_as(
+        "select state, closed_reason, stopped_at is not null from browser_sessions where tenant_id = $1",
+    )
+    .bind(t.as_str())
+    .fetch_one(&admin_pool().await)
+    .await
+    .unwrap();
+    assert_eq!(
+        (state.as_str(), reason.as_deref(), stopped),
+        ("closed", Some("error"), true)
+    );
+}
+
+fn policy() -> Policy {
+    Policy::load(Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../policies"
+    )))
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_approval_for_act_on_one_session_cannot_be_spent_on_another() {
+    let w = World::new().await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    sqlx::query(
+        "insert into grants (tenant_id, principal_kind, principal_id, tool, standing, expires_at, granted_by) \
+         values ($1, 'agent', 'ann-bot', 'web.session.act', true, now() + interval '1 hour', 'admin')",
+    )
+    .bind(t.as_str())
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    let ann = who(&t, "ann", "ann-bot", Some(Uuid::new_v4()));
+    let tool = ToolId::parse("web.session.act").unwrap();
+    let act = |session: &str| json!({ "session": session, "actions": [{ "type": "click", "selector": "#pay" }] });
+    let (a, b) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    let now = OffsetDateTime::now_utc();
+    let ask = |args: Value| {
+        let (s, who) = (w.store.clone(), ann.clone());
+        let tool = tool.clone();
+        async move { authorize(&s, &policy(), &who, &tool, Effect::External, &args, now).await }
+    };
+    let Outcome::Ask { approval } = ask(act(&a)).await else {
+        panic!("act must ask");
+    };
+    let mut tx = w.store.begin(&t).await.unwrap();
+    assert!(
+        common::approve(&mut tx, approval, &MemberId::parse("ann").unwrap())
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+    // Session B asks anew; the approval for A is still there for A.
+    let Outcome::Ask { approval: other } = ask(act(&b)).await else {
+        panic!("B must ask");
+    };
+    assert_ne!(other, approval);
+    assert_eq!(ask(act(&a)).await, Outcome::Run);
+}
+
+async fn conversation(t: &TenantId, id: Uuid, finished: bool) {
+    sqlx::query(
+        "insert into conversations (tenant_id, id, member, agent, eve_session, title, state, finished_at) \
+         values ($1, $2, 'ann', 'ann-bot', 'eve-1', 'x', 'idle', case when $3 then now() end)",
+    )
+    .bind(t.as_str())
+    .bind(id)
+    .bind(finished)
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_sweep_stops_expired_idle_and_finished_sessions_and_a_removed_members() {
+    let w = World::new().await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    // The sweep walks the tenants table.
+    sqlx::query("insert into tenants (id, workos_org_id) values ($1, $1)")
+        .bind(t.as_str())
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+    let (live, done) = (Uuid::new_v4(), Uuid::new_v4());
+    conversation(&t, live, false).await;
+    conversation(&t, done, true).await;
+    let ann = who(&t, "ann", "ann-bot", Some(live));
+    let expired = w.open(&ann, "https://a.example.com/").await;
+    let idle = w.open(&ann, "https://b.example.com/").await;
+    let finished = w
+        .open(
+            &who(&t, "ann", "ann-bot", Some(done)),
+            "https://c.example.com/",
+        )
+        .await;
+    let kept = w
+        .open(&who(&t, "ann", "ann-bot", None), "https://d.example.com/")
+        .await;
+    let bobs = w
+        .open(&who(&t, "bob", "bob-bot", None), "https://e.example.com/")
+        .await;
+    let pool = admin_pool().await;
+    sqlx::query(
+        "update browser_sessions set expires_at = now() - interval '1 second' where id = $1::uuid",
+    )
+    .bind(&expired)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("update browser_sessions set last_used_at = now() - interval '11 minutes' where id = $1::uuid")
+        .bind(&idle)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Bob leaves: his sessions close in the removal transaction; the sweep stops them.
+    let mut tx = w.store.begin(&t).await.unwrap();
+    close_for_member(&mut tx, &MemberId::parse("bob").unwrap())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        state_of(&t, &bobs).await,
+        ("closed".into(), Some("member_removed".into()), false)
+    );
+    sweep(&w.store, w.backend.as_ref(), OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    for (id, reason) in [
+        (&expired, "expired"),
+        (&idle, "idle"),
+        (&finished, "conversation_finished"),
+        (&bobs, "member_removed"),
+    ] {
+        assert_eq!(
+            state_of(&t, id).await,
+            ("closed".into(), Some(reason.into()), true),
+            "{reason}"
+        );
+    }
+    assert_eq!(state_of(&t, &kept).await, ("open".into(), None, false));
+    // The sweep walks every tenant; count only this test's sessions.
+    let mine = [&expired, &idle, &finished, &bobs, &kept].map(|id| format!("be-{id}"));
+    let stopped_here = || {
+        w.backend
+            .stopped
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| mine.contains(s))
+            .count()
+    };
+    assert_eq!(stopped_here(), 4);
+    // A second pass stops nothing again.
+    sweep(&w.store, w.backend.as_ref(), OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    assert_eq!(stopped_here(), 4);
+}
+
+/// One request to the browser routes as `member` (`None`: signed out).
+async fn web(
+    w: &World,
+    method: &str,
+    uri: &str,
+    t: &TenantId,
+    member: Option<&str>,
+) -> (StatusCode, http::HeaderMap, Value) {
+    let router = mandate::api::with_routes(
+        mandate::api::browser::routes(w.sessions.clone()),
+        state(w.store.clone()),
+    );
+    let mut req = http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("x-mandate", "1")
+        .header(http::header::ORIGIN, WEB);
+    if let Some(m) = member {
+        let token = sign_in(&w.store, t, m).await;
+        req = req.header(http::header::COOKIE, format!("mandate_session={token}"));
+    }
+    let res = router
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let (status, headers) = (res.status(), res.headers().clone());
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        headers,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_live_view_goes_only_to_the_opener_or_a_decider_and_is_not_stored() {
+    let w = World::new().await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    add_member(&w.store, &t, "cat", "cat", false).await;
+    add_member(&w.store, &t, "dan", "dan", false).await;
+    // A team bot Ann and Cat may use; Dan is outside the team.
+    team_agent(&w.store, &t, "team-bot", "ops", &["ann", "cat"]).await;
+    let ann = who(&t, "ann", "team-bot", Some(Uuid::new_v4()));
+    let id = w.open(&ann, "https://shop.example.com/").await;
+    let live = format!("/v1/browser/sessions/{id}/live");
+    let (s, h, body) = web(&w, "POST", &live, &t, Some("ann")).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body["url"], LIVE);
+    assert_eq!(h.get(http::header::CACHE_CONTROL).unwrap(), "no-store");
+    // Cat may decide Ann's approvals on the team bot, but none names this session yet.
+    for m in ["cat", "dan"] {
+        assert_eq!(
+            web(&w, "POST", &live, &t, Some(m)).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(
+        web(&w, "POST", &live, &t, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    // A pending act approval naming the session lets its deciders watch, and only them.
+    sqlx::query(
+        "insert into grants (tenant_id, principal_kind, principal_id, tool, standing, expires_at, granted_by) \
+         values ($1, 'agent', 'team-bot', 'web.session.act', false, now() + interval '1 hour', 'admin')",
+    )
+    .bind(t.as_str())
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    let args = json!({ "session": id, "actions": [{ "type": "click", "selector": "#pay" }] });
+    let out = authorize(
+        &w.store,
+        &policy(),
+        &ann,
+        &ToolId::parse("web.session.act").unwrap(),
+        Effect::External,
+        &args,
+        OffsetDateTime::now_utc(),
+    )
+    .await;
+    assert!(matches!(out, Outcome::Ask { .. }));
+    assert_eq!(
+        web(&w, "POST", &live, &t, Some("cat")).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        web(&w, "POST", &live, &t, Some("dan")).await.0,
+        StatusCode::NOT_FOUND
+    );
+    // Only the opener takes over, and the agent is then refused until release.
+    let take = format!("/v1/browser/sessions/{id}/takeover");
+    assert_eq!(
+        web(&w, "POST", &take, &t, Some("cat")).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        web(&w, "POST", &take, &t, Some("ann")).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        web(&w, "POST", &take, &t, Some("ann")).await.0,
+        StatusCode::CONFLICT
+    );
+    let s = json!({ "session": id });
+    assert_eq!(
+        refused(w.call("web.session.read", &ann, s.clone()).await),
+        "human_in_control"
+    );
+    let (st, _, view) = web(
+        &w,
+        "GET",
+        &format!("/v1/browser/sessions/{id}"),
+        &t,
+        Some("ann"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(view["state"], "human");
+    assert_eq!(view["host"], "shop.example.com");
+    let release = format!("/v1/browser/sessions/{id}/release");
+    assert_eq!(
+        web(&w, "POST", &release, &t, Some("ann")).await.0,
+        StatusCode::NO_CONTENT
+    );
+    w.call("web.session.read", &ann, s.clone()).await.unwrap();
+    let audited: Vec<String> = sqlx::query_scalar(
+        "select tool from audit where tenant_id = $1 and tool like 'browser.%' order by id",
+    )
+    .bind(t.as_str())
+    .fetch_all(&admin_pool().await)
+    .await
+    .unwrap();
+    assert_eq!(audited, vec!["browser.takeover", "browser.release"]);
+    // Closed: no live view.
+    w.call("web.session.close", &ann, s).await.unwrap();
+    assert_eq!(
+        web(&w, "POST", &live, &t, Some("ann")).await.0,
+        StatusCode::CONFLICT
+    );
+    // The live URL is in no event, no audit row and no tool result.
+    let leaked: i64 = sqlx::query_scalar(
+        "select (select count(*) from outbox where tenant_id = $1 and data::text like '%planted-live-secret%') \
+              + (select count(*) from audit where tenant_id = $1 and coalesce(reason, '') like '%planted-live-secret%')",
+    )
+    .bind(t.as_str())
+    .fetch_one(&admin_pool().await)
+    .await
+    .unwrap();
+    assert_eq!(leaked, 0);
+}
+
+/// Serves one fixed batch of WorkOS events.
+struct Events(Vec<workos::EventSchema>);
+
+impl EventSource for Events {
+    fn events_after(
+        &self,
+        _: Option<String>,
+    ) -> futures::stream::BoxStream<'_, Result<workos::EventSchema, IdentityError>> {
+        use futures::StreamExt;
+        futures::stream::iter(self.0.clone().into_iter().map(Ok)).boxed()
+    }
+}
+
+struct NoUsers;
+
+#[async_trait]
+impl UserLookup for NoUsers {
+    async fn user_by_email(&self, _: &str, _: &str) -> Result<Option<String>, IdentityError> {
+        Ok(None)
+    }
+    async fn verified_email(&self, _: &str) -> Result<Option<String>, IdentityError> {
+        Ok(None)
+    }
+}
+
+/// A recorded `dsync.user.*` event's shape (trimmed); ids sort in the order they are made, as the cursor needs.
+fn dsync(kind: &str, org: &str, state: &str) -> workos::EventSchema {
+    serde_json::from_value(json!({
+        "object": "event", "id": format!("event_{:020}", time::OffsetDateTime::now_utc().unix_timestamp_nanos()), "event": kind,
+        "created_at": "2026-11-21T00:00:00.000Z",
+        "data": {
+            "object": "directory_user", "id": "directory_user_CARL", "directory_id": "directory_01",
+            "organization_id": org, "idp_id": "idp-carl", "email": "carl@example.com",
+            "first_name": "C", "last_name": "D", "state": state, "raw_attributes": {},
+            "custom_attributes": {}, "role": { "slug": "member" },
+            "created_at": "2026-11-01T00:00:00.000Z", "updated_at": "2026-11-01T00:00:00.000Z"
+        }
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_members_removal_closes_their_sessions_in_the_removal_transaction() {
+    let w = World::new().await;
+    let org = format!("org_{}", Uuid::new_v4().simple().to_string().to_uppercase());
+    // The directory cursor is global: start this sync from the beginning.
+    sqlx::query("delete from directory_cursor")
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+    let created = Events(vec![dsync("dsync.user.created", &org, "active")]);
+    sync_directory(&w.store, &created, &NoUsers).await.unwrap();
+    let t = w.store.tenant_for_org(&org).await.unwrap().unwrap();
+    api_support::personal_agent(&w.store, &t, "carl-bot", "directory_user_carl").await;
+    let carl = who(&t, "directory_user_carl", "carl-bot", None);
+    let id = w.open(&carl, "https://a.example.com/").await;
+    let gone = Events(vec![dsync("dsync.user.deleted", &org, "inactive")]);
+    sync_directory(&w.store, &gone, &NoUsers).await.unwrap();
+    // Stopping it is the sweep's (a parallel test's sweep may already have).
+    let (state, reason, _) = state_of(&t, &id).await;
+    assert_eq!(
+        (state.as_str(), reason.as_deref()),
+        ("closed", Some("member_removed"))
+    );
+    let r = w
+        .call("web.session.read", &carl, json!({ "session": id }))
+        .await;
+    assert_eq!(refused(r), "not_found");
+}

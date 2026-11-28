@@ -751,6 +751,8 @@ async fn apply(
             // Always removes (fail closed), but records only someone who was a member.
             let existed = member_exists(&mut tx, &id).await?;
             store::remove_member(&mut tx, &id).await?;
+            // Their browser sessions close at commit; the session sweep stops them (tools.md 3.2).
+            crate::tools::session::close_for_member(&mut tx, &id).await?;
             // Their channel accounts stop mapping to anyone the moment this commits.
             crate::channels::identity::unlink_all(&mut tx, &id, Actor::Directory).await?;
             if existed {
