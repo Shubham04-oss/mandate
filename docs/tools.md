@@ -689,21 +689,31 @@ Where the build differs from, or settles, the sections above:
   on a request settled otherwise it answers `{ "cancelled": false, "state" }`; cancelling twice is
   `{ "cancelled": true }` with one event. The 11th ask in an hour is `limit`.
 - **Expiry reads at once.** An open request past `expires_at` reads `expired` everywhere (tools,
-  routes, cards) and refuses a late answer (409) before the sweep marks it.
+  routes, cards) and refuses a late answer (409) before the sweep marks it. For `repeat` it counts
+  as settled at `expires_at`: a repeat within the day reports `expired`, and after the day the
+  question can be asked again.
 - **Wakes.** A cancelled tool task wakes nothing (the agent or a removal chose it), like a
-  cancelled request; an expiry wakes with no answer text. The web wake writes a `notice` line to
-  `conversation_events` (`{ "text" }`); the web app ignores that kind until it renders it. eve's
-  409 for a busy turn is retried like a 5xx. WhatsApp and SMS conversations are not woken yet
-  (`ponytail:`). A wake is skipped once `resumed_at` is set.
+  cancelled request; an expiry wakes with no answer text. Nor does a requester removed since
+  asking, or no longer allowed the agent (`store::is_member`, `may_use_agent`; outcome `finished`).
+  The web wake writes a `notice` line to `conversation_events` (`{ "text" }`) in the transaction
+  that sets `resumed_at` (only if it was unset), so a redelivery after the handler's commit failed
+  writes no second notice; the web app ignores that kind until it renders it. eve's 409 for a busy
+  turn is retried like a 5xx. WhatsApp and SMS conversations are not woken yet (`ponytail:`). A
+  wake is skipped once `resumed_at` is set.
 - **`Conversations::open_internal(tx, &Internal)`** inserts the conversation, its first line (a
   `notice` with the core's note) and `conversation.started.v1` in the caller's transaction;
-  `start_internal(tenant, &Opened)` creates eve's session and sends the note after commit, marking
-  the conversation failed if eve refuses. `Internal.run` makes the first turn's token an agent
-  principal for that run; T2 adds `schedule_run` to the insert once `0031` lands, and the relay's
-  token for a run conversation.
+  `start_internal(tenant, &Opened)` creates eve's session and sends the note after commit, and
+  records the session only once eve has the note. eve refusing either call (4xx, gone) marks the
+  conversation failed; a transport error or eve 5xx leaves it `working` and unstarted, so
+  `opened` still finds it and a redelivery repeats both calls (eve makes one session per caller
+  and operation, and runs the note once per `{id}:{seq}` key). The delegation route starts it
+  inline, so nothing retries a drafting conversation left unstarted yet. `Internal.run` makes the
+  first turn's token an agent principal for that run; T2 adds `schedule_run` to the insert once
+  `0031` lands, and the relay's token for a run conversation.
 - **Cards.** `Deliver::notice(inst, NoticeAt::Post(dest) | NoticeAt::Edit(msg), &Notice)` defaults
   to `Refused`; Slack posts to a DM only. The question is on the card only while the request is
-  open; the preview is "<name> asked you something".
+  open; the preview is "<name> asked you something". A card posted while the request changed
+  state is edited right after it is recorded (the transition's own edit found no card yet).
 - **Email** is the `email` subscriber's: `member-request-notify` holds the same `Arc<Email>` and
   calls `Email::member_request`, which claims in `email_sends` like approval email. New
   `EmailTemplate` value `member_request` and template `member-request` (who asked, through which

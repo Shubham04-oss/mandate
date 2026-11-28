@@ -14,7 +14,7 @@ use futures::StreamExt;
 use http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use mandate::api::approvals::{Decision, decide_approval};
-use mandate::api::conversations::{Conversations, Resume, routes};
+use mandate::api::conversations::{Conversations, Internal, Resume, routes};
 use mandate::api::{self, ApiState};
 use mandate::assertion::{self, Assertion};
 use mandate::eve::{EveClient, EveSessionId, Record};
@@ -22,9 +22,10 @@ use mandate::events::consume::Outcome;
 use mandate::events::sign::{Keyring, Signer};
 use mandate::events::{Envelope, EventType, Source, consumer};
 use mandate::guard::{Guard, GuardError, NOTICE, Verdict};
-use mandate::ids::{MemberId, TenantId};
+use mandate::ids::{AgentId, MemberId, TenantId};
 use mandate::mcp::AppState;
 use mandate::policy::Policy;
+use mandate::schedules::run::{StartError, WebRuns};
 use mandate::store::Store;
 use mandate::tools::browser::{BrowserBackend, Page, ReadPage, SubmitForm};
 use mandate::tools::{Catalog, ToolError};
@@ -2933,4 +2934,83 @@ async fn a_failed_publish_opens_no_continued_conversation() {
             .unwrap();
     assert_eq!(logged, 0);
     assert!(h.fake.seen().is_empty());
+}
+
+// ---- tools review: an internal start that a redelivery retries ----
+
+/// Ann's conversation the core opened (as a run or a delegation does), committed, not started.
+async fn opened_internal(h: &Harness, t: &TenantId) -> Uuid {
+    let mut tx = h.store.begin(t).await.unwrap();
+    let o = Conversations::open_internal(
+        &mut tx,
+        &Internal {
+            member: &MemberId::parse("ann").unwrap(),
+            agent: &AgentId::parse("ann-op").unwrap(),
+            title: "Weekly digest",
+            note: "Write the weekly digest.",
+            origin_request: None,
+            run: None,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    o.id
+}
+
+async fn still_unstarted(h: &Harness, t: &TenantId, id: Uuid) -> bool {
+    let mut tx = h.store.begin(t).await.unwrap();
+    Conversations::opened(&mut tx, id).await.unwrap().is_some()
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_eve_fault_on_an_internal_create_leaves_it_for_the_redelivery() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let id = opened_internal(&h, &t).await;
+    *h.fake.start_status.lock().unwrap() = Some(503);
+    let first = WebRuns::start(&h.conv, &t, id).await;
+    assert!(matches!(first, Err(StartError::Retry(_))), "{first:?}");
+    // Not failed: still working and unstarted, nothing sent.
+    assert_eq!(h.state(&t, &id.to_string()).await, "working");
+    assert!(still_unstarted(&h, &t, id).await);
+    assert_eq!(sends(&h), 0);
+    *h.fake.start_status.lock().unwrap() = None;
+    WebRuns::start(&h.conv, &t, id).await.unwrap();
+    assert_eq!(
+        h.fake.messages_run().into_iter().collect::<Vec<_>>(),
+        vec![format!("{id}:1")]
+    );
+    assert!(!still_unstarted(&h, &t, id).await);
+    // Started: another redelivery sends nothing.
+    WebRuns::start(&h.conv, &t, id).await.unwrap();
+    assert_eq!(sends(&h), 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_note_eve_did_not_take_is_sent_again_once_on_redelivery() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let id = opened_internal(&h, &t).await;
+    *h.fake.send_status.lock().unwrap() = Some((503, json!({ "ok": false })));
+    let first = WebRuns::start(&h.conv, &t, id).await;
+    assert!(matches!(first, Err(StartError::Retry(_))), "{first:?}");
+    assert_eq!(h.state(&t, &id.to_string()).await, "working");
+    assert!(still_unstarted(&h, &t, id).await);
+    assert_eq!(sends(&h), 1);
+    *h.fake.send_status.lock().unwrap() = None;
+    WebRuns::start(&h.conv, &t, id).await.unwrap();
+    // Sent again once, under the same key, so eve runs the note once.
+    assert_eq!(sends(&h), 2);
+    assert_eq!(
+        h.fake.messages_run().into_iter().collect::<Vec<_>>(),
+        vec![format!("{id}:1")]
+    );
+    assert!(!still_unstarted(&h, &t, id).await);
+    WebRuns::start(&h.conv, &t, id).await.unwrap();
+    assert_eq!(sends(&h), 2);
 }

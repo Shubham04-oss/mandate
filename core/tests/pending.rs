@@ -37,6 +37,7 @@ use mandate::store::Store;
 use mandate::tools::ask_member::Asks;
 use mandate::tools::{Catalog, Tool, ToolError};
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use time::OffsetDateTime;
@@ -1219,6 +1220,8 @@ async fn a_failed_publish_stores_no_request() {
 #[derive(Default)]
 struct FakeSlack {
     notices: Mutex<Vec<(Option<String>, Notice)>>,
+    /// The next post's request is declined while the card is in flight.
+    decline_during_post: AtomicBool,
 }
 
 #[async_trait]
@@ -1248,6 +1251,16 @@ impl Deliver for FakeSlack {
         at: NoticeAt<'_>,
         n: &Notice,
     ) -> Result<MessageRef, ChannelError> {
+        if matches!(at, NoticeAt::Post(_)) && self.decline_during_post.swap(false, Ordering::SeqCst)
+        {
+            sqlx::query(
+                "update pending_items set state = 'declined', settled_at = now() where id = $1",
+            )
+            .bind(n.request)
+            .execute(&admin_pool().await)
+            .await
+            .unwrap();
+        }
         let mut all = self.notices.lock().unwrap();
         let edit = match at {
             NoticeAt::Post(Destination::Direct { to }) => {
@@ -1306,12 +1319,8 @@ fn templates() -> Arc<mandate::email::templates::Templates> {
     Arc::new(mandate::email::templates::Templates::load(dir.path(), TEMPLATES).unwrap())
 }
 
-#[tokio::test]
-#[ignore]
-async fn the_asked_member_gets_one_card_and_one_email_without_the_question_in_either_preview() {
-    let w = world().await;
-    let t = tenant_named("t");
-    seed(&w.store, &t).await;
+/// The tenant's row, a live Slack installation and ana's linked Slack account.
+async fn ana_on_slack(t: &TenantId) {
     let pool = admin_pool().await;
     sqlx::query("insert into tenants (id, workos_org_id) values ($1, $2)")
         .bind(t.as_str())
@@ -1336,6 +1345,15 @@ async fn the_asked_member_gets_one_card_and_one_email_without_the_question_in_ei
     .execute(&pool)
     .await
     .unwrap();
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_asked_member_gets_one_card_and_one_email_without_the_question_in_either_preview() {
+    let w = world().await;
+    let t = tenant_named("t");
+    seed(&w.store, &t).await;
+    ana_on_slack(&t).await;
     let slack = Arc::new(FakeSlack::default());
     let mails = Arc::new(Mails::default());
     let email = Arc::new(Email::new(
@@ -1504,4 +1522,167 @@ async fn a_members_removal_cancels_what_they_asked_and_were_asked_in_its_transac
         )
         .await;
     assert_eq!(s, StatusCode::CONFLICT);
+}
+
+// ---- tools review ----
+
+async fn answer(w: &World, t: &TenantId, id: Uuid) {
+    let (s, v) = w
+        .web(
+            t,
+            "ana",
+            "POST",
+            &format!("/v1/requests/{id}/answer"),
+            Some(json!({ "text": ANSWER })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_requester_who_may_no_longer_use_the_agent_is_not_woken() {
+    let w = world().await;
+    let t = tenant_named("t");
+    seed(&w.store, &t).await;
+    let types = ["member_request.answered.v1"];
+    // The agent was disabled after the answer: bo is still a member.
+    let c = web_conversation(&t, "bo").await;
+    let first = w.asked(&who(&t, "bo", Some(c)), "ana", "One?").await;
+    answer(&w, &t, first).await;
+    sqlx::query("update agents set disabled = true where tenant_id = $1 and id = 'bo-op'")
+        .bind(t.as_str())
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+    assert_eq!(w.wake(&t, &types).await, vec![Consumed::Handled]);
+    assert!(w.eve.messages().is_empty());
+    // bo was removed after the answer.
+    let t = tenant_named("t");
+    seed(&w.store, &t).await;
+    let c = web_conversation(&t, "bo").await;
+    let second = w.asked(&who(&t, "bo", Some(c)), "ana", "Two?").await;
+    answer(&w, &t, second).await;
+    let mut tx = w.store.begin(&t).await.unwrap();
+    mandate::store::remove_member(&mut tx, &MemberId::parse("bo").unwrap())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(w.wake(&t, &types).await, vec![Consumed::Handled]);
+    assert!(w.eve.messages().is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_card_posted_while_the_request_settles_is_edited_to_its_state() {
+    let w = world().await;
+    let t = tenant_named("t");
+    seed(&w.store, &t).await;
+    ana_on_slack(&t).await;
+    let slack = Arc::new(FakeSlack::default());
+    slack.decline_during_post.store(true, Ordering::SeqCst);
+    let notify = consumer(
+        "member-request-notify",
+        RequestNotify::new(
+            w.store.clone(),
+            vec![slack.clone()],
+            None,
+            "https://app.example.com/",
+        ),
+    );
+    w.asked(&who(&t, "bo", None), "ana", "Is the deck ready?")
+        .await;
+    for raw in w.signed(&t, &["member_request.created.v1"]).await {
+        notify
+            .process(&w.store, &w.keys, &raw, OffsetDateTime::now_utc())
+            .await;
+    }
+    let notices = slack.notices.lock().unwrap().clone();
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert_eq!(notices[0].0, None);
+    let (edit, card) = &notices[1];
+    assert_eq!(edit.as_deref(), Some("D1:1"));
+    assert_eq!(
+        (card.state, card.question.as_deref()),
+        (NoticeState::Declined, None)
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_wake_redelivered_after_its_commit_failed_writes_one_notice() {
+    use mandate::events::Handler;
+    let w = world().await;
+    let t = tenant_named("t");
+    seed(&w.store, &t).await;
+    let c = web_conversation(&t, "bo").await;
+    let id = w
+        .asked(&who(&t, "bo", Some(c)), "ana", "Is the deck ready?")
+        .await;
+    answer(&w, &t, id).await;
+    let ty = "member_request.answered.v1";
+    let (event, data, at): (Uuid, Value, OffsetDateTime) = sqlx::query_as(
+        "select id, data, created_at from outbox where tenant_id = $1 and type = $2",
+    )
+    .bind(t.as_str())
+    .bind(ty)
+    .fetch_one(&admin_pool().await)
+    .await
+    .unwrap();
+    let env = Envelope {
+        id: event,
+        source: Source::core(),
+        r#type: EventType::parse(ty).unwrap(),
+        tenant: t.clone(),
+        occurred_at: at,
+        data,
+    };
+    // The handler runs, then its transaction (and the inbox row) never commits.
+    let mut tx = w.store.begin(&t).await.unwrap();
+    Resume(w.conv.clone()).handle(&mut tx, &env).await.unwrap();
+    drop(tx);
+    assert_eq!(w.wake(&t, &[ty]).await, vec![Consumed::Handled]);
+    assert_eq!(w.eve.messages().len(), 1);
+    let notices = count(
+        &t,
+        "select count(*) from conversation_events where tenant_id = $1 and kind = 'notice'",
+    )
+    .await;
+    assert_eq!(notices, 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_expired_request_the_sweep_has_not_reached_reads_as_settled_to_a_repeat() {
+    let w = world().await;
+    let t = tenant_named("t");
+    seed(&w.store, &t).await;
+    let bo = who(&t, "bo", None);
+    let expire = |id: Uuid, ago: time::Duration| {
+        let t = t.clone();
+        async move {
+            sqlx::query(
+                "update pending_items set expires_at = $3 where tenant_id = $1 and id = $2",
+            )
+            .bind(t.as_str())
+            .bind(id)
+            .bind(OffsetDateTime::now_utc() - ago)
+            .execute(&admin_pool().await)
+            .await
+            .unwrap();
+        }
+    };
+    // Expired a minute ago: a repeat, as an expired one swept then would be.
+    let first = w.asked(&bo, "ana", "Is the deck ready?").await;
+    expire(first, time::Duration::minutes(1)).await;
+    let again = w.ask(&bo, "ana", "Is the deck ready?").await.unwrap();
+    assert_eq!(
+        (again["refused"].as_str(), again["state"].as_str()),
+        (Some("repeat"), Some("expired"))
+    );
+    assert_eq!(again["pending"], first.to_string());
+    // Expired more than a day ago: asked anew.
+    expire(first, time::Duration::hours(25)).await;
+    let anew = w.asked(&bo, "ana", "Is the deck ready?").await;
+    assert_ne!(anew, first);
 }

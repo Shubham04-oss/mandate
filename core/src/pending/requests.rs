@@ -87,11 +87,7 @@ impl Request {
     /// Its state as anyone should see it: an open request past its expiry is expired, whether or
     /// not the sweep has got to it.
     pub fn state_at(&self, now: OffsetDateTime) -> State {
-        if self.state.is_open() && now >= self.expires_at {
-            State::Expired
-        } else {
-            self.state
-        }
+        self.state.at(self.expires_at, now)
     }
 
     /// Whether the answer text may be shown to a turn with this audience in `conversation`: the
@@ -139,29 +135,33 @@ pub fn question_hash(question: &str) -> [u8; 32] {
     Sha256::digest(words.join(" ").as_bytes()).into()
 }
 
-/// The same agent, asker, target and question, open or settled in the last day: its id and state.
+/// The same agent, asker, target and question, open or settled in the last day as of `now`: its
+/// id and state. An open request past its expiry counts as settled then, swept or not.
 pub async fn repeat_of(
     tx: &mut Tx,
     agent: &AgentId,
     from: &MemberId,
     to: &MemberId,
     hash: &[u8],
+    now: OffsetDateTime,
 ) -> Result<Option<(Uuid, State)>, StoreError> {
-    let row: Option<(Uuid, String)> = sqlx::query_as(
-        "select p.id, p.state from pending_items p \
+    let row: Option<(Uuid, String, OffsetDateTime)> = sqlx::query_as(
+        "select p.id, p.state, p.expires_at from pending_items p \
          join member_requests r on r.tenant_id = p.tenant_id and r.id = p.id \
          where p.tenant_id = current_setting('mandate.tenant', true) and r.question_hash = $1 \
          and p.agent = $2 and p.requested_by = $3 and r.target = $4 \
-         and (p.state in ('waiting', 'working') or p.settled_at > now() - interval '24 hours') \
+         and case when p.state in ('waiting', 'working') then p.expires_at \
+           else p.settled_at end > $5 - interval '24 hours' \
          order by p.created_at desc limit 1",
     )
     .bind(hash)
     .bind(agent.as_str())
     .bind(from.as_str())
     .bind(to.as_str())
+    .bind(now)
     .fetch_optional(&mut **tx)
     .await?;
-    Ok(row.and_then(|(id, s)| State::parse(&s).map(|s| (id, s))))
+    Ok(row.and_then(|(id, s, expires_at)| State::parse(&s).map(|s| (id, s.at(expires_at, now)))))
 }
 
 /// How many requests `member` made in the last hour.

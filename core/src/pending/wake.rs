@@ -6,7 +6,7 @@ use super::{Kind, State};
 use crate::assertion::Assertion;
 use crate::events::{Event, TaskOutcome};
 use crate::ids::{AgentId, MemberId, SpaceId, TenantId};
-use crate::store::{StoreError, Tx};
+use crate::store::{self, StoreError, Tx};
 use crate::tools::memory;
 use uuid::Uuid;
 
@@ -26,7 +26,7 @@ pub struct Wake {
 pub enum Skip {
     /// Asked outside a conversation (a direct MCP client): the answer stays on the web.
     NoConversation,
-    /// The conversation finished, or never started.
+    /// The conversation finished or never started, or the requester may no longer use its agent.
     Finished,
     /// The item is not in the state the event names, or the event wakes nothing (a cancellation).
     Skipped,
@@ -197,6 +197,12 @@ pub async fn plan(
     }
     let requester = MemberId::parse(&item.requested_by)?;
     let agent = AgentId::parse(&item.agent)?;
+    // Removed since asking, or no longer allowed this agent: no turn runs as them.
+    if !store::is_member(tx, &requester).await?
+        || !store::may_use_agent(tx, &requester, &agent).await?
+    {
+        return Ok(Err(Skip::Finished));
+    }
     let text = match kind {
         Kind::MemberRequest => {
             let Some(r) = requests::load(tx, id, false).await? else {

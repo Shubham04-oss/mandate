@@ -80,6 +80,16 @@ impl State {
     pub fn is_open(self) -> bool {
         matches!(self, State::Waiting | State::Working)
     }
+
+    /// This stored state as anyone should see it at `now`: open past `expires_at` is expired,
+    /// whether or not the sweep has got to it.
+    pub fn at(self, expires_at: OffsetDateTime, now: OffsetDateTime) -> State {
+        if self.is_open() && now >= expires_at {
+            State::Expired
+        } else {
+            self
+        }
+    }
 }
 
 /// An MCP Tasks status (`io.modelcontextprotocol/tasks`), for the seam of docs/tools.md 5.6.
@@ -289,16 +299,17 @@ pub async fn cancel_for_member(tx: &mut Tx, member: &MemberId) -> Result<(), Sto
     Ok(())
 }
 
-/// Records that the wake was delivered (bookkeeping: no event).
-pub async fn mark_resumed(tx: &mut Tx, id: Uuid) -> Result<(), StoreError> {
-    sqlx::query(
+/// Records that the wake was delivered (bookkeeping: no event); false if it already was.
+pub async fn mark_resumed(tx: &mut Tx, id: Uuid) -> Result<bool, StoreError> {
+    let n = sqlx::query(
         "update pending_items set resumed_at = now() \
          where tenant_id = current_setting('mandate.tenant', true) and id = $1 and resumed_at is null",
     )
     .bind(id)
     .execute(&mut **tx)
-    .await?;
-    Ok(())
+    .await?
+    .rows_affected();
+    Ok(n == 1)
 }
 
 #[cfg(test)]

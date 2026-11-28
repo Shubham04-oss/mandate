@@ -285,7 +285,8 @@ impl AskMember {
             return Err(ToolError::Refused("hop_limit"));
         }
         let hash = requests::question_hash(question);
-        if let Some((id, state)) = requests::repeat_of(&mut tx, &who.agent, from, to, &hash)
+        let now = OffsetDateTime::now_utc();
+        if let Some((id, state)) = requests::repeat_of(&mut tx, &who.agent, from, to, &hash, now)
             .await
             .map_err(db)?
         {

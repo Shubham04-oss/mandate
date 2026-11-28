@@ -258,6 +258,18 @@ impl RequestNotify {
                     approval: None,
                 };
                 events::publish(&mut tx, event).await?;
+                // A transition that committed while the card was in flight found no card to edit:
+                // edit it here. The share lock makes a later one wait until the card is recorded.
+                let now = self.since_posted(&mut tx, notice).await?;
+                tx.commit().await?;
+                if let Some(now) = now {
+                    let edited = deliver.notice(inst, NoticeAt::Edit(&msg), &now).await;
+                    // ponytail: a failed edit here leaves the card stale until the next state's edit.
+                    if let Err(e) = edited {
+                        tracing::warn!(error = %e, "request card left unedited");
+                    }
+                }
+                return Ok(true);
             }
             Err(e) if retryable(&e) => {
                 sqlx::query(
@@ -275,6 +287,33 @@ impl RequestNotify {
         }
         tx.commit().await?;
         Ok(true)
+    }
+
+    /// The card's notice now, if the request's state changed since `posted` was sent.
+    async fn since_posted(
+        &self,
+        tx: &mut Tx,
+        posted: &Notice,
+    ) -> Result<Option<Notice>, StoreError> {
+        sqlx::query(
+            "select 1 from pending_items where tenant_id = current_setting('mandate.tenant', true) \
+             and id = $1 for share",
+        )
+        .bind(posted.request)
+        .execute(&mut **tx)
+        .await?;
+        let Some(r) = requests::load(tx, posted.request, false).await? else {
+            return Ok(None);
+        };
+        let state = r.state_at(OffsetDateTime::now_utc());
+        if notice_state(state) == posted.state {
+            return Ok(None);
+        }
+        Ok(Some(Notice {
+            state: notice_state(state),
+            question: state.is_open().then(|| r.question.clone()),
+            ..posted.clone()
+        }))
     }
 
     /// Edits every card already sent for the request to its state now.

@@ -1257,7 +1257,8 @@ fn wake_failed(e: EveError) -> Result<(), HandlerError> {
 
 impl Conversations {
     /// Delivers the wake `pending::wake::plan` decides as a new turn of the requester, keyed by
-    /// the event so a redelivery runs it once; then records `resumed_at`.
+    /// the event so a redelivery runs it once; then records `resumed_at` (a web wake records it
+    /// with its notice).
     async fn wake(
         self: &Arc<Self>,
         tx: &mut Tx,
@@ -1326,16 +1327,20 @@ impl Conversations {
             }
             return wake_failed(e).map(|()| false);
         }
+        // The notice commits with `resumed_at`, so a redelivery after the handler's commit failed
+        // finds the wake done and writes no second notice.
         let mut tx = self.app.store.begin(tenant).await?;
         lock(&mut tx, w.conversation)
             .await
             .map_err(StoreError::from)?;
-        push(&mut tx, w.conversation, "notice", json!({ "text": w.text }))
-            .await
-            .map_err(StoreError::from)?;
-        set_state(&mut tx, w.conversation, "working")
-            .await
-            .map_err(StoreError::from)?;
+        if pending::mark_resumed(&mut tx, w.item).await? {
+            push(&mut tx, w.conversation, "notice", json!({ "text": w.text }))
+                .await
+                .map_err(StoreError::from)?;
+            set_state(&mut tx, w.conversation, "working")
+                .await
+                .map_err(StoreError::from)?;
+        }
         tx.commit().await.map_err(StoreError::from)?;
         self.kick(tenant, w.conversation);
         Ok(true)
@@ -1615,8 +1620,9 @@ impl Conversations {
         })
     }
 
-    /// A committed `open_internal` conversation not yet started (no eve session, not failed), to
-    /// start it again after a crash or a redelivery; `None` once started.
+    /// A committed `open_internal` conversation not yet started (eve has not taken its note, so no
+    /// eve session is recorded; not failed), to start it again after a crash or a redelivery;
+    /// `None` once started.
     pub async fn opened(tx: &mut Tx, id: Uuid) -> Result<Option<Opened>, StoreError> {
         type Row = (String, String, Option<Uuid>, i64, sqlx::types::Json<Value>);
         let row: Option<Row> = sqlx::query_as(
@@ -1643,7 +1649,10 @@ impl Conversations {
     }
 
     /// Opens eve's session for a conversation `open_internal` committed and hands it the note.
-    /// A failure marks the conversation failed (eve refused it) or leaves it to a retry.
+    /// The session is recorded only once eve has the note, so after any transient failure the
+    /// conversation stays `working` and unstarted (`opened`) for its caller to start again: eve
+    /// makes one session per caller and operation, and runs the note once per `{id}:{seq}` key.
+    /// eve refusing it marks it failed.
     pub async fn start_internal(
         self: &Arc<Self>,
         tenant: &TenantId,
@@ -1656,9 +1665,44 @@ impl Conversations {
             who.run = Some(run);
         }
         let token = sign(&who, &self.app.assertion_signing_key);
-        launch(self, tenant, &token, o.id, &o.note, o.seq)
-            .await
-            .map(drop)
+        let eve = match self.eve.create(&token, &o.id.to_string()).await {
+            Ok(eve) => eve,
+            Err(e) => return Err(self.not_started(tenant, o.id, e).await),
+        };
+        let key = format!("{}:{}", o.id, o.seq);
+        let mut sent = self.eve.send(&token, &eve, &o.note, &key).await;
+        if matches!(sent, Err(EveError::Request(_))) {
+            sent = self.eve.send(&token, &eve, &o.note, &key).await;
+        }
+        if let Err(e) = sent {
+            return Err(self.not_started(tenant, o.id, e).await);
+        }
+        let mut tx = self.app.store.begin(tenant).await?;
+        sqlx::query(
+            "update conversations set eve_session = $2 \
+             where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+        )
+        .bind(o.id)
+        .bind(eve.as_str())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        self.kick(tenant, o.id);
+        Ok(())
+    }
+
+    /// An internal start eve did not take: failed if eve refused it, else left unstarted.
+    async fn not_started(&self, tenant: &TenantId, id: Uuid, e: EveError) -> ApiError {
+        tracing::warn!(error = %e, conversation = %id, "eve did not start a conversation");
+        match e {
+            EveError::Gone | EveError::Status(400..=499) => {
+                if let Err(err) = self.give_up(tenant, id, GiveUp::NeverStarted).await {
+                    tracing::error!(error = %err, conversation = %id, "failed start not recorded");
+                }
+                NOT_STARTED
+            }
+            _ => EVE_DOWN,
+        }
     }
 }
 
