@@ -1156,8 +1156,14 @@ eve's Twilio channel verifies `X-Twilio-Signature` with `authToken` and `webhook
   SMS; a WhatsApp authentication template fixes it.* Six digits, stored as SHA-256 over the pending
   id, the phone and the code; 10 minutes; the fifth wrong try spends it, as does `taken`. At most
   two sends a minute per member and per phone, three live codes per member, and ten verifies a
-  minute per member (429). A wrong or expired code is `400 wrong_code`; a send Twilio refuses is
-  `503 unavailable` and leaves nothing pending.
+  minute per member (429). Against SMS pumping, codes also have daily caps per UTC day: 5 per
+  phone, 50 per org and 500 per Twilio account, counted for codes about to be sent, the phone's
+  first (`429 daily_limit`). Against slow guessing, a phone that got 10 wrong codes in a day, across
+  codes, members and orgs, is locked until the day ends: no code is sent to it and a pending one,
+  even the right answer, is spent (`429 phone_locked`). The daily counts live in `rate_limits` under
+  the day's end, so no migration. A wrong or expired code is `400 wrong_code`; a send Twilio
+  refuses is `503 unavailable` and leaves nothing pending. *Follow-up: a country allowlist for code
+  sends; `docs/settings.md` has no pattern for an environment-wide list yet.*
 - **Wiring.** Everything Twilio is off unless `MANDATE_TWILIO_ACCOUNT_SID` is set, and then the
   core refuses to start without the token, a 32-byte re-signing key, `whatsapp:<E.164>` and eve's
   URL. `main.rs` takes four short lines (adapters, proxy routes, `Deliver`s, link routes), not one.

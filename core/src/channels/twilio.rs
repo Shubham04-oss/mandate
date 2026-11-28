@@ -61,6 +61,14 @@ const CODE_TRIES: i32 = 5;
 const SENDS_PER_MINUTE: i32 = 2;
 const LIVE_CODES: i64 = 3;
 const VERIFIES_PER_MINUTE: i32 = 10;
+/// Daily code sends, against SMS pumping: per phone, per org, and per Twilio account (every org's
+/// codes are paid by the one account).
+pub const PHONE_CODES_PER_DAY: i32 = 5;
+pub const ORG_CODES_PER_DAY: i32 = 50;
+pub const ACCOUNT_CODES_PER_DAY: i32 = 500;
+/// Wrong codes a phone may get in a day, across codes, members and orgs, before it is locked until
+/// the day ends: slow guessing gets no further.
+pub const PHONE_FAILS_PER_DAY: i32 = 10;
 // Hosts Twilio's media URLs redirect to (docs/channels.md 17, item 12).
 // ponytail: from Twilio's docs, not yet seen live; the spike confirms or extends the list.
 const MEDIA_HOSTS: &[&str] = &["media.twiliocdn.com", "mms.twiliocdn.com"];
@@ -1196,6 +1204,16 @@ const TAKEN: ApiError = ApiError::new(
     "taken",
     "This number is already linked to someone else.",
 );
+const DAILY_LIMIT: ApiError = ApiError::new(
+    StatusCode::TOO_MANY_REQUESTS,
+    "daily_limit",
+    "Too many codes were sent today. Please try again tomorrow.",
+);
+const PHONE_LOCKED: ApiError = ApiError::new(
+    StatusCode::TOO_MANY_REQUESTS,
+    "phone_locked",
+    "Too many wrong codes for this number today. Please try again tomorrow.",
+);
 const UNAVAILABLE: ApiError = ApiError::new(
     StatusCode::SERVICE_UNAVAILABLE,
     "unavailable",
@@ -1231,6 +1249,83 @@ async fn limit(api: &ApiState, key: &str, max: i32) -> Result<(), ApiError> {
     }
 }
 
+/// Today's count of `key` after adding `add` (0 only reads).
+// ponytail: kept in `rate_limits` under the end of the UTC day, so `ratelimit::hit`'s sweep of past
+// windows keeps it until then (no migration); a fixed day, so a cap can be met twice across midnight.
+async fn day_count(store: &Store, key: &str, add: i32) -> Result<i32, StoreError> {
+    let end = OffsetDateTime::now_utc()
+        .date()
+        .next_day()
+        .ok_or_else(|| sqlx::Error::Protocol("clock out of range".into()))?
+        .midnight()
+        .assume_utc();
+    let mut tx = store.begin_untenanted().await?;
+    let count: i32 = if add == 0 {
+        sqlx::query_scalar(
+            "select coalesce(max(count), 0) from rate_limits where key = $1 and window_start = $2",
+        )
+        .bind(hash(key).as_slice())
+        .bind(end)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            "insert into rate_limits (key, window_start, count) values ($1, $2, $3) \
+             on conflict (key, window_start) do update set count = rate_limits.count + $3 \
+             returning count",
+        )
+        .bind(hash(key).as_slice())
+        .bind(end)
+        .bind(add)
+        .fetch_one(&mut *tx)
+        .await?
+    };
+    tx.commit().await?;
+    Ok(count)
+}
+
+fn fails_key(phone: &ExternalId) -> String {
+    format!("phone-fails:{}", phone.as_str())
+}
+
+async fn locked(store: &Store, phone: &ExternalId) -> Result<bool, StoreError> {
+    Ok(day_count(store, &fails_key(phone), 0).await? >= PHONE_FAILS_PER_DAY)
+}
+
+/// Counts a code about to be sent against each daily cap, the phone's first, so a refused phone
+/// spends nothing of its org's or the account's.
+async fn charge_send(
+    store: &Store,
+    tenant: &TenantId,
+    account: &str,
+    phone: &ExternalId,
+) -> Result<(), ApiError> {
+    let caps = [
+        (
+            "phone",
+            format!("phone-codes:{}", phone.as_str()),
+            PHONE_CODES_PER_DAY,
+        ),
+        (
+            "org",
+            format!("phone-codes-org:{}", tenant.as_str()),
+            ORG_CODES_PER_DAY,
+        ),
+        (
+            "account",
+            format!("phone-codes-account:{account}"),
+            ACCOUNT_CODES_PER_DAY,
+        ),
+    ];
+    for (cap, key, max) in caps {
+        if day_count(store, &key, 1).await? > max {
+            tracing::warn!(cap, "daily phone code cap reached");
+            return Err(DAILY_LIMIT);
+        }
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LinkBody {
@@ -1248,6 +1343,9 @@ async fn link_start(
 ) -> Result<Response, ApiError> {
     let kind = phone_kind(&kind)?;
     let phone = phone(body.phone.trim()).ok_or(BAD_PHONE)?;
+    if locked(&api.store, &phone).await? {
+        return Err(PHONE_LOCKED);
+    }
     limit(
         &api,
         &format!("phone-link:{}:{}", s.tenant, s.member),
@@ -1284,6 +1382,7 @@ async fn link_start(
     if live >= LIVE_CODES {
         return Err(ApiError::rate_limited(CODE_TTL.whole_seconds()));
     }
+    charge_send(&api.store, &s.tenant, &twilio.config.account_sid, &phone).await?;
     let id = Uuid::new_v4();
     let code = new_code()?;
     sqlx::query(
@@ -1360,10 +1459,16 @@ async fn link_verify(
         return Err(WRONG_CODE);
     };
     let phone = ExternalId::parse(&external).map_err(|_| WRONG_CODE)?;
+    if locked(&api.store, &phone).await? {
+        spend(&mut tx, body.pending).await?;
+        tx.commit().await?;
+        return Err(PHONE_LOCKED);
+    }
     let code = body.code.trim();
     let right = code.len() == 6
         && bool::from(code_hash(body.pending, &phone, code).ct_eq(stored.as_slice()));
     if !right {
+        day_count(&api.store, &fails_key(&phone), 1).await?;
         if attempts + 1 >= CODE_TRIES {
             spend(&mut tx, body.pending).await?;
         } else {
