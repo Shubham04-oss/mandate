@@ -114,6 +114,27 @@ test("a settled turn is reported with the held turn token and returns nothing", 
   assert.equal(calls[0]?.auth, `Bearer ${issued}`);
 });
 
+test("a session's end is reported with the held token as it is, however long expired", async () => {
+  const calls: Call[] = [];
+  // eve ends an idle session days after its last turn; the core accepts the old token for this.
+  const old = turn({ conversation: CONVERSATION, expires_at: NOW - 30 * 86_400 });
+  const held = { token: old, expires_at: NOW - 30 * 86_400, member: "ann" };
+  const ended: Report = {
+    event: "session.ended",
+    session_id: "wrun_1",
+    channel: "channel:slack",
+    continuation_token: "slack:C1:1.0",
+  };
+  const got = await report(ended, { token: null, identity: null }, held, {
+    base: BASE,
+    key: core.publicKey,
+    fetch: coreAnswering(200, {}, calls),
+  });
+  assert.equal(got, null);
+  assert.equal(calls[0]?.auth, `Bearer ${old}`);
+  assert.deepEqual(calls[0]?.body, ended);
+});
+
 const ann = readAssertion(issued, core.publicKey);
 const held: TurnGrant = { token: issued, expires_at: NOW + 300, member: "ann" };
 const never = async (): Promise<TurnGrant> => {
