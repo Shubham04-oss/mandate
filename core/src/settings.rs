@@ -500,6 +500,7 @@ async fn publish_change(
             setting,
             space,
             kind,
+            agent: None,
         };
         events::publish(tx, event).await?;
     }

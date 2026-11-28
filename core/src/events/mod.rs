@@ -13,6 +13,7 @@ pub use run::start;
 
 pub use crate::channels::ChannelKind;
 use crate::ids::{AgentId, MemberId, SpaceId, TenantId};
+pub use crate::policy::RunMode;
 use crate::store::{StoreError, Tx};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -157,6 +158,22 @@ pub enum Setting {
     ApprovalChannels,
     /// `approvals.thread_cards`, for the org or one `space`.
     ThreadApprovalCards,
+    /// `tools.web_search`.
+    WebSearch,
+    /// `tools.memory`.
+    Memory,
+    /// `memory.spaces`, for the org or one `space`.
+    SpaceMemory,
+    /// `tools.ask_member`.
+    AskMember,
+    /// The member's `ask_member.accept`.
+    AskMemberAccept,
+    /// `tools.schedules`.
+    Schedules,
+    /// `schedules.creation`, for the org or one `agent`.
+    ScheduleCreation,
+    /// `schedules.run_mode`, for the org or one `agent`.
+    ScheduleRunMode,
 }
 
 impl Setting {
@@ -168,6 +185,14 @@ impl Setting {
             Setting::GuestToolCalls => "guest_tool_calls",
             Setting::ApprovalChannels => "approval_channels",
             Setting::ThreadApprovalCards => "thread_approval_cards",
+            Setting::WebSearch => "web_search",
+            Setting::Memory => "memory",
+            Setting::SpaceMemory => "space_memory",
+            Setting::AskMember => "ask_member",
+            Setting::AskMemberAccept => "ask_member_accept",
+            Setting::Schedules => "schedules",
+            Setting::ScheduleCreation => "schedule_creation",
+            Setting::ScheduleRunMode => "schedule_run_mode",
         }
     }
 }
@@ -209,6 +234,55 @@ impl EmailTemplate {
             _ => None,
         }
     }
+}
+
+/// Whose memory a record is (docs/tools.md 3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryScope {
+    Member,
+    Space,
+}
+
+/// A schedule's state after a change; removal is its own event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleState {
+    Active,
+    Paused,
+}
+
+/// How a member request was answered: by the asked member, or drafted by their operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerVia {
+    Direct,
+    Operator,
+}
+
+/// Who an answer may be shown to: the asker alone, or the thread it was asked in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Audience {
+    Asker,
+    Thread,
+}
+
+/// What a tool task waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    BrowserHandoff,
+}
+
+/// How a tool task ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskOutcome {
+    Done,
+    Cancelled,
+    Expired,
+    Failed,
 }
 
 /// Who caused a lifecycle change.
@@ -381,6 +455,10 @@ pub enum Event {
         /// The channel kind a per-kind setting was changed for.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kind: Option<ChannelKind>,
+        /// The agent an agent-scoped setting was changed for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<String>")]
+        agent: Option<AgentId>,
     },
     /// SES accepted an email to the member; `cause` is the event that asked for it.
     #[serde(rename = "email.sent.v1")]
@@ -404,6 +482,98 @@ pub enum Event {
         member: MemberId,
         template: EmailTemplate,
     },
+    /// The core wrote a screened memory record; `member` or `space` is whose it is.
+    #[serde(rename = "memory.written.v1")]
+    MemoryWritten {
+        record: Uuid,
+        scope: MemoryScope,
+        #[schemars(with = "String")]
+        agent: AgentId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<String>")]
+        member: Option<MemberId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<String>")]
+        space: Option<SpaceId>,
+    },
+    /// A memory record was forgotten; recall stopped at commit, `memory-purge` deletes it.
+    #[serde(rename = "memory.removed.v1")]
+    MemoryRemoved { record: Uuid, actor: Actor },
+    /// A schedule was created (after its approval, if one was asked).
+    #[serde(rename = "schedule.created.v1")]
+    ScheduleCreated {
+        schedule: Uuid,
+        #[schemars(with = "String")]
+        agent: AgentId,
+        #[schemars(with = "String")]
+        by: MemberId,
+        run_mode: RunMode,
+        target: ChannelKind,
+    },
+    /// Paused, resumed or its mode lowered; absent fields did not change.
+    #[serde(rename = "schedule.updated.v1")]
+    ScheduleUpdated {
+        schedule: Uuid,
+        #[schemars(with = "String")]
+        by: MemberId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<ScheduleState>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_mode: Option<RunMode>,
+    },
+    #[serde(rename = "schedule.removed.v1")]
+    ScheduleRemoved { schedule: Uuid, actor: Actor },
+    /// A firing started run `run` of the schedule.
+    #[serde(rename = "schedule.fired.v1")]
+    ScheduleFired { schedule: Uuid, run: Uuid },
+    /// `ask_member`: `from` asked `to` through `agent`; `hop` counts delegated asks (0 to 2).
+    #[serde(rename = "member_request.created.v1")]
+    MemberRequestCreated {
+        request: Uuid,
+        #[schemars(with = "String")]
+        agent: AgentId,
+        #[schemars(with = "String")]
+        from: MemberId,
+        #[schemars(with = "String")]
+        to: MemberId,
+        hop: u8,
+    },
+    /// The asked member handed the request to their operator to draft.
+    #[serde(rename = "member_request.delegated.v1")]
+    MemberRequestDelegated {
+        request: Uuid,
+        #[schemars(with = "String")]
+        by: MemberId,
+    },
+    #[serde(rename = "member_request.answered.v1")]
+    MemberRequestAnswered {
+        request: Uuid,
+        #[schemars(with = "String")]
+        by: MemberId,
+        via: AnswerVia,
+        audience: Audience,
+    },
+    #[serde(rename = "member_request.declined.v1")]
+    MemberRequestDeclined {
+        request: Uuid,
+        #[schemars(with = "String")]
+        by: MemberId,
+    },
+    /// The pending sweep found it unanswered past its expiry.
+    #[serde(rename = "member_request.expired.v1")]
+    MemberRequestExpired { request: Uuid },
+    /// The asker cancelled it, or a member was removed.
+    #[serde(rename = "member_request.cancelled.v1")]
+    MemberRequestCancelled { request: Uuid, actor: Actor },
+    #[serde(rename = "tool_task.created.v1")]
+    ToolTaskCreated {
+        task: Uuid,
+        kind: TaskKind,
+        #[schemars(with = "String")]
+        agent: AgentId,
+    },
+    #[serde(rename = "tool_task.completed.v1")]
+    ToolTaskCompleted { task: Uuid, outcome: TaskOutcome },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -440,6 +610,20 @@ impl Event {
             Event::EmailSent { .. } => "email.sent.v1",
             Event::EmailBounced { .. } => "email.bounced.v1",
             Event::EmailComplained { .. } => "email.complained.v1",
+            Event::MemoryWritten { .. } => "memory.written.v1",
+            Event::MemoryRemoved { .. } => "memory.removed.v1",
+            Event::ScheduleCreated { .. } => "schedule.created.v1",
+            Event::ScheduleUpdated { .. } => "schedule.updated.v1",
+            Event::ScheduleRemoved { .. } => "schedule.removed.v1",
+            Event::ScheduleFired { .. } => "schedule.fired.v1",
+            Event::MemberRequestCreated { .. } => "member_request.created.v1",
+            Event::MemberRequestDelegated { .. } => "member_request.delegated.v1",
+            Event::MemberRequestAnswered { .. } => "member_request.answered.v1",
+            Event::MemberRequestDeclined { .. } => "member_request.declined.v1",
+            Event::MemberRequestExpired { .. } => "member_request.expired.v1",
+            Event::MemberRequestCancelled { .. } => "member_request.cancelled.v1",
+            Event::ToolTaskCreated { .. } => "tool_task.created.v1",
+            Event::ToolTaskCompleted { .. } => "tool_task.completed.v1",
         }
     }
 
@@ -629,6 +813,7 @@ pub(crate) fn samples() -> Vec<Event> {
             setting: Setting::ThreadMultiplayer,
             space: Some(SpaceId::parse("sp-0123456789abcdef0123456789abcdef").unwrap()),
             kind: Some(ChannelKind::Slack),
+            agent: Some(AgentId::parse("a1").unwrap()),
         },
         Event::EmailSent {
             member: m.clone(),
@@ -640,8 +825,75 @@ pub(crate) fn samples() -> Vec<Event> {
             template: EmailTemplate::ApprovalRequested,
         },
         Event::EmailComplained {
-            member: m,
+            member: m.clone(),
             template: EmailTemplate::ApprovalRequested,
+        },
+        Event::MemoryWritten {
+            record: u,
+            scope: MemoryScope::Member,
+            agent: AgentId::parse("a1").unwrap(),
+            member: Some(m.clone()),
+            space: Some(SpaceId::parse("sp-1").unwrap()),
+        },
+        Event::MemoryRemoved {
+            record: u,
+            actor: Actor::Member(m.clone()),
+        },
+        Event::ScheduleCreated {
+            schedule: u,
+            agent: AgentId::parse("a1").unwrap(),
+            by: m.clone(),
+            run_mode: RunMode::ReadOnly,
+            target: ChannelKind::Web,
+        },
+        Event::ScheduleUpdated {
+            schedule: u,
+            by: m.clone(),
+            state: Some(ScheduleState::Paused),
+            run_mode: Some(RunMode::WritesAsk),
+        },
+        Event::ScheduleRemoved {
+            schedule: u,
+            actor: Actor::System,
+        },
+        Event::ScheduleFired {
+            schedule: u,
+            run: u,
+        },
+        Event::MemberRequestCreated {
+            request: u,
+            agent: AgentId::parse("a1").unwrap(),
+            from: m.clone(),
+            to: MemberId::parse("m2").unwrap(),
+            hop: 2,
+        },
+        Event::MemberRequestDelegated {
+            request: u,
+            by: m.clone(),
+        },
+        Event::MemberRequestAnswered {
+            request: u,
+            by: m.clone(),
+            via: AnswerVia::Operator,
+            audience: Audience::Thread,
+        },
+        Event::MemberRequestDeclined {
+            request: u,
+            by: m.clone(),
+        },
+        Event::MemberRequestExpired { request: u },
+        Event::MemberRequestCancelled {
+            request: u,
+            actor: Actor::Member(m),
+        },
+        Event::ToolTaskCreated {
+            task: u,
+            kind: TaskKind::BrowserHandoff,
+            agent: AgentId::parse("a1").unwrap(),
+        },
+        Event::ToolTaskCompleted {
+            task: u,
+            outcome: TaskOutcome::Expired,
         },
     ]
 }
@@ -654,7 +906,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 27, "add every new variant to samples()");
+        assert_eq!(all.len(), 41, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -715,11 +967,31 @@ mod tests {
             "via",
             "space",
             "reason",
+            // Agent tools (docs/tools.md, section 8): ids, enums and the hop count.
+            "record",
+            "scope",
+            "schedule",
+            "run_mode",
+            "target",
+            "state",
+            "run",
+            "request",
+            "from",
+            "to",
+            "hop",
+            "audience",
+            "task",
+            "outcome",
         ];
         fn walk(v: &Value) {
             match v {
                 Value::Object(m) => m.iter().for_each(|(k, v)| {
                     assert!(FIELDS.contains(&k.as_str()), "unexpected field {k}");
+                    // The one number: a small count, never an amount or a time.
+                    if k == "hop" {
+                        assert!(v.as_u64().is_some_and(|h| h <= 2), "{v}");
+                        return;
+                    }
                     walk(v)
                 }),
                 // Ids and enum names: short, no spaces, nothing that could be text.
