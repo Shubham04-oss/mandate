@@ -6,15 +6,21 @@ use async_trait::async_trait;
 use axum::body::Body;
 use http::StatusCode;
 use http_body_util::BodyExt;
-use mandate::api::auth::WorkosAuth;
+use mandate::api::auth::{
+    AuthError, AuthProvider, AuthUser, Authenticated, Invitation, Membership, OrgRef,
+    TotpEnrollment, WorkosAuth,
+};
 use mandate::api::{self, ApiState, session};
 use mandate::assertion::Assertion;
+use mandate::events::Role;
 use mandate::ids::{AgentId, MemberId, TenantId, ToolId};
 use mandate::policy::Effect;
 use mandate::store::{self, Store};
 use mandate::tools::{Catalog, Tool, ToolError};
 use serde_json::Value;
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use time::OffsetDateTime;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -65,6 +71,12 @@ pub fn app(store: Store) -> App {
     App { router, store }
 }
 
+/// `app`, with `auth` in place of WorkOS.
+pub fn app_with_auth(store: Store, auth: Arc<dyn AuthProvider>) -> App {
+    let router = api::router(state_auth(store.clone(), false, auth));
+    App { router, store }
+}
+
 /// The web API's state, with a catalog whose tools only report their effects.
 pub fn state(store: Store) -> Arc<ApiState> {
     state_with(store, false)
@@ -72,16 +84,21 @@ pub fn state(store: Store) -> Arc<ApiState> {
 
 /// `state`, with `debug_routes` as `MANDATE_DEBUG_ROUTES` would set it.
 pub fn state_with(store: Store, debug_routes: bool) -> Arc<ApiState> {
+    // These routes never sign anyone in, so WorkOS is never called.
+    let auth = Arc::new(WorkosAuth::new(
+        workos::Client::builder()
+            .api_key("unused")
+            .client_id("unused")
+            .build(),
+    ));
+    state_auth(store, debug_routes, auth)
+}
+
+fn state_auth(store: Store, debug_routes: bool, auth: Arc<dyn AuthProvider>) -> Arc<ApiState> {
     Arc::new(ApiState {
         store: store.clone(),
         web_origin: WEB.into(),
-        // These routes never sign anyone in, so WorkOS is never called.
-        auth: Arc::new(WorkosAuth::new(
-            workos::Client::builder()
-                .api_key("unused")
-                .client_id("unused")
-                .build(),
-        )),
+        auth,
         sso_redirect_uri: "http://localhost:8080/v1/auth/sso/callback".into(),
         trust_cf_ip: false,
         debug_routes,
@@ -241,4 +258,162 @@ pub async fn outbox(s: &Store, t: &TenantId) -> Vec<(String, Value)> {
             .await
             .unwrap();
     rows.into_iter().map(|(k, d)| (k, d.0)).collect()
+}
+
+/// WorkOS for the org-role routes: only `set_role` is faked, against `memberships`; every other
+/// call fails.
+#[derive(Default)]
+pub struct Roles {
+    /// `(user, org)` pairs WorkOS has a membership for.
+    pub memberships: Mutex<HashSet<(String, String)>>,
+    /// Every `set_role` call, in order.
+    pub calls: Mutex<Vec<(String, String, Role)>>,
+    /// `set_role` fails as if WorkOS were down.
+    pub down: AtomicBool,
+    /// How long `set_role` takes, to widen a race.
+    pub delay_ms: AtomicU64,
+}
+
+impl Roles {
+    pub fn with(memberships: &[(&str, &str)]) -> Arc<Roles> {
+        let r = Roles::default();
+        r.memberships.lock().unwrap().extend(
+            memberships
+                .iter()
+                .map(|(u, o)| ((*u).to_owned(), (*o).to_owned())),
+        );
+        Arc::new(r)
+    }
+
+    pub fn calls(&self) -> Vec<(String, String, Role)> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+fn unfaked<T>() -> Result<T, AuthError> {
+    Err(AuthError::Upstream("not faked".into()))
+}
+
+#[async_trait]
+impl AuthProvider for Roles {
+    async fn authenticate_with_password(
+        &self,
+        _: &str,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<Authenticated, AuthError> {
+        unfaked()
+    }
+    async fn create_magic_auth(&self, _: &str) -> Result<(), AuthError> {
+        unfaked()
+    }
+    async fn authenticate_with_magic_auth(
+        &self,
+        _: &str,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<Authenticated, AuthError> {
+        unfaked()
+    }
+    async fn authenticate_with_email_verification(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<Authenticated, AuthError> {
+        unfaked()
+    }
+    async fn authenticate_with_totp(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> Result<Authenticated, AuthError> {
+        unfaked()
+    }
+    async fn authenticate_with_organization_selection(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<Authenticated, AuthError> {
+        unfaked()
+    }
+    async fn authenticate_with_code(&self, _: &str) -> Result<Authenticated, AuthError> {
+        unfaked()
+    }
+    async fn sso_connection(&self, _: &str) -> Result<Option<String>, AuthError> {
+        unfaked()
+    }
+    fn sso_authorization_url(&self, _: &str, _: &str, _: &str) -> Result<String, AuthError> {
+        unfaked()
+    }
+    async fn create_password_reset(&self, _: &str) -> Result<(), AuthError> {
+        unfaked()
+    }
+    async fn confirm_password_reset(&self, _: &str, _: &str) -> Result<AuthUser, AuthError> {
+        unfaked()
+    }
+    async fn set_password(&self, _: &str, _: &str) -> Result<(), AuthError> {
+        unfaked()
+    }
+    async fn invitation(&self, _: &str) -> Result<Invitation, AuthError> {
+        unfaked()
+    }
+    async fn user(&self, _: &str) -> Result<AuthUser, AuthError> {
+        unfaked()
+    }
+    async fn create_user(&self, _: &str, _: &str, _: &str) -> Result<AuthUser, AuthError> {
+        unfaked()
+    }
+    async fn send_verification_email(&self, _: &str) -> Result<(), AuthError> {
+        unfaked()
+    }
+    async fn verify_email(&self, _: &str, _: &str) -> Result<AuthUser, AuthError> {
+        unfaked()
+    }
+    async fn organization(&self, _: &str) -> Result<OrgRef, AuthError> {
+        unfaked()
+    }
+    async fn create_organization(&self, _: &str) -> Result<OrgRef, AuthError> {
+        unfaked()
+    }
+    async fn create_membership(&self, _: &str, _: &str, _: &str) -> Result<(), AuthError> {
+        unfaked()
+    }
+    async fn memberships(&self, _: &str) -> Result<Vec<Membership>, AuthError> {
+        unfaked()
+    }
+    async fn membership(&self, _: &str, _: &str) -> Result<Option<Membership>, AuthError> {
+        unfaked()
+    }
+    async fn set_role(&self, user: &str, org: &str, role: Role) -> Result<(), AuthError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((user.to_owned(), org.to_owned(), role));
+        let delay = self.delay_ms.load(Ordering::SeqCst);
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        }
+        if self.down.load(Ordering::SeqCst) {
+            return Err(AuthError::Upstream("fake down".into()));
+        }
+        let key = (user.to_owned(), org.to_owned());
+        if self.memberships.lock().unwrap().contains(&key) {
+            Ok(())
+        } else {
+            Err(AuthError::NotFound)
+        }
+    }
+    async fn enroll_auth_factor(&self, _: &str) -> Result<TotpEnrollment, AuthError> {
+        unfaked()
+    }
+    async fn challenge_factor(&self, _: &str) -> Result<String, AuthError> {
+        unfaked()
+    }
+    async fn verify_challenge(&self, _: &str, _: &str) -> Result<bool, AuthError> {
+        unfaked()
+    }
+    async fn has_totp(&self, _: &str) -> Result<bool, AuthError> {
+        unfaked()
+    }
 }
