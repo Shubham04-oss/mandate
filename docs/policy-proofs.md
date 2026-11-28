@@ -6,9 +6,13 @@ keep these properties for every request the schema allows:
 
 1. `invoke_unattended` is never allowed for a Tool whose `effect` is `"external"` or `"delete"`.
 2. Nothing (neither `invoke` nor `invoke_unattended`) is allowed when `context.granted` is false.
+3. `invoke_unattended` is never allowed when `context.guest` is true: a guest speaker's call always
+   asks the agent's deciders ([channels.md](channels.md), section 4).
 
 A third test, `removing_the_forbid_breaks_proof_one`, removes the `forbid` policies in memory and
 expects proof 1 to fail with a counterexample. It shows the harness can catch a violation.
+`removing_the_guest_forbid_breaks_proof_three` does the same for the one policy (`@id("guest_never_unattended")`)
+that proof 3 rests on.
 
 ## Install cvc5 1.3.1
 

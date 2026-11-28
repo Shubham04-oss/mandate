@@ -135,6 +135,11 @@ impl Email {
             if suppressed.contains(&address_hash(&d.email)) {
                 continue;
             }
+            // A decider who took `email` off their `approvals.channels` gets cards only.
+            let channels = crate::channels::notify::approval_channels(tx, &d.member).await?;
+            if channels.is_some_and(|c| !c.contains(&crate::settings::ApprovalChannel::Email)) {
+                continue;
+            }
             let filled = template
                 .fill(&[
                     ("email", &d.email),

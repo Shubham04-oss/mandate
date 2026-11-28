@@ -1,4 +1,4 @@
-use crate::ids::{AgentId, MemberId, TeamId, TenantId, ToolId};
+use crate::ids::{AgentId, MemberId, SpaceId, TeamId, TenantId, ToolId};
 use crate::policy::Parent;
 use sqlx::{PgPool, Postgres, Row};
 use time::{Duration, OffsetDateTime};
@@ -438,21 +438,45 @@ pub async fn live_grant(
     })
 }
 
-/// Single use, and only by the member who asked: the UPDATE spends the row atomically, so
-/// concurrent callers cannot both win. The approver must still be allowed to use the agent
-/// (the `may_use_agent` rule), and for a team bot someone other than the requester. Returns the
-/// spent approval and who gave it.
+/// The exact call an approval is for (docs/channels.md, section 8): only this agent, speaker,
+/// conversation, tool and argument set can spend it.
+#[derive(Debug, Clone, Copy)]
+pub struct ApprovalCall<'a> {
+    pub agent: &'a AgentId,
+    /// The speaker of the turn that made the call.
+    pub member: &'a MemberId,
+    pub tool: &'a ToolId,
+    pub args: &'a serde_json::Value,
+    /// `None` outside a conversation (a direct MCP client).
+    pub conversation: Option<Uuid>,
+}
+
+impl ApprovalCall<'_> {
+    /// SHA-256 of the canonical JSON of the whole call, hashed as `gate::args_hash` hashes args.
+    pub fn binding(&self) -> [u8; 32] {
+        crate::gate::args_hash(&serde_json::json!({
+            "agent": self.agent.as_str(),
+            "args": self.args,
+            "conversation": self.conversation.map(|c| c.to_string()),
+            "principal": self.member.as_str(),
+            "tool": self.tool.as_str(),
+        }))
+    }
+}
+
+/// Single use, and only by the exact call it was asked for (its `binding`): the UPDATE spends
+/// the row atomically, so concurrent callers cannot both win. An approval from before bindings
+/// (`binding` null) is never spent. The approver must still be allowed to use the agent (the
+/// `may_use_agent` rule), and for a team bot someone other than the requester. Returns the spent
+/// approval and who gave it.
 pub async fn consume_approval(
     tx: &mut Tx,
-    agent: &AgentId,
-    member: &MemberId,
-    tool: &ToolId,
-    args_hash: &[u8; 32],
+    call: &ApprovalCall<'_>,
     now: OffsetDateTime,
 ) -> Result<Option<(Uuid, MemberId)>, StoreError> {
     let r: Option<(Uuid, String)> = sqlx::query_as(
         "update approvals set used_at = $4 where tenant_id = current_setting('mandate.tenant', true) and id = ( \
-           select a.id from approvals a where a.agent = $1 and a.tool = $2 and a.args_hash = $3 and a.tenant_id = current_setting('mandate.tenant', true) \
+           select a.id from approvals a where a.agent = $1 and a.tool = $2 and a.binding = $3 and a.tenant_id = current_setting('mandate.tenant', true) \
            and a.requested_by = $5 and a.approved_by is not null and a.used_at is null and a.expires_at > $4 \
            and exists (select 1 from agents g where g.id = a.agent and not g.disabled \
              and g.tenant_id = current_setting('mandate.tenant', true) \
@@ -463,40 +487,37 @@ pub async fn consume_approval(
            limit 1 for update of a skip locked) \
          returning id, approved_by",
     )
-    .bind(agent.as_str())
-    .bind(tool.as_str())
-    .bind(args_hash.as_slice())
+    .bind(call.agent.as_str())
+    .bind(call.tool.as_str())
+    .bind(call.binding().as_slice())
     .bind(now)
-    .bind(member.as_str())
+    .bind(call.member.as_str())
     .fetch_optional(&mut **tx)
     .await?;
     r.map(|(id, by)| Ok((id, MemberId::parse(&by)?)))
         .transpose()
 }
 
-/// Reuses this member's unexpired pending approval for the same call instead of piling up rows.
-/// `args` are stored for the approver to see; `args_hash` must be their hash. A new approval
-/// publishes `approval.requested.v1` in the same transaction; a reused one publishes nothing.
+/// Reuses this exact call's unexpired pending approval instead of piling up rows; one from before
+/// bindings is never reused, so it is asked again. The args are stored for the approver to see. A
+/// new approval publishes `approval.requested.v1` in the same transaction; a reused one publishes
+/// nothing.
 pub async fn request_approval(
     tx: &mut Tx,
-    agent: &AgentId,
-    member: &MemberId,
-    tool: &ToolId,
-    args: &serde_json::Value,
-    args_hash: &[u8; 32],
+    call: &ApprovalCall<'_>,
     now: OffsetDateTime,
 ) -> Result<Uuid, StoreError> {
+    let binding = call.binding();
     // ponytail: two concurrent identical asks can both insert (a harmless extra row); add a
     // partial unique index if that ever matters.
     let pending: Option<Uuid> = sqlx::query_scalar(
         "select id from approvals where tenant_id = current_setting('mandate.tenant', true) \
-         and agent = $1 and tool = $2 and args_hash = $3 and requested_by = $4 \
-         and approved_by is null and denied_by is null and used_at is null and expires_at > $5 limit 1",
+         and binding = $1 and agent = $2 and requested_by = $3 \
+         and approved_by is null and denied_by is null and used_at is null and expires_at > $4 limit 1",
     )
-    .bind(agent.as_str())
-    .bind(tool.as_str())
-    .bind(args_hash.as_slice())
-    .bind(member.as_str())
+    .bind(binding.as_slice())
+    .bind(call.agent.as_str())
+    .bind(call.member.as_str())
     .bind(now)
     .fetch_optional(&mut **tx)
     .await?;
@@ -505,27 +526,59 @@ pub async fn request_approval(
     }
     let id = Uuid::new_v4();
     sqlx::query(
-        "insert into approvals (tenant_id, id, agent, tool, args, args_hash, requested_by, expires_at) \
-         values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5, $6, $7)",
+        "insert into approvals (tenant_id, id, agent, tool, args, args_hash, binding, requested_by, expires_at, conversation) \
+         values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(id)
-    .bind(agent.as_str())
-    .bind(tool.as_str())
-    .bind(sqlx::types::Json(args))
-    .bind(args_hash.as_slice())
-    .bind(member.as_str())
+    .bind(call.agent.as_str())
+    .bind(call.tool.as_str())
+    .bind(sqlx::types::Json(call.args))
+    .bind(crate::gate::args_hash(call.args).as_slice())
+    .bind(binding.as_slice())
+    .bind(call.member.as_str())
     .bind(now + APPROVAL_TTL)
+    .bind(call.conversation.map(|c| c.to_string()))
     .execute(&mut **tx)
     .await?;
     crate::events::publish(
         tx,
         crate::events::Event::ApprovalRequested {
             approval: id,
-            agent: agent.clone(),
+            agent: call.agent.clone(),
         },
     )
     .await?;
     Ok(id)
+}
+
+/// `spaces.guest_tool_calls` for this space (its own row, else the org's): true when guests are
+/// refused rather than asked. Read in the gate's transaction (docs/settings.md).
+// ponytail: reads the settings table directly until `settings::effective` (stream A) lands.
+pub async fn guests_refused(tx: &mut Tx, space: &SpaceId) -> Result<bool, StoreError> {
+    let value: Option<serde_json::Value> = sqlx::query_scalar(
+        "select value from settings where tenant_id = current_setting('mandate.tenant', true) \
+         and name = 'spaces.guest_tool_calls' \
+         and ((scope = 'space' and scope_id = $1) or (scope = 'org' and scope_id = '')) \
+         order by scope = 'space' desc limit 1",
+    )
+    .bind(space.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+    // A stored value that does not parse is the stricter choice.
+    Ok(value.is_some_and(|v| {
+        serde_json::from_value::<crate::settings::GuestToolCalls>(v)
+            .map_or(true, |g| g == crate::settings::GuestToolCalls::Refuse)
+    }))
+}
+
+/// A member of this tenant, whatever agents they may use.
+pub async fn is_member(tx: &mut Tx, member: &MemberId) -> Result<bool, StoreError> {
+    Ok(sqlx::query_scalar(
+        "select exists (select 1 from members where tenant_id = current_setting('mandate.tenant', true) and id = $1)",
+    )
+    .bind(member.as_str())
+    .fetch_one(&mut **tx)
+    .await?)
 }
 
 /// `None` if there is no such approval in this tenant.
@@ -559,9 +612,18 @@ pub async fn approval_details(
 }
 
 pub async fn audit(tx: &mut Tx, e: &AuditEntry) -> Result<(), StoreError> {
+    audit_in(tx, e, None).await
+}
+
+/// An audit row for a call decided in a channel `space` (null on the web).
+pub async fn audit_in(
+    tx: &mut Tx,
+    e: &AuditEntry,
+    space: Option<&SpaceId>,
+) -> Result<(), StoreError> {
     sqlx::query(
-        "insert into audit (tenant_id, agent, member, tool, args_hash, decision, reason, approval_id, approved_by) \
-         values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5, $6, $7, $8)",
+        "insert into audit (tenant_id, agent, member, tool, args_hash, decision, reason, approval_id, approved_by, space) \
+         values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(e.agent.as_str())
     .bind(e.member.as_str())
@@ -571,6 +633,7 @@ pub async fn audit(tx: &mut Tx, e: &AuditEntry) -> Result<(), StoreError> {
     .bind(&e.reason)
     .bind(e.approval_id)
     .bind(e.approved_by.as_ref().map(MemberId::as_str))
+    .bind(space.map(SpaceId::as_str))
     .execute(&mut **tx)
     .await?;
     Ok(())

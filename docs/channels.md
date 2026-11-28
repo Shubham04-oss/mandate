@@ -140,6 +140,9 @@ thread's agent):
   guest can never approve their own request. This is design §10.6 made concrete; owner to confirm
   (section 19).
 - Refusals stay refusals.
+- As built (stream B): a guest exists only in a channel `space`. On the web or a direct MCP client
+  (no `space`), a speaker who may not use the agent is refused `not_member` as before, and so is
+  anyone who is not a member of the org.
 
 Two org settings, overridable per space, tune this ([settings.md](settings.md)):
 `threads.multiplayer` (`join` by default; `starter_only` forwards only the thread's starter) and
@@ -416,7 +419,8 @@ One `approvals` row, as today. What changes:
   same canonical JSON as `gate::args_hash`. `consume_approval` and the pending-dedupe in
   `request_approval` match on `binding`, in the same transaction as the call (as today). A call from
   another conversation, speaker or argument set cannot spend it. `args_hash` stays for audit.
-  Approvals pending when this ships cannot be spent and are asked again.
+  Approvals pending when this ships cannot be spent and are asked again. The same call asked in
+  two conversations is two approvals, each resuming only its own conversation.
 - **Rendering.** The `approval-notify` subscriber, on `approval.requested.v1`, through each channel
   kind's `Deliver`:
   - one card per decider per channel in that decider's `approvals.channels` setting (default: every
@@ -944,6 +948,31 @@ As landed: `CredentialStore`, `CredentialKey`, `Secret` and `CredentialError` li
 128, 256 and 256 bytes) and print `[redacted]` in `Debug`; `Button` redacts its token and `Inbound`
 has no `Debug`, so a decision token cannot reach a log. `public_routes()`, `web_routes()` and
 `private_routes()` come with the routes, not the first commit.
+
+As landed (stream B):
+
+- **Wiring for A** (`main.rs`, with the gateway): `let cards = notify::Cards::new(store, delivers,
+  guard, DecisionKey::parse(MANDATE_DECISION_KEY)?, web_origin)`, then
+  `consumer("approval-notify", ApprovalNotify(cards.clone()))`,
+  `consumer("card-update", CardUpdate(cards))`, and `decision::Decisions::new(store, key)` as the
+  gateway's `CoreActions`. B's one line in `main.rs` starts the expiry sweep
+  (`api::approvals::spawn_expiry_sweep`), which runs whether channels are on or not, because
+  `agent-resume` answers eve on expiry.
+- **Decision tokens:** the tenant is under the MAC but not in the token, so a button from one org
+  verifies in no other. `Decisions` also checks, in the deciding transaction, that the clicker
+  still has an account of that kind linked, and refuses a click that names `web`.
+- **Renewal** is served with `/mcp` (`mcp::router`), not in `private_routes()`; it refuses a
+  loopback or unknown peer (`ConnectInfo`), and needs the token's `conversation`.
+- **`store::audit_in(tx, entry, space)`** writes `audit.space`; `store::audit` is unchanged, so
+  other streams' audit rows need no edit. `decider_members` sits in `api/approvals.rs` next to
+  `deciders`, built from the same `decider!` text.
+- **Settings** (`spaces.guest_tool_calls`, `approvals.channels`, `approvals.thread_cards`) are read
+  straight from `settings` until `settings::effective` lands (a `ponytail:` in each reader); an
+  unreadable `spaces.guest_tool_calls` value refuses guests.
+- **A refused call** comes back as `isError` with the text `refused: <reason>`.
+- **The relay's `message.withheld.v1`** has `kind: web` (it guards what the web shows), and the
+  relay logs a channel conversation's member messages from eve's `delivery.consumed`. The speaker
+  of a relay line is the conversation's newest open turn (`interaction.opened` names no turn).
 
 **Changes to existing core modules** (owner in brackets):
 

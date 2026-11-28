@@ -658,7 +658,13 @@ async fn start(h: &Harness, t: &TenantId, message: &str) -> String {
 }
 
 fn assertion_of(seen: &Seen) -> Assertion {
-    assertion::verify(seen.bearer.as_deref().unwrap(), &key().verifying_key(), 0).unwrap()
+    assertion::verify_with_grace(
+        seen.bearer.as_deref().unwrap(),
+        &key().verifying_key(),
+        0,
+        0,
+    )
+    .unwrap()
 }
 
 #[tokio::test]
@@ -1347,6 +1353,7 @@ async fn decide(h: &Harness, t: &TenantId, approval: Uuid, d: Decision) {
         &MemberId::parse("ann").unwrap(),
         d,
         OffsetDateTime::now_utc(),
+        mandate::channels::ChannelKind::Web,
     )
     .await
     .unwrap();
@@ -1367,7 +1374,8 @@ async fn deliver_from(h: &Harness, t: &TenantId, source: Source) -> Vec<Outcome>
     let resume = consumer("agent-resume", Resume(h.conv.clone()));
     let mut tx = h.store.begin(t).await.unwrap();
     let rows: Vec<(Uuid, String, Value, OffsetDateTime)> = sqlx::query_as(
-        "select id, type, data, created_at from outbox where type = 'approval.decided.v1' order by seq",
+        "select id, type, data, created_at from outbox \
+         where type in ('approval.decided.v1', 'approval.expired.v1') order by seq",
     )
     .fetch_all(&mut *tx)
     .await
@@ -1628,22 +1636,30 @@ async fn a_relay_that_dies_can_be_restarted() {
 
 #[tokio::test]
 #[ignore]
-async fn a_reused_approval_resumes_every_waiting_conversation() {
+async fn an_approval_is_bound_to_the_conversation_that_asked() {
     let h = harness().await;
     let t = tenant();
     let (first, approval) = asked(&h, &t).await;
-    // A second conversation asks for the very same call: the store hands back the same approval.
+    // A second conversation asks for the very same call: it gets its own approval, because an
+    // approval is bound to its conversation (docs/channels.md, section 8).
     let second = start(&h, &t, "file my expense").await;
     wait_state(&h, &t, &second, "waiting").await;
     let got = read_sse(&h.app(&t, "ann").await, &second, None, 3).await;
-    assert_eq!(got[2].data["approval"]["id"], approval.to_string());
+    assert_ne!(got[2].data["approval"]["id"], approval.to_string());
     decide(&h, &t, approval, Decision::Approved).await;
     assert_eq!(deliver(&h, &t).await, vec![Outcome::Handled]);
-    // Both waiting turns were answered.
-    assert_eq!(answers(&h).len(), 2);
-    for id in [&first, &second] {
-        assert_eq!(h.state(&t, id).await, "working");
-    }
+    // Only the asking conversation's turn was answered, with an answer token naming the requester.
+    let a = answers(&h);
+    assert_eq!(a.len(), 1);
+    let token = assertion_of(&a[0]);
+    assert_eq!(token.purpose(), assertion::Purpose::Answer);
+    assert_eq!(token.member.as_str(), "ann");
+    assert_eq!(
+        token.conversation.map(|c| c.to_string()),
+        Some(first.clone())
+    );
+    assert_eq!(h.state(&t, &first).await, "working");
+    assert_eq!(h.state(&t, &second).await, "waiting");
 }
 
 #[tokio::test]
@@ -1787,11 +1803,22 @@ async fn app_role_cannot_rewrite_who_a_conversation_belongs_to() {
 
 // ---- second review ----
 
-/// Two conversations waiting on one approval (eve's prompt `int_1` in each).
+/// Two conversations waiting on one approval (eve's prompt `int_1` in each): the second's prompt
+/// is linked to the first's approval, as a link table row from before bindings can be.
 async fn two_waiting(h: &Harness, t: &TenantId) -> (String, String, Uuid) {
     let (first, approval) = asked(h, t).await;
     let second = start(h, t, "file my expense").await;
     wait_state(h, t, &second, "waiting").await;
+    sqlx::query(
+        "insert into conversation_approvals (tenant_id, approval, conversation, interaction) \
+         values ($1, $2, $3::uuid, 'int_1')",
+    )
+    .bind(t.as_str())
+    .bind(approval)
+    .bind(&second)
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
     (first, second, approval)
 }
 
@@ -2338,4 +2365,114 @@ async fn a_forced_eve_error_calls_eves_debug_route_as_the_admin() {
         (a.tenant, a.member.as_str(), a.agent.as_str()),
         (t, "ann", "debug")
     );
+}
+
+// ---- channels (docs/channels.md, section 6.2) ----
+
+/// A Slack conversation ann started with `ann-op`, in which bob also spoke.
+async fn slack_conversation(t: &TenantId) -> Uuid {
+    seed(t).await;
+    let id = Uuid::new_v4();
+    let pool = common::admin_pool().await;
+    sqlx::query(
+        "insert into conversations (tenant_id, id, member, agent, eve_session, title, state, channel, space) \
+         values ($1, $2, 'ann', 'ann-op', 'sess_slack', 'in slack', 'idle', 'slack', 'sp-1')",
+    )
+    .bind(t.as_str())
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into conversation_turns (tenant_id, conversation, turn_id, principal_kind, member) \
+         values ($1, $2, 'turn_a', 'member', 'ann'), ($1, $2, 'turn_b', 'member', 'bob')",
+    )
+    .bind(t.as_str())
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    id
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_conversation_on_another_channel_takes_no_web_message() {
+    let h = harness().await;
+    let t = tenant();
+    let id = slack_conversation(&t).await;
+    let (status, body) = call(
+        &h.app(&t, "ann").await,
+        "POST",
+        &format!("/v1/conversations/{id}/messages"),
+        Some(json!({ "message": "hi from the web" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "other_channel");
+    // Nothing reached eve.
+    assert!(h.fake.seen().is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn everyone_who_took_part_sees_the_conversation_with_its_channel() {
+    let h = harness().await;
+    let t = tenant();
+    let id = slack_conversation(&t).await;
+    for who in ["ann", "bob"] {
+        let app = h.app(&t, who).await;
+        let (status, body) = call(&app, "GET", "/v1/conversations", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{who}: {body}");
+        assert_eq!(items[0]["id"], id.to_string());
+        assert_eq!(items[0]["channel"], "slack");
+        let (status, _) = call(&app, "GET", &format!("/v1/conversations/{id}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{who}");
+    }
+    // Someone who took no part sees nothing of it.
+    sqlx::query("insert into members (tenant_id, id, name) values ($1, 'cy', 'Cy')")
+        .bind(t.as_str())
+        .execute(&common::admin_pool().await)
+        .await
+        .unwrap();
+    let app = h.app(&t, "cy").await;
+    let (_, body) = call(&app, "GET", "/v1/conversations", None).await;
+    assert_eq!(body["items"], json!([]));
+    let (status, _) = call(&app, "GET", &format!("/v1/conversations/{id}"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_approval_that_expires_undecided_answers_eve_deny() {
+    let h = harness().await;
+    let t = tenant();
+    let (_, approval) = asked(&h, &t).await;
+    sqlx::query("update approvals set expires_at = now() - interval '1 minute' where id = $1")
+        .bind(approval)
+        .execute(&common::admin_pool().await)
+        .await
+        .unwrap();
+    let mut tx = h.store.begin(&t).await.unwrap();
+    let swept = mandate::api::approvals::expire(&mut tx, OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(swept, vec![approval]);
+    assert_eq!(deliver(&h, &t).await, vec![Outcome::Handled]);
+    let sent = answers(&h);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].body,
+        json!({ "answers": [{ "interactionId": "int_1", "optionId": "deny" }] })
+    );
+    // Answered with an `answer` token for the requester, never a turn token.
+    let a = assertion_of(&sent[0]);
+    assert_eq!(a.purpose(), assertion::Purpose::Answer);
+    assert_eq!(a.member.as_str(), "ann");
+    // A redelivery answers nobody again.
+    assert_eq!(deliver(&h, &t).await, vec![Outcome::Skipped]);
+    assert_eq!(answers(&h).len(), 1);
 }

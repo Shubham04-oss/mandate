@@ -66,7 +66,8 @@ pub async fn approve(
 ) -> Result<bool, mandate::store::StoreError> {
     use mandate::api::approvals::{DecideError, Decision, decide_approval};
     let now = time::OffsetDateTime::now_utc();
-    match decide_approval(tx, approval, by, Decision::Approved, now).await {
+    let via = mandate::channels::ChannelKind::Web;
+    match decide_approval(tx, approval, by, Decision::Approved, now, via).await {
         Ok(_) => Ok(true),
         Err(DecideError::Store(e)) => Err(e),
         Err(_) => Ok(false),

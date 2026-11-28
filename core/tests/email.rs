@@ -235,9 +235,16 @@ async fn deciders_are_exactly_who_may_decide() {
         let mut may = Vec::new();
         for m in ["ann", "bob", "cy", "dee"] {
             let mut tx = s.begin(&t).await.unwrap();
-            if decide_approval(&mut tx, id, &member(m), Decision::Approved, now)
-                .await
-                .is_ok()
+            if decide_approval(
+                &mut tx,
+                id,
+                &member(m),
+                Decision::Approved,
+                now,
+                mandate::channels::ChannelKind::Web,
+            )
+            .await
+            .is_ok()
             {
                 may.push(m.to_owned());
             }
@@ -382,6 +389,7 @@ async fn nothing_goes_to_a_suppressed_address_a_disabled_agent_or_a_decided_appr
         &member("ann"),
         Decision::Denied,
         OffsetDateTime::now_utc(),
+        mandate::channels::ChannelKind::Web,
     )
     .await
     .unwrap();
@@ -462,4 +470,25 @@ async fn a_bounce_suppresses_the_address_and_tells_the_member() {
             .await
             .unwrap();
     assert_eq!(reason, "complaint");
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_decider_who_took_email_off_their_approval_channels_gets_none() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    // Cy keeps email in the list; Dee lists only Slack.
+    for (m, list) in [("cy", r#"["slack", "email"]"#), ("dee", r#"["slack"]"#)] {
+        admin_exec(
+            "insert into settings (tenant_id, scope, scope_id, name, value, updated_by) \
+             values ($1, 'member', $2, 'approvals.channels', $3::jsonb, $2)",
+            &[t.as_str(), m, list],
+        )
+        .await;
+    }
+    let r = rig(s.clone());
+    let id = ask(&s, &t, "eng-bot", "ann", json!({ "n": 9 })).await;
+    let raw = r.delivery(&t, id, "eng-bot");
+    assert_eq!(r.deliver(&raw).await, Outcome::Handled);
+    assert_eq!(r.mail.to(), ["cy@example.com"]);
 }

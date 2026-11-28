@@ -52,6 +52,8 @@ pub struct PolicyInput {
     pub granted: bool,
     pub standing: bool,
     pub approved: bool,
+    /// The speaker may not use the agent (channels.md §4): never unattended.
+    pub guest: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -169,6 +171,10 @@ impl Policy {
                 "approved".to_owned(),
                 RestrictedExpression::new_bool(input.approved),
             ),
+            (
+                "guest".to_owned(),
+                RestrictedExpression::new_bool(input.guest),
+            ),
         ])
         .ok()?;
         let request = Request::new(agent, action, tool, context, Some(&self.schema)).ok()?;
@@ -196,6 +202,7 @@ mod tests {
             granted,
             standing,
             approved,
+            guest: false,
         }
     }
 
@@ -224,6 +231,22 @@ mod tests {
         let p = real();
         for (g, s, a, e, want) in rows {
             assert_eq!(p.decide(&input(g, s, a, e)), want, "{g} {s} {a} {e:?}");
+        }
+    }
+
+    #[test]
+    fn a_guest_never_runs_unattended_but_runs_once_approved() {
+        use Effect::*;
+        let p = real();
+        for e in [Read, Write, External, Delete] {
+            let mut i = input(true, true, false, e);
+            i.guest = true;
+            assert_eq!(p.decide(&i), Decision::Ask, "{e:?}");
+            i.approved = true;
+            assert_eq!(p.decide(&i), Decision::Run, "{e:?}");
+            // Refusals stay refusals.
+            i.granted = false;
+            assert_eq!(p.decide(&i), Decision::Refuse, "{e:?}");
         }
     }
 
