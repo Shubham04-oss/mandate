@@ -271,8 +271,8 @@ The settings routes of [settings.md](settings.md) (`GET /v1/settings`, `PUT` and
 /v1/settings/<scope>/<name>`) are stream A's.
 
 *As built (stream A):* the Slack install and link flows, `enable`, installations and identities are
-served. Not yet: the phone link routes (`/v1/channels/{kind}/link` and `/verify`), which need
-Twilio's sender (stream E), and `continue`. `continue` is blocked on the contract: eve's
+served. The phone link routes (`/v1/channels/{kind}/link` and `/verify`) are stream E's (12.1). Not
+yet: `continue`. `continue` is blocked on the contract: eve's
 `/mandate/v1/sessions` requires a forward token that names a `channel_threads` row for every
 target, a web target has no installation to hang one on, and a Slack DM started without `threadTs`
 gets eve's address `slack:<channel>:key-<sha256(idempotencyKey)[..32]>`, which the core must bind
@@ -372,7 +372,9 @@ history })` for the web (eve namespaces the address as `mandate:<conversation>`;
 from prior history"). eve never accepts `history` from a client body; here the core is the server
 that resolved it. Schedules and `ask_member` wakes will use the same route. As built (stream C):
 a web target needs `conversation` in the forward token; a channel target needs `message` (400
-otherwise); `whatsapp` and `sms` targets answer 400 until stream E's channel file lands.
+otherwise). As built (stream E): `whatsapp` and `sms` targets start through eve's Twilio channels
+(`to(whatsapp, { phoneNumber: "whatsapp:<E.164>" })`, `to(sms, { phoneNumber })`); `phoneNumber`
+must be E.164 (400 otherwise).
 
 The core's `EveClient` (stream A) gains `start(assertion, target, message, history, key)` for it.
 `answer` is unchanged; it is called with an `answer` token (stream B).
@@ -1025,7 +1027,8 @@ Files (stream C unless marked):
 | --- | --- |
 | `agent/lib/forward.ts` | `verifyForward(request, body)`: Bearer `forward` token, signature, expiry, `body` hash. `wrapChannel(channel, kind)`: a route wrapper ([custom.mdx, "Wrap an existing channel's routes"]) that refuses any request without a valid forward token (401) before eve's handler runs, and overrides `from(address).send(message, options)` to keep `options.auth`'s provider identity and set the mandate attributes of section 5. Slack and Twilio both deliver inbound messages through `from(...).send` (Slack per the docs; Twilio per `E/dist/src/public/channels/twilio/twilioChannel.js`, `dispatchText`). |
 | `agent/channels/slack.ts` | `wrapChannel(slackChannel({...}), "slack")`, options below |
-| `agent/channels/whatsapp.ts` (E) | `wrapChannel(twilioChannel({...}), "whatsapp")`, options below |
+| `agent/channels/whatsapp.ts` (E) | `wrapChannel(twilioChannel({...}), "whatsapp")`, options below; exports `phoneChannel(kind)` |
+| `agent/channels/sms.ts` (E) | `phoneChannel("sms")`: the same options on route `/eve/v1/sms`, so SMS sessions report as `channel:sms` |
 | `agent/channels/mandate.ts` | `defineChannel` with `POST /mandate/v1/sessions` (6.4) |
 | `agent/channels/eve.ts` | accepts `turn` and `answer` tokens only; sets the section 5 attributes, including `purpose` |
 | `agent/hooks/registry.ts` | on `session.started`, `turn.started`, `turn.settled`, `session.ended`: POST to `/private/v1/sessions/report` with the turn's token, `ctx.session.id`, `ctx.channel.kind`, `ctx.channel.continuationToken`, the turn id, `predecessor`. Stores the returned turn token in session state. Awaited, so a failed report fails the turn before its first model call (`E/docs/guides/hooks.md`, "Execution order") |
@@ -1088,6 +1091,60 @@ twilioChannel({
 eve's Twilio channel verifies `X-Twilio-Signature` with `authToken` and `webhookUrl`
 (`E/dist/src/public/channels/twilio/verify.js`), so the core re-signs what it forwards.
 
+### 12.1 As built (stream E)
+
+- **Two eve channel files.** One eve channel reports one kind (`channel:<file stem>`), and the
+  registry matches eve's kind to the installation's, so SMS has its own file: `sms.ts` is
+  `phoneChannel("sms")` on route `/eve/v1/sms`, and the gateway forwards SMS to
+  `/eve/v1/sms/messages` (WhatsApp to `/eve/v1/whatsapp/messages`). Both verify the core's
+  re-signature over the one `MANDATE_EVE_TWILIO_WEBHOOK_URL`: the URL is only the signature's input,
+  and the forward token binds the body, the thread and the kind.
+- **Thread keys** are eve's namespaced continuation tokens: `whatsapp:whatsapp:<from>:whatsapp:<to>`
+  and `sms:<from>:<to>` (section 9's `<from>:<to>` after eve's channel prefix). A phone's space is
+  keyed by its E.164 number on that installation.
+- **eve's API base.** eve's Twilio client resolves `/2010-04-01/...` against the base's origin,
+  dropping its path, so `api.fetch` is `withProxyKey(underProxy(fetch, core))`: `underProxy` puts
+  every call to the core's origin back under `/private/v1/channels/twilio/api/`. eve's `authToken`
+  and `accountSid` are read when a call needs them, so `eve build` runs without them.
+- **Unlinked phones.** A shared number names no tenant, so an unlinked phone has no installation:
+  the gateway answers it with a TwiML link prompt (`Adapter::prompt_link` now takes
+  `Option<&Installation>`; Slack's needs `Some`), once an hour per phone, and records no event id. A
+  phone linked in an org that has that kind off is `403`. Empty `200` answers become an empty
+  `<Response/>`, which Twilio reads as "no reply".
+- **Clicks.** Only a `ButtonPayload` starting `d1.` is a core action; any other quick reply is
+  dropped, and a typed `Body` (even a token) is a message for eve.
+- **Media.** The gateway moves each `MediaUrlN` of this account (`2010-04-01/Accounts/<sid>/Messages/
+  <MM>/Media/<ME>`) to `{MANDATE_CORE_PRIVATE_URL}/private/v1/channels/twilio/api/...` and drops any
+  other `*Url*` parameter. The proxy's `GET` serves only such paths, fetches them with the real
+  token, and follows Twilio's one redirect only to its media hosts (`media.twiliocdn.com`,
+  `mms.twiliocdn.com`, or `s3-external-1.amazonaws.com/media.twiliocdn.com/...`) without
+  credentials; eve gets the bytes, never a URL. *ponytail: the host list is from Twilio's docs until
+  spike 12 sees it live; any media of the account is fetched by its sids, which eve only sees in
+  forwards.*
+- **The proxy** allows `POST 2010-04-01/Accounts/<sid>/Messages.json` with `To`, `From` (only the
+  shared sender for `To`'s kind) and `Body`; `StatusCallback` is dropped and any other field
+  (`MediaUrl`, `ContentSid`, `ContentVariables`, `MessagingServiceSid`) is `400`: eve never sends
+  them, so they are refused rather than guarded. `To` must be a linked phone with a thread on that
+  kind that heard from it in 24 hours (`403 mandate_channel_not_bound`). A withheld `Body` is audited
+  and published as for Slack, the notice is sent in its place, and eve gets `403 mandate_withheld`.
+  Refusals are Twilio-shaped: `{ "code": 0, "message": "mandate_<reason>", "status" }`.
+- **Cards.** A WhatsApp card with buttons uses `MANDATE_TWILIO_APPROVAL_TEMPLATE` whenever it is set
+  (inside the 24-hour window too) with `ContentVariables` `1` requester, `2` agent, `3` tool and
+  guarded summary (or "Open in Mandate to see this request."), `4` the approve token and `5` the
+  deny token, so the template's quick replies must have ids `{{4}}` and `{{5}}`. Without a template,
+  and always on SMS, a card is text whose first line is the neutral "<requester> asked <agent> for
+  an OK." and which ends with the web link. Text cannot be edited, so `card-update` sends the outcome
+  as a short follow-up to the same phone (read from the message's `to`).
+- **Phone links.** The code is sent by SMS for both kinds. *ponytail: a WhatsApp-only number gets no
+  SMS; a WhatsApp authentication template fixes it.* Six digits, stored as SHA-256 over the pending
+  id, the phone and the code; 10 minutes; the fifth wrong try spends it, as does `taken`. At most
+  two sends a minute per member and per phone, three live codes per member, and ten verifies a
+  minute per member (429). A wrong or expired code is `400 wrong_code`; a send Twilio refuses is
+  `503 unavailable` and leaves nothing pending.
+- **Wiring.** Everything Twilio is off unless `MANDATE_TWILIO_ACCOUNT_SID` is set, and then the
+  core refuses to start without the token, a 32-byte re-signing key, `whatsapp:<E.164>` and eve's
+  URL. `main.rs` takes four short lines (adapters, proxy routes, `Deliver`s, link routes), not one.
+
 ## 13. Environment and secrets
 
 Core (`infra/envs/dev/ecs.tf`, stream D):
@@ -1111,7 +1168,8 @@ Core (`infra/envs/dev/ecs.tf`, stream D):
 
 eve: `MANDATE_CORE_PRIVATE_URL` (`http://core.<ns>:8080`), `MANDATE_CHANNEL_PROXY_KEY`,
 `MANDATE_ASSERTION_PUBLIC_KEY` (existing); E adds `MANDATE_TWILIO_RESIGN_KEY`,
-`MANDATE_TWILIO_ACCOUNT_SID`, `MANDATE_WHATSAPP_FROM`, `MANDATE_EVE_TWILIO_WEBHOOK_URL`.
+`MANDATE_TWILIO_ACCOUNT_SID`, `MANDATE_WHATSAPP_FROM`, `MANDATE_EVE_TWILIO_WEBHOOK_URL` (all four or
+none; eve refuses `MANDATE_TWILIO_AUTH_TOKEN` and `TWILIO_AUTH_TOKEN`).
 
 IAM (D): the core's task role may `CreateSecret`, `PutSecretValue`, `GetSecretValue` and
 `DeleteSecret` only on `mandate-<env>/channels/*`, with the environment's KMS key. A new

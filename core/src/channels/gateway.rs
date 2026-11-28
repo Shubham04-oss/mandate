@@ -233,7 +233,15 @@ impl Gateway {
             Sender::Bot => None,
         };
         let Some(inst) = identity::resolve(&self.store, kind, &m.install, user).await? else {
-            return Ok(("refused", StatusCode::NOT_FOUND.into_response()));
+            // A shared number names no tenant: an unlinked phone gets the link prompt, and a
+            // linked one whose org has the channel off is refused.
+            return Ok(match (&m.install, user) {
+                (InstallKey::Shared, Some(u)) if !routed(&self.store, u).await? => {
+                    ("unlinked", self.prompt(adapter, None, u).await)
+                }
+                (InstallKey::Shared, _) => ("refused", StatusCode::FORBIDDEN.into_response()),
+                _ => ("refused", StatusCode::NOT_FOUND.into_response()),
+            });
         };
         crate::telemetry::record_tenant(inst.tenant.as_str());
         let ok = || StatusCode::OK.into_response();
@@ -251,7 +259,7 @@ impl Gateway {
         let Some(member) = identity::member_for(&mut tx, user).await? else {
             record(&mut tx, inst.id, m.event_id.as_deref()).await?;
             tx.commit().await?;
-            let res = self.prompt(adapter, &inst, user).await;
+            let res = self.prompt(adapter, Some(&inst), user).await;
             return Ok(("unlinked", res));
         };
         let bound = bound_thread(&mut tx, inst.id, &m.thread).await?;
@@ -378,11 +386,12 @@ impl Gateway {
     async fn prompt(
         &self,
         adapter: &dyn Adapter,
-        inst: &Installation,
+        inst: Option<&Installation>,
         to: &ExternalUser,
     ) -> Response {
         let mut h = Sha256::new();
-        h.update(inst.id.as_bytes());
+        h.update(inst.map(|i| i.id).unwrap_or_default().as_bytes());
+        h.update(to.kind.as_str().as_bytes());
         h.update(to.id.as_str().as_bytes());
         let key: [u8; 32] = h.finalize().into();
         let now = Instant::now();
@@ -411,6 +420,20 @@ struct Message {
     thread: ThreadKey,
     event_id: Option<String>,
     opens: bool,
+}
+
+/// True when a provider account is linked to someone, in any tenant.
+async fn routed(store: &Store, user: &ExternalUser) -> Result<bool, StoreError> {
+    let mut tx = store.begin_untenanted().await?;
+    let found: bool = sqlx::query_scalar(
+        "select exists (select 1 from channel_identity_routes where kind = $1 and external_id = $2)",
+    )
+    .bind(user.kind.as_str())
+    .bind(user.id.as_str())
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(found)
 }
 
 async fn seen(tx: &mut Tx, installation: Uuid, event: &str) -> Result<bool, StoreError> {
@@ -561,6 +584,7 @@ pub fn public_routes(gw: Arc<Gateway>) -> Router {
     Router::new()
         .route("/v1/channels/slack/events", post(slack))
         .route("/v1/channels/slack/interactions", post(slack))
+        .route("/v1/channels/twilio/messages", post(super::twilio::inbound))
         .layer(RequestBodyLimitLayer::new(MAX_BODY))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::SERVICE_UNAVAILABLE,

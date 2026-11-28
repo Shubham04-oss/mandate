@@ -185,6 +185,12 @@ The core is in front of every channel and behind it ([channels.md](channels.md) 
   Slack's upload URLs and file URLs reach eve only as proxy URLs; the proxy fetches only this team's
   files from `files.slack.com`, resolves Slack's hosts to public addresses only and follows no
   redirect.
+- **Phones (Twilio).** Twilio's signature (HMAC-SHA1 over the public URL and the sorted form,
+  constant time) is checked before anything else; a replay is caught by its `MessageSid`. eve gets
+  a re-signature made with a separate key, never Twilio's token, and sends only `To`, `From` (the
+  shared number) and a guarded `Body` to a linked phone with a live thread. Media reaches eve only
+  as bytes through the proxy. A phone links to one member across all orgs, by a 6-digit code sent to
+  it, stored hashed, single use, 10 minutes, 5 tries, and rate limited.
 - **Ids only past the gateway.** Provider ids, phone numbers, message text and tokens never reach an
   assertion, an event, a span or a log; spaces are `sp-` ids. A member who leaves the org is unlinked
   in the removal's transaction.
