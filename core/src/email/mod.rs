@@ -131,7 +131,13 @@ impl Names for WorkosNames {
     }
 
     async fn person(&self, workos_user: &str) -> Option<String> {
-        let u = self.0.user_management().get_user(workos_user).await.ok()?;
+        let u = match self.0.user_management().get_user(workos_user).await {
+            Ok(u) => u,
+            Err(error) => {
+                tracing::warn!(workos_user, %error, "workos name lookup failed; email uses a fallback");
+                return None;
+            }
+        };
         let full = [u.first_name, u.last_name]
             .into_iter()
             .flatten()
