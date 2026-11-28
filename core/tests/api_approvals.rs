@@ -32,7 +32,15 @@ async fn decide(
     d: Decision,
 ) -> Result<mandate::api::approvals::Approval, DecideError> {
     let mut tx = s.begin(t).await.unwrap();
-    let r = decide_approval(&mut tx, id, &member(by), d, OffsetDateTime::now_utc()).await;
+    let r = decide_approval(
+        &mut tx,
+        id,
+        &member(by),
+        d,
+        OffsetDateTime::now_utc(),
+        mandate::channels::ChannelKind::Web,
+    )
+    .await;
     tx.commit().await.unwrap();
     r
 }
@@ -54,16 +62,21 @@ async fn owner_can_approve() {
     // An approval decided here is the one the gate then spends.
     let mut tx = s.begin(&t).await.unwrap();
     let args = json!({ "n": 2 });
-    let spent = mandate::store::consume_approval(
-        &mut tx,
-        &mandate::ids::AgentId::parse("eng-bot").unwrap(),
-        &member("ann"),
-        &mandate::ids::ToolId::parse("web.submit_form").unwrap(),
-        &mandate::gate::args_hash(&args),
-        OffsetDateTime::now_utc(),
-    )
-    .await
-    .unwrap();
+    let (agent, ann, tool) = (
+        mandate::ids::AgentId::parse("eng-bot").unwrap(),
+        member("ann"),
+        mandate::ids::ToolId::parse("web.submit_form").unwrap(),
+    );
+    let call = mandate::store::ApprovalCall {
+        agent: &agent,
+        member: &ann,
+        tool: &tool,
+        args: &args,
+        conversation: None,
+    };
+    let spent = mandate::store::consume_approval(&mut tx, &call, OffsetDateTime::now_utc())
+        .await
+        .unwrap();
     assert_eq!(spent, Some((id, member("cy"))));
 }
 
@@ -134,6 +147,7 @@ async fn concurrent_decisions_one_wins() {
         &member("dee"),
         Decision::Approved,
         OffsetDateTime::now_utc(),
+        mandate::channels::ChannelKind::Web,
     )
     .await
     .unwrap();
@@ -244,7 +258,7 @@ async fn decision_publishes_approval_decided() {
             ),
             (
                 "approval.decided.v1".to_owned(),
-                json!({ "approval": id, "decision": "denied", "by": "ann" })
+                json!({ "approval": id, "decision": "denied", "by": "ann", "via": "web" })
             )
         ]
     );

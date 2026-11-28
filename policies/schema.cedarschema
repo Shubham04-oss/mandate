@@ -7,5 +7,5 @@ entity Tool { effect: String };
 action invoke, invoke_unattended appliesTo {
     principal: Agent,
     resource: Tool,
-    context: { granted: Bool, standing: Bool, approved: Bool }
+    context: { granted: Bool, standing: Bool, approved: Bool, guest: Bool }
 };

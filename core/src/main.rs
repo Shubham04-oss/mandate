@@ -242,6 +242,7 @@ async fn serve() -> Result<()> {
     consumers.extend(email);
     let mut events = mandate::events::start(&store, &aws, consumers).await?;
     events.extend(feedback.flatten());
+    events.push(mandate::api::approvals::spawn_expiry_sweep(store.clone()));
     let mut app = router(state).route("/healthz", axum::routing::get(|| async { "ok" }));
     if let Some(web_api) = web_api {
         app = app.merge(web_api);

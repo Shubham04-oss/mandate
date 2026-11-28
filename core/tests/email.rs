@@ -235,9 +235,16 @@ async fn deciders_are_exactly_who_may_decide() {
         let mut may = Vec::new();
         for m in ["ann", "bob", "cy", "dee"] {
             let mut tx = s.begin(&t).await.unwrap();
-            if decide_approval(&mut tx, id, &member(m), Decision::Approved, now)
-                .await
-                .is_ok()
+            if decide_approval(
+                &mut tx,
+                id,
+                &member(m),
+                Decision::Approved,
+                now,
+                mandate::channels::ChannelKind::Web,
+            )
+            .await
+            .is_ok()
             {
                 may.push(m.to_owned());
             }
@@ -382,6 +389,7 @@ async fn nothing_goes_to_a_suppressed_address_a_disabled_agent_or_a_decided_appr
         &member("ann"),
         Decision::Denied,
         OffsetDateTime::now_utc(),
+        mandate::channels::ChannelKind::Web,
     )
     .await
     .unwrap();

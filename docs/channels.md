@@ -140,6 +140,9 @@ thread's agent):
   guest can never approve their own request. This is design §10.6 made concrete; owner to confirm
   (section 19).
 - Refusals stay refusals.
+- As built (stream B): a guest exists only in a channel `space`. On the web or a direct MCP client
+  (no `space`), a speaker who may not use the agent is refused `not_member` as before, and so is
+  anyone who is not a member of the org.
 
 Two org settings, overridable per space, tune this ([settings.md](settings.md)):
 `threads.multiplayer` (`join` by default; `starter_only` forwards only the thread's starter) and
@@ -400,7 +403,8 @@ One `approvals` row, as today. What changes:
   same canonical JSON as `gate::args_hash`. `consume_approval` and the pending-dedupe in
   `request_approval` match on `binding`, in the same transaction as the call (as today). A call from
   another conversation, speaker or argument set cannot spend it. `args_hash` stays for audit.
-  Approvals pending when this ships cannot be spent and are asked again.
+  Approvals pending when this ships cannot be spent and are asked again. The same call asked in
+  two conversations is two approvals, each resuming only its own conversation.
 - **Rendering.** The `approval-notify` subscriber, on `approval.requested.v1`, through each channel
   kind's `Deliver`:
   - one card per decider per channel in that decider's `approvals.channels` setting (default: every
