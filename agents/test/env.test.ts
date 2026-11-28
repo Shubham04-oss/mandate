@@ -66,9 +66,12 @@ test("a provider secret in eve's environment refuses to start", () => {
     "SLACK_SIGNING_SECRET",
     "TWILIO_AUTH_TOKEN",
     "MANDATE_TWILIO_AUTH_TOKEN",
+    // The test-only direct model key: never required, and a deploy carrying it refuses to start.
+    "MANDATE_TEST_ANTHROPIC_API_KEY",
   ]) {
     const problems = envProblems({ ...good, [name]: "xoxb-real-secret" });
     assert.deepEqual(problems, [`${name} must not be set`]);
+    assert.ok(problems.every((p) => !p.includes("xoxb-real-secret")));
   }
 });
 
