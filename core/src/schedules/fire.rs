@@ -1,7 +1,7 @@
 //! The fire reader: checks a firing and records its run (docs/tools.md, section 4.2). The fire
 //! queue is an outside input and its message only a hint: a run starts only when the row, the
 //! settings and the creator all still allow it, and the unique key makes a repeat a no-op.
-use super::{RUN_TTL, STALE, load};
+use super::{RUN_TTL, SLACK, STALE, load};
 use crate::api::conversations::{Conversations, Internal};
 use crate::events::{self, Actor, Event};
 use crate::ids::TenantId;
@@ -78,11 +78,15 @@ pub fn parse(raw: &[u8]) -> Result<Firing, FireError> {
 }
 
 /// Checks one firing and records it in one tenant transaction: a started run publishes
-/// `schedule.fired.v1` (and a one-time schedule is removed, actor `system`); a skipped one is
-/// bookkeeping and publishes nothing.
+/// `schedule.fired.v1`; a skipped one is bookkeeping and publishes nothing. Either way a one-time
+/// schedule is removed (actor `system`), since AWS deletes it after this firing.
 pub async fn apply(store: &Store, f: &Firing, now: OffsetDateTime) -> Result<Fired, StoreError> {
     if now - f.scheduled_for > STALE {
         return Ok(Fired::Stale);
+    }
+    // A firing from the future would take the real one's unique key.
+    if f.scheduled_for - now > SLACK {
+        return Ok(Fired::Invalid);
     }
     let mut tx = store.begin(&f.tenant).await?;
     // Locked, so two firings of one schedule decide overlap one after the other.
@@ -161,15 +165,15 @@ pub async fn apply(store: &Store, f: &Firing, now: OffsetDateTime) -> Result<Fir
                 .execute(&mut *tx)
                 .await?;
             }
-            // Same transaction, same `now()`: the run's own calls still pass the gate.
-            if matches!(s.when, super::When::At(_)) {
-                super::remove(&mut tx, s.id, Actor::System).await?;
-            }
             Fired::Started(run)
         }
         "skipped_overlap" => Fired::SkippedOverlap,
         _ => Fired::SkippedInactive,
     };
+    // Same transaction, same `now()`: a started run's own calls still pass the gate.
+    if matches!(s.when, super::When::At(_)) {
+        super::remove(&mut tx, s.id, Actor::System).await?;
+    }
     tx.commit().await?;
     Ok(fired)
 }

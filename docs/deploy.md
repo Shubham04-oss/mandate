@@ -653,11 +653,14 @@ request, and their answer wakes your conversation. Every new `*-dlq-not-empty` a
 `*-consumer-stuck` alarm stays OK.
 
 **Retries and redrive.** `memory-purge`, `schedule-sync` and `member-request-notify` allow 20
-receives, `schedule-run` and the fire queue 5. All are idempotent, so after an outage
-`aws sqs start-message-move-task --source-arn <the DLQ's ARN>` is safe. The fire queue's DLQ holds
-firings the core could not parse; a stale firing (over an hour old) is skipped on purpose, so
-redriving it starts nothing. `mandate-dev-schedule-deliver-dlq` holds firings the Scheduler could
-not deliver after 24 hours of retries: read them, then purge.
+receives, `schedule-run` and the fire queue 5. The event queues are idempotent, so after an outage
+`aws sqs start-message-move-task --source-arn <the DLQ's ARN>` is safe for them. The fire queue's
+DLQ (firings the core could not parse) cannot be redriven that way: the fire queue's policy denies
+`SendMessage` to everyone but the scheduler role, so the move task fails. Read those messages
+(`aws sqs receive-message`) and delete them; never loosen that deny to redrive. A stale firing
+(over an hour old) is skipped on purpose anyway, so a redrive would start nothing.
+`mandate-dev-schedule-deliver-dlq` holds firings the Scheduler could not deliver after 24 hours of
+retries: read them, then purge.
 
 **Turning it off.** Set a switch back to `false`, apply, and run the deploy workflow; queued events
 for its consumers are dropped with the queues. Two are destructive: turning **memory** off deletes
