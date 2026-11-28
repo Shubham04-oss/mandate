@@ -1659,6 +1659,22 @@ async fn verify_email_creates_org_and_owner_member() {
         ("Acme Robotics", "owner")
     );
     assert!(h.fake.called("create-org Acme Robotics"));
+    // Made owner at creation, so no role change is recorded for the creator.
+    let n: i64 = sqlx::query_scalar(
+        "select count(*) from outbox where tenant_id = $1 and type = 'member.role_changed.v1'",
+    )
+    .bind(
+        h.store
+            .tenant_for_org(&m.org)
+            .await
+            .unwrap()
+            .unwrap()
+            .as_str(),
+    )
+    .fetch_one(&common::admin_pool().await)
+    .await
+    .unwrap();
+    assert_eq!(n, 0);
     // Mandate: a tenant for that org, an admin member linked to the user, a personal operator.
     let tenant = h.store.tenant_for_org(&m.org).await.unwrap().unwrap();
     assert_eq!(v["me"]["org"]["id"], tenant.as_str());
