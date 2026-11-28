@@ -36,6 +36,8 @@ struct FakeDeliver {
     posts: Mutex<Vec<(String, Card)>>,
     updates: Mutex<Vec<(String, Card)>>,
     fail: Mutex<u32>,
+    /// Ann approves this approval while the provider takes the next card.
+    approve_on_post: Mutex<Option<(Store, TenantId, Uuid)>>,
 }
 
 impl FakeDeliver {
@@ -45,6 +47,7 @@ impl FakeDeliver {
             posts: Mutex::new(vec![]),
             updates: Mutex::new(vec![]),
             fail: Mutex::new(0),
+            approve_on_post: Mutex::new(None),
         })
     }
 
@@ -74,6 +77,12 @@ impl Deliver for FakeDeliver {
                 *f -= 1;
                 return Err(ChannelError::Provider(503));
             }
+        }
+        let approve = self.approve_on_post.lock().unwrap().take();
+        if let Some((s, t, id)) = approve {
+            let mut tx = s.begin(&t).await.unwrap();
+            assert!(common::approve(&mut tx, id, &member("ann")).await.unwrap());
+            tx.commit().await.unwrap();
         }
         let to = match to {
             Destination::Thread { thread, .. } => format!("thread:{}", thread.as_str()),
@@ -564,6 +573,33 @@ async fn every_decider_gets_a_card_on_each_linked_channel_once() {
         vec![Outcome::Handled]
     );
     assert_eq!(r.slack.posts().len(), 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_card_is_not_posted_once_its_approval_is_decided() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let r = rig(&s);
+    let id = ask_in(&s, &t, "ann-bot", "bob", json!({}), None).await;
+    // Ann approves while Slack takes her first card; her WhatsApp card is planned but not yet sent.
+    *r.slack.approve_on_post.lock().unwrap() = Some((s.clone(), t.clone(), id));
+    let c = consumer("approval-notify", ApprovalNotify(r.cards.clone()));
+    assert_eq!(
+        deliver(&s, &t, "approval.requested.v1", &c).await,
+        vec![Outcome::Handled]
+    );
+    assert_eq!(r.slack.posts().len(), 1);
+    // A "pending" card posted now would never be updated: it is skipped and nothing is claimed.
+    assert!(r.whatsapp.posts().is_empty());
+    let mut tx = s.begin(&t).await.unwrap();
+    let claimed: i64 =
+        sqlx::query_scalar("select count(*) from channel_messages where approval = $1")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(claimed, 1);
 }
 
 #[tokio::test]

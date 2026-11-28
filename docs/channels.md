@@ -473,7 +473,9 @@ One `approvals` row, as today. What changes:
 - **Other renderings update.** On `approval.decided.v1` and `approval.expired.v1`, the `card-update`
   subscriber edits every card the core posted for that approval (`channel_messages`): "Approved by
   Ana on WhatsApp", or "Expired", buttons removed. `agent-resume` answers eve `deny` on expiry.
-  The web learns through the relay (`approval_done`) and the inbox as today.
+  The web learns through the relay (`approval_done`) and the inbox as today. `approval-notify`
+  re-checks that the approval is still pending in each card's claim transaction, so no card goes
+  out "pending" after the decision it would never show.
 
 **Decision token** (stream B, `channels/decision.rs`): `d1.<payload>.<mac>`, base64url, at most 180
 characters (Twilio quick-reply ids allow 200). Payload: approval id, decision (`approve`/`deny`),
