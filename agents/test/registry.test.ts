@@ -9,7 +9,19 @@ import {
   renewGrant,
   type TurnGrant,
 } from "../agent/lib/state.ts";
-import { CONVERSATION, core, forger, NOW, signed, THREAD, turn } from "./tokens.ts";
+import {
+  annRun,
+  CONVERSATION,
+  core,
+  forger,
+  NOW,
+  OTHER_RUN,
+  RUN,
+  runTurn,
+  signed,
+  THREAD,
+  turn,
+} from "./tokens.ts";
 
 const BASE = "http://core.internal:8080";
 const forward = signed({
@@ -134,6 +146,48 @@ test("another member's grant, no grant, or no member caller is refused", async (
   await assert.rejects(freshGrant(bob, held, NOW, never));
   await assert.rejects(freshGrant(ann, null, NOW, never));
   await assert.rejects(freshGrant(null, held, NOW, never));
+});
+
+const runForward = signed({ ...annRun, thread: THREAD, purpose: "forward" });
+const runSpeaker = { token: runForward, identity: readAssertion(runForward, core.publicKey) };
+const runIssued = runTurn();
+
+test("a scheduled run's started turn gets that run's turn token and nothing else", async () => {
+  const deps = { base: BASE, key: core.publicKey };
+  const grant = await report(started, runSpeaker, null, {
+    ...deps,
+    fetch: coreAnswering(200, { assertion: runIssued }),
+  });
+  assert.deepEqual(grant, { token: runIssued, expires_at: NOW + 300, run: RUN });
+  // A member's token, or another run's, never becomes this run's grant.
+  for (const assertion of [turn(), runTurn({ run: OTHER_RUN })]) {
+    await assert.rejects(
+      report(started, runSpeaker, null, { ...deps, fetch: coreAnswering(200, { assertion }) }),
+    );
+  }
+});
+
+test("a run's grant serves only that run; a member's only that member", async () => {
+  const run = readAssertion(runIssued, core.publicKey);
+  const runHeld: TurnGrant = { token: runIssued, expires_at: NOW + 300, run: RUN };
+  assert.equal(await freshGrant(run, runHeld, NOW, never), runHeld);
+  const otherRun = run && { ...run, run: OTHER_RUN };
+  await assert.rejects(freshGrant(otherRun, runHeld, NOW, never));
+  // A member speaking in a run's session never uses the run's token, nor the run a member's.
+  await assert.rejects(freshGrant(ann, runHeld, NOW, never));
+  await assert.rejects(freshGrant(run, held, NOW, never));
+  // Renewal keeps the run: the core must answer with the same run's token.
+  const next = runTurn({ expires_at: NOW + 600 });
+  const renewed = await renewGrant(
+    BASE,
+    "wrun_1",
+    runHeld,
+    core.publicKey,
+    coreAnswering(200, { assertion: next }),
+  );
+  assert.deepEqual(renewed, { token: next, expires_at: NOW + 600, run: RUN });
+  const wrong = coreAnswering(200, { assertion: turn({ expires_at: NOW + 600 }) });
+  await assert.rejects(renewGrant(BASE, "wrun_1", runHeld, core.publicKey, wrong));
 });
 
 test("renewal posts the held token and the session, and checks what comes back", async () => {

@@ -66,7 +66,8 @@ export function mandateConnection(ctx: Ctx) {
     // eve requires one for an authenticated dynamic connection: whose tools these are.
     instanceKey: instanceKeyOf(caller),
     description:
-      "Mandate: the tools this person's agent may use (reading web pages, submitting forms). " +
+      "Mandate: the tools this person's agent may use (web pages and browser sessions, web " +
+      "search, memory, asking colleagues, schedules). " +
       "The core decides every call; some calls wait for the owner's approval.",
     protocolVersionDiscovery: false,
     // Asks exactly where the agent's policy asks, so this connection's response policy applies.

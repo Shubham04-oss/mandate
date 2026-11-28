@@ -1094,6 +1094,29 @@ Tools appear through MCP with no eve change. What eve needs:
 | `agent/instructions.md` | a few plain sentences, below |
 | tests | the eve cases of section 12 |
 
+As built (T4):
+
+- **Principal type stays `user`.** eve's types allow any string, but eve's user-scoped MCP
+  connection (the `mandate` connection, `principalType: "user"`) refuses a session whose current
+  principal is any other type (`principal_required`, `eve/dist/src/runtime/connections/principal.js`).
+  So a run's session auth is `principalType: "user"` with `principalId:
+  "<tenant>:agent:<agent>:<run>"` and attributes `principal: "agent"` and `run`; the distinct id is
+  what keeps a member's later message from matching it. `lib/caller.ts` builds this one auth for
+  `channels/eve.ts` and `channels/mandate.ts` (`sessionAuth`).
+- **The turn grant** (`lib/state.ts`) holds `member` or `run`, never both. The registry's and
+  renewal's answer must be a turn token for the same member or the same run, and a held grant
+  serves only that caller, so a member speaking in a run's session never uses the run's token, nor
+  the run a member's.
+- **eve's HTTP channel** refuses an agent-principal token that names no `conversation` (a web run
+  always names the one the core opened). `/mandate/v1/sessions` takes agent-principal forward
+  tokens for any target, as it takes members'; the core sends them only for Slack.
+- **The approval policy** denies an agent-principal caller unless the session's initiator is the
+  same run (same tenant and agent); a member may speak in a run's session as before. Decisions
+  still come only from `_meta["mandate/decision"]`, whatever the tool's name.
+- **Pending results and wakes need no eve code:** a `Pending` result is an ordinary tool result,
+  and a wake arrives as an ordinary turn of the requester (`EveClient::send` or
+  `/mandate/v1/sessions`). The instructions say how to treat both.
+
 Instruction lines (T4 words them; one or two sentences each):
 
 - A scheduled run has nobody to ask: do the task, report briefly; if a call waits for approval, say

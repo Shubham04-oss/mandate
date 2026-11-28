@@ -65,7 +65,8 @@ export interface Caller {
 /**
  * The agent-wide approval policy. Searching the catalog runs; anything else that is not a core
  * tool is denied; a core tool the core does not list is denied; an `ask` tool pauses for a person.
- * Any error denies. `list` fetches the listing with the turn's token.
+ * Only the listing's `_meta` decides, never a tool's name. Any error denies. `list` fetches the
+ * listing with the turn's token.
  */
 export async function approvalFor(
   toolName: string,
@@ -79,13 +80,20 @@ export async function approvalFor(
   }
   const { current, initiator } = caller;
   // Multiplayer: any member of the session's tenant may speak to its agent, and the core's gate
-  // decides each call with that speaker. Another tenant or agent, or no member, never runs.
+  // decides each call with that speaker. Another tenant or agent never runs.
   if (
     !current ||
     !initiator ||
-    current.member === undefined ||
     current.tenant !== initiator.tenant ||
     current.agent !== initiator.agent
+  ) {
+    return { type: "denied", reason: "This turn has no valid caller." };
+  }
+  // A scheduled run's token speaks only in the session that run started (docs/tools.md §4.3); the
+  // core binds each run to one conversation.
+  if (
+    current.principal === "agent" &&
+    (initiator.principal !== "agent" || current.run !== initiator.run)
   ) {
     return { type: "denied", reason: "This turn has no valid caller." };
   }

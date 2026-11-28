@@ -5,21 +5,17 @@ import type { KeyObject } from "node:crypto";
 import { extractBearerToken, UnauthenticatedError } from "eve/channels/auth";
 import { defaultEveAuth, type EveMessageContext, eveChannel } from "eve/channels/eve";
 import { coreKey, verifyAssertion } from "#lib/assertion.ts";
-import { AUTHENTICATOR, mandateAttributes } from "#lib/caller.ts";
+import { sessionAuth } from "#lib/caller.ts";
 
 /** The session auth for a request carrying a valid `turn` or `answer` token, else null (401). */
 export function mandateRouteAuth(request: Request, key: KeyObject, nowSecs: number) {
   const token = extractBearerToken(request.headers.get("authorization"));
   const a = token ? verifyAssertion(token, key, nowSecs) : null;
-  if (!token || !a || a.member === undefined) return null;
+  if (!token || !a) return null;
   if (a.purpose !== "turn" && a.purpose !== "answer") return null;
-  return {
-    authenticator: AUTHENTICATOR,
-    issuer: "mandate",
-    principalType: "user",
-    principalId: `${a.tenant}:${a.member}`,
-    attributes: mandateAttributes({}, a, token, "web"),
-  };
+  // A scheduled run's web token always names the conversation the core opened for it.
+  if (a.principal === "agent" && a.conversation === undefined) return null;
+  return sessionAuth(a, token, "web");
 }
 
 /** A message needs a `turn` token: an `answer` token only answers (answers skip `onMessage`). */
