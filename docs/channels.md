@@ -108,7 +108,9 @@ counts as unlinked.
 
 **Unlinked senders are never forwarded.** The core answers them itself with a link prompt (Slack: a
 DM from the app, since `Adapter::prompt_link` knows the sender but not the channel; WhatsApp or SMS
-reply), at most once per hour per sender. Bots, including our own app, are dropped.
+reply), at most once per hour per sender, and only for a message that would be forwarded once
+linked (a mention, a DM, or a thread the agent is bound to): ordinary channel chatter prompts nobody.
+Bots, including our own app, are dropped.
 
 **Which agent answers.** In order: the agent already bound to the thread (`channel_threads.agent`);
 else the installation's agent, if the org set one (a team bot app); else the sender's personal
@@ -194,7 +196,10 @@ Every new field is optional, so tokens minted today still parse.
 `POST /private/v1/assertions/renew` (section 6.3). The registry and renewal accept a token up to
 **2 hours past expiry** (`RENEW_GRACE`), because a turn can wait an hour on an approval and a queued
 turn can start long after its forward token was minted. Renewal needs a live conversation, a matching
-eve session and an open turn by that member, so a leaked token cannot outlive its turn.
+eve session and an open turn by that member, so a leaked token cannot outlive its turn. *As built:*
+a `turn` token reporting `session.started` or `turn.started` must itself be live (no grace), since
+each answer is a fresh turn token and the two could otherwise re-mint each other forever; a
+`session.ended` report takes any signed token for its own session (it mints nothing).
 
 **eve attribute names** (set by eve's route auth or the route wrapper; overwrite any same-named
 attribute, never merge): `tenant`, `principal`, `member` (absent for an agent principal), `agent`,
@@ -228,7 +233,8 @@ What the gateway does with a verified request, in order:
 4. Lifecycle (`app_uninstalled`, `tokens_revoked`): disable the installation and publish
    `channel.removed.v1` in one transaction.
 5. Dedupe by the provider's event id (`channel_inbound`); a repeat is `200` and not forwarded.
-6. Sender: bot → drop; no live link → link prompt, then `200`.
+6. Sender: bot → drop; no live link → link prompt, then `200`. *As built:* the link prompt
+   comes after step 9's filter, so only a message that would be forwarded once linked prompts.
 7. Core actions: a Slack `block_actions` with `action_id` `mandate:decide`, or a Twilio
    `ButtonPayload` starting `d1.`, goes to `CoreActions` (stream B, section 8). Never forwarded.
 8. Other interactive payloads (eve's `eve_input:` actions included) → dropped. eve renders no
@@ -314,7 +320,7 @@ not), in addition to the tunnel's own `/v1`-only rule.
 
 | Method and path | Auth | Request | Response | Errors |
 | --- | --- | --- | --- | --- |
-| `POST /private/v1/sessions/report` | Bearer `forward` or `turn` token, up to 2 h past expiry | `{ "event": "session.started" \| "turn.started" \| "turn.settled" \| "session.ended", "session_id", "channel": "<eve channel kind>", "continuation_token"?, "turn_id"?, "predecessor"? }` | started events: `{ "conversation", "assertion", "expires_at" }` (a turn token for this turn's speaker); others: `{}` | 401; 403 binding mismatch; 409 session belongs to another conversation; 422 |
+| `POST /private/v1/sessions/report` | Bearer `forward` or `turn` token, up to 2 h past expiry (a `turn` token on a started event: live; `session.ended`: any expiry) | `{ "event": "session.started" \| "turn.started" \| "turn.settled" \| "session.ended", "session_id", "channel": "<eve channel kind>", "continuation_token"?, "turn_id"?, "predecessor"? }` | started events: `{ "conversation", "assertion", "expires_at" }` (a turn token for this turn's speaker); others: `{}` | 401; 403 binding mismatch; 409 session belongs to another conversation; 422 |
 | `POST /private/v1/assertions/renew` | Bearer `turn` token, up to 2 h past expiry | `{ "session_id" }` | `{ "assertion", "expires_at" }` | 401; 403 no open turn by this member, or conversation finished; 409 session mismatch |
 | `POST /private/v1/channels/slack/api/{method}` | `x-mandate-proxy-key` + dummy bot token `xoxb-mandate-<team>` | Slack Web API body (form or JSON) | Slack's response, rewritten (`upload_url`) | Slack-shaped `200 { "ok": false, "error": "mandate_<reason>" }`: `unauthorized`, `not_installed`, `method_not_allowed`, `channel_not_bound`, `invalid`, `withheld` |
 | `GET /private/v1/channels/slack/files/{*path}` | proxy key + dummy token | — | the file, streamed (at most 25 MiB) | 401; 403 not this team's file; 413 |
@@ -333,11 +339,19 @@ not), in addition to the tunnel's own `/v1`-only rule.
 - A session whose `predecessor` is the conversation's `eve_session` (eve replaced a stranded run, as
   the 1.5 upgrade does) keeps the conversation: update `eve_session`, reset `eve_cursor` to 0.
 - A new session on a thread whose conversation finished (eve's 30-day idle end) gets a new
-  conversation, `handoff_from` the old one, and the thread rebinds.
+  conversation, `handoff_from` the old one, and the thread rebinds. *As built:* a conversation
+  whose `session.ended` never arrived counts as ended once it has been quiet (`updated_at`) past
+  eve's 30-day idle end: a new `session.started` on its thread finishes it (`state` `idle`,
+  `conversation.finished.v1` in the same transaction) and starts the new one, so a fixed thread
+  (a WhatsApp phone) is never stuck on 409.
 - A turn token must name a conversation whose `eve_session` is `session_id` (web sessions report
-  this way too).
+  this way too). The turn token answered carries the conversation's own space (none on the web),
+  never the space the presented token names.
 - `turn.started` inserts `conversation_turns`; `turn.settled` sets `settled_at`; `session.ended`
-  only kicks the relay, which finishes the conversation as it does today.
+  only kicks the relay, which finishes the conversation as it does today. It is accepted with a
+  token of any age, but only for the conversation's current session: it never binds or replaces
+  one.
+- A failed store answers 500 with a fixed message; the database error is logged, never sent.
 
 **The proxy** (section 7 for the guard):
 
@@ -348,7 +362,9 @@ not), in addition to the tunnel's own `/v1`-only rule.
 4. Writes name a `channel` that has a `channel_spaces` row for this installation with a thread whose
    `last_inbound_at` is within 24 h, or a DM the core opened for a handoff.
 5. Strip `username`, `icon_url`, `icon_emoji`, `as_user`; force `unfurl_links` and `unfurl_media`
-   to `false` (an unfurl makes Slack fetch a URL the model chose).
+   to `false` (an unfurl makes Slack fetch a URL the model chose). *As built:* every `*_url` and
+   `*_icon` key of a legacy `attachments[]` entry (`image_url`, `thumb_url`, `author_icon`,
+   `footer_icon`, ...) is stripped for the same reason.
 6. Guard (section 7). Then call `https://slack.com/api/<method>` with the real token from the
    credential store (cached up to 5 minutes).
 7. Rewrite `upload_url` in `files.getUploadURLExternal` answers to
@@ -361,9 +377,14 @@ Initial Slack allowlist (the spike confirms the exact set eve 1.5 uses): `auth.t
 `assistant.threads.setSuggestedPrompts`, `reactions.add`, `reactions.remove`,
 `conversations.info`, `conversations.replies`, `files.getUploadURLExternal`,
 `files.completeUploadExternal`, and, read from eve 1.5's Slack code, `chat.getPermalink` and
-`conversations.open`. *As built:* step 4 applies to every call that names a channel (`channel` or
-`channel_id`), reads included, so `conversations.replies` cannot read a channel without a live
-thread; a `chat.update` is guarded and paced like a stream piece (eve 1.5 edits its reply as it
+`conversations.open`. *As built:* step 4 applies to every call, reads included, so
+`conversations.replies` cannot read a channel without a live thread. Every channel key is read
+(`channel`, `channel_id`, and `channels` as a comma list); a body naming more than one distinct
+channel, or a key that is not a string, is `invalid`. Only `auth.test`,
+`files.getUploadURLExternal` and `conversations.open` (by `users`) may name no channel; any other
+method naming none is `invalid`, `files.completeUploadExternal` included. A file path is checked
+as the parsed `files.slack.com` URL, which is the URL fetched: a path that parsing changes
+(`%2e` dot segments, for instance) is 403; a `chat.update` is guarded and paced like a stream piece (eve 1.5 edits its reply as it
 streams), and a newer edit of the same message replaces one still waiting for its pass.
 
 **How eve authenticates to the proxy:** eve's channel `api.fetch` override adds
@@ -415,7 +436,11 @@ guard error withholds it (fail closed), exactly as the relay does for the web to
   *ponytail: kept in process; one core task.*
 - **Long replies:** eve uploads replies over 12,000 characters as a snippet. The proxy guards the
   upload bytes (text types only; eve has no sandbox, so other types are refused) and
-  `initial_comment`.
+  `initial_comment`. *As built:* the upload names no channel, so a blocked upload is never sent to
+  Slack but is answered `200`; the `files.completeUploadExternal` that shares it is refused
+  `withheld` and writes the audit row and `message.withheld.v1` for the channel and thread it
+  names. *ponytail: kept in process; an upload eve never completes within 10 minutes is dropped
+  unaudited (logged).*
 - **Twilio** (stream E): `Body` of `Messages.json`, and the text of any Content variables.
 - **Cards the core renders** (approvals, section 8) are built from approval rows. The arguments
   summary passes the guard before it is put on any card; if it is blocked, the card says "Open in
@@ -812,7 +837,7 @@ Messages are grouped by tenant and deduplicated by event id, as today.
 | --- | --- | --- | --- | --- | --- |
 | `approval-notify` | `approval.requested.v1` | 20 | 1500 s | `channels::notify::ApprovalNotify`: one card per decider per linked channel, and the thread card (B; `Deliver` impls from A and E) | `channels_enabled` |
 | `card-update` | `approval.decided.v1`, `approval.expired.v1` | 20 | 1500 s | `channels::notify::CardUpdate`: edits every card the core posted for the approval (B) | `channels_enabled` |
-| `channel-cleanup` | `channel.removed.v1` | 20 | 1500 s | `channels::credentials::Cleanup`: revokes the provider token, deletes its secret (A) | `channels_enabled` |
+| `channel-cleanup` | `channel.removed.v1` | 20 | 1500 s | `channels::credentials::Cleanup`: revokes the provider token, deletes its secret (A). *As built:* skips the revoke when a live installation of the same workspace holds the identical token (Slack can hand a reinstall the same one) | `channels_enabled` |
 | `agent-resume` (existing) | `approval.decided.v1`, + `approval.expired.v1` | 5 | 900 s | `api::conversations::Resume`: answers eve approve or deny (B) | always |
 | `posthog` (existing) | + every new type in 10.2 | 50 | 3300 s | unchanged mapping, extended (B) | always (reads once telemetry is on) |
 | `email` (existing) | `approval.requested.v1` | 20 | 1500 s | unchanged | `email_enabled` |

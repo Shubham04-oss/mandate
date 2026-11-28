@@ -256,26 +256,35 @@ impl Gateway {
             tx.commit().await?;
             return Ok(("ignored", ok()));
         };
-        let Some(member) = identity::member_for(&mut tx, user).await? else {
-            record(&mut tx, inst.id, m.event_id.as_deref()).await?;
-            tx.commit().await?;
-            let res = self.prompt(adapter, Some(&inst), user).await;
-            return Ok(("unlinked", res));
-        };
+        // Outside a mention, a DM and a bound thread, nothing is forwarded (nor anyone prompted).
         let bound = bound_thread(&mut tx, inst.id, &m.thread).await?;
-        let starter_only = match &bound {
-            Some(b) => {
-                settings::multiplayer(&mut tx, Some(&b.space)).await? == Multiplayer::StarterOnly
-                    && b.starter.as_ref().is_some_and(|s| *s != member)
-            }
-            None => false,
-        };
-        // Outside a mention, a DM and a bound thread, nothing is forwarded.
-        if (bound.is_none() && !m.opens) || starter_only {
+        if bound.is_none() && !m.opens {
             record(&mut tx, inst.id, m.event_id.as_deref()).await?;
             tx.commit().await?;
             return Ok(("ignored", ok()));
         }
+        // Only the thread's starter is forwarded where the space says so.
+        let starter = match &bound {
+            Some(b)
+                if settings::multiplayer(&mut tx, Some(&b.space)).await?
+                    == Multiplayer::StarterOnly =>
+            {
+                b.starter.clone()
+            }
+            _ => None,
+        };
+        let linked = identity::member_for(&mut tx, user).await?;
+        let unlinked = linked.is_none();
+        let Some(member) = linked.filter(|who| starter.as_ref().is_none_or(|s| s == who)) else {
+            record(&mut tx, inst.id, m.event_id.as_deref()).await?;
+            tx.commit().await?;
+            // An unlinked sender is prompted only where linking would get the message forwarded.
+            if unlinked && starter.is_none() {
+                let res = self.prompt(adapter, Some(&inst), user).await;
+                return Ok(("unlinked", res));
+            }
+            return Ok(("ignored", ok()));
+        };
         let space = upsert_space(&mut tx, inst.id, &m.space.0, m.space.1).await?;
         let agent = match bound.as_ref().map(|b| b.agent.clone()) {
             Some(a) => Some(a),

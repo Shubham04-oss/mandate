@@ -250,6 +250,116 @@ async fn a_write_to_a_channel_without_a_live_thread_is_refused() {
 
 #[tokio::test]
 #[ignore]
+async fn every_channel_key_is_checked_and_a_body_names_at_most_one_live_target() {
+    let e = env().await;
+    for (method, body, want) in [
+        // Each channel-naming key is checked against a live thread.
+        (
+            "chat.postMessage",
+            json!({ "channel": "C2", "text": "hi" }),
+            "mandate_channel_not_bound",
+        ),
+        (
+            "assistant.threads.setStatus",
+            json!({ "channel_id": "C2", "thread_ts": "1.1", "status": "x" }),
+            "mandate_channel_not_bound",
+        ),
+        (
+            "files.completeUploadExternal",
+            json!({ "channels": "C2", "files": [{ "id": "F1" }] }),
+            "mandate_channel_not_bound",
+        ),
+        // More than one target, in one key or across keys, is refused.
+        (
+            "files.completeUploadExternal",
+            json!({ "channels": "C1,C2", "files": [{ "id": "F1" }] }),
+            "mandate_invalid",
+        ),
+        (
+            "chat.postMessage",
+            json!({ "channel": "C1", "channel_id": "C2", "text": "hi" }),
+            "mandate_invalid",
+        ),
+        (
+            "files.completeUploadExternal",
+            json!({ "channel_id": "C1", "channels": "C2", "files": [{ "id": "F1" }] }),
+            "mandate_invalid",
+        ),
+        (
+            "chat.postMessage",
+            json!({ "channel": ["C1"], "text": "hi" }),
+            "mandate_invalid",
+        ),
+        // A method that names a channel must name one, reads and completions included.
+        (
+            "chat.postMessage",
+            json!({ "text": "hi" }),
+            "mandate_invalid",
+        ),
+        ("conversations.info", json!({}), "mandate_invalid"),
+        (
+            "files.completeUploadExternal",
+            json!({ "files": [{ "id": "F1" }] }),
+            "mandate_invalid",
+        ),
+    ] {
+        let v = api(&e, method, body.clone()).await;
+        assert_eq!(error(&v), Some(want), "{method} {body}");
+    }
+    assert!(e.slack.calls().is_empty());
+    // One live target, however it is named, and the methods that name no channel, go out.
+    for (method, body) in [
+        ("chat.postMessage", json!({ "channel": "C1", "text": "hi" })),
+        (
+            "chat.postMessage",
+            json!({ "channel": "C1", "channel_id": "C1", "text": "hi" }),
+        ),
+        (
+            "assistant.threads.setStatus",
+            json!({ "channel_id": "C1", "thread_ts": "1.1", "status": "x" }),
+        ),
+        (
+            "files.completeUploadExternal",
+            json!({ "channels": "C1", "files": [{ "id": "F1" }] }),
+        ),
+        ("auth.test", json!({})),
+        (
+            "files.getUploadURLExternal",
+            json!({ "filename": "a", "length": 1 }),
+        ),
+        ("conversations.open", json!({ "users": "UANN" })),
+    ] {
+        let v = api(&e, method, body.clone()).await;
+        assert_eq!(v["ok"], true, "{method} {body}");
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn attachment_urls_slack_would_fetch_are_stripped() {
+    let e = env().await;
+    let v = api(
+        &e,
+        "chat.postMessage",
+        json!({ "channel": "C1", "text": "hi", "attachments": [{
+            "text": "att", "fallback": "f", "title_link": "https://example.com/t",
+            "image_url": "https://evil.example/i.png", "thumb_url": "https://evil.example/t.png",
+            "author_icon": "https://evil.example/a.png", "footer_icon": "https://evil.example/f.png",
+            "service_icon": "https://evil.example/s.png", "video_url": "https://evil.example/v"
+        }] }),
+    )
+    .await;
+    assert_eq!(v["ok"], true);
+    let calls = e.slack.calls();
+    let att = &calls[0].fields["attachments"][0];
+    assert_eq!(
+        att,
+        &json!({ "text": "att", "fallback": "f", "title_link": "https://example.com/t" })
+    );
+}
+
+#[tokio::test]
+#[ignore]
 async fn a_post_goes_out_with_the_real_token_stripped_of_impersonation_and_unfurls() {
     let e = env().await;
     let v = api(
@@ -536,11 +646,79 @@ async fn upload_urls_are_rewritten_and_an_upload_id_works_only_for_its_installat
 
 #[tokio::test]
 #[ignore]
+async fn a_blocked_upload_is_never_sent_and_is_audited_in_the_channel_its_completion_names() {
+    let e = env().await;
+    // An upload URL with no file to name in the completion is never handed out.
+    e.slack.answer(
+        "files.getUploadURLExternal",
+        json!({ "ok": true, "upload_url": "https://files.slack.com/upload/v1/y" }),
+    );
+    let v = api(
+        &e,
+        "files.getUploadURLExternal",
+        json!({ "filename": "a", "length": 1 }),
+    )
+    .await;
+    assert_eq!(error(&v), Some("mandate_invalid"));
+    e.slack.calls.lock().unwrap().clear();
+    e.slack.answer(
+        "files.getUploadURLExternal",
+        json!({ "ok": true, "file_id": "F9", "upload_url": "https://files.slack.com/upload/v1/z" }),
+    );
+    let v = api(
+        &e,
+        "files.getUploadURLExternal",
+        json!({ "filename": "reply.md", "length": 16 }),
+    )
+    .await;
+    let path = v["upload_url"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("http://core.internal:8080")
+        .unwrap()
+        .to_owned();
+    let req = Request::post(path)
+        .header(PROXY_KEY_HEADER, KEY)
+        .header("authorization", format!("Bearer xoxb-mandate-{}", e.team))
+        .body(Body::from("the SECRET is 42"))
+        .unwrap();
+    let res = e.router(eve_peer()).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "eve goes on to complete it");
+    assert!(e.slack.uploads.lock().unwrap().is_empty());
+    let v = api(
+        &e,
+        "files.completeUploadExternal",
+        json!({ "channel_id": "C1", "thread_ts": "1.1", "files": [{ "id": "F9", "title": "r" }] }),
+    )
+    .await;
+    assert_eq!(error(&v), Some("mandate_withheld"));
+    assert_eq!(e.slack.methods(), vec!["files.getUploadURLExternal"]);
+    assert_eq!(
+        withheld_audits(&e).await,
+        vec![("ann".into(), "withheld".into(), "guard_blocked".into())]
+    );
+    let events: Vec<Value> = outbox(&e.s, &e.t)
+        .await
+        .into_iter()
+        .filter(|(k, _)| k == "message.withheld.v1")
+        .map(|(_, d)| d)
+        .collect();
+    assert_eq!(
+        events,
+        vec![
+            json!({ "agent": e.agent, "kind": "slack", "reason": "guard_blocked", "member": "ann",
+                    "conversation": e.conv })
+        ]
+    );
+}
+
+#[tokio::test]
+#[ignore]
 async fn an_upload_for_another_installation_is_not_found() {
     let e = env().await;
     e.slack.answer(
         "files.getUploadURLExternal",
-        json!({ "ok": true, "upload_url": "https://files.slack.com/upload/v1/x" }),
+        json!({ "ok": true, "file_id": "F2", "upload_url": "https://files.slack.com/upload/v1/x" }),
     );
     let v = api(
         &e,
@@ -588,6 +766,18 @@ async fn files_are_read_only_from_this_teams_files_on_slack() {
         format!("{base}files-pri/TOTHER-F1/a.txt"),
         format!("{base}https://evil.example/a.txt"),
         format!("{base}files-pri/{}-F1/../../x", e.team),
+        format!(
+            "{base}files-pri/{}-F1/%2e%2e/%2e%2e/files-pri/TOTHER-F2/a.txt",
+            e.team
+        ),
+        format!(
+            "{base}files-pri/{}-F1/.%2e/.%2e/files-pri/TOTHER-F2/a.txt",
+            e.team
+        ),
+        format!(
+            "{base}files-pri/{}-F1/%2E./%2E./files-pri/TOTHER-F2/a.txt",
+            e.team
+        ),
     ] {
         let res = e
             .router(eve_peer())
