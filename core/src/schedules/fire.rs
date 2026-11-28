@@ -2,6 +2,7 @@
 //! queue is an outside input and its message only a hint: a run starts only when the row, the
 //! settings and the creator all still allow it, and the unique key makes a repeat a no-op.
 use super::{RUN_TTL, STALE, load};
+use crate::api::conversations::{Conversations, Internal};
 use crate::events::{self, Actor, Event};
 use crate::ids::TenantId;
 use crate::settings::{self, Switch};
@@ -138,6 +139,28 @@ pub async fn apply(store: &Store, f: &Firing, now: OffsetDateTime) -> Result<Fir
                 },
             )
             .await?;
+            // A web run's conversation commits with its run; `schedule-run` starts eve on it.
+            if s.space.is_none() {
+                let mode = super::effective_mode(&mut tx, &s.agent, s.run_mode).await?;
+                let note = super::run::message(&s.title, mode, &s.prompt);
+                let internal = Internal {
+                    member: &s.created_by,
+                    agent: &s.agent,
+                    title: &s.title,
+                    note: &note,
+                    origin_request: None,
+                    run: Some(run),
+                };
+                let opened = Conversations::open_internal(&mut tx, &internal).await?;
+                sqlx::query(
+                    "update schedule_runs set conversation = $2 \
+                     where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+                )
+                .bind(run)
+                .bind(opened.id)
+                .execute(&mut *tx)
+                .await?;
+            }
             // Same transaction, same `now()`: the run's own calls still pass the gate.
             if matches!(s.when, super::When::At(_)) {
                 super::remove(&mut tx, s.id, Actor::System).await?;

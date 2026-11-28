@@ -41,6 +41,8 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 /// (`agents/agent/lib/core.ts`).
 pub const DECISION_META: &str = "mandate/decision";
 const RENEW_BODY_BYTES: usize = 1024;
+/// Where a pending tool result names its pending item (docs/tools.md 2.3).
+pub const PENDING_META: &str = "mandate/pending";
 
 pub struct AppState {
     pub store: Store,
@@ -162,7 +164,17 @@ impl ServerHandler for Mcp {
                 .instrument(tracing::info_span!("tool.call", tool = %id))
                 .await
             {
-                Ok(v) => CallToolResult::structured(v),
+                Ok(v) => {
+                    // A pending result names its item for the client (tools.md 2.3).
+                    let pending = crate::pending::pending_id(&v).map(str::to_owned);
+                    let mut r = CallToolResult::structured(v);
+                    if let Some(id) = pending {
+                        let mut m = MetaObject::new();
+                        m.0.insert(PENDING_META.to_owned(), Value::String(id));
+                        r.meta = Some(m);
+                    }
+                    r
+                }
                 Err(e @ (ToolError::InvalidArgs(_) | ToolError::Refused(_))) => {
                     CallToolResult::error(vec![ContentBlock::text(e.to_string())])
                 }

@@ -92,3 +92,10 @@ grant update (removed_at, removed_by) on memory_records to :"role";
 grant select, insert on schedules, schedule_runs to :"role";
 grant update (state, run_mode, generation, updated_at, removed_at) on schedules to :"role";
 grant update (outcome, conversation, finished_at) on schedule_runs to :"role";
+-- Agent tools, T3 (docs/tools.md 5). Pending items move only their state and bookkeeping times; a
+-- member request gains its answer or its drafting conversation once. conversations.origin_request
+-- and channel_messages.request are set on insert only.
+grant select, insert on pending_items, member_requests, tool_tasks to :"role";
+grant update (state, settled_at, resumed_at) on pending_items to :"role";
+grant update (answer, answer_audience, answered_by, answered_via, delegated_conversation)
+  on member_requests to :"role";

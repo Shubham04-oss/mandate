@@ -19,7 +19,7 @@ use mandate::gate::{Outcome, authorize_tool, list_tools};
 use mandate::ids::{AgentId, MemberId, SpaceId, TenantId, ToolId};
 use mandate::policy::{Decision, Effect, Policy};
 use mandate::schedules::fire::{Fired, Firing, apply};
-use mandate::schedules::run::{OpenInternal, Run, SessionStarter, StartError, WebRuns};
+use mandate::schedules::run::{Run, SessionStarter, StartError, WebRuns};
 use mandate::schedules::sync::{ScheduleSpec, ScheduleSync, Scheduler, SchedulerError};
 use mandate::schedules::{self, run_thread_key};
 use mandate::store::{self, Store};
@@ -979,7 +979,10 @@ async fn a_firing_starts_one_run_and_only_for_a_live_occurrence() {
         panic!("starts");
     };
     assert_eq!(fire(firing(&t, sched, 1, at), now).await, Fired::Duplicate);
-    assert_eq!(outbox(&s, &t).await, vec!["schedule.fired.v1"]);
+    assert_eq!(
+        outbox(&s, &t).await,
+        vec!["schedule.fired.v1", "conversation.started.v1"]
+    );
     // The next firing while it is open is an overlap, recorded and published nowhere.
     let next = at + Duration::hours(1);
     assert_eq!(
@@ -1037,7 +1040,10 @@ async fn a_firing_starts_one_run_and_only_for_a_live_occurrence() {
             "skipped_inactive"
         ]
     );
-    assert_eq!(outbox(&s, &t).await, vec!["schedule.fired.v1"]);
+    assert_eq!(
+        outbox(&s, &t).await,
+        vec!["schedule.fired.v1", "conversation.started.v1"]
+    );
 }
 
 #[tokio::test]
@@ -1083,7 +1089,11 @@ async fn a_one_time_schedule_is_removed_by_its_firing_and_its_run_goes_on() {
     let (run, conv) = started(&s, &t, sched).await;
     assert_eq!(
         outbox(&s, &t).await,
-        vec!["schedule.fired.v1", "schedule.removed.v1"]
+        vec![
+            "schedule.fired.v1",
+            "conversation.started.v1",
+            "schedule.removed.v1"
+        ]
     );
     let state: Vec<(String,)> = query(&s, &t, "select state from schedules").await;
     assert_eq!(state[0].0, "removed");
@@ -1208,12 +1218,12 @@ async fn schedule_sync_converges_on_one_aws_schedule_per_row() {
 // ---- schedule-run ----
 
 #[derive(Default)]
-struct FakeWeb(Mutex<Vec<OpenInternal>>);
+struct FakeWeb(Mutex<Vec<(TenantId, Uuid)>>);
 
 #[async_trait]
 impl WebRuns for FakeWeb {
-    async fn open_internal(&self, o: &OpenInternal) -> Result<(), StartError> {
-        self.0.lock().unwrap().push(o.clone());
+    async fn start(&self, tenant: &TenantId, conversation: Uuid) -> Result<(), StartError> {
+        self.0.lock().unwrap().push((tenant.clone(), conversation));
         Ok(())
     }
 }
@@ -1265,39 +1275,50 @@ async fn a_web_run_opens_one_conversation_for_its_creator() {
     else {
         panic!("starts");
     };
+    // The firing's transaction opened the creator's conversation for the run.
+    let rows: Vec<(Uuid, String, String, Option<Uuid>)> = query(
+        &s,
+        &t,
+        "select id, member, agent, schedule_run from conversations",
+    )
+    .await;
+    let conv = rows[0].0;
+    assert_eq!(rows, vec![(conv, "ann".into(), "ann-op".into(), Some(run))]);
+    let runs: Vec<(Option<Uuid>,)> = query(&s, &t, "select conversation from schedule_runs").await;
+    assert_eq!(runs[0].0, Some(conv));
+    let notes: Vec<(sqlx::types::Json<Value>,)> = query(
+        &s,
+        &t,
+        "select data from conversation_events where kind = 'notice'",
+    )
+    .await;
+    assert_eq!(
+        notes[0].0.0["text"],
+        "Scheduled run \"Digest\" (read_only). Task: Summarize the day"
+    );
+    assert_eq!(
+        outbox(&s, &t).await,
+        vec!["schedule.fired.v1", "conversation.started.v1"]
+    );
+    let mut tx = s.begin(&t).await.unwrap();
+    let opened = mandate::api::conversations::Conversations::opened(&mut tx, conv)
+        .await
+        .unwrap();
+    assert_eq!(opened.map(|o| o.id), Some(conv));
+    drop(tx);
+    // schedule-run starts eve on that conversation, the same one on a repeat.
     let fired = Event::ScheduleFired {
         schedule: sched,
         run,
     };
     assert!(handle(&s, &h, &t, &fired).await);
     assert!(handle(&s, &h, &t, &fired).await);
-    let opened = web.0.lock().unwrap().clone();
-    assert_eq!(opened.len(), 2);
     assert_eq!(
-        opened[0].id, opened[1].id,
-        "a repeat names the same conversation"
+        web.0.lock().unwrap().clone(),
+        vec![(t.clone(), conv), (t.clone(), conv)]
     );
-    let o = &opened[0];
-    assert_eq!(
-        (o.member.as_str(), o.agent.as_str(), o.run),
-        ("ann", "ann-op", run)
-    );
-    assert_eq!(o.key, format!("run:{run}"));
-    assert_eq!(
-        o.message,
-        "Scheduled run \"Digest\" (read_only). Task: Summarize the day"
-    );
-    let conv: Vec<(Option<Uuid>,)> = query(&s, &t, "select conversation from schedule_runs").await;
-    assert_eq!(conv[0].0, Some(o.id));
     // Without the web side wired, the run fails (bookkeeping) instead of retrying forever.
     let h = Run { web: None, ..h };
-    update(
-        &s,
-        &t,
-        "update schedule_runs set finished_at = null where id = $1",
-        run,
-    )
-    .await;
     assert!(handle(&s, &h, &t, &fired).await);
     let outcome: Vec<(String,)> = query(&s, &t, "select outcome from schedule_runs").await;
     assert_eq!(outcome[0].0, "failed");

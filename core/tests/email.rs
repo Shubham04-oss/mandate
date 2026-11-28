@@ -77,16 +77,21 @@ fn templates() -> Arc<Templates> {
         json!({"approval-requested": {
             "subject": "{{agent}} is waiting for your yes",
             "placeholders": ["email", "requester", "agent", "organization", "url", "expires_in"],
+        }, "member-request": {
+            "subject": "{{requester}} asked you something",
+            "placeholders": ["email", "requester", "agent", "organization", "url", "expires_in"],
         }})
         .to_string(),
     )
     .unwrap();
-    std::fs::write(
-        dir.path().join("approval-requested.html"),
-        format!("<p>{all}</p>"),
-    )
-    .unwrap();
-    std::fs::write(dir.path().join("approval-requested.txt"), all).unwrap();
+    for name in ["approval-requested", "member-request"] {
+        std::fs::write(
+            dir.path().join(format!("{name}.html")),
+            format!("<p>{all}</p>"),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join(format!("{name}.txt")), all).unwrap();
+    }
     Arc::new(Templates::load(dir.path(), TEMPLATES).unwrap())
 }
 

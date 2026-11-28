@@ -219,18 +219,22 @@ impl WithheldReason {
 #[serde(rename_all = "snake_case")]
 pub enum EmailTemplate {
     ApprovalRequested,
+    /// A member asked the recipient something through their agent (docs/tools.md 5.2).
+    MemberRequest,
 }
 
 impl EmailTemplate {
     pub fn as_str(self) -> &'static str {
         match self {
             EmailTemplate::ApprovalRequested => "approval_requested",
+            EmailTemplate::MemberRequest => "member_request",
         }
     }
 
     pub fn parse(s: &str) -> Option<EmailTemplate> {
         match s {
             "approval_requested" => Some(EmailTemplate::ApprovalRequested),
+            "member_request" => Some(EmailTemplate::MemberRequest),
             _ => None,
         }
     }
@@ -826,7 +830,7 @@ pub(crate) fn samples() -> Vec<Event> {
         },
         Event::EmailComplained {
             member: m.clone(),
-            template: EmailTemplate::ApprovalRequested,
+            template: EmailTemplate::MemberRequest,
         },
         Event::MemoryWritten {
             record: u,

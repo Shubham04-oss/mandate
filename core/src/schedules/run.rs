@@ -2,12 +2,13 @@
 //! `agent` principal for that run. Idempotent by event id (the consumer's inbox) and keyed by the
 //! run for eve, so a redelivery opens nothing new.
 use super::{effective_mode, live_run, load, run_thread_key};
+use crate::api::conversations::Conversations;
 use crate::assertion::{Assertion, PrincipalKind, Purpose, TTL_SECS, sign};
 use crate::channels::ThreadKey;
 use crate::channels::registry::bind_started;
 use crate::eve::{EveClient, EveError, StartTarget};
 use crate::events::{Envelope, Event, Handler, HandlerError, Source};
-use crate::ids::{AgentId, MemberId, SpaceId, TenantId};
+use crate::ids::{AgentId, SpaceId, TenantId};
 use crate::store::{Store, StoreError, Tx};
 use async_trait::async_trait;
 use ed25519_dalek::SigningKey;
@@ -41,33 +42,32 @@ impl From<StoreError> for StartError {
     }
 }
 
-/// A web conversation the core opens itself, without a browser request.
-#[derive(Debug, Clone)]
-pub struct OpenInternal {
-    pub tenant: TenantId,
-    /// Fixed before the call (on `schedule_runs.conversation`), so a repeat names the same one.
-    pub id: Uuid,
-    /// Its owner: the schedule's creator.
-    pub member: MemberId,
-    pub agent: AgentId,
-    pub title: String,
-    /// The first message, from the core.
-    pub message: String,
-    /// The run it is for (`conversations.schedule_run`); its eve calls carry an agent-principal
-    /// turn token for this run.
-    pub run: Uuid,
-    /// eve's `idempotencyKey` for the message (`run:<run>`).
-    pub key: String,
-}
-
-/// The web side of a run: stream T3's `Conversations::open_internal`. Inserts conversation
-/// `id` if absent (owner, agent, `schedule_run`, title), its first message and
-/// `conversation.started.v1` in one transaction, then `EveClient::create` and `send` with an
-/// agent-principal turn token naming the conversation and run, and starts the relay. A repeat
-/// for the same `id` starts nothing new.
+/// The web side of a run: the fire reader committed the run's conversation with it
+/// (`Conversations::open_internal`); this starts eve on it (`start_internal`, with an
+/// agent-principal turn token for the run). Once started, a repeat does nothing.
 #[async_trait]
 pub trait WebRuns: Send + Sync {
-    async fn open_internal(&self, o: &OpenInternal) -> Result<(), StartError>;
+    async fn start(&self, tenant: &TenantId, conversation: Uuid) -> Result<(), StartError>;
+}
+
+#[async_trait]
+impl WebRuns for Arc<Conversations> {
+    async fn start(&self, tenant: &TenantId, conversation: Uuid) -> Result<(), StartError> {
+        let mut tx = self.app.store.begin(tenant).await?;
+        let opened = Conversations::opened(&mut tx, conversation).await?;
+        drop(tx);
+        let Some(opened) = opened else {
+            return Ok(());
+        };
+        self.start_internal(tenant, &opened).await.map_err(|e| {
+            // eve down is worth a retry; a refused start is not.
+            if e.status().is_server_error() {
+                StartError::Retry(e.code().to_owned())
+            } else {
+                StartError::Refused(e.code().to_owned())
+            }
+        })
+    }
 }
 
 /// eve's `POST /mandate/v1/sessions`, behind a trait for tests.
@@ -100,7 +100,7 @@ impl SessionStarter for EveClient {
 pub struct Run {
     pub store: Store,
     pub signing: SigningKey,
-    /// `None` until T3's `open_internal` is wired: a web run then fails (logged).
+    /// `None` without the web conversations (no eve configured for the web): a web run fails.
     pub web: Option<Arc<dyn WebRuns>>,
     pub slack: Arc<dyn SessionStarter>,
 }
@@ -142,42 +142,23 @@ impl Run {
             fail(tx, run).await?;
             return Ok(None);
         };
-        let mode = effective_mode(tx, &s.agent, s.run_mode).await?;
-        let text = message(&s.title, mode, &s.prompt);
-        let key = format!("run:{run}");
         match &s.space {
             None => {
                 let web = self
                     .web
                     .as_ref()
                     .ok_or_else(|| StartError::Refused("web runs are not wired".into()))?;
-                // Fixed and committed first, so the gate and a repeat see the same conversation.
-                let mut own = self.store.begin(tenant).await?;
-                let id: Uuid = sqlx::query_scalar(
-                    "update schedule_runs set conversation = coalesce(conversation, $2) \
-                     where tenant_id = current_setting('mandate.tenant', true) and id = $1 \
-                     returning conversation",
-                )
-                .bind(run)
-                .bind(Uuid::new_v4())
-                .fetch_one(&mut *own)
-                .await
-                .map_err(StoreError::from)?;
-                own.commit().await.map_err(StoreError::from)?;
-                let open = OpenInternal {
-                    tenant: tenant.clone(),
-                    id,
-                    member: live.creator,
-                    agent: s.agent.clone(),
-                    title: s.title.clone(),
-                    message: text,
-                    run,
-                    key,
-                };
-                web.open_internal(&open).await?;
+                // The fire reader opened it in the transaction that recorded the run.
+                let id = live
+                    .conversation
+                    .ok_or_else(|| StartError::Refused("the run has no conversation".into()))?;
+                web.start(tenant, id).await?;
                 Ok(Some("web"))
             }
             Some(space) => {
+                let mode = effective_mode(tx, &s.agent, s.run_mode).await?;
+                let text = message(&s.title, mode, &s.prompt);
+                let key = format!("run:{run}");
                 self.slack(tenant, &s.agent, space, run, &text, &key)
                     .await?;
                 Ok(Some("slack"))

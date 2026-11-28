@@ -303,6 +303,38 @@ pub enum Destination {
     Direct { to: ExternalUser },
 }
 
+/// A member-request card (docs/tools.md 5.2): who asks, through which agent, and a link to answer
+/// on the web, where the asked member is signed in. No buttons in v1.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub request: Uuid,
+    pub state: NoticeState,
+    /// Display names; adapters escape them.
+    pub requester: String,
+    pub agent: String,
+    /// The guarded question, for the asked member's own DM only; `None` once settled.
+    pub question: Option<String>,
+    /// `{web}/requests/<id>`.
+    pub open_url: Url,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeState {
+    Waiting,
+    Delegated,
+    Answered,
+    Declined,
+    Expired,
+    Cancelled,
+}
+
+/// Where a notice goes: a new card, or an edit of one already sent.
+#[derive(Debug, Clone, Copy)]
+pub enum NoticeAt<'a> {
+    Post(&'a Destination),
+    Edit(&'a MessageRef),
+}
+
 #[async_trait]
 pub trait Deliver: Send + Sync {
     fn kind(&self) -> ChannelKind;
@@ -318,6 +350,16 @@ pub trait Deliver: Send + Sync {
         msg: &MessageRef,
         card: &Card,
     ) -> Result<(), ChannelError>;
+    /// Posts a member-request card, or edits one; answers where the card is. A kind with no
+    /// member-request cards refuses (`Refused`), so only the kinds that render them get them.
+    async fn notice(
+        &self,
+        _inst: &Installation,
+        _at: NoticeAt<'_>,
+        _notice: &Notice,
+    ) -> Result<MessageRef, ChannelError> {
+        Err(ChannelError::Refused)
+    }
 }
 
 /// Approval clicks and other actions the core handles itself (stream B implements it).

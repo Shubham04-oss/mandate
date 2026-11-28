@@ -255,6 +255,24 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   tenant at the message's generation, at a time its cron or `at` produces, under an hour old; a
   repeat is a no-op (the run's unique key). Creating a schedule asks a decider by default and binds
   title, prompt, timing, mode and conversation.
+- **A member request needs the asked member's consent** (T3, [tools.md](tools.md) 5). `ask_member`
+  only records a question; nothing of the asked member's is read or sent until they answer on the
+  web, where they are signed in, or approve the exact text their own operator drafted
+  (`member_request.answer` is External, so it always asks them, and runs only in the conversation
+  the core opened for that request). Another tenant's member, a removed one, oneself, a guest
+  speaker, a scheduled run, a member who turned requests off, a third hop, a repeat and an eleventh
+  ask in an hour are refused before anything is stored.
+- **Questions and answers are screened, fail closed.** Both pass the injection screen and the
+  output guard before they are stored; a block or an error stores nothing. A card's preview and the
+  email name only who asked; the question shows on the asked member's own DM card and on the web.
+- **Answers go to the asker.** An answer reaches the asker alone unless the asked member chose the
+  thread; in a shared space the wake carries no `asker` answer text, and `pending.get` withholds it
+  the same way. Only the asker reads or cancels their items; anyone else's is absent. A wake is
+  information, keyed by the event so it runs once, and only for an item still in the state its event
+  names; a cancelled item and a finished conversation wake nothing.
+- **Removal ends pending work in its transaction.** A member's removal cancels every request they
+  asked or were asked and every handoff they started, each with its event, at the commit that
+  removes them; a late answer, decline or release is refused.
 
 ## What a compromise of each part can do
 

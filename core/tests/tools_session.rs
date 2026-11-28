@@ -118,6 +118,7 @@ impl World {
             store: store.clone(),
             backend: backend.clone(),
             read_hosts: vec!["docs.example.com".into(), "wiki.example.com".into()],
+            web_origin: "https://app.example.com".into(),
         });
         World {
             tools: tools(sessions.clone()),
@@ -353,18 +354,135 @@ async fn while_a_person_drives_every_agent_call_but_close_is_refused() {
 
 #[tokio::test]
 #[ignore]
-async fn handoff_is_not_available_until_pending_items_land() {
+async fn a_handoff_waits_as_a_tool_task_that_release_completes() {
     let w = World::new().await;
     let t = tenant();
     seed(&w.store, &t).await;
     let ann = who(&t, "ann", "ann-bot", Some(Uuid::new_v4()));
     let id = w.open(&ann, "https://shop.example.com/").await;
     let h = json!({ "session": id, "reason": "sign in" });
+    let out = w
+        .call("web.session.handoff", &ann, h.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        (out["status"].as_str(), out["kind"].as_str()),
+        (Some("pending"), Some("tool_task"))
+    );
+    assert_eq!(
+        out["takeover_url"],
+        format!("https://app.example.com/browser/{id}")
+    );
+    let task = out["pending"].as_str().unwrap().to_owned();
+    assert_eq!(state_of(&t, &id).await.0, "human");
+    assert!(
+        w.backend
+            .calls()
+            .contains(&format!("automation be-{id} false"))
+    );
+    // While the person drives, the agent waits.
     assert_eq!(
         refused(w.call("web.session.handoff", &ann, h).await),
-        "not_yet_available"
+        "human_in_control"
     );
-    assert_eq!(state_of(&t, &id).await.0, "open");
+    let created = task_events(&t, "tool_task.created.v1").await;
+    assert_eq!(
+        created,
+        vec![json!({ "task": task, "kind": "browser_handoff", "agent": "ann-bot" })]
+    );
+    let release = format!("/v1/browser/sessions/{id}/release");
+    assert_eq!(
+        web(&w, "POST", &release, &t, Some("ann")).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(task_state(&t, &task).await, "done");
+    assert_eq!(
+        task_events(&t, "tool_task.completed.v1").await,
+        vec![json!({ "task": task, "outcome": "done" })]
+    );
+}
+
+async fn task_state(t: &TenantId, id: &str) -> String {
+    sqlx::query_scalar("select state from pending_items where tenant_id = $1 and id = $2::uuid")
+        .bind(t.as_str())
+        .bind(id)
+        .fetch_one(&admin_pool().await)
+        .await
+        .unwrap()
+}
+
+async fn task_events(t: &TenantId, ty: &str) -> Vec<Value> {
+    sqlx::query_scalar::<_, sqlx::types::Json<Value>>(
+        "select data from outbox where tenant_id = $1 and type = $2 order by seq",
+    )
+    .bind(t.as_str())
+    .bind(ty)
+    .fetch_all(&admin_pool().await)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|j| j.0)
+    .collect()
+}
+
+#[tokio::test]
+#[ignore]
+async fn closing_or_outliving_a_handed_off_session_ends_its_task() {
+    let w = World::new().await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    let ann = who(&t, "ann", "ann-bot", Some(Uuid::new_v4()));
+    let h = |id: &str| json!({ "session": id, "reason": "sign in" });
+    // Closed by the agent: cancelled.
+    let closed = w.open(&ann, "https://shop.example.com/").await;
+    let out = w
+        .call("web.session.handoff", &ann, h(&closed))
+        .await
+        .unwrap();
+    let first = out["pending"].as_str().unwrap().to_owned();
+    w.call("web.session.close", &ann, json!({ "session": closed }))
+        .await
+        .unwrap();
+    assert_eq!(task_state(&t, &first).await, "cancelled");
+    // Past its TTL: the sweep ends it `expired`.
+    let lapsed = w.open(&ann, "https://shop.example.com/").await;
+    let out = w
+        .call("web.session.handoff", &ann, h(&lapsed))
+        .await
+        .unwrap();
+    let second = out["pending"].as_str().unwrap().to_owned();
+    // The sweep visits every tenant row.
+    sqlx::query("insert into tenants (id, workos_org_id) values ($1, $1)")
+        .bind(t.as_str())
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+    sqlx::query(
+        "update browser_sessions set expires_at = now() - interval '1 minute' \
+         where tenant_id = $1 and id = $2::uuid",
+    )
+    .bind(t.as_str())
+    .bind(&lapsed)
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    sweep(&w.store, w.backend.as_ref(), OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    assert_eq!(task_state(&t, &second).await, "expired");
+    assert_eq!(
+        task_events(&t, "tool_task.completed.v1").await,
+        vec![
+            json!({ "task": first, "outcome": "cancelled" }),
+            json!({ "task": second, "outcome": "expired" }),
+        ]
+    );
+    // A release after the task ended changes nothing more.
+    let release = format!("/v1/browser/sessions/{lapsed}/release");
+    assert_eq!(
+        web(&w, "POST", &release, &t, Some("ann")).await.0,
+        StatusCode::CONFLICT
+    );
 }
 
 #[tokio::test]

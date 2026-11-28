@@ -1541,9 +1541,18 @@
     },
     "EmailTemplate": {
       "description": "Which email went out; never its content or address.",
-      "type": "string",
-      "enum": [
-        "approval_requested"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "approval_requested"
+          ]
+        },
+        {
+          "description": "A member asked the recipient something through their agent (docs/tools.md 5.2).",
+          "type": "string",
+          "const": "member_request"
+        }
       ]
     },
     "MemoryScope": {

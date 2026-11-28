@@ -59,7 +59,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `member.signed_in.v1` | `member`, `method` | every new session (`api::auth`) | `posthog` |
 | `organization.chosen.v1` | `member` | the organization picker (`api::auth`) | `posthog` |
 | `setting.changed.v1` | `by`, `setting`, + optional `space`, `kind`, `agent` | turning two-step on (`api::auth`); `settings` (`PUT`, `DELETE /v1/settings/...`) | `posthog` |
-| `email.sent.v1` | `member`, `template`, `cause` | the `email` subscriber, once SES accepts an email (`cause` is the event that asked for it) | `posthog` |
+| `email.sent.v1` | `member`, `template`, `cause` | the `email` subscriber (and `member-request-notify` through it, `template` `member_request`), once SES accepts an email (`cause` is the event that asked for it) | `posthog` |
 | `email.bounced.v1` | `member`, `template` | the SES feedback reader, on a permanent bounce | `posthog` |
 | `email.complained.v1` | `member`, `template` | the SES feedback reader, on a complaint | `posthog` |
 | `channel.installed.v1` | `installation`, `kind`, `by` | `channels::identity` (install callback, enable) | `posthog` |
@@ -67,7 +67,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `channel.removed.v1` | `installation`, `kind`, `actor` | `channels::identity` (admin), `channels::gateway` (Slack lifecycle) | `channel-cleanup`, `posthog` |
 | `channel_identity.linked.v1` | `member`, `kind` | `channels::identity` (link callback, verify) | `posthog` |
 | `channel_identity.unlinked.v1` | `member`, `kind`, `actor` | `channels::identity` (unlink; member removal in directory sync) | `posthog` |
-| `notification.sent.v1` | `kind`, `cause`, + optional `member`, `approval` | `channels::notify`, once the provider accepts a card or its edit (`cause` is the event that asked; no `member` is a thread card) | `posthog` |
+| `notification.sent.v1` | `kind`, `cause`, + optional `member`, `approval` | `channels::notify` and `pending::notify` (member-request cards, no `approval`), once the provider accepts a card or its edit (`cause` is the event that asked; no `member` is a thread card) | `posthog` |
 | `message.withheld.v1` | `agent`, `kind`, `reason`, + optional `member`, `conversation` | `channels::proxy`; `api::conversations` (relay) | `posthog` |
 | `memory.written.v1` | `record`, `scope`, `agent`, + optional `member`, `space` | `tools::memory` (save) | `posthog` |
 | `memory.removed.v1` | `record`, `actor` | `tools::memory` (forget), `api::memory` (delete) | `memory-purge`, `posthog` |
@@ -96,7 +96,10 @@ The agent tools' types (memory, schedules, member requests, tool tasks) are type
 ahead of their publishers; each stream publishes its own ([tools.md](tools.md), section 8). Their
 `data` never carries memory text, queries, questions, answers, prompts, cron expressions, titles,
 URLs or AgentCore ids; `hop` is the only number. `schedule-sync`, `schedule-run`, `memory-purge`
-and `member-request-notify` are the subscribers of tools.md section 9.
+and `member-request-notify` are the subscribers of tools.md section 9. `agent-resume` wakes the
+asking conversation on a settled member request or tool task, keyed by the event id
+(`wake:<event id>`), and `member-request-notify` sends its email through the `email` subscriber's
+claim in `email_sends`, so neither repeats on a redelivery.
 
 ## Adding an event or a subscriber
 

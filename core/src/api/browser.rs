@@ -160,8 +160,8 @@ async fn takeover(
     switch(&s, &session, &raw, false).await
 }
 
-/// Only the opener gives control back: automation on, `state = open`.
-// ponytail: completing a waiting handoff task (`done`) lands with T3's pending items.
+/// Only the opener gives control back: automation on, `state = open`; a waiting handoff task
+/// becomes `done`.
 async fn release(
     Extension(s): Extension<Arc<Sessions>>,
     session: Session,
@@ -215,6 +215,10 @@ async fn switch(
         "browser.takeover"
     };
     audit(&mut tx, &row, session, tool).await?;
+    if to_agent {
+        // The person is done: a handoff waiting on them completes, and wakes the agent.
+        crate::pending::end_handoff(&mut tx, row.id, crate::events::TaskOutcome::Done).await?;
+    }
     tx.commit().await?;
     span.record("outcome", "ok");
     Ok(StatusCode::NO_CONTENT)

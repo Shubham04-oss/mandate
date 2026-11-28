@@ -312,10 +312,12 @@ Where the build differs from, or settles, the sections above:
   setting off (2.1). Until T2's gate applies `Tool::grant`, these tools need a `grants` row like
   any other; with the switch off and no row they are neither listed nor run either way.
   `memory.spaces` is enforced in `tools::memory`, as settings.md says.
-- **Handoff waits for T3.** `web.session.handoff` checks the session as every call does, then
-  refuses `not_yet_available` (`ponytail:`); `release` does not yet complete a task, and the sweep
-  and `web.session.close` do not yet end one. No `tool_task.*` event is published until
-  `0032_pending.sql` and `pending::create` land.
+- **Handoff (completed by T3).** `web.session.handoff` turns automation off, sets `state = human`
+  and creates the tool task with `tool_task.created.v1`, returning `Pending` plus
+  `takeover_url = {MANDATE_WEB_ORIGIN}/browser/<session>` (`Sessions` gains `web_origin`).
+  `release` completes it `done`; `web.session.close` cancels it; the session sweep ends it
+  `expired` past the TTL and `cancelled` otherwise; each with `tool_task.completed.v1` in that
+  transaction.
 - **Schema.** `browser_sessions` gains `page_target` (the CDP target of the core's tab, so a later
   call reconnects to that tab) and `stopped_at` (set once AgentCore confirmed the stop; the sweep
   stops every closed row without it, which is how a removal's or a failed stop's sessions end), with
@@ -514,17 +516,19 @@ Where the build differs from, or settles, sections 2.1 and 4 to 9:
   interim note no longer holds). A `Via` tool is granted only through the tool it names; a row naming
   the `Via` tool itself does not grant it. A Cedar refusal of a granted call of a run is reported
   `run_mode`.
-- **Seams for T3 (`api/conversations.rs`).** The relay's approval-prompt decision calls
-  `gate::list` (the `Own` case), so a built-in tool's prompt on the web is answered deny until it
-  calls `gate::list_tools` with `t.grant()`. A run's web conversation (`conversations.schedule_run`
-  set) must have its relay sign agent-principal turn tokens for that run, and its asks use
-  `store::request_approval_as(.., Some(run), ..)` and `store::audit_as`, so the approval is the
-  run's. `schedules::run::WebRuns` is the trait `Conversations::open_internal` implements
-  (`OpenInternal`: conversation id, owner, agent, title, message, run, key); until it does,
-  `main.rs` wires `web: None` and a web run is marked `failed` (logged).
-- **The run's conversation id is fixed first.** `schedule-run` sets `schedule_runs.conversation`
-  in its own committed transaction, then calls `open_internal` with that id (insert if absent), so
-  a repeat names the same conversation; not one transaction with the conversation insert.
+- **Web runs, as merged with T3.** The fire reader opens a web run's conversation
+  (`Conversations::open_internal` with `run`, which records `conversations.schedule_run`) and sets
+  `schedule_runs.conversation` in the transaction that records the run; `schedule-run` then calls
+  `start_internal` (through `schedules::run::WebRuns`, implemented for `Arc<Conversations>`), which
+  sends with an agent-principal turn token. `Conversations::opened` rebuilds a committed, unstarted
+  conversation for a redelivery; once eve has its session a repeat does nothing.
+- **The relay of a run's conversation** decides approval prompts with `gate::list_tools` and each
+  tool's rule, and treats a turn with no member (`principal_kind = 'agent'`) as the run: it decides,
+  asks (`store::request_approval_as`, `audit_as`) and answers (an agent-principal `answer` token)
+  as the run, accountable to the creator. A resumed decision on a run's approval (`approvals.run`)
+  is answered as that run. Stream and cancel tokens stay the owner's member token, which eve allows
+  in a run's session (14).
+- **`_meta["mandate/pending"]`** is set by `mcp.rs` from `pending::pending_id` on a pending result.
 - **Approvals and audit of a run.** `store::{request_approval_as, consume_approval_as, audit_as}`
   take the run (`ApprovalCall::binding_for(Some(run))` binds `agent:<run>`). A refusal of a run that
   is this agent's is audited to its creator; an unknown or another agent's run is refused unaudited
@@ -666,6 +670,47 @@ reads the row (`waiting` and `working` map to `working`; `answered` and `done` t
 `declined` and `failed` to `failed`; `expired` and `cancelled` to `cancelled`), its result is
 `pending.get`'s output, and `tasks/cancel` is `pending.cancel`. The table, events and wake path do not change. T3 keeps the
 mapping in one function (`pending::task_status`) with a test, so the seam is one module.
+
+### 5.7 As T3 landed it
+
+Where the build differs from, or settles, the sections above:
+
+- **Layout.** `pending/` holds the states and transitions (`mod.rs`: `create`, `transition`,
+  `create_handoff`, `end_handoff`, `cancel_for_member`, `task_status`, the `Pending` helper
+  `result` and `pending_id`), `requests.rs` (member-request transitions shared by the tools and
+  `/v1/requests`), `sweep.rs`, `wake.rs` (what to wake, decided from the store) and `notify.rs`.
+  `0032` adds an index `tool_tasks_session` for finding a session's task.
+- **`_meta["mandate/pending"]`** is not set yet: `mcp.rs` (T2) adds it from
+  `pending::pending_id(&result)`. `pending.get` also returns `status`, the MCP Tasks status.
+- **Refusals.** A repeat is a structured result, not `isError`:
+  `{ "refused": "repeat", "pending", "kind", "state" }`, because `ToolError::Refused` carries no
+  id. Asking oneself is an invalid argument. `member_request.answer` on a settled request is
+  refused `settled`. `pending.cancel` on a tool task is an invalid argument (close the session);
+  on a request settled otherwise it answers `{ "cancelled": false, "state" }`; cancelling twice is
+  `{ "cancelled": true }` with one event. The 11th ask in an hour is `limit`.
+- **Expiry reads at once.** An open request past `expires_at` reads `expired` everywhere (tools,
+  routes, cards) and refuses a late answer (409) before the sweep marks it.
+- **Wakes.** A cancelled tool task wakes nothing (the agent or a removal chose it), like a
+  cancelled request; an expiry wakes with no answer text. The web wake writes a `notice` line to
+  `conversation_events` (`{ "text" }`); the web app ignores that kind until it renders it. eve's
+  409 for a busy turn is retried like a 5xx. WhatsApp and SMS conversations are not woken yet
+  (`ponytail:`). A wake is skipped once `resumed_at` is set.
+- **`Conversations::open_internal(tx, &Internal)`** inserts the conversation, its first line (a
+  `notice` with the core's note) and `conversation.started.v1` in the caller's transaction;
+  `start_internal(tenant, &Opened)` creates eve's session and sends the note after commit, marking
+  the conversation failed if eve refuses. `Internal.run` makes the first turn's token an agent
+  principal for that run; T2 adds `schedule_run` to the insert once `0031` lands, and the relay's
+  token for a run conversation.
+- **Cards.** `Deliver::notice(inst, NoticeAt::Post(dest) | NoticeAt::Edit(msg), &Notice)` defaults
+  to `Refused`; Slack posts to a DM only. The question is on the card only while the request is
+  open; the preview is "<name> asked you something".
+- **Email** is the `email` subscriber's: `member-request-notify` holds the same `Arc<Email>` and
+  calls `Email::member_request`, which claims in `email_sends` like approval email. New
+  `EmailTemplate` value `member_request` and template `member-request` (who asked, through which
+  agent, the organization, the link; never the question).
+- **Delegating** opens the drafting conversation in the delegation's transaction; if eve then
+  fails the request stays `working` and can still be answered directly, not delegated again
+  (`ponytail:`). Delegations count against the member's conversation starts per minute.
 
 ## 6. Database
 

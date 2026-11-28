@@ -1,2 +1,70 @@
-//! The pending sweep: expires member requests (docs/tools.md, section 5.5).
-//! Owned by stream T3; a stub until it lands, with no behaviour.
+//! The pending sweep (docs/tools.md 5.5): once a minute, member requests past their expiry become
+//! `expired`, each with `member_request.expired.v1` in that transaction. A tool task ends with its
+//! browser session instead (the session sweep, `tools::session`).
+use crate::events::{self, Event};
+use crate::ids::TenantId;
+use crate::store::{Store, StoreError, Tx};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+/// Expires this tenant's open member requests past `now`; returns them.
+pub async fn expire(tx: &mut Tx, now: OffsetDateTime) -> Result<Vec<Uuid>, StoreError> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "update pending_items set state = 'expired', settled_at = $1 \
+         where tenant_id = current_setting('mandate.tenant', true) and id in ( \
+           select id from pending_items where tenant_id = current_setting('mandate.tenant', true) \
+           and kind = 'member_request' and state in ('waiting', 'working') and expires_at <= $1 \
+           for update skip locked) \
+         and state in ('waiting', 'working') returning id",
+    )
+    .bind(now)
+    .fetch_all(&mut **tx)
+    .await?;
+    for &request in &ids {
+        events::publish(tx, Event::MemberRequestExpired { request }).await?;
+    }
+    Ok(ids)
+}
+
+/// One pass over every tenant, each in its own transaction, so one tenant's failure leaves the
+/// others swept.
+pub async fn sweep(store: &Store, now: OffsetDateTime) -> Result<usize, StoreError> {
+    let mut tx = store.begin_untenanted().await?;
+    let tenants: Vec<String> = sqlx::query_scalar("select id from tenants order by id")
+        .fetch_all(&mut *tx)
+        .await?;
+    drop(tx);
+    let mut n = 0;
+    // ponytail: one small indexed query per tenant per minute, like the approval sweep.
+    for t in tenants {
+        let swept = async {
+            let tenant = TenantId::parse(&t)?;
+            let mut tx = store.begin(&tenant).await?;
+            let ids = expire(&mut tx, now).await?;
+            tx.commit().await?;
+            Ok::<_, StoreError>(ids.len())
+        }
+        .await;
+        match swept {
+            Ok(k) => n += k,
+            Err(e) => tracing::error!(error = %e, "pending sweep failed for a tenant"),
+        }
+    }
+    Ok(n)
+}
+
+/// Starts the pending sweep: once a minute, until aborted.
+pub fn spawn_sweep(store: Store) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            match sweep(&store, OffsetDateTime::now_utc()).await {
+                Ok(0) => {}
+                Ok(expired) => tracing::info!(expired, "member requests expired"),
+                Err(e) => tracing::error!(error = %e, "pending sweep failed"),
+            }
+        }
+    })
+}

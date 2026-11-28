@@ -4,7 +4,9 @@
 use super::browser::{check_url, parse_url, reject_nul, tool_id};
 use super::{GrantRule, Standing, Tool, ToolError};
 use crate::assertion::Assertion;
+use crate::events::TaskOutcome;
 use crate::ids::{MemberId, TenantId, ToolId};
+use crate::pending;
 use crate::policy::Effect;
 use crate::store::{Store, StoreError, Tx};
 use async_trait::async_trait;
@@ -223,6 +225,8 @@ pub struct Sessions {
     pub backend: Arc<dyn SessionBackend>,
     /// `MANDATE_READ_HOSTS`: an open on these hosts is a Read, as `web.read_page` splits it.
     pub read_hosts: Vec<String>,
+    /// `MANDATE_WEB_ORIGIN`: a handoff's `takeover_url` is `{web}/browser/<session>`.
+    pub web_origin: String,
 }
 
 impl Sessions {
@@ -395,13 +399,41 @@ impl Sessions {
         Ok(page_json(page))
     }
 
-    /// Checks the session as any call does, then stops: a handoff is a pending tool task.
-    // ponytail: handoff needs T3's pending items (0032_pending.sql, pending::create); until they
-    // land it changes nothing and says so.
+    /// Hands the browser to the person: automation off, `state = human`, and a pending tool task
+    /// that ends with the session (docs/tools.md 5.3). The takeover URL is a web page that asks for
+    /// the live view after sign-in, not itself a credential.
     async fn handoff(&self, who: &Assertion, id: Uuid) -> Result<Value, ToolError> {
+        let member = who.speaker().ok_or(ToolError::Refused("agent_principal"))?;
         let mut tx = self.store.begin(&who.tenant).await.map_err(db)?;
-        self.own(&mut tx, who, id, false).await?;
-        Err(ToolError::Refused("not_yet_available"))
+        let row = self.own(&mut tx, who, id, false).await?;
+        self.backend
+            .set_automation(&row.backend_session, false)
+            .await?;
+        sqlx::query(
+            "update browser_sessions set state = 'human', last_used_at = now() \
+             where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        let task = Uuid::new_v4();
+        let item = pending::New {
+            id: task,
+            kind: pending::Kind::ToolTask,
+            agent: &who.agent,
+            requested_by: member,
+            conversation: who.conversation,
+            space: who.space.as_ref(),
+            expires_at: row.expires_at,
+        };
+        pending::create_handoff(&mut tx, &item, id)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        let mut out = pending::result(task, pending::Kind::ToolTask, row.expires_at);
+        out["takeover_url"] = json!(format!("{}/browser/{id}", self.web_origin));
+        Ok(out)
     }
 
     async fn close_by_agent(&self, who: &Assertion, id: Uuid) -> Result<Value, ToolError> {
@@ -412,8 +444,11 @@ impl Sessions {
             Err(e) => return already_closed(&mut tx, who, id).await.ok_or(e),
         };
         close(&mut tx, id, "agent").await.map_err(db)?;
+        // A handoff still waiting for the person ends with the session: the agent chose it.
+        pending::end_handoff(&mut tx, id, TaskOutcome::Cancelled)
+            .await
+            .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        // ponytail: a waiting handoff task is cancelled here once T3's pending items land.
         stop_now(
             &self.store,
             self.backend.as_ref(),
@@ -719,7 +754,7 @@ pub async fn sweep(
         let swept = async {
             let tenant = TenantId::parse(&t)?;
             let mut tx = store.begin(&tenant).await?;
-            sqlx::query(
+            let swept: Vec<(Uuid, String)> = sqlx::query_as(
                 "update browser_sessions b set state = 'closed', closed_at = $1, closed_reason = \
                    case when b.expires_at <= $1 then 'expired' \
                         when b.state = 'open' and b.last_used_at <= $1 - interval '10 minutes' then 'idle' \
@@ -731,12 +766,21 @@ pub async fn sweep(
                    and (s.expires_at <= $1 \
                      or (s.state = 'open' and s.last_used_at <= $1 - interval '10 minutes') \
                      or c.finished_at is not null) \
-                   for update of s skip locked)",
+                   for update of s skip locked) \
+                 returning b.id, b.closed_reason",
             )
             .bind(now)
-            .execute(&mut *tx)
+            .fetch_all(&mut *tx)
             .await?;
-            // ponytail: an expired session's handoff task completes `expired` once T3 lands.
+            // A handoff ends with its session: past its TTL it expired; otherwise nobody waits.
+            for (id, reason) in swept {
+                let outcome = if reason == "expired" {
+                    TaskOutcome::Expired
+                } else {
+                    TaskOutcome::Cancelled
+                };
+                pending::end_handoff(&mut tx, id, outcome).await?;
+            }
             let due: Vec<(Uuid, String)> = sqlx::query_as(
                 "select id, backend_session from browser_sessions \
                  where tenant_id = current_setting('mandate.tenant', true) \
