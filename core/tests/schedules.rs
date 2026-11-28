@@ -892,6 +892,104 @@ async fn a_guest_or_a_run_cannot_create_and_limits_hold() {
 
 #[tokio::test]
 #[ignore]
+async fn a_create_under_standing_links_no_earlier_approval() {
+    let s = app_store().await;
+    let t = tenant();
+    seed(&t).await;
+    let tools = mandate::tools::schedule::tools(s.clone());
+    let create = tools[0].clone();
+    let conv = Some(Uuid::new_v4());
+    let ann = member_who(&t, "ann", "ann-op", conv);
+    let gate = || {
+        let (s, who, rule) = (s.clone(), ann.clone(), create.grant());
+        async move {
+            authorize_tool(
+                &s,
+                &policy(),
+                &who,
+                &tool("schedule.create"),
+                &rule,
+                Effect::Write,
+                &create_args("Summarize my inbox"),
+                OffsetDateTime::now_utc(),
+            )
+            .await
+        }
+    };
+    let Outcome::Ask { approval } = gate().await else {
+        panic!("asks by default");
+    };
+    let mut tx = s.begin(&t).await.unwrap();
+    assert!(approve(&mut tx, approval, &member("ann")).await.unwrap());
+    tx.commit().await.unwrap();
+    assert_eq!(gate().await, Outcome::Run);
+    create
+        .call(&ann, create_args("Summarize my inbox"))
+        .await
+        .unwrap();
+    // Creation becomes standing: the same call runs unasked and spends nothing.
+    set(&t, "org", "", "schedules.creation", json!("run")).await;
+    assert_eq!(gate().await, Outcome::Run);
+    create
+        .call(&ann, create_args("Summarize my inbox"))
+        .await
+        .unwrap();
+    let rows: Vec<(Option<Uuid>,)> = query(
+        &s,
+        &t,
+        "select approval from schedules order by created_at, id",
+    )
+    .await;
+    let mut linked: Vec<Option<Uuid>> = rows.into_iter().map(|(a,)| a).collect();
+    linked.sort();
+    assert_eq!(linked, vec![None, Some(approval)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn concurrent_creates_never_pass_the_cap() {
+    let s = app_store().await;
+    let t = tenant();
+    seed(&t).await;
+    for _ in 0..(schedules::PER_AGENT - 1) {
+        schedule(&t, "ann-op", "ann", "read_only", None, None).await;
+    }
+    // Open the pool's connections first, so the creates really run side by side.
+    let mut warm = vec![];
+    for _ in 0..8 {
+        warm.push(s.begin(&t).await.unwrap());
+    }
+    drop(warm);
+    let create = mandate::tools::schedule::tools(s.clone())[0].clone();
+    let ann = member_who(&t, "ann", "ann-op", None);
+    let start = Arc::new(tokio::sync::Barrier::new(8));
+    let calls = (0..8).map(|i| {
+        let (create, ann, start) = (create.clone(), ann.clone(), start.clone());
+        tokio::spawn(async move {
+            start.wait().await;
+            create.call(&ann, create_args(&format!("task {i}"))).await
+        })
+    });
+    let mut ok = 0;
+    for c in calls.collect::<Vec<_>>() {
+        match c.await.unwrap() {
+            Ok(_) => ok += 1,
+            Err(ToolError::Refused("limit")) => {}
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+    assert_eq!(ok, 1, "one create fills the last place");
+    let live: Vec<(i64,)> = query(
+        &s,
+        &t,
+        "select count(*) from schedules where state <> 'removed'",
+    )
+    .await;
+    assert_eq!(live[0].0, schedules::PER_AGENT);
+}
+
+#[tokio::test]
+#[ignore]
 async fn list_and_cancel_act_for_the_creator_or_a_decider_only() {
     let s = app_store().await;
     let t = tenant();

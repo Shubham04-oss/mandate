@@ -195,7 +195,14 @@ impl Tool for CreateTool {
                 (ChannelKind::Slack, Some(space.clone()))
             }
         };
-        // ponytail: two concurrent creates can pass the caps together, one over at most.
+        // One create per tenant at a time, so concurrent ones cannot pass the caps together.
+        sqlx::query(
+            "select pg_advisory_xact_lock(hashtextextended('schedule.create:' \
+               || current_setting('mandate.tenant', true), 0))",
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         let (agent_n, org_n): (i64, i64) = sqlx::query_as(
             "select count(*) filter (where agent = $1), count(*) from schedules \
              where tenant_id = current_setting('mandate.tenant', true) and state <> 'removed'",
@@ -207,7 +214,8 @@ impl Tool for CreateTool {
         if agent_n >= PER_AGENT || org_n >= PER_ORG {
             return Err(ToolError::Refused("limit"));
         }
-        // The approval the gate just spent on exactly this call, if it asked one.
+        // The approval the gate spent on this call, read from the `run` audit row it just
+        // committed for it: none when it ran under standing. An approval links one schedule only.
         let binding = ApprovalCall {
             agent: &who.agent,
             member,
@@ -217,11 +225,20 @@ impl Tool for CreateTool {
         }
         .binding();
         let approval: Option<Uuid> = sqlx::query_scalar(
-            "select id from approvals where tenant_id = current_setting('mandate.tenant', true) \
-             and agent = $1 and binding = $2 and used_at is not null order by used_at desc limit 1",
+            "select a.id from approvals a where a.tenant_id = current_setting('mandate.tenant', true) \
+             and a.agent = $1 and a.binding = $2 and a.used_at is not null \
+             and a.id = (select u.approval_id from audit u \
+               where u.tenant_id = current_setting('mandate.tenant', true) and u.agent = $1 \
+               and u.member = $3 and u.tool = $4 and u.args_hash = $5 and u.decision = 'run' \
+               and u.principal_kind = 'member' order by u.id desc limit 1) \
+             and not exists (select 1 from schedules s where s.tenant_id = a.tenant_id \
+               and s.approval = a.id)",
         )
         .bind(who.agent.as_str())
         .bind(binding.as_slice())
+        .bind(member.as_str())
+        .bind(self.id.as_str())
+        .bind(crate::gate::args_hash(&args).as_slice())
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
