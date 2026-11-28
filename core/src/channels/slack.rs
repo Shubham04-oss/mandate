@@ -3,8 +3,8 @@
 //! `SlackDeliver` for the cards the core posts itself.
 use super::{
     Adapter, Card, CardState, ChannelError, ChannelKind, CredentialKey, CredentialStore, Deliver,
-    Destination, ExternalId, ExternalUser, Inbound, InstallKey, Installation, MessageRef, Outbound,
-    Secret, Sender, SpaceKind, ThreadKey,
+    Destination, ExternalId, ExternalUser, Inbound, InstallKey, Installation, MessageRef, Notice,
+    NoticeAt, NoticeState, Outbound, Secret, Sender, SpaceKind, ThreadKey,
 };
 use crate::events::Decision;
 use async_trait::async_trait;
@@ -882,6 +882,35 @@ pub fn card_blocks(card: &Card) -> (String, Value) {
     (preview, Value::Array(blocks))
 }
 
+/// Block Kit for a member-request card: who asks and through which agent, the question on the
+/// asked member's own DM while it waits, its state, and a link to answer on the web. The
+/// notification preview never carries the question.
+pub fn notice_blocks(n: &Notice) -> (String, Value) {
+    let requester = escape(&n.requester);
+    let agent = escape(&n.agent);
+    let preview = format!("{requester} asked you something");
+    let state = match n.state {
+        NoticeState::Waiting => "Waiting for your answer.",
+        NoticeState::Delegated => "Your agent is drafting an answer for you to approve.",
+        NoticeState::Answered => "Answered.",
+        NoticeState::Declined => "Declined.",
+        NoticeState::Expired => "Expired.",
+        NoticeState::Cancelled => "Cancelled.",
+    };
+    let mut head = format!("*{requester} asks you, through {agent}:*");
+    if let Some(q) = &n.question {
+        // Quoted line by line, so the question reads as theirs, not as the card's own text.
+        let quoted: Vec<String> = escape(q).lines().map(|l| format!(">{l}")).collect();
+        head = format!("{head}\n{}", quoted.join("\n"));
+    }
+    let blocks = json!([
+        { "type": "section", "text": { "type": "mrkdwn", "text": format!("{head}\n{state}") } },
+        { "type": "context", "elements": [{ "type": "mrkdwn",
+            "text": format!("<{}|Open in Mandate to answer>", n.open_url) }] },
+    ]);
+    (preview, blocks)
+}
+
 fn via_name(k: ChannelKind) -> &'static str {
     match k {
         ChannelKind::Web => "the web",
@@ -982,6 +1011,47 @@ impl Deliver for SlackDeliver {
         f.insert("text".into(), json!(text));
         f.insert("blocks".into(), blocks);
         self.send(inst, "chat.update", f).await.map(drop)
+    }
+
+    async fn notice(
+        &self,
+        inst: &Installation,
+        at: NoticeAt<'_>,
+        notice: &Notice,
+    ) -> Result<MessageRef, ChannelError> {
+        let (text, blocks) = notice_blocks(notice);
+        let mut f = Map::new();
+        f.insert("text".into(), json!(text));
+        f.insert("blocks".into(), blocks);
+        match at {
+            // Only a direct message: a question is for the asked member alone.
+            NoticeAt::Post(Destination::Direct { to }) => {
+                let user = to.id.as_str().split_once(':').map(|(_, u)| u);
+                f.insert(
+                    "channel".into(),
+                    json!(user.ok_or(ChannelError::Malformed)?),
+                );
+                f.insert("unfurl_links".into(), json!(false));
+                f.insert("unfurl_media".into(), json!(false));
+                let answer = self.send(inst, "chat.postMessage", f).await?;
+                let (Some(channel), Some(ts)) = (answer["channel"].as_str(), answer["ts"].as_str())
+                else {
+                    return Err(ChannelError::Malformed);
+                };
+                MessageRef::parse(&format!("{channel}:{ts}")).map_err(|_| ChannelError::Malformed)
+            }
+            NoticeAt::Post(Destination::Thread { .. }) => Err(ChannelError::Refused),
+            NoticeAt::Edit(msg) => {
+                let (channel, ts) = msg
+                    .as_str()
+                    .split_once(':')
+                    .ok_or(ChannelError::Malformed)?;
+                f.insert("channel".into(), json!(channel));
+                f.insert("ts".into(), json!(ts));
+                self.send(inst, "chat.update", f).await?;
+                Ok(msg.clone())
+            }
+        }
     }
 }
 

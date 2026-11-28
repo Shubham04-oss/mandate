@@ -5,12 +5,13 @@ use crate::api::session::{self, Session};
 use crate::api::{ApiError, ApiState, Input, approvals, ratelimit};
 use crate::assertion::{Assertion, Purpose, TTL_SECS, sign};
 use crate::channels::ChannelKind;
-use crate::eve::{EveClient, EveError, EveSessionId, Fact, Record};
+use crate::eve::{EveClient, EveError, EveSessionId, Fact, Record, StartTarget};
 use crate::events::{self, Decision as Decided, Envelope, Handler, HandlerError, Source};
 use crate::gate::{self, args_hash};
 use crate::guard::{Guard, NOTICE, screen};
 use crate::ids::{AgentId, MemberId, SpaceId, TenantId, ToolId};
 use crate::mcp::AppState;
+use crate::pending::{self, wake};
 use crate::policy::Decision;
 use crate::store::{self, AuditEntry, StoreError, Tx};
 use async_trait::async_trait;
@@ -29,6 +30,7 @@ use std::convert::Infallible;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use time::OffsetDateTime;
+use tracing::Instrument;
 use uuid::Uuid;
 
 const MAX_MESSAGE_BYTES: usize = 16 * 1024;
@@ -238,6 +240,18 @@ impl Conversations {
             &self.who(tenant, &c.member, &c.agent, c.at(), Purpose::Turn),
             &self.app.assertion_signing_key,
         )
+    }
+
+    /// The signed-in member's turn token for their new web conversation `id`.
+    fn member_token(&self, session: &Session, agent: &AgentId, id: Uuid) -> String {
+        let who = self.who(
+            &session.tenant,
+            &session.member,
+            agent,
+            (id, None),
+            Purpose::Turn,
+        );
+        sign(&who, &self.app.assertion_signing_key)
     }
 
     /// An `answer` token: eve's mandate connection accepts an approval answer only with one, so
@@ -1156,14 +1170,16 @@ async fn conversation_json(tx: &mut Tx, id: Uuid) -> Result<Value, sqlx::Error> 
         .await
 }
 
-/// The `agent-resume` consumer of `approval.decided.v1` and `approval.expired.v1`: resumes the
-/// turns waiting on it (an expired one is answered deny).
+/// The `agent-resume` consumer: `approval.decided.v1` and `approval.expired.v1` resume the turns
+/// waiting on the approval (an expired one is answered deny); a settled pending item
+/// (`member_request.answered.v1`, `.declined.v1`, `.expired.v1`, `tool_task.completed.v1`)
+/// wakes the conversation that asked (docs/tools.md 5.4).
 pub struct Resume(pub Arc<Conversations>);
 
 #[async_trait]
 impl Handler for Resume {
     async fn handle(&self, tx: &mut Tx, env: &Envelope) -> Result<(), HandlerError> {
-        // Only the core decides approvals: an app source's event resumes nothing.
+        // Only the core decides approvals and settles items: an app source's event does nothing.
         if env.source != Source::core() {
             return Ok(());
         }
@@ -1173,9 +1189,175 @@ impl Handler for Resume {
                 approval, decision, ..
             }) => (approval, Some(decision)),
             Ok(events::Event::ApprovalExpired { approval }) => (approval, None),
+            Ok(e) if wake::handles(&e) => return self.0.wake(tx, env, &e).await,
             _ => return Ok(()),
         };
         self.0.resume(tx, &env.tenant, approval, decision).await
+    }
+}
+
+/// How an eve failure on a wake is handled: transport errors, faults and a busy turn come back.
+fn wake_failed(e: EveError) -> Result<(), HandlerError> {
+    match e {
+        e @ EveError::Request(_) => Err(HandlerError::Retry(e.to_string())),
+        // A busy turn's 409 ends when the turn does; the agent usually stops right after asking.
+        EveError::Status(code) if code >= 500 || code == 409 => {
+            Err(HandlerError::Retry(format!("eve answered {code}")))
+        }
+        e => {
+            tracing::warn!(error = %e, "eve refused a wake; skipped");
+            Ok(())
+        }
+    }
+}
+
+impl Conversations {
+    /// Delivers the wake `pending::wake::plan` decides as a new turn of the requester, keyed by
+    /// the event so a redelivery runs it once; then records `resumed_at`.
+    async fn wake(
+        self: &Arc<Self>,
+        tx: &mut Tx,
+        env: &Envelope,
+        event: &events::Event,
+    ) -> Result<(), HandlerError> {
+        let span = tracing::info_span!(
+            "pending.wake",
+            kind = tracing::field::Empty,
+            outcome = tracing::field::Empty
+        );
+        let w = match wake::plan(tx, &env.tenant, event).await? {
+            Ok(w) => w,
+            Err(skip) => {
+                span.record("outcome", skip.as_str());
+                return Ok(());
+            }
+        };
+        span.record("kind", w.kind.as_str());
+        let key = format!("wake:{}", env.id);
+        let row: Option<(String, Option<Uuid>, Option<String>)> = sqlx::query_as(
+            "select channel, thread, space from conversations \
+             where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+        )
+        .bind(w.conversation)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(StoreError::from)?;
+        let delivered = match row {
+            Some((channel, _, None)) if channel == "web" => {
+                self.wake_web(&env.tenant, &w, &key)
+                    .instrument(span.clone())
+                    .await?
+            }
+            Some((channel, Some(thread), Some(space))) if channel == "slack" => {
+                self.wake_slack(tx, &env.tenant, &w, thread, &space, &key)
+                    .instrument(span.clone())
+                    .await?
+            }
+            // ponytail: WhatsApp and SMS wakes wait for stream E's proactive sends (tools.md 5.4).
+            _ => false,
+        };
+        if delivered {
+            pending::mark_resumed(tx, w.item).await?;
+        }
+        span.record("outcome", if delivered { "woken" } else { "skipped" });
+        Ok(())
+    }
+
+    /// A web conversation: the wake is a message eve runs as the requester's turn, and a notice
+    /// in the conversation's log (not a message the member typed).
+    async fn wake_web(
+        self: &Arc<Self>,
+        tenant: &TenantId,
+        w: &wake::Wake,
+        key: &str,
+    ) -> Result<bool, HandlerError> {
+        let Some(c) = load(&self.app.store, tenant, w.conversation, None).await? else {
+            return Ok(false);
+        };
+        let who = self.who(tenant, &w.requester, &c.agent, c.at(), Purpose::Turn);
+        let token = sign(&who, &self.app.assertion_signing_key);
+        if let Err(e) = self.eve.send(&token, &c.eve, &w.text, key).await {
+            if matches!(e, EveError::Gone) {
+                self.give_up(tenant, w.conversation, GiveUp::Ended).await?;
+            }
+            return wake_failed(e).map(|()| false);
+        }
+        let mut tx = self.app.store.begin(tenant).await?;
+        lock(&mut tx, w.conversation)
+            .await
+            .map_err(StoreError::from)?;
+        push(&mut tx, w.conversation, "notice", json!({ "text": w.text }))
+            .await
+            .map_err(StoreError::from)?;
+        set_state(&mut tx, w.conversation, "working")
+            .await
+            .map_err(StoreError::from)?;
+        tx.commit().await.map_err(StoreError::from)?;
+        self.kick(tenant, w.conversation);
+        Ok(true)
+    }
+
+    /// A Slack thread: eve starts (or continues) the thread's session with a forward token naming
+    /// it, so the reply lands where the question was asked.
+    async fn wake_slack(
+        &self,
+        tx: &mut Tx,
+        tenant: &TenantId,
+        w: &wake::Wake,
+        thread: Uuid,
+        space: &str,
+        key: &str,
+    ) -> Result<bool, HandlerError> {
+        let row: Option<(String, Option<String>)> = sqlx::query_as(
+            "select t.thread_key, i.external_id from channel_threads t \
+             join channel_installations i on i.tenant_id = t.tenant_id and i.id = t.installation \
+             where t.tenant_id = current_setting('mandate.tenant', true) and t.id = $1 \
+             and i.disabled_at is null",
+        )
+        .bind(thread)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(StoreError::from)?;
+        let Some((thread_key, Some(team))) = row else {
+            return Ok(false);
+        };
+        let Some((channel, ts)) = crate::channels::ThreadKey::parse(&thread_key)
+            .ok()
+            .and_then(|k| {
+                crate::channels::slack::split_thread_key(&k)
+                    .map(|(c, t)| (c.to_owned(), t.to_owned()))
+            })
+        else {
+            return Ok(false);
+        };
+        let a = Assertion {
+            tenant: tenant.clone(),
+            principal: Some(crate::assertion::PrincipalKind::Member),
+            member: Some(w.requester.clone()),
+            agent: w.agent.clone(),
+            run: None,
+            space: Some(SpaceId::parse(space).map_err(StoreError::from)?),
+            conversation: Some(w.conversation),
+            thread: Some(thread),
+            body: None,
+            purpose: Some(Purpose::Forward),
+            expires_at: OffsetDateTime::now_utc().unix_timestamp() + TTL_SECS,
+        };
+        let token = sign(&a, &self.app.assertion_signing_key);
+        // ponytail: eve's `threadTs` continuation of a bound thread is spike 5 (tools.md 16).
+        let target = StartTarget::Slack {
+            team_id: team,
+            channel_id: channel,
+            thread_ts: Some(ts),
+        };
+        match self
+            .eve
+            .start(&token, &target, Some(&w.text), &[], key)
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(e) => wake_failed(e).map(|()| false),
+        }
     }
 }
 
@@ -1247,7 +1429,8 @@ async fn start(
     )
     .await?;
     tx.commit().await?;
-    let json = launch(&api, &s, &session, &agent, id, text, seq).await?;
+    let token = s.member_token(&session, &agent, id);
+    let json = launch(&s, &session.tenant, &token, id, text, seq).await?;
     Ok((StatusCode::CREATED, Json(json)).into_response())
 }
 
@@ -1268,34 +1451,24 @@ async fn personal_agent(tx: &mut Tx, member: &MemberId) -> Result<AgentId, ApiEr
 }
 
 /// Opens eve's session for a web conversation already committed (row, first message at `seq`,
-/// event) and hands it that message. Returns the conversation in the list's shape.
+/// event) and hands it that message with `token`, the turn token of whoever speaks first.
+/// Returns the conversation in the list's shape.
 async fn launch(
-    api: &ApiState,
     s: &Arc<Conversations>,
-    session: &Session,
-    agent: &AgentId,
+    tenant: &TenantId,
+    token: &str,
     id: Uuid,
     text: &str,
     seq: i64,
 ) -> Result<Value, ApiError> {
-    let token = sign(
-        &s.who(
-            &session.tenant,
-            &session.member,
-            agent,
-            (id, None),
-            Purpose::Turn,
-        ),
-        &s.app.assertion_signing_key,
-    );
     // A session first, with no turn: a create that is lost or repeated leaves at most an idle session.
     let failed = |err: StoreError| {
         tracing::error!(error = %err, conversation = %id, "failed start not recorded; row left working");
     };
-    let eve = match s.eve.create(&token, &id.to_string()).await {
+    let eve = match s.eve.create(token, &id.to_string()).await {
         Ok(eve) => eve,
         Err(e) => {
-            s.give_up(&session.tenant, id, GiveUp::NeverStarted)
+            s.give_up(tenant, id, GiveUp::NeverStarted)
                 .await
                 .unwrap_or_else(failed);
             tracing::warn!(error = %e, "eve create failed");
@@ -1308,7 +1481,7 @@ async fn launch(
     };
     // A session eve made but the row never names is never used: the conversation failed to start.
     let recorded = async {
-        let mut tx = api.store.begin(&session.tenant).await?;
+        let mut tx = s.app.store.begin(tenant).await?;
         sqlx::query(
             "update conversations set eve_session = $2 \
              where tenant_id = current_setting('mandate.tenant', true) and id = $1",
@@ -1325,15 +1498,96 @@ async fn launch(
     let json = match recorded {
         Ok(json) => json,
         Err(e) => {
-            s.give_up(&session.tenant, id, GiveUp::NeverStarted)
+            s.give_up(tenant, id, GiveUp::NeverStarted)
                 .await
                 .unwrap_or_else(failed);
             return Err(e.into());
         }
     };
-    s.deliver(&session.tenant, id, &eve, &token, text, seq)
-        .await?;
+    s.deliver(tenant, id, &eve, token, text, seq).await?;
     Ok(json)
+}
+
+/// A conversation the core opens itself (docs/tools.md 4.4, 5.2): a delegated request's drafting
+/// conversation, or a scheduled run's web conversation. It is a web conversation of `member`
+/// with `agent`, whose first message is the core's `note`.
+pub struct Internal<'a> {
+    pub member: &'a MemberId,
+    pub agent: &'a AgentId,
+    pub title: &'a str,
+    pub note: &'a str,
+    /// The request a drafting conversation answers (`conversations.origin_request`).
+    pub origin_request: Option<Uuid>,
+    /// A scheduled run: its first turn runs as the `agent` principal for this run, not as `member`.
+    pub run: Option<Uuid>,
+}
+
+/// A conversation `open_internal` inserted; `start_internal` starts it once that commits.
+#[derive(Debug, Clone)]
+pub struct Opened {
+    pub id: Uuid,
+    seq: i64,
+    member: MemberId,
+    agent: AgentId,
+    note: String,
+    run: Option<Uuid>,
+}
+
+impl Conversations {
+    /// Inserts the conversation, its first message and `conversation.started.v1` in the caller's
+    /// transaction, so it commits with the change that asked for it. No eve call: that is
+    /// `start_internal`, after the commit.
+    pub async fn open_internal(tx: &mut Tx, o: &Internal<'_>) -> Result<Opened, StoreError> {
+        let id = Uuid::new_v4();
+        let title: String = o.title.chars().take(80).collect();
+        sqlx::query(
+            "insert into conversations (tenant_id, id, member, agent, eve_session, title, state, \
+             origin_request) values (current_setting('mandate.tenant'), $1, $2, $3, '', $4, \
+             'working', $5)",
+        )
+        .bind(id)
+        .bind(o.member.as_str())
+        .bind(o.agent.as_str())
+        .bind(&title)
+        .bind(o.origin_request)
+        .execute(&mut **tx)
+        .await?;
+        // The core's note, shown as a notice: nobody typed it.
+        let seq = push(tx, id, "notice", json!({ "text": o.note })).await?;
+        let event = events::Event::ConversationStarted {
+            conversation: id,
+            channel: Some(ChannelKind::Web),
+            handoff_from: None,
+        };
+        events::publish(tx, event).await?;
+        Ok(Opened {
+            id,
+            seq,
+            member: o.member.clone(),
+            agent: o.agent.clone(),
+            note: o.note.to_owned(),
+            run: o.run,
+        })
+    }
+
+    /// Opens eve's session for a conversation `open_internal` committed and hands it the note.
+    /// A failure marks the conversation failed (eve refused it) or leaves it to a retry.
+    pub async fn start_internal(
+        self: &Arc<Self>,
+        tenant: &TenantId,
+        o: &Opened,
+    ) -> Result<(), ApiError> {
+        let mut who = self.who(tenant, &o.member, &o.agent, (o.id, None), Purpose::Turn);
+        if let Some(run) = o.run {
+            who.member = None;
+            who.principal = Some(crate::assertion::PrincipalKind::Agent);
+            who.run = Some(run);
+        }
+        let token = sign(&who, &self.app.assertion_signing_key);
+        launch(self, tenant, &token, o.id, &o.note, o.seq)
+            .await
+            .map(drop)
+    }
 }
 
 #[derive(Deserialize)]
@@ -1506,7 +1760,8 @@ async fn continue_on(
     )
     .await?;
     tx.commit().await?;
-    launch(&api, &s, &session, &agent, id, &note, seq).await?;
+    let token = s.member_token(&session, &agent, id);
+    launch(&s, &session.tenant, &token, id, &note, seq).await?;
     let body = json!({ "conversation": id.to_string() });
     Ok((StatusCode::CREATED, Json(body)).into_response())
 }
