@@ -49,6 +49,17 @@
 
 - A session re-checks the member's WorkOS membership and role at most every 5 minutes; a membership
   that is gone or inactive ends the session. Admin rights can lag a WorkOS change by that window.
+
+## Removal
+
+- A member leaves one way, whatever noticed it (a directory event, a WorkOS membership event in the
+  60-second sync, or the session re-check), in one transaction: grants to them, their unspent
+  approvals (asked for or given), their team rows and sessions go, their personal agent is disabled,
+  and `member.removed.v1` is published. WorkOS saying nothing (an outage) removes no one.
+- Grants a member gave others stay after they leave (`granted_by` still names them), so teammates
+  don't lose access without warning.
+- A deleted team loses its members and grants; its bots are disabled, with their grants and unspent
+  approvals gone.
 - If WorkOS can't be reached, the stored membership is used for up to 1 hour after the last good
   check, then requests answer 503 until WorkOS answers again. So stale admin rights last at most 1 hour.
 - The org picker comes before sign-in finishes, so it shows no tenant data (no people or agent counts).

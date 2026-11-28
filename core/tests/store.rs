@@ -474,3 +474,92 @@ async fn leaving_a_team_drops_your_unspent_approvals() {
 fn store_team(s: &str) -> mandate::ids::TeamId {
     mandate::ids::TeamId::parse(s).unwrap()
 }
+
+/// ORY-94: a deleted team's bots stop, and nothing granted or pending for them survives.
+#[tokio::test]
+#[ignore]
+async fn deleting_a_team_disables_its_bots_and_voids_their_approvals() {
+    let s = app_store().await;
+    let t = tenant();
+    let now = OffsetDateTime::now_utc();
+    for (id, team) in [("opsbot", "ops"), ("devbot", "dev")] {
+        seed(
+            &t,
+            "insert into agents (tenant_id, id, kind, owner_team) values ($1, $2, 'team', $3)",
+            &[id, team],
+        )
+        .await;
+        grant(
+            &t,
+            "agent",
+            id,
+            "mail.send",
+            false,
+            now + Duration::hours(1),
+        )
+        .await;
+    }
+    seed(
+        &t,
+        "insert into teams (tenant_id, id) values ($1, 'ops'), ($1, 'dev')",
+        &[],
+    )
+    .await;
+    let mut tx = s.begin(&t).await.unwrap();
+    // (agent, spent): Ops' unspent approval is voided; spent ones and Dev's stay.
+    let mut ids = Vec::new();
+    for (i, (a, spent)) in [("opsbot", false), ("opsbot", true), ("devbot", false)]
+        .into_iter()
+        .enumerate()
+    {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "insert into approvals (tenant_id, id, agent, tool, args, args_hash, requested_by, expires_at, used_at) \
+             values ($1, $2, $3, 'mail.send', '{}', $4, 'ann', $5, $6)",
+        )
+        .bind(t.as_str())
+        .bind(id)
+        .bind(a)
+        .bind(vec![i as u8; 32])
+        .bind(now + Duration::hours(1))
+        .bind(spent.then_some(now))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        ids.push(id);
+    }
+    store::delete_team(&mut tx, &store_team("ops"))
+        .await
+        .unwrap();
+    let mut left: Vec<Uuid> = sqlx::query_scalar("select id from approvals")
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    left.sort();
+    let mut want = vec![ids[1], ids[2]];
+    want.sort();
+    assert_eq!(left, want);
+    let grants: Vec<String> = sqlx::query_scalar("select principal_id from grants")
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(grants, ["devbot"]);
+    assert!(
+        store::agent_parents(&mut tx, &agent("opsbot"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store::agent_parents(&mut tx, &agent("devbot"))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let reason: Option<String> =
+        sqlx::query_scalar("select disabled_reason from agents where id = 'opsbot'")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(reason.as_deref(), Some("owner_removed"));
+}

@@ -2,6 +2,8 @@
 //! database holds only their SHA-256, so a leaked table cannot be replayed as cookies.
 use super::auth::AuthError;
 use super::{ApiError, ApiState, csrf_ok};
+use crate::events::Actor;
+use crate::identity;
 use crate::ids::{MemberId, TenantId};
 use crate::store::{StoreError, Tx};
 use axum::extract::{FromRef, FromRequestParts};
@@ -92,19 +94,23 @@ async fn recheck(
         return within_grace(session, verified_at, now);
     };
     // `Some(is_admin)` while the membership is active; a member or org WorkOS cannot be asked about is not kept.
-    let active = match ids {
+    // `removed` only on WorkOS's own answer that the membership is gone or inactive.
+    let (active, removed) = match ids {
         (Some(user), Some(org)) => match s.auth.memberships(&user).await {
-            Ok(ms) => ms
-                .into_iter()
-                .find(|m| m.active && m.org == org)
-                .map(|m| m.role == "admin"),
-            Err(AuthError::NotFound) => None,
+            Ok(ms) => {
+                let active = ms
+                    .into_iter()
+                    .find(|m| m.active && m.org == org)
+                    .map(|m| m.role == "admin");
+                (active, active.is_none())
+            }
+            Err(AuthError::NotFound) => (None, true),
             Err(e) => {
                 tracing::warn!(error = %e, "membership re-check failed");
                 return within_grace(session, verified_at, now);
             }
         },
-        _ => None,
+        _ => (None, false),
     };
     let mut tx = s.store.begin(&session.tenant).await?;
     sqlx::query(
@@ -126,9 +132,16 @@ async fn recheck(
             .await?;
             session.is_admin = is_admin;
         }
+        // Without directory sync this is how removal is noticed (ORY-94): everything goes, not just this session.
+        None if removed => {
+            identity::remove_member(&mut tx, &session.member, Actor::System).await?;
+        }
         None => delete(&mut tx, token).await?,
     }
     tx.commit().await?;
+    if removed {
+        tracing::info!(tenant = %session.tenant, member = %session.member, "member removed at membership re-check");
+    }
     match active {
         Some(_) => Ok(session),
         None => Err(ApiError::signed_out()),

@@ -671,6 +671,22 @@ async fn member_exists(tx: &mut store::Tx, member: &MemberId) -> Result<bool, St
     .await?)
 }
 
+/// The one way a person leaves, whatever noticed it (directory, WorkOS membership, session
+/// re-check). Always removes (fail closed), but records only someone who was a member; true if so.
+pub async fn remove_member(
+    tx: &mut store::Tx,
+    member: &MemberId,
+    actor: Actor,
+) -> Result<bool, StoreError> {
+    let existed = member_exists(tx, member).await?;
+    store::remove_member(tx, member).await?;
+    if existed {
+        let member = member.clone();
+        events::publish(tx, Event::MemberRemoved { member, actor }).await?;
+    }
+    Ok(existed)
+}
+
 /// Which table a directory name belongs to.
 #[derive(Clone, Copy)]
 enum Named {
@@ -742,13 +758,7 @@ async fn apply(
             events::publish(&mut tx, event).await?;
         }
         Change::RemoveMember(id) => {
-            // Always removes (fail closed), but records only someone who was a member.
-            let existed = member_exists(&mut tx, &id).await?;
-            store::remove_member(&mut tx, &id).await?;
-            if existed {
-                let actor = Actor::Directory;
-                events::publish(&mut tx, Event::MemberRemoved { member: id, actor }).await?;
-            }
+            remove_member(&mut tx, &id, Actor::Directory).await?;
         }
         Change::Team { id, group, name } => {
             store::upsert_team(&mut tx, &id, &group).await?;

@@ -624,11 +624,13 @@ async fn removed_user_loses_grants_and_pending_approvals() {
         .await
         .unwrap();
     assert_eq!(tm, 0);
-    let grants: Vec<String> = sqlx::query_scalar("select principal_id from grants")
-        .fetch_all(&mut *tx)
-        .await
-        .unwrap();
-    assert_eq!(grants, ["directory_group_eng"]);
+    // The grant to her is gone; the one she gave Bob's bot stays (ORY-93 decision 4).
+    let grants: Vec<String> =
+        sqlx::query_scalar("select principal_id from grants order by principal_id")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(grants, ["bob-bot", "directory_group_eng"]);
     let left: Vec<(String, String, bool)> = sqlx::query(
         "select agent, requested_by, used_at is not null as used from approvals order by used, agent",
     )
