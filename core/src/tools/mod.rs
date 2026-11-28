@@ -21,6 +21,9 @@ pub enum ToolError {
     InvalidArgs(String),
     #[error("backend error: {0}")]
     Backend(String),
+    /// The tool's own refusal after the gate ran (docs/tools.md 2.4); the reason is shown to the agent.
+    #[error("refused: {0}")]
+    Refused(&'static str),
 }
 
 /// Whether a call's tool counts as granted at all (docs/tools.md 2.1); a later stage still decides.

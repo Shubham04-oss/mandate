@@ -81,3 +81,8 @@ grant update (value, updated_by, updated_at) on settings to :"role";
 -- Turns are appended and settled.
 grant select, insert on conversation_turns to :"role";
 grant update (settled_at) on conversation_turns to :"role";
+-- Agent tools, T1 (docs/tools.md 3.2, 3.3). Browser sessions are bookkeeping that mirrors
+-- AgentCore; a memory record's index row is only ever marked removed.
+grant select, insert on browser_sessions, memory_records to :"role";
+grant update (state, last_used_at, closed_at, closed_reason, stopped_at) on browser_sessions to :"role";
+grant update (removed_at, removed_by) on memory_records to :"role";

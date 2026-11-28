@@ -158,7 +158,7 @@ impl ServerHandler for Mcp {
                 .await
             {
                 Ok(v) => CallToolResult::structured(v),
-                Err(e @ ToolError::InvalidArgs(_)) => {
+                Err(e @ (ToolError::InvalidArgs(_) | ToolError::Refused(_))) => {
                     CallToolResult::error(vec![ContentBlock::text(e.to_string())])
                 }
                 // The agent is untrusted: backend detail goes to the operator log only.
