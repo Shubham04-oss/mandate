@@ -1144,6 +1144,46 @@ async fn cancelling_a_one_time_schedule_during_its_run_stops_the_run() {
     );
 }
 
+#[tokio::test]
+#[ignore]
+async fn a_skipped_one_time_firing_removes_its_schedule() {
+    let s = app_store().await;
+    let t = tenant();
+    seed(&t).await;
+    let at = hour();
+    let sched = schedule(&t, "ann-op", "ann", "read_only", Some(at), None).await;
+    set(&t, "org", "", "tools.schedules", json!("off")).await;
+    let f = apply(&s, &firing(&t, sched, 1, at), OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    assert_eq!(f, Fired::SkippedInactive);
+    // AWS deleted it after this firing: the row must not stay live (and count against the caps).
+    let state: Vec<(String,)> = query(&s, &t, "select state from schedules").await;
+    assert_eq!(state[0].0, "removed");
+    assert_eq!(outbox(&s, &t).await, vec!["schedule.removed.v1"]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_firing_ahead_of_its_time_is_invalid_and_takes_nothing() {
+    let s = app_store().await;
+    let t = tenant();
+    seed(&t).await;
+    let sched = schedule(&t, "ann-op", "ann", "read_only", None, None).await;
+    let later = hour() + Duration::hours(2);
+    let now = OffsetDateTime::now_utc();
+    let f = apply(&s, &firing(&t, sched, 1, later), now).await.unwrap();
+    assert_eq!(f, Fired::Invalid);
+    let runs: Vec<(Uuid,)> = query(&s, &t, "select id from schedule_runs").await;
+    assert!(runs.is_empty());
+    assert!(outbox(&s, &t).await.is_empty());
+    // The real firing, when it comes, still starts its run.
+    let f = apply(&s, &firing(&t, sched, 1, later), later)
+        .await
+        .unwrap();
+    assert!(matches!(f, Fired::Started(_)), "{f:?}");
+}
+
 // ---- schedule-sync ----
 
 /// An EventBridge Scheduler in memory; `fail_delete` makes every delete fail.
