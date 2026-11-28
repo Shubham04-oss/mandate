@@ -1104,6 +1104,46 @@ async fn a_one_time_schedule_is_removed_by_its_firing_and_its_run_goes_on() {
     );
 }
 
+#[tokio::test]
+#[ignore]
+async fn cancelling_a_one_time_schedule_during_its_run_stops_the_run() {
+    let s = app_store().await;
+    let t = tenant();
+    seed(&t).await;
+    grant(&t, "ann-op", "docs.read", true).await;
+    let tools = mandate::tools::schedule::tools(s.clone());
+    let sched = schedule(&t, "ann-op", "ann", "read_only", Some(hour()), None).await;
+    let (run, conv) = started(&s, &t, sched).await;
+    let w = run_who(&t, "ann-op", run, Some(conv));
+    assert_eq!(
+        call(&s, &w, "docs.read", Effect::Read, json!({})).await,
+        Outcome::Run
+    );
+    // Its firing already removed the row; cancelling it still stops the run at commit.
+    let ann = member_who(&t, "ann", "ann-op", None);
+    let out = tools[2]
+        .call(&ann, json!({ "schedule": sched }))
+        .await
+        .unwrap();
+    assert_eq!(out, json!({ "removed": true }));
+    assert_eq!(
+        call(&s, &w, "docs.read", Effect::Read, json!({})).await,
+        REFUSE_RUN
+    );
+    let ended: Vec<(bool,)> =
+        query(&s, &t, "select finished_at is not null from schedule_runs").await;
+    assert_eq!(ended, vec![(true,)]);
+    // The schedule was removed once (by its firing): no second event.
+    let removed = outbox(&s, &t).await;
+    assert_eq!(
+        removed
+            .iter()
+            .filter(|k| *k == "schedule.removed.v1")
+            .count(),
+        1
+    );
+}
+
 // ---- schedule-sync ----
 
 /// An EventBridge Scheduler in memory; `fail_delete` makes every delete fail.

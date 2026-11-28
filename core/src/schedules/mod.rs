@@ -375,7 +375,8 @@ pub async fn load(tx: &mut Tx, id: Uuid, lock: bool) -> Result<Option<Schedule>,
 
 /// Removes a live schedule and publishes `schedule.removed.v1` in the caller's transaction; false
 /// if it was already removed (nothing published). The next firing and every later call of its
-/// runs stop at commit (tools.md 4.1).
+/// runs stop at commit (tools.md 4.1). Removing a one-time schedule its own firing already removed
+/// ends that open run instead (bookkeeping, as a settle is), so the gate stops accepting it.
 pub async fn remove(tx: &mut Tx, id: Uuid, actor: Actor) -> Result<bool, StoreError> {
     let done: Option<Uuid> = sqlx::query_scalar(
         "update schedules set state = 'removed', removed_at = now(), updated_at = now(), \
@@ -394,6 +395,17 @@ pub async fn remove(tx: &mut Tx, id: Uuid, actor: Actor) -> Result<bool, StoreEr
                 actor,
             },
         )
+        .await?;
+    } else {
+        // The run `live_run` still accepts as `completed`: the one its firing removed it with.
+        sqlx::query(
+            "update schedule_runs r set finished_at = now() from schedules s \
+             where r.tenant_id = current_setting('mandate.tenant', true) and r.schedule = $1 \
+             and s.tenant_id = r.tenant_id and s.id = r.schedule and s.state = 'removed' \
+             and s.run_at is not null and s.removed_at = r.started_at and r.finished_at is null",
+        )
+        .bind(id)
+        .execute(&mut **tx)
         .await?;
     }
     Ok(done.is_some())
