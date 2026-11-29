@@ -674,11 +674,13 @@ async fn a_failed_handoff_write_leaves_the_agent_driving() {
     let w = World::new().await;
     // Fails the handoff's task event for tenants named `thofail-…`.
     sqlx::raw_sql(
-        "create or replace function test_fail_handoff_publish() returns trigger language plpgsql as $$ \
+        // one lock for every test that adds a trigger to outbox: concurrent DDL on it fails
+        "begin; select pg_advisory_xact_lock(7331); \
+         create or replace function test_fail_handoff_publish() returns trigger language plpgsql as $$ \
          begin if new.tenant_id like 'thofail-%' and new.type = 'tool_task.created.v1' \
          then raise exception 'publish failed (test)'; end if; return new; end $$; \
          create or replace trigger test_fail_handoff_publish before insert on outbox \
-         for each row execute function test_fail_handoff_publish();",
+         for each row execute function test_fail_handoff_publish(); commit;",
     )
     .execute(&admin_pool().await)
     .await
@@ -712,12 +714,14 @@ async fn a_handoff_whose_commit_fails_turns_automation_back_on() {
     let w = World::new().await;
     // Fails at commit, after AgentCore was told, for tenants named `thocommit-…`.
     sqlx::raw_sql(
-        "create or replace function test_fail_handoff_commit() returns trigger language plpgsql as $$ \
+        // one lock for every test that adds a trigger to outbox: concurrent DDL on it fails
+        "begin; select pg_advisory_xact_lock(7331); \
+         create or replace function test_fail_handoff_commit() returns trigger language plpgsql as $$ \
          begin if new.tenant_id like 'thocommit-%' \
          then raise exception 'commit failed (test)'; end if; return new; end $$; \
          drop trigger if exists test_fail_handoff_commit on tool_tasks; \
          create constraint trigger test_fail_handoff_commit after insert on tool_tasks \
-         deferrable initially deferred for each row execute function test_fail_handoff_commit();",
+         deferrable initially deferred for each row execute function test_fail_handoff_commit(); commit;",
     )
     .execute(&admin_pool().await)
     .await
