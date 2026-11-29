@@ -62,7 +62,8 @@
   with any role, an admin as member or admin only, a member can't; listing (it shows invitees'
   emails), resending and revoking are for owners and admins, and only an owner resends or revokes
   an owner invite. Another organization's invitation reads as not found. Each person makes at most
-  30 send or resend attempts per clock hour. The invite token and accept link never leave WorkOS
+  30 send or resend attempts per clock hour, an organization at most 50 in all, and one
+  invitation is resent at most 3 times an hour. The invite token and accept link never leave WorkOS
   and the invitation email path: no response, event, log or span carries them. WorkOS's own
   invitation email must stay switched off in its dashboard (it is, since 2026-11-29); the invitation
   email comes from Mandate's email path (ORY-60), so no one gets two.

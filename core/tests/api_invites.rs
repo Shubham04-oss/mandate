@@ -521,6 +521,44 @@ async fn about_thirty_sends_an_hour_per_person() {
     assert_eq!(roles.invite_calls().len(), 2);
 }
 
+/// Sets a rate-limit key's count for the current clock hour, as `ratelimit::hit_window` keys it.
+async fn hits_this_hour(key: &str, count: &str) {
+    admin_exec(
+        "insert into rate_limits (key, window_start, count) \
+         values (sha256(convert_to($1, 'UTF8')), to_timestamp(floor(extract(epoch from now()) / 3600) * 3600), $2::int) \
+         on conflict (key, window_start) do update set count = excluded.count",
+        &[key, count],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_org_sends_at_most_fifty_an_hour_whoever_sends() {
+    let s = app_store().await;
+    let (t, _, roles, app) = invites_org(&s).await;
+    // Oli has sent nothing, but the org has used its 50.
+    hits_this_hour(&format!("invites-tenant:{t}"), "50").await;
+    let (st, v) = invite(&app, &t, "oli", "a@new.example", "member").await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    assert!(roles.invite_calls().is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn one_invitation_is_resent_at_most_three_times_an_hour() {
+    let s = app_store().await;
+    let (t, _, _, app) = invites_org(&s).await;
+    let (_, v) = invite(&app, &t, "ada", "m@new.example", "member").await;
+    let id = v["id"].as_str().unwrap().to_owned();
+    for _ in 0..3 {
+        let (st, v) = resend(&app, &t, "oli", &id).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+    }
+    let (st, v) = resend(&app, &t, "ada", &id).await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "{v}");
+}
+
 #[tokio::test]
 #[ignore]
 async fn the_web_origin_may_preflight_post_and_delete() {

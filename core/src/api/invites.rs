@@ -29,6 +29,10 @@ pub fn routes() -> axum::Router<Arc<ApiState>> {
 const WRITES_PER_MINUTE: i32 = 20;
 /// Invitation emails (sends and resends) per caller per hour.
 const SENDS_PER_HOUR: i32 = 30;
+/// Invitation emails per organization per hour, whoever sends them: caps what one org can mail.
+const TENANT_SENDS_PER_HOUR: i32 = 50;
+/// Resends of one invitation per hour, so one inbox can't be flooded.
+const RESENDS_PER_HOUR: i32 = 3;
 
 const ALREADY: ApiError =
     ApiError::conflict("This person is already in the organization or already invited.");
@@ -96,9 +100,19 @@ async fn burst(s: &ApiState, session: &Session) -> Result<(), ApiError> {
 /// 429 past `SENDS_PER_HOUR` send attempts by the caller in this clock hour; counted
 /// atomically, so concurrent sends cannot pass the limit together.
 async fn hourly(s: &ApiState, session: &Session) -> Result<(), ApiError> {
-    let key = format!("invites-hour:{}:{}", session.tenant, session.member);
-    let now = OffsetDateTime::now_utc();
-    match ratelimit::hit_window(&s.store, &key, SENDS_PER_HOUR, 3600, now).await? {
+    let person = format!("invites-hour:{}:{}", session.tenant, session.member);
+    window(s, &person, SENDS_PER_HOUR).await?;
+    window(
+        s,
+        &format!("invites-tenant:{}", session.tenant),
+        TENANT_SENDS_PER_HOUR,
+    )
+    .await
+}
+
+/// 429 once `key` passed `limit` hits in this clock hour.
+async fn window(s: &ApiState, key: &str, limit: i32) -> Result<(), ApiError> {
+    match ratelimit::hit_window(&s.store, key, limit, 3600, OffsetDateTime::now_utc()).await? {
         Some(secs) => Err(ApiError::rate_limited(secs)),
         None => Ok(()),
     }
@@ -260,6 +274,12 @@ async fn resend(
     let c = caller(&s, &session).await?;
     pending(&s, &c, &id).await?;
     hourly(&s, &session).await?;
+    window(
+        &s,
+        &format!("invites-resend:{}:{}", session.tenant, id.as_str()),
+        RESENDS_PER_HOUR,
+    )
+    .await?;
     let invite = s.auth.resend_invitation(&id).await.map_err(gone)?;
     let event = Event::InviteResent {
         invitation: id,
