@@ -212,6 +212,26 @@ impl Proxy {
         Ok(live)
     }
 
+    /// True when `<channel>:<ts>` is a message the core posted itself (an approval card).
+    async fn core_message(
+        &self,
+        inst: &Installation,
+        channel: &str,
+        ts: &str,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.store.begin(&inst.tenant).await?;
+        let ours: bool = sqlx::query_scalar(
+            "select exists (select 1 from channel_messages \
+             where tenant_id = current_setting('mandate.tenant', true) and installation = $1 and external_ref = $2)",
+        )
+        .bind(inst.id)
+        .bind(format!("{channel}:{ts}"))
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(ours)
+    }
+
     /// `POST /private/v1/channels/slack/api/{method}`.
     async fn api(&self, method: &str, req: Request) -> (&'static str, &'static str, Response) {
         let inst = match self.authorize(req.extensions(), req.headers()).await {
@@ -264,6 +284,13 @@ impl Proxy {
             }
             _ => return Ok(("refused", refused("invalid"))),
         };
+        // eve never edits or deletes the core's own cards.
+        if matches!(rule.name, "chat.update" | "chat.delete")
+            && let (Some(c), Some(ts)) = (&channel, body.str("ts"))
+            && self.core_message(inst, c, ts).await?
+        {
+            return Ok(("refused", refused("not_allowed")));
+        }
         if UNFURLS.contains(&rule.name) {
             body.fields.insert("unfurl_links".into(), json!(false));
             body.fields.insert("unfurl_media".into(), json!(false));

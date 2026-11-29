@@ -258,6 +258,11 @@ impl Registry {
             (None, _) => None,
         };
         let mut tx = self.store.begin(&a.tenant).await?;
+        // A member removed since the token was minted (channels.md: gone counts as unlinked) gets
+        // no new turn and no new token; an end still ends.
+        if r.event.started() && !crate::store::is_member(&mut tx, &a.member).await? {
+            return Err(Refusal::Forbidden);
+        }
         // Another conversation already holds this session: never rebind it.
         let (conv, space) = match a.purpose() {
             Purpose::Forward => self.by_thread(&mut tx, &a, r, &session).await?,

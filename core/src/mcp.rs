@@ -287,8 +287,10 @@ async fn renewed(s: &AppState, req: Request) -> Result<Value, ApiError> {
     .fetch_one(&mut *tx)
     .await
     .map_err(StoreError::from)?;
+    // Removed since the turn began: the open turn renews nothing.
+    let member = crate::store::is_member(&mut tx, &who.member).await?;
     tx.commit().await.map_err(StoreError::from)?;
-    if !open {
+    if !open || !member {
         return Err(NO_TURN);
     }
     let fresh = Assertion {

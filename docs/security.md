@@ -64,7 +64,8 @@
 - A member leaves one way, whatever noticed it (a directory event, a WorkOS membership event in the
   60-second sync, or the session re-check), in one transaction: grants to them and to their personal agent, their unspent
   approvals (asked for or given), their team rows and sessions go, their personal agent is disabled,
-  and `member.removed.v1` is published. Removal needs WorkOS's current answer for that user in that
+  their linked channel accounts are unlinked, and `member.removed.v1` is published. A turn token
+  for a removed member is neither renewed nor re-minted, and the gate refuses its next tool call. Removal needs WorkOS's current answer for that user in that
   org: an old event for someone active again, or an outage, removes no one.
 - Grants a member gave others stay after they leave (`granted_by` still names them), so teammates
   don't lose access without warning.
@@ -191,6 +192,8 @@ The core is in front of every channel and behind it ([channels.md](channels.md) 
   turn, so a compromised eve can post guarded text into any channel with a live thread). Every call
   is re-checked: a non-loopback peer, a live installation, an allowlisted method, and a channel that
   heard from a person in the last 24 hours. Impersonation fields are stripped and unfurls are off.
+  eve can't send a control whose `action_id` starts `mandate:` (anywhere in a message), and can't
+  edit or delete a card the core posted (`channel_messages.external_ref`).
 - **Guarded on the way out.** Every person-visible string of an outgoing message (unknown block
   types are refused, not passed) passes the output guard; a stream or an edited message is guarded
   whole, at most once a second. A block or a guard error withholds it (fail closed): the guard's
