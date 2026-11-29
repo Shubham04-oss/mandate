@@ -139,8 +139,16 @@ async fn recheck(
                 let active = m.filter(|m| m.active).map(|m| Role::from_workos(&m.role));
                 (active, active.is_none())
             }
-            // A 404 (also what a wrong environment's key gives) signs out but removes no one.
-            Err(AuthError::NotFound) => (None, false),
+            // A 404 for the user: removed only if WorkOS still knows the org, so the user was
+            // deleted (ORY-96); a wrong environment's key knows neither and removes no one.
+            Err(AuthError::NotFound) => match s.auth.organization(&org).await {
+                Ok(_) => (None, true),
+                Err(AuthError::NotFound) => (None, false),
+                Err(e) => {
+                    tracing::warn!(error = %e, "membership re-check failed");
+                    return within_grace(session, verified_at, now);
+                }
+            },
             Err(e) => {
                 tracing::warn!(error = %e, "membership re-check failed");
                 return within_grace(session, verified_at, now);
