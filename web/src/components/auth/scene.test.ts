@@ -1,0 +1,18 @@
+import { describe, expect, it } from "vitest";
+import { pickScene, sceneSets, sceneUrl } from "./auth-layout.tsx";
+
+describe("auth scenes", () => {
+	it("picks from the screen's own set, across the whole set", () => {
+		expect(pickScene("sign-in", () => 0)).toBe("galaxy-tilted");
+		expect(pickScene("sign-in", () => 0.99)).toBe("galaxy-tilted-close");
+		expect(pickScene("sign-up", () => 0.5)).toBe("eclipse-corona");
+	});
+
+	it("stays in the set even at the top of the range", () => {
+		expect(sceneSets["sign-up"]).toContain(pickScene("sign-up", () => 1));
+	});
+
+	it("points at the small copy of each plate", () => {
+		expect(sceneUrl("nebula-ring")).toBe("/scenes/nebula-ring-2048.webp");
+	});
+});

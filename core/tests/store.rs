@@ -156,20 +156,31 @@ async fn team_grant_reaches_the_team_bot() {
     assert!(!g.granted);
 }
 
-async fn approved(s: &Store, t: &TenantId, now: OffsetDateTime, hash: &[u8; 32]) -> Uuid {
+fn call<'a>(
+    a: &'a AgentId,
+    m: &'a MemberId,
+    tl: &'a ToolId,
+    args: &'a serde_json::Value,
+    conversation: Option<Uuid>,
+) -> store::ApprovalCall<'a> {
+    store::ApprovalCall {
+        agent: a,
+        member: m,
+        tool: tl,
+        args,
+        conversation,
+    }
+}
+
+const CONV: Uuid = Uuid::from_u128(0xc0);
+
+async fn approved(s: &Store, t: &TenantId, now: OffsetDateTime, args: &serde_json::Value) -> Uuid {
     let mut tx = s.begin(t).await.unwrap();
     personal_agent(t, "bot", "ann").await;
-    let id = store::request_approval(
-        &mut tx,
-        &agent("bot"),
-        &member("ann"),
-        &tool("mail.send"),
-        &json!({"to": "a@b.c"}),
-        hash,
-        now,
-    )
-    .await
-    .unwrap();
+    let (a, m, tl) = (agent("bot"), member("ann"), tool("mail.send"));
+    let id = store::request_approval(&mut tx, &call(&a, &m, &tl, args, Some(CONV)), now)
+        .await
+        .unwrap();
     assert!(common::approve(&mut tx, id, &member("ann")).await.unwrap());
     tx.commit().await.unwrap();
     id
@@ -177,44 +188,91 @@ async fn approved(s: &Store, t: &TenantId, now: OffsetDateTime, hash: &[u8; 32])
 
 #[tokio::test]
 #[ignore]
-async fn approval_is_spent_once_for_its_exact_args() {
+async fn approval_is_spent_once_and_only_by_the_exact_call() {
     let s = app_store().await;
     let t = tenant();
     let now = OffsetDateTime::now_utc();
-    let id = approved(&s, &t, now, &[1; 32]).await;
+    let args = json!({"to": "a@b.c"});
+    let id = approved(&s, &t, now, &args).await;
+    // ann may also use `bot2`, so only the binding tells the calls apart.
+    personal_agent(&t, "bot2", "ann").await;
     let mut tx = s.begin(&t).await.unwrap();
-    let (a, tl) = (agent("bot"), tool("mail.send"));
+    let (a, m, tl) = (agent("bot"), member("ann"), tool("mail.send"));
+    let (other_agent, other_member, other_tool) = (agent("bot2"), member("bob"), tool("mail.read"));
+    let other_args = json!({"to": "x@y.z"});
+    for (name, c) in [
+        ("args", call(&a, &m, &tl, &other_args, Some(CONV))),
+        ("tool", call(&a, &m, &other_tool, &args, Some(CONV))),
+        ("speaker", call(&a, &other_member, &tl, &args, Some(CONV))),
+        ("agent", call(&other_agent, &m, &tl, &args, Some(CONV))),
+        (
+            "conversation",
+            call(&a, &m, &tl, &args, Some(Uuid::from_u128(1))),
+        ),
+        ("no conversation", call(&a, &m, &tl, &args, None)),
+    ] {
+        assert!(
+            store::consume_approval(&mut tx, &c, now)
+                .await
+                .unwrap()
+                .is_none(),
+            "another {name} spent it"
+        );
+    }
+    let exact = call(&a, &m, &tl, &args, Some(CONV));
     assert!(
-        store::consume_approval(&mut tx, &a, &member("ann"), &tl, &[2; 32], now)
+        store::consume_approval(&mut tx, &exact, now + Duration::seconds(3600))
             .await
             .unwrap()
             .is_none()
-    );
-    assert!(
-        store::consume_approval(
-            &mut tx,
-            &a,
-            &member("ann"),
-            &tl,
-            &[1; 32],
-            now + Duration::seconds(3600)
-        )
-        .await
-        .unwrap()
-        .is_none()
     );
     // Spent: names the approval and who gave it, for the audit row.
     assert_eq!(
-        store::consume_approval(&mut tx, &a, &member("ann"), &tl, &[1; 32], now)
-            .await
-            .unwrap(),
+        store::consume_approval(&mut tx, &exact, now).await.unwrap(),
         Some((id, member("ann")))
     );
     assert!(
-        store::consume_approval(&mut tx, &a, &member("ann"), &tl, &[1; 32], now)
+        store::consume_approval(&mut tx, &exact, now)
             .await
             .unwrap()
             .is_none()
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_approval_from_before_bindings_is_never_spent_and_is_asked_again() {
+    let s = app_store().await;
+    let t = tenant();
+    let now = OffsetDateTime::now_utc();
+    let args = json!({"to": "a@b.c"});
+    let id = approved(&s, &t, now, &args).await;
+    let mut tx = s.begin(&t).await.unwrap();
+    // As a row approved before 0028 reads: no binding.
+    sqlx::query("update approvals set binding = null where id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let (a, m, tl) = (agent("bot"), member("ann"), tool("mail.send"));
+    let c = call(&a, &m, &tl, &args, Some(CONV));
+    assert!(
+        store::consume_approval(&mut tx, &c, now)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // A pending one from before is not reused either: the call is asked again.
+    sqlx::query("update approvals set approved_by = null, approved_at = null where id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let again = store::request_approval(&mut tx, &c, now).await.unwrap();
+    assert_ne!(again, id);
+    assert_eq!(
+        store::request_approval(&mut tx, &c, now).await.unwrap(),
+        again
     );
 }
 
@@ -224,22 +282,17 @@ async fn concurrent_consumes_spend_one_approval() {
     let s = app_store().await;
     let t = tenant();
     let now = OffsetDateTime::now_utc();
-    approved(&s, &t, now, &[7; 32]).await;
+    let args = json!({"n": 7});
+    approved(&s, &t, now, &args).await;
     let mut tasks = Vec::new();
     for _ in 0..8 {
-        let (s, t) = (s.clone(), t.clone());
+        let (s, t, args) = (s.clone(), t.clone(), args.clone());
         tasks.push(tokio::spawn(async move {
             let mut tx = s.begin(&t).await.unwrap();
-            let ok = store::consume_approval(
-                &mut tx,
-                &agent("bot"),
-                &member("ann"),
-                &tool("mail.send"),
-                &[7; 32],
-                now,
-            )
-            .await
-            .unwrap();
+            let (a, m, tl) = (agent("bot"), member("ann"), tool("mail.send"));
+            let ok = store::consume_approval(&mut tx, &call(&a, &m, &tl, &args, Some(CONV)), now)
+                .await
+                .unwrap();
             tx.commit().await.unwrap();
             ok
         }));
@@ -267,18 +320,12 @@ async fn only_the_owner_can_approve() {
         &[],
     )
     .await;
-    let h = [3; 32];
-    let id = store::request_approval(
-        &mut tx,
-        &agent("bot"),
-        &member("ann"),
-        &tool("mail.send"),
-        &json!({"to": "a@b.c"}),
-        &h,
-        now,
-    )
-    .await
-    .unwrap();
+    let args = json!({"to": "a@b.c"});
+    let ann = member("ann");
+    let (bot, send) = (agent("bot"), tool("mail.send"));
+    let id = store::request_approval(&mut tx, &call(&bot, &ann, &send, &args, None), now)
+        .await
+        .unwrap();
     assert!(
         !common::approve(&mut tx, id, &member("mallory"))
             .await
@@ -287,17 +334,10 @@ async fn only_the_owner_can_approve() {
     assert!(!common::approve(&mut tx, id, &member("bob")).await.unwrap());
     assert!(common::approve(&mut tx, id, &member("ann")).await.unwrap());
 
-    let tid = store::request_approval(
-        &mut tx,
-        &agent("teambot"),
-        &member("ann"),
-        &tool("db.drop"),
-        &json!({"to": "a@b.c"}),
-        &h,
-        now,
-    )
-    .await
-    .unwrap();
+    let (teambot, drop) = (agent("teambot"), tool("db.drop"));
+    let tid = store::request_approval(&mut tx, &call(&teambot, &ann, &drop, &args, None), now)
+        .await
+        .unwrap();
     assert!(
         !common::approve(&mut tx, tid, &member("mallory"))
             .await
@@ -306,13 +346,10 @@ async fn only_the_owner_can_approve() {
     assert!(common::approve(&mut tx, tid, &member("bob")).await.unwrap());
 
     // An unapproved or unknown approval is never consumable; expired ones cannot be approved.
+    let x = tool("x");
     let old = store::request_approval(
         &mut tx,
-        &agent("bot"),
-        &member("ann"),
-        &tool("x"),
-        &json!({"to": "a@b.c"}),
-        &h,
+        &call(&bot, &ann, &x, &args, None),
         now - Duration::hours(2),
     )
     .await
@@ -330,7 +367,7 @@ async fn only_the_owner_can_approve() {
             agent: agent("bot"),
             member: member("ann"),
             tool: tool("mail.send"),
-            args_hash: h,
+            args_hash: [3; 32],
             decision: "allow".into(),
             reason: None,
             approval_id: None,
@@ -369,7 +406,7 @@ async fn approval_details_show_the_exact_args_to_the_tenant_only() {
     let s = app_store().await;
     let (t, other) = (tenant(), tenant());
     let now = OffsetDateTime::now_utc();
-    let id = approved(&s, &t, now, &[4; 32]).await;
+    let id = approved(&s, &t, now, &json!({"to": "a@b.c"})).await;
     let mut tx = s.begin(&t).await.unwrap();
     let d = store::approval_details(&mut tx, id).await.unwrap().unwrap();
     assert_eq!(d.agent, agent("bot"));

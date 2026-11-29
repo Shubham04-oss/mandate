@@ -4,9 +4,10 @@ use crate::api::agents::{AGENT_COLS, AGENT_JOINS, agent_view};
 use crate::api::org::{PAGE, bounded, person, ts};
 use crate::api::session::Session;
 use crate::api::{ApiError, ApiState};
+use crate::channels::ChannelKind;
 use crate::events::{self, Event};
-use crate::ids::{AgentId, MemberId, ToolId};
-use crate::store::{self, AuditEntry, StoreError, Tx};
+use crate::ids::{AgentId, MemberId, TenantId, ToolId};
+use crate::store::{self, AuditEntry, Store, StoreError, Tx};
 use axum::Json;
 use axum::extract::{Path, Query, State as Ax};
 use axum::routing::{get, post};
@@ -55,6 +56,8 @@ pub struct Approval {
     pub decision: Option<Decision>,
     pub decided_by: Option<MemberId>,
     pub decided_at: Option<OffsetDateTime>,
+    /// Where the decision came from; `None` for one decided before channels, or undecided.
+    pub decided_via: Option<ChannelKind>,
     /// Set by the agent lane when the call came from a conversation.
     pub conversation: Option<String>,
 }
@@ -90,8 +93,16 @@ const MAY_DECIDE: &str = concat!(
     decider!(),
     ")"
 );
-pub(crate) const PENDING: &str =
-    "a.approved_by is null and a.denied_by is null and a.used_at is null";
+macro_rules! undecided {
+    () => {
+        "a.approved_by is null and a.denied_by is null and a.used_at is null"
+    };
+}
+/// Neither decided nor spent; it may have expired.
+pub(crate) const UNDECIDED: &str = undecided!();
+/// Still open to a decision: undecided and not swept, so a decision and the expiry sweep that
+/// race on one row can never both commit.
+pub(crate) const PENDING: &str = concat!(undecided!(), " and a.expired_at is null");
 
 /// A member who may decide an approval, and where to tell them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,28 +147,57 @@ pub async fn deciders(
         .collect()
 }
 
+/// The `decider!` rule as a set of members, address or not: who gets an approval card on their
+/// channels. Empty once it is decided, expired or unknown, or while its agent is disabled.
+pub async fn decider_members(
+    tx: &mut Tx,
+    approval: Uuid,
+    now: OffsetDateTime,
+) -> Result<Vec<MemberId>, StoreError> {
+    let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(DECIDER_MEMBERS.as_str()))
+        .bind(approval)
+        .bind(now)
+        .fetch_all(&mut **tx)
+        .await?;
+    rows.iter().map(|m| Ok(MemberId::parse(m)?)).collect()
+}
+
+static DECIDER_MEMBERS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "select m.id from approvals a \
+         join agents g on g.tenant_id = a.tenant_id and g.id = a.agent and not g.disabled \
+         join members m on m.tenant_id = a.tenant_id and {} \
+         where a.tenant_id = current_setting('mandate.tenant', true) and a.id = $1 \
+         and {PENDING} and a.expires_at > $2 order by m.id",
+        decider!().replace("$2", "m.id")
+    )
+});
+
 /// Records `by`'s decision if the approval is still pending and `by` may decide it, and
-/// publishes `approval.decided.v1` in the same transaction. The UPDATE is the only arbiter: a
-/// concurrent decision waits on the row lock, then finds it decided.
+/// publishes `approval.decided.v1` (with `via`) in the same transaction. The UPDATE is the only
+/// arbiter, whatever channel the decision came from: a concurrent decision waits on the row lock,
+/// then finds it decided.
 pub async fn decide_approval(
     tx: &mut Tx,
     approval: Uuid,
     by: &MemberId,
     decision: Decision,
     now: OffsetDateTime,
+    via: ChannelKind,
 ) -> Result<Approval, DecideError> {
     let (by_col, at_col, verb) = match decision {
         Decision::Approved => ("approved_by", "approved_at", "approved"),
         Decision::Denied => ("denied_by", "denied_at", "denied"),
     };
     let won: Option<[u8; 32]> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "update approvals a set {by_col} = $2, {at_col} = $3 \
+        "update approvals a set {by_col} = $2, {at_col} = $3, decided_via = $4 \
          where a.tenant_id = current_setting('mandate.tenant', true) and a.id = $1 \
          and {PENDING} and a.expires_at > $3 and {MAY_DECIDE} returning a.args_hash"
     )))
     .bind(approval)
     .bind(by.as_str())
     .bind(now)
+    .bind(via.as_str())
     .fetch_optional(&mut **tx)
     .await
     .map_err(StoreError::from)?;
@@ -184,6 +224,7 @@ pub async fn decide_approval(
             approval,
             decision,
             by: by.clone(),
+            via: Some(via),
         },
     )
     .await?;
@@ -227,7 +268,10 @@ fn state_of(r: &sqlx::postgres::PgRow, now: OffsetDateTime) -> Result<State, sql
             State::Used
         } else if set("denied_by")? {
             State::Denied
-        } else if r.try_get::<OffsetDateTime, _>("expires_at")? <= now {
+        } else if r.try_get::<OffsetDateTime, _>("expires_at")? <= now
+            || r.try_get::<Option<OffsetDateTime>, _>("expired_at")?
+                .is_some()
+        {
             State::Expired
         } else if set("approved_by")? {
             State::Approved
@@ -245,8 +289,8 @@ pub async fn load(
 ) -> Result<Option<Approval>, StoreError> {
     let Some(r) = sqlx::query(
         "select a.id, a.agent, a.tool, a.args, a.requested_by, a.requested_at, a.expires_at, \
-         a.approved_by, a.approved_at, a.denied_by, a.denied_at, a.used_at, a.conversation \
-         from approvals a where a.tenant_id = current_setting('mandate.tenant', true) and a.id = $1",
+         a.approved_by, a.approved_at, a.denied_by, a.denied_at, a.used_at, a.expired_at, a.conversation, \
+         a.decided_via from approvals a where a.tenant_id = current_setting('mandate.tenant', true) and a.id = $1",
     )
     .bind(approval)
     .fetch_optional(&mut **tx)
@@ -278,8 +322,79 @@ pub async fn load(
         decision,
         decided_by: by.map(|m| MemberId::parse(&m)).transpose()?,
         decided_at: at,
+        decided_via: r
+            .try_get::<Option<String>, _>("decided_via")?
+            .as_deref()
+            .and_then(channel_kind),
         conversation: r.try_get("conversation")?,
     }))
+}
+
+/// A stored channel kind; anything else reads as unknown.
+fn channel_kind(s: &str) -> Option<ChannelKind> {
+    serde_json::from_value(Value::String(s.to_owned())).ok()
+}
+
+/// Marks every approval of this tenant that passed `expires_at` undecided, publishing one
+/// `approval.expired.v1` per row in the same transaction. It changes no access (spending already
+/// checks `expires_at`); it lets cards update and `agent-resume` answer eve.
+pub async fn expire(tx: &mut Tx, now: OffsetDateTime) -> Result<Vec<Uuid>, StoreError> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "update approvals a set expired_at = $1 where a.tenant_id = current_setting('mandate.tenant', true) \
+         and a.id in (select a.id from approvals a where a.tenant_id = current_setting('mandate.tenant', true) \
+           and {PENDING} and a.expires_at <= $1 for update skip locked) \
+         and {PENDING} returning a.id"
+    )))
+    .bind(now)
+    .fetch_all(&mut **tx)
+    .await?;
+    for &approval in &ids {
+        events::publish(tx, Event::ApprovalExpired { approval }).await?;
+    }
+    Ok(ids)
+}
+
+/// One pass of the expiry sweep over every tenant, each in its own transaction, so one tenant's
+/// failure leaves the others swept (it is logged and tried again on the next pass).
+pub async fn sweep_expired(store: &Store, now: OffsetDateTime) -> Result<usize, StoreError> {
+    let mut tx = store.begin_untenanted().await?;
+    let tenants: Vec<String> = sqlx::query_scalar("select id from tenants order by id")
+        .fetch_all(&mut *tx)
+        .await?;
+    drop(tx);
+    let mut n = 0;
+    // ponytail: one small query per tenant per minute; index `approvals` by expiry if tenants grow.
+    for t in tenants {
+        let swept = async {
+            let tenant = TenantId::parse(&t)?;
+            let mut tx = store.begin(&tenant).await?;
+            let ids = expire(&mut tx, now).await?;
+            tx.commit().await?;
+            Ok::<_, StoreError>(ids.len())
+        }
+        .await;
+        match swept {
+            Ok(k) => n += k,
+            Err(e) => tracing::error!(error = %e, "approval expiry failed for a tenant"),
+        }
+    }
+    Ok(n)
+}
+
+/// Starts the expiry sweep (docs/channels.md, section 10.1): once a minute, until aborted.
+pub fn spawn_expiry_sweep(store: Store) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            match sweep_expired(&store, OffsetDateTime::now_utc()).await {
+                Ok(0) => {}
+                Ok(expired) => tracing::info!(expired, "approvals expired"),
+                Err(e) => tracing::error!(error = %e, "approval expiry sweep failed"),
+            }
+        }
+    })
 }
 
 pub fn routes() -> axum::Router<Arc<ApiState>> {
@@ -293,8 +408,8 @@ pub fn routes() -> axum::Router<Arc<ApiState>> {
 fn view_sql(filter: &str) -> String {
     format!(
         "select a.id, a.agent, a.tool, a.args, a.requested_by, a.requested_at, a.expires_at, \
-         a.approved_by, a.denied_by, a.used_at, coalesce(a.approved_at, a.denied_at) as decided_at, \
-         a.conversation, \
+         a.approved_by, a.denied_by, a.used_at, a.expired_at, coalesce(a.approved_at, a.denied_at) as decided_at, \
+         a.conversation, a.decided_via, \
          rm.name as rm_name, rm.email as rm_email, dm.name as dm_name, dm.email as dm_email, \
          {MAY_DECIDE} as may_decide, {AGENT_COLS} \
          from approvals a \
@@ -341,6 +456,8 @@ fn view(s: &ApiState, r: &sqlx::postgres::PgRow, now: OffsetDateTime) -> Result<
             Ok(person(&d, r.try_get("dm_name").map_err(row)?, r.try_get("dm_email").map_err(row)?))
         }).transpose()?,
         "decided_at": decided_at.map(ts),
+        // Where the decision came from (`web`, `slack`, ...); null before channels or undecided.
+        "decided_via": r.try_get::<Option<String>, _>("decided_via").map_err(row)?,
         "can_decide": state == State::Pending && r.try_get::<bool, _>("may_decide").map_err(row)?,
         // The conversation that asked, when one did: the link is within this tenant's row.
         "conversation": r.try_get::<Option<String>, _>("conversation").map_err(row)?,
@@ -456,7 +573,7 @@ async fn decide(
     let id = Uuid::parse_str(id).map_err(|_| ApiError::not_found())?;
     let now = OffsetDateTime::now_utc();
     let mut tx = s.store.begin(&session.tenant).await?;
-    match decide_approval(&mut tx, id, &session.member, d, now).await {
+    match decide_approval(&mut tx, id, &session.member, d, now, ChannelKind::Web).await {
         Ok(_) => {}
         Err(DecideError::NotFound) => return Err(ApiError::not_found()),
         Err(DecideError::Forbidden) => return Err(ApiError::forbidden()),

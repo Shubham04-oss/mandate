@@ -4,6 +4,13 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use mandate::api::conversations::{self, Conversations, Resume};
 use mandate::api::{self, ApiState, auth::WorkosAuth};
 use mandate::assertion::{Assertion, TTL_SECS, sign};
+use mandate::channels::credentials::{Cleanup, SecretsManagerStore};
+use mandate::channels::decision::{DecisionKey, Decisions};
+use mandate::channels::identity::SlackApp;
+use mandate::channels::notify::{ApprovalNotify, CardUpdate, Cards};
+use mandate::channels::slack::{SlackAdapter, SlackApi, SlackDeliver, SlackHttp, SlackRevoke};
+use mandate::channels::twilio::Twilio;
+use mandate::channels::{CoreActions, CredentialStore, Deliver, Secret, gateway, proxy};
 use mandate::eve::EveClient;
 use mandate::events::posthog::Posthog;
 use mandate::guard::{BedrockGuard, Guard, Unconfigured};
@@ -156,6 +163,11 @@ fn dev_assert(
         member,
         agent,
         space,
+        principal: None,
+        conversation: None,
+        thread: None,
+        body: None,
+        purpose: None,
         expires_at: OffsetDateTime::now_utc().unix_timestamp() + TTL_SECS,
     };
     println!("{}", sign(&a, &key));
@@ -226,20 +238,37 @@ async fn serve() -> Result<()> {
         assertion_signing_key: signing,
         workos: workos.map(|(client, id)| Arc::new(Workos::new(client, id))),
     });
-    let (web_api, conv) = web_api(&state, &aws)?.unzip();
+    let channels_config = channels_config(&aws)?;
+    let (web_api, conv) = web_api(&state, &aws, channels_config.as_ref())?.unzip();
+    let conv = conv.flatten();
     let mut consumers: Vec<_> = conv
-        .flatten()
+        .clone()
         .map(|c| mandate::events::consumer("agent-resume", Resume(c)))
         .into_iter()
         .collect();
+    let channels = match &channels_config {
+        Some(config) => channels(&state, config, conv.clone())?,
+        None => None,
+    };
+    let (channel_routes, channel_consumers) = channels.unzip();
+    consumers.extend(channel_consumers.into_iter().flatten());
     consumers.extend(posthog()?);
-    let (email, feedback) = email(&store, &aws, workos_client)?.unzip();
+    let (email, email_tasks) = email(&store, &aws, workos_client)?.unzip();
     consumers.extend(email);
     let mut events = mandate::events::start(&store, &aws, consumers).await?;
-    events.extend(feedback.flatten());
+    events.extend(email_tasks.into_iter().flatten());
+    events.push(mandate::api::approvals::spawn_expiry_sweep(store.clone()));
     let mut app = router(state).route("/healthz", axum::routing::get(|| async { "ok" }));
     if let Some(web_api) = web_api {
         app = app.merge(web_api);
+    }
+    // The registry goes with the conversations, channels or not: eve renews a turn's token only
+    // for a turn it reported (ORY-89).
+    if let Some(conv) = &conv {
+        app = app.merge(conversations::registry_routes(conv.clone()));
+    }
+    if let Some(routes) = channel_routes {
+        app = app.merge(routes);
     }
     // Last, so it wraps every route and reads its matched pattern.
     let app = app.layer(axum::middleware::from_fn(mandate::telemetry::http_span));
@@ -285,20 +314,15 @@ fn posthog_client() -> Result<Option<Posthog>> {
     Ok(Some(Posthog::new(&host, key)?))
 }
 
-/// Email through SES and its bounce and complaint feedback; off unless
-/// `MANDATE_EMAIL_CONFIGURATION_SET` is set, and then it needs its templates, WorkOS (for
-/// organization names) and the web origin (for links).
-#[allow(clippy::type_complexity)]
+/// Email through SES: the event subscriber, the auth and invitation emails from WorkOS's events,
+/// and bounce and complaint feedback; off unless `MANDATE_EMAIL_CONFIGURATION_SET` is set, and
+/// then it needs its templates, WorkOS (for codes and names) and the web origin (for links).
 fn email(
     store: &Store,
     aws: &aws_config::SdkConfig,
     workos: Option<workos::Client>,
-) -> Result<
-    Option<(
-        mandate::events::Consumer,
-        Option<tokio::task::JoinHandle<()>>,
-    )>,
-> {
+) -> Result<Option<(mandate::events::Consumer, Vec<tokio::task::JoinHandle<()>>)>> {
+    use mandate::email::auth::{AuthMail, WorkosAuth};
     use mandate::email::{Ses, WorkosNames, feedback, templates::Templates};
     use mandate::events::email::{Email, TEMPLATES};
     let Ok(configuration_set) = env("MANDATE_EMAIL_CONFIGURATION_SET") else {
@@ -306,30 +330,175 @@ fn email(
         return Ok(None);
     };
     let dir = std::env::var("MANDATE_EMAIL_TEMPLATES").unwrap_or_else(|_| "/app/emails".into());
-    let templates = Templates::load(Path::new(&dir), TEMPLATES)?;
+    let required = [TEMPLATES, mandate::email::auth::TEMPLATES].concat();
+    let templates = Arc::new(Templates::load(Path::new(&dir), &required)?);
     let workos = workos.ok_or("email needs WORKOS_API_KEY and WORKOS_CLIENT_ID")?;
+    let web_origin = env("MANDATE_WEB_ORIGIN")?;
+    let ses: Arc<Ses> = Arc::new(Ses::new(aws, configuration_set));
+    let names = Arc::new(WorkosNames(workos.clone()));
     let handler = Email::new(
         store.clone(),
-        Arc::new(templates),
-        Arc::new(Ses::new(aws, configuration_set)),
-        Arc::new(WorkosNames(workos)),
-        &env("MANDATE_WEB_ORIGIN")?,
+        templates.clone(),
+        ses.clone(),
+        names.clone(),
+        &web_origin,
     );
-    let feedback = match env("MANDATE_EMAIL_FEEDBACK_QUEUE") {
-        Ok(queue) => Some(tokio::spawn(feedback::run(
+    let auth = AuthMail::new(
+        store.clone(),
+        templates,
+        ses,
+        names,
+        Arc::new(WorkosAuth(workos)),
+        &web_origin,
+    );
+    let mut tasks = vec![tokio::spawn(auth.run())];
+    match env("MANDATE_EMAIL_FEEDBACK_QUEUE") {
+        Ok(queue) => tasks.push(tokio::spawn(feedback::run(
             store.clone(),
             aws_sdk_sqs::Client::new(aws),
             queue,
         ))),
         Err(_) => {
-            tracing::warn!("MANDATE_EMAIL_FEEDBACK_QUEUE not set: bounces are not suppressed");
-            None
+            tracing::warn!("MANDATE_EMAIL_FEEDBACK_QUEUE not set: bounces are not suppressed")
         }
+    }
+    Ok(Some((mandate::events::consumer("email", handler), tasks)))
+}
+
+/// What the channels need from the environment (docs/channels.md 13); off unless
+/// `MANDATE_SLACK_SIGNING_SECRET` is set.
+struct ChannelsConfig {
+    signing_secret: Secret,
+    client_id: String,
+    client_secret: Secret,
+    proxy_key: Secret,
+    creds: Arc<dyn CredentialStore>,
+    slack: Arc<dyn SlackApi>,
+    /// eve's view of the core's private origin (`MANDATE_CORE_PRIVATE_URL`): file and upload URLs
+    /// eve is handed point there.
+    private_base: Option<String>,
+    /// WhatsApp and SMS; off unless `MANDATE_TWILIO_ACCOUNT_SID` is set.
+    twilio: Option<Arc<Twilio>>,
+}
+
+fn channels_config(aws: &aws_config::SdkConfig) -> Result<Option<ChannelsConfig>> {
+    let Ok(signing_secret) = env("MANDATE_SLACK_SIGNING_SECRET") else {
+        tracing::info!("MANDATE_SLACK_SIGNING_SECRET not set: channels are off");
+        return Ok(None);
     };
-    Ok(Some((
-        mandate::events::consumer("email", handler),
-        feedback,
-    )))
+    let proxy_key = env("MANDATE_CHANNEL_PROXY_KEY")?;
+    // 32 random bytes, base64url: anything shorter is not the key deploy.md makes.
+    if proxy_key.len() < 43 {
+        return Err("MANDATE_CHANNEL_PROXY_KEY is shorter than 32 random bytes".into());
+    }
+    let private_base = env("MANDATE_CORE_PRIVATE_URL").ok();
+    if private_base.is_none() {
+        tracing::warn!("MANDATE_CORE_PRIVATE_URL not set: eve gets no Slack file or upload URLs");
+    }
+    let creds: Arc<dyn CredentialStore> = Arc::new(SecretsManagerStore::new(
+        aws,
+        env("MANDATE_CREDENTIAL_PREFIX")?,
+        env("MANDATE_CREDENTIAL_KMS_KEY")?,
+    ));
+    Ok(Some(ChannelsConfig {
+        signing_secret: Secret::new(signing_secret),
+        client_id: env("MANDATE_SLACK_CLIENT_ID")?,
+        client_secret: Secret::new(env("MANDATE_SLACK_CLIENT_SECRET")?),
+        proxy_key: Secret::new(proxy_key),
+        creds,
+        slack: Arc::new(SlackHttp::new()?),
+        private_base,
+        // An empty value reads as unset, as an unwired tofu variable leaves it.
+        twilio: Twilio::from_env(|k| env(k).ok().filter(|v| !v.is_empty()))
+            .map_err(|e| e.to_string())?,
+    }))
+}
+
+/// The gateway's webhooks, the proxy, and the channel consumers. They need eve and the web API (for
+/// the relay and the link page); without them channels stay off.
+fn channels(
+    state: &Arc<AppState>,
+    config: &ChannelsConfig,
+    conv: Option<Arc<Conversations>>,
+) -> Result<Option<(axum::Router, Vec<mandate::events::Consumer>)>> {
+    let (Some(conv), Ok(eve), Ok(web_origin), Ok(api_origin)) = (
+        conv,
+        env("MANDATE_EVE_URL"),
+        env("MANDATE_WEB_ORIGIN"),
+        env("MANDATE_API_ORIGIN"),
+    ) else {
+        tracing::warn!("channels need eve and the web API configured: channels are off");
+        return Ok(None);
+    };
+    let eve = url::Url::parse(&eve).map_err(|e| format!("MANDATE_EVE_URL: {e}"))?;
+    let guard = conv.guard.clone();
+    let file_base = config.private_base.as_ref().map(|b| {
+        format!(
+            "{}/private/v1/channels/slack/files/",
+            b.trim_end_matches('/')
+        )
+    });
+    let adapter = Arc::new(SlackAdapter::new(
+        config.signing_secret.clone(),
+        file_base,
+        config.slack.clone(),
+        config.creds.clone(),
+    ));
+    let key = DecisionKey::parse(&env("MANDATE_DECISION_KEY")?)
+        .map_err(|e| format!("MANDATE_DECISION_KEY: {e}"))?;
+    let actions: Arc<dyn CoreActions> = Arc::new(Decisions::new(state.store.clone(), key.clone()));
+    let twilio = config.twilio.as_ref();
+    let twilio_adapters = twilio.map_or(vec![], |t| t.adapters(config.private_base.as_deref()));
+    let gateway = gateway::Gateway::new(
+        state.store.clone(),
+        state.assertion_signing_key.clone(),
+        eve,
+        actions,
+        [
+            vec![adapter.clone() as Arc<dyn mandate::channels::Adapter>],
+            twilio_adapters,
+        ]
+        .concat(),
+        api_origin,
+        &web_origin,
+    )?;
+    let proxy = proxy::Proxy::new(
+        state.store.clone(),
+        config.proxy_key.clone(),
+        config.creds.clone(),
+        config.slack.clone(),
+        adapter,
+        guard.clone(),
+        config.private_base.clone(),
+        Duration::from_secs(1),
+    );
+    let mut routes = gateway::public_routes(gateway).merge(proxy::private_routes(proxy));
+    // One Deliver per kind.
+    let mut delivers: Vec<Arc<dyn Deliver>> = vec![Arc::new(SlackDeliver::new(
+        config.slack.clone(),
+        config.creds.clone(),
+    ))];
+    if let Some(t) = twilio {
+        routes = routes.merge(t.private_routes(
+            state.store.clone(),
+            config.proxy_key.clone(),
+            guard.clone(),
+        ));
+        delivers.extend(t.delivers());
+    }
+    let cards = Cards::new(state.store.clone(), delivers, guard, key, &web_origin);
+    let consumers = vec![
+        mandate::events::consumer(
+            "channel-cleanup",
+            Cleanup {
+                creds: config.creds.clone(),
+                revokers: vec![Arc::new(SlackRevoke(config.slack.clone()))],
+            },
+        ),
+        mandate::events::consumer("approval-notify", ApprovalNotify(cards.clone())),
+        mandate::events::consumer("card-update", CardUpdate(cards)),
+    ];
+    Ok(Some((routes, consumers)))
 }
 
 /// The web app's API, and the agent conversations when eve is configured; off unless WorkOS
@@ -337,6 +506,7 @@ fn email(
 fn web_api(
     state: &Arc<AppState>,
     aws: &aws_config::SdkConfig,
+    channels: Option<&ChannelsConfig>,
 ) -> Result<Option<(axum::Router, Option<Arc<Conversations>>)>> {
     let (Ok(key), Ok(client_id), Ok(web_origin), Ok(api_origin)) = (
         env("WORKOS_API_KEY"),
@@ -363,6 +533,26 @@ fn web_api(
         debug_routes: std::env::var("MANDATE_DEBUG_ROUTES").as_deref() == Ok("1"),
     });
     let mut web = api::router(api_state.clone());
+    web = web.merge(api::with_routes(
+        mandate::settings::routes(),
+        api_state.clone(),
+    ));
+    if let Some(c) = channels {
+        let app = Arc::new(SlackApp {
+            client_id: c.client_id.clone(),
+            client_secret: c.client_secret.clone(),
+            slack: c.slack.clone(),
+            creds: c.creds.clone(),
+            api_origin: api_origin.clone(),
+        });
+        web = web.merge(api::with_routes(
+            mandate::channels::identity::web_routes(app),
+            api_state.clone(),
+        ));
+        if let Some(t) = &c.twilio {
+            web = web.merge(api::with_routes(t.web_routes(), api_state.clone()));
+        }
+    }
     let conv = agent_conversations(state, &api_state, aws)?;
     if let Some(conv) = &conv {
         web = web.merge(api::with_routes(

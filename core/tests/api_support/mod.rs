@@ -234,17 +234,21 @@ pub async fn team_agent(s: &Store, t: &TenantId, agent: &str, team: &str, member
 /// A pending approval for `agent` asked by `by`, through the gate's own store function.
 pub async fn ask(s: &Store, t: &TenantId, agent: &str, by: &str, args: Value) -> Uuid {
     let mut tx = s.begin(t).await.unwrap();
-    let id = store::request_approval(
-        &mut tx,
-        &AgentId::parse(agent).unwrap(),
-        &member(by),
-        &ToolId::parse("web.submit_form").unwrap(),
-        &args,
-        &mandate::gate::args_hash(&args),
-        OffsetDateTime::now_utc(),
-    )
-    .await
-    .unwrap();
+    let (agent, by, tool) = (
+        AgentId::parse(agent).unwrap(),
+        member(by),
+        ToolId::parse("web.submit_form").unwrap(),
+    );
+    let call = store::ApprovalCall {
+        agent: &agent,
+        member: &by,
+        tool: &tool,
+        args: &args,
+        conversation: None,
+    };
+    let id = store::request_approval(&mut tx, &call, OffsetDateTime::now_utc())
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     id
 }

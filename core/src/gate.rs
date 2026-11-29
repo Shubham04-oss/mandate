@@ -1,8 +1,8 @@
 //! The gate: the one place a tool call is decided (run, ask, or refuse), audited, failing closed.
-use crate::assertion::Assertion;
+use crate::assertion::{Assertion, PrincipalKind};
 use crate::ids::{MemberId, ToolId};
 use crate::policy::{Decision, Effect, Policy, PolicyInput};
-use crate::store::{self, AuditEntry, Store, StoreError, Tx};
+use crate::store::{self, ApprovalCall, AuditEntry, Store, StoreError, Tx};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -52,7 +52,7 @@ pub fn args_hash(args: &serde_json::Value) -> [u8; 32] {
     Sha256::digest(s.as_bytes()).into()
 }
 
-/// Everything the audit row needs, decided inside the transaction.
+/// Everything the audit row needs, decided inside the transaction, with the turn's speaker.
 async fn decide(
     tx: &mut Tx,
     policy: &Policy,
@@ -61,7 +61,7 @@ async fn decide(
     effect: Effect,
     now: OffsetDateTime,
 ) -> Result<(Decision, Option<&'static str>, PolicyInput), StoreError> {
-    let input = |parents, granted, standing| PolicyInput {
+    let input = |parents, granted, standing, guest| PolicyInput {
         tenant: who.tenant.clone(),
         agent: who.agent.clone(),
         agent_parents: parents,
@@ -70,27 +70,53 @@ async fn decide(
         granted,
         standing,
         approved: false,
+        guest,
     };
-    let Some(parents) = store::agent_parents(tx, &who.agent).await? else {
-        return Ok((
+    let refuse = |reason, parents| {
+        Ok((
             Decision::Refuse,
-            Some("unknown_agent"),
-            input(vec![], false, false),
-        ));
+            Some(reason),
+            input(parents, false, false, false),
+        ))
+    };
+    // Until schedules land, nothing runs as the agent itself (channels.md §4).
+    if who.principal() == PrincipalKind::Agent {
+        return refuse("agent_principal", vec![]);
+    }
+    let Some(parents) = store::agent_parents(tx, &who.agent).await? else {
+        return refuse("unknown_agent", vec![]);
     };
     // Membership now, not at minting: a removal applies on the next call, not after the TTL.
-    if !store::may_use_agent(tx, &who.member, &who.agent).await? {
-        return Ok((
-            Decision::Refuse,
-            Some("not_member"),
-            input(parents, false, false),
-        ));
+    let guest = !store::may_use_agent(tx, &who.member, &who.agent).await?;
+    if guest {
+        // A guest is a member of this org speaking in a channel space; anywhere else (the web, a
+        // direct client) someone who may not use the agent is refused as before.
+        let Some(space) = &who.space else {
+            return refuse("not_member", parents);
+        };
+        if !store::is_member(tx, &who.member).await? {
+            return refuse("not_member", parents);
+        }
+        if store::guests_refused(tx, space).await? {
+            return refuse("guest_refused", parents);
+        }
     }
     let g = store::live_grant(tx, &who.agent, &parents, tool, now).await?;
-    let input = input(parents, g.granted, g.standing);
+    let input = input(parents, g.granted, g.standing, guest);
     let d = policy.decide(&input);
     let reason = (d == Decision::Refuse).then_some("no_grant");
     Ok((d, reason, input))
+}
+
+/// The approval call this assertion's call would ask for or spend.
+fn call<'a>(who: &'a Assertion, tool: &'a ToolId, args: &'a serde_json::Value) -> ApprovalCall<'a> {
+    ApprovalCall {
+        agent: &who.agent,
+        member: &who.member,
+        tool,
+        args,
+        conversation: who.conversation,
+    }
 }
 
 async fn run_in_tx(
@@ -106,7 +132,8 @@ async fn run_in_tx(
     let (mut d, reason, mut input) = decide(tx, policy, who, tool, effect, now).await?;
     let mut spent = None;
     if d == Decision::Ask {
-        spent = store::consume_approval(tx, &who.agent, &who.member, tool, &hash, now).await?;
+        // Spent in this transaction, so the run and the spend commit together or not at all.
+        spent = store::consume_approval(tx, &call(who, tool, args), now).await?;
         if spent.is_some() {
             input.approved = true;
             d = policy.decide(&input);
@@ -117,8 +144,7 @@ async fn run_in_tx(
     let (outcome, decision) = match d {
         Decision::Run => (Outcome::Run, "run"),
         Decision::Ask => {
-            let id = store::request_approval(tx, &who.agent, &who.member, tool, args, &hash, now)
-                .await?;
+            let id = store::request_approval(tx, &call(who, tool, args), now).await?;
             approval = Some((id, None));
             (Outcome::Ask { approval: id }, "ask")
         }
@@ -158,9 +184,8 @@ async fn audit(
         approval_id,
         approved_by,
     };
-    store::audit(tx, &e).await
+    store::audit_in(tx, &e, who.space.as_ref()).await
 }
-
 /// Decides one call. Any failure is a refusal.
 #[tracing::instrument(name = "gate.authorize", skip_all, fields(tool = %tool))]
 pub async fn authorize(

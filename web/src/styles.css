@@ -60,6 +60,8 @@
 
 	/* the agent: sky and sea */
 	--sky-soft: #1f2835;
+	/* the tile behind a tool that changes something: gold, faint (Oryxa Tools board) */
+	--gold-soft: #3a2b21;
 	--sea: #a9c1ea;
 	--sea-soft: #1b2431;
 	--sea-deep: #1c3350;
@@ -108,6 +110,7 @@
 	--warn: #93761b;
 
 	--sky-soft: #e8eef9;
+	--gold-soft: #fbe6da;
 	--sea: #2f4c6e;
 	--sea-soft: #dfe6ef;
 
@@ -182,6 +185,7 @@
 	--color-gold-deep: var(--gold-deep);
 	--color-gold: var(--gold);
 	--color-sky-soft: var(--sky-soft);
+	--color-gold-soft: var(--gold-soft);
 	--color-sea: var(--sea);
 	--color-sea-soft: var(--sea-soft);
 	--color-sea-deep: var(--sea-deep);
@@ -218,6 +222,9 @@
  * outside the background, a hairline inside it and another outside. Give the element a radius 4px
  * larger than the surface should have. On the page the rim is a faint frame; on things that float
  * over the page (menus, dialogs, toasts) it is glass, blurring what's behind.
+ *
+ * Only the outermost container gets a rim. Inside another rimmed container (a group in Settings,
+ * a card in a dialog) the same class draws a plain hairline instead, so rims never stack.
  */
 @utility rim {
 	background-clip: padding-box;
@@ -226,6 +233,11 @@
 		inset 0 0 0 1px var(--border-quiet),
 		0 -1px 0 0 var(--rim-top),
 		0 0 0 1px var(--rim-ring);
+
+	:is(.rim, .rim-lift, .rim-glass) & {
+		border: 1px solid var(--border-quiet);
+		box-shadow: none;
+	}
 }
 
 @utility rim-lift {
@@ -237,6 +249,11 @@
 		0 0 0 1px var(--rim-ring),
 		0 1px 2px var(--shade-card-1),
 		0 16px 40px var(--shade-card-3);
+
+	:is(.rim, .rim-lift, .rim-glass) & {
+		border: 1px solid var(--border-quiet);
+		box-shadow: none;
+	}
 }
 
 @utility rim-glass {
@@ -249,6 +266,13 @@
 		0 -1px 0 0 var(--glass-top),
 		0 0 0 1px var(--glass-ring),
 		0 24px 64px var(--shade-66);
+
+	:is(.rim, .rim-lift, .rim-glass) & {
+		border: 1px solid var(--border-quiet);
+		-webkit-backdrop-filter: none;
+		backdrop-filter: none;
+		box-shadow: none;
+	}
 }
 
 @layer base {
@@ -282,6 +306,68 @@
 		animation-iteration-count: 1 !important;
 		transition-duration: 0.01ms !important;
 		scroll-behavior: auto !important;
+	}
+}
+
+/*
+ * Your agent at work (components/agent/thinking.tsx). Each doodle sketches itself in, holds, and
+ * fades; the words have a light passing over them. Neither keeps an end state, so with calm motion
+ * the doodle sits drawn and the words sit plain.
+ */
+.doodle {
+	transform-origin: 12px 12px;
+	animation: doodle-life 2500ms ease-in-out; /* a touch longer than DOODLE_MS, so the next one takes over before this one snaps back */
+}
+.doodle > * {
+	stroke-dasharray: 1;
+	animation: doodle-draw 900ms cubic-bezier(0.4, 0, 0.2, 1) backwards;
+}
+.doodle > :nth-child(2) {
+	animation-delay: 250ms;
+}
+.doodle > :nth-child(n + 3) {
+	animation-delay: 450ms;
+}
+@keyframes doodle-draw {
+	from {
+		stroke-dashoffset: 1;
+	}
+}
+@keyframes doodle-life {
+	0% {
+		opacity: 0;
+		transform: scale(0.85) rotate(-12deg);
+	}
+	12%,
+	82% {
+		opacity: 1;
+		transform: none;
+	}
+	100% {
+		opacity: 0;
+		transform: scale(0.9) rotate(8deg);
+	}
+}
+
+.shimmer {
+	background: linear-gradient(
+			90deg,
+			var(--text-muted) 40%,
+			var(--text) 50%,
+			var(--text-muted) 60%
+		)
+		0 0 / 250% 100%;
+	-webkit-background-clip: text;
+	background-clip: text;
+	color: transparent;
+	animation: shimmer 2s linear infinite;
+}
+@keyframes shimmer {
+	from {
+		background-position: 100% 0;
+	}
+	to {
+		background-position: 0 0;
 	}
 }
 
@@ -365,65 +451,16 @@
 	}
 }
 
-/*
- * Home. Narrow: one column that flows down. Wide: the ask box sits on the exact centre line with the
- * question above it and the quick actions below, and the two side panels fill the margins.
- */
 @layer components {
-	.home-grid {
-		flex: 1;
-		display: grid;
-		grid-template-columns: minmax(0, 1fr);
-		grid-template-areas: "greet" "ask" "below" "left" "right";
-		row-gap: 18px;
-		column-gap: 16px;
-		/* room at the top for the tab that hangs from the canvas edge */
-		padding: 60px 20px 40px;
-		align-content: start;
+	/* Home's galaxy card: the bright core at the middle, its violet arms framing the panel */
+	.galaxy-card {
+		background: #04050f url(/scenes/galaxy-tilted-close-2048.webp) center 50% / cover no-repeat;
 	}
 
-	.home-grid > [data-area="greet"],
-	.home-grid > [data-area="ask"],
-	.home-grid > [data-area="below"] {
-		width: 100%;
-		max-width: 680px;
-		justify-self: center;
-	}
-
-	.home-grid > [data-area="greet"] { grid-area: greet; }
-	.home-grid > [data-area="ask"] { grid-area: ask; }
-	.home-grid > [data-area="below"] { grid-area: below; }
-	.home-grid > [data-area="left"] { grid-area: left; }
-	.home-grid > [data-area="right"] { grid-area: right; }
-
-	@media (min-width: 760px) {
-		.home-grid {
-			grid-template-columns: repeat(2, minmax(0, 1fr));
-			grid-template-areas: "greet greet" "ask ask" "below below" "left right";
-		}
-	}
-
-	@media (min-width: 1240px) {
-		.home-grid {
-			grid-template-columns: minmax(0, 1fr) minmax(0, 680px) minmax(0, 1fr);
-			grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
-			grid-template-areas: "left greet right" "left ask right" "left below right";
-			column-gap: 48px;
-			row-gap: 20px;
-			padding: 24px 32px;
-			align-content: stretch;
-		}
-
-		.home-grid > [data-area="greet"] { align-self: end; }
-		.home-grid > [data-area="below"] { align-self: start; }
-		.home-grid > [data-area="left"],
-		.home-grid > [data-area="right"] {
-			align-self: center;
-			width: 100%;
-			max-width: 300px;
-		}
-		.home-grid > [data-area="left"] { justify-self: end; }
-		.home-grid > [data-area="right"] { justify-self: start; }
+	/* an auth frame's ground while its picture is chosen and loading: the scenes' near-black sky */
+	.scene-sky {
+		background-color: #04050f;
+		transition: background-image 300ms ease-out;
 	}
 
 	/* A tab cut out of the canvas in the surround colour, hanging from its top edge. The curved
@@ -450,21 +487,5 @@
 	.tab-cut::after {
 		right: -14px;
 		background: radial-gradient(circle at 100% 100%, transparent 13.5px, var(--base) 14px);
-	}
-
-	/* The painted band behind the quick actions, under a sea-deep veil so white text stays legible. */
-	.quick-band {
-		position: relative;
-		isolation: isolate;
-		overflow: hidden;
-		background: var(--sea-deep) url(/scenes/bottles.webp) center 62% / cover no-repeat;
-	}
-
-	.quick-band::before {
-		content: "";
-		position: absolute;
-		inset: 0;
-		z-index: -1;
-		background: linear-gradient(180deg, rgb(13 24 40 / 0.3), rgb(13 24 40 / 0.7));
 	}
 }

@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
-import type { Approval, ConversationEvent } from "./api/index.ts";
+import type { Approval, Conversation, ConversationEvent } from "./api/index.ts";
 import {
 	applyEvent,
 	approvalState,
+	chatGroups,
 	emptyView,
+	seenLive,
 	shownState,
 	stepLabel,
+	thinkingLabel,
+	timeline,
 } from "./conversation.ts";
 
 const approval = {
@@ -95,6 +99,21 @@ describe("stepLabel", () => {
 	});
 });
 
+describe("thinkingLabel", () => {
+	it("says what the latest open step is doing, and thinking between steps", () => {
+		expect(thinkingLabel([])).toBe("Thinking");
+		expect(
+			thinkingLabel([{ tool: "web.read_page", status: "completed" }]),
+		).toBe("Thinking");
+		expect(
+			thinkingLabel([
+				{ tool: "web.read_page", status: "running" },
+				{ tool: "web.submit_form", status: "requested" },
+			]),
+		).toBe("Submitting a form");
+	});
+});
+
 describe("an approval nobody decided in time", () => {
 	const now = Date.parse("2026-11-25T18:00:00Z");
 	const at = (expires_at: string) => ({
@@ -141,5 +160,77 @@ describe("an approval nobody decided in time", () => {
 			{ id: 3, kind: "message", role: "user", text: "Try again" },
 		]);
 		expect(shownState("waiting", v, now)).toBe("waiting");
+	});
+});
+
+describe("your chats by day", () => {
+	const chat = (id: string, updated_at: string) =>
+		({
+			id,
+			title: id,
+			state: "done",
+			created_at: updated_at,
+			updated_at,
+		}) as unknown as Conversation;
+	const now = new Date(2026, 10, 27, 15, 0);
+	const local = (d: number, h: number) =>
+		new Date(2026, 10, d, h).toISOString();
+
+	it("groups by today, yesterday and earlier, newest first, leaving out empty groups", () => {
+		const groups = chatGroups(
+			[
+				chat("old", local(20, 9)),
+				chat("morning", local(27, 8)),
+				chat("late-yesterday", local(26, 23)),
+				chat("noon", local(27, 12)),
+			],
+			now,
+		);
+		expect(groups.map((g) => [g.label, g.chats.map((c) => c.id)])).toEqual([
+			["Today", ["noon", "morning"]],
+			["Yesterday", ["late-yesterday"]],
+			["Earlier", ["old"]],
+		]);
+		expect(
+			chatGroups([chat("x", local(27, 1))], now).map((g) => g.label),
+		).toEqual(["Today"]);
+	});
+});
+
+describe("the chat's timeline", () => {
+	it("puts steps between the words they came between, run together", () => {
+		const view = fold([
+			{ id: 1, kind: "message", role: "user", text: "Sum up this page" },
+			{ id: 2, kind: "tool", name: "web.read_page", status: "requested" },
+			{ id: 3, kind: "tool", name: "web.read_page", status: "completed" },
+			{ id: 4, kind: "tool", name: "web.submit_form", status: "requested" },
+			{ id: 5, kind: "message", role: "assistant", text: "Done." },
+		]);
+		expect(
+			timeline(view).map((m) =>
+				m.kind === "line" ? m.line.text : m.steps.map((s) => s.tool),
+			),
+		).toEqual([
+			"Sum up this page",
+			["web.read_page", "web.submit_form"],
+			"Done.",
+		]);
+	});
+
+	it("is empty for an empty chat", () => {
+		expect(timeline(emptyView)).toEqual([]);
+	});
+});
+
+describe("telling a new reply from a replayed one", () => {
+	it("decides when a line is first seen, and keeps that", () => {
+		const seen = new Map<string, boolean>();
+		// replayed before the stream settled
+		expect(seenLive(seen, "3", false)).toBe(false);
+		// still replayed, even once the stream has settled
+		expect(seenLive(seen, "3", true)).toBe(false);
+		// arrived after it settled: new
+		expect(seenLive(seen, "9", true)).toBe(true);
+		expect(seenLive(seen, "9", false)).toBe(true);
 	});
 });

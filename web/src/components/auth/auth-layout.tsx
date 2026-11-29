@@ -1,6 +1,7 @@
 import { Link, type LinkProps } from "@tanstack/react-router";
 import { cn } from "cn";
-import type { FormEvent, ReactNode } from "react";
+import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import { Wordmark } from "#/components/brand/logo.tsx";
 import { Icon, type IconName } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import {
@@ -11,34 +12,38 @@ import {
 import { brand } from "#/lib/brand.ts";
 
 export type Scene =
-	| "bay"
-	| "crows-nest"
-	| "bottles"
-	| "deck"
-	| "gate"
-	| "harbour";
+	| "galaxy-tilted"
+	| "galaxy-tilted-close"
+	| "nebula-ring"
+	| "eclipse-corona"
+	| "cluster-violet";
 
-export const sceneUrl = (scene: Scene) => `/scenes/${scene}.webp`;
+export const sceneUrl = (scene: Scene) => `/scenes/${scene}-2048.webp`;
 
-export function Wordmark({ className }: { className?: string }) {
-	return (
-		<span
-			className={cn(
-				"inline-flex items-baseline font-bold text-[22px] leading-none tracking-[-0.055em]",
-				className,
-			)}
-			role="img"
-			aria-label={brand.name}
-		>
-			{brand.name}
-			{/* the dot: the orange's home after the eyebrow dash, gold-deep on any ground */}
-			<i className="ml-[0.1em] inline-block size-[0.2em] rounded-[0.14em] bg-gold-deep" />
-		</span>
-	);
+/** Each auth screen shows one picture from its set per visit. */
+export const sceneSets = {
+	"sign-in": ["galaxy-tilted", "galaxy-tilted-close"],
+	"sign-up": ["nebula-ring", "eclipse-corona", "cluster-violet"],
+} as const satisfies Record<string, readonly Scene[]>;
+
+export type SceneSet = keyof typeof sceneSets;
+
+export function pickScene(set: SceneSet, random = Math.random): Scene {
+	const scenes = sceneSets[set];
+	return scenes[
+		Math.min(Math.floor(random() * scenes.length), scenes.length - 1)
+	];
+}
+
+/** The visit's picture, chosen after hydration so the server and the browser agree on the markup. */
+function useScene(set: SceneSet): Scene | null {
+	const [scene, setScene] = useState<Scene | null>(null);
+	useEffect(() => setScene(pickScene(set)), [set]);
+	return scene;
 }
 
 type AuthLayoutProps = {
-	scene: Scene;
+	scenes: SceneSet;
 	/** Optional overlay in the scene's top corner. */
 	sceneCard?: ReactNode;
 	children: ReactNode;
@@ -46,13 +51,18 @@ type AuthLayoutProps = {
 
 // The form on the app's surface with a painted scene beside it as one tile. Below the split
 // breakpoint the scene becomes a band at the top that fades into the surface.
-export function AuthLayout({ scene, sceneCard, children }: AuthLayoutProps) {
+export function AuthLayout({ scenes, sceneCard, children }: AuthLayoutProps) {
+	const scene = useScene(scenes);
+	// the frame holds the sky's colour until the picture is chosen, then the picture fades in
+	const picture = {
+		backgroundImage: scene ? `url(${sceneUrl(scene)})` : undefined,
+	};
 	return (
 		<div className="flex min-h-dvh flex-col bg-background text-foreground split:grid split:h-dvh split:min-h-[640px] split:grid-cols-[minmax(0,1.15fr)_minmax(420px,1fr)]">
 			<div
 				aria-hidden="true"
-				className="scene scene-soft relative m-3 mr-0 hidden overflow-hidden rounded-3xl split:block after:absolute after:inset-0 after:bg-linear-to-b after:from-50% after:from-[rgba(10,18,30,0)] after:to-[rgba(10,18,30,0.55)]"
-				style={{ backgroundImage: `url(${sceneUrl(scene)})` }}
+				className="scene scene-soft scene-sky relative m-3 mr-0 hidden overflow-hidden rounded-3xl split:block after:absolute after:inset-0 after:bg-linear-to-b after:from-50% after:from-[rgba(10,18,30,0)] after:to-[rgba(10,18,30,0.55)]"
+				style={picture}
 			>
 				{sceneCard && (
 					<div className="absolute top-7 right-7 z-10">{sceneCard}</div>
@@ -61,8 +71,8 @@ export function AuthLayout({ scene, sceneCard, children }: AuthLayoutProps) {
 
 			<div
 				aria-hidden="true"
-				className="scene scene-band relative h-[300px] flex-none bg-[center_60%] mask-b-from-55% split:hidden"
-				style={{ backgroundImage: `url(${sceneUrl(scene)})` }}
+				className="scene scene-band scene-sky relative h-[300px] flex-none bg-[center_60%] mask-b-from-55% split:hidden"
+				style={picture}
 			>
 				<Wordmark className="absolute top-[54px] left-[22px] text-white [text-shadow:0_1px_8px_rgba(0,0,0,0.25)]" />
 			</div>
@@ -236,23 +246,17 @@ export function StatusIcon({
 
 /** The frosted note that sits on the sign-in scene. */
 export function SceneCard({
-	avatar,
+	mark,
 	title,
 	line,
 }: {
-	avatar: string;
+	mark: ReactNode;
 	title: string;
 	line: string;
 }) {
 	return (
 		<div className="flex items-center gap-2.5 rounded-section bg-[rgba(12,20,34,0.34)] py-2.5 pr-3.5 pl-2.5 text-[12px] text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)] backdrop-blur-[14px] backdrop-saturate-[1.2]">
-			<img
-				src={avatar}
-				alt=""
-				width={30}
-				height={30}
-				className="rounded-full"
-			/>
+			{mark}
 			<div>
 				<b className="block text-[12.5px]">{title}</b>
 				<span className="text-white/80">{line}</span>

@@ -1,25 +1,32 @@
 //! The MCP server: the only door from the agent to tools. Lists what the gate allows, gates every call.
-use crate::assertion::{Assertion, verify};
+use crate::api::ApiError;
+use crate::assertion::{
+    Assertion, Purpose, RENEW_GRACE, TTL_SECS, sign, verify, verify_with_grace,
+};
 use crate::gate::{Outcome, authorize, list};
 use crate::identity::{Workos, exchange};
 use crate::ids::ToolId;
 use crate::policy::{Decision, Effect, Policy};
-use crate::store::Store;
+use crate::store::{Store, StoreError};
 use crate::tools::{Catalog, ToolError};
+use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{Request, State};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use http::StatusCode;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
-    PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool as McpTool,
+    CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
+    ListToolsResult, MetaObject, PaginatedRequestParams, ServerCapabilities, ServerConfig,
+    Tool as McpTool, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData, RoleServer, ServerHandler};
+use serde::Deserialize;
 use serde_json::{Value, json};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use time::OffsetDateTime;
@@ -30,6 +37,10 @@ use tracing::Instrument;
 const MAX_ARGS_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// Where each listed tool carries the gate's decision for this caller; eve reads only this
+/// (`agents/agent/lib/core.ts`).
+pub const DECISION_META: &str = "mandate/decision";
+const RENEW_BODY_BYTES: usize = 1024;
 
 pub struct AppState {
     pub store: Store,
@@ -48,6 +59,24 @@ fn caller(ctx: &RequestContext<RoleServer>) -> Result<Assertion, ErrorData> {
         .and_then(|p| p.extensions.get::<Assertion>())
         .cloned()
         .ok_or_else(|| ErrorData::internal_error("no verified assertion", None))
+}
+
+/// Standard hints from the tool's most conservative effect; the gate stays authoritative.
+fn annotations(effect: Effect) -> ToolAnnotations {
+    let a = ToolAnnotations::new();
+    match effect {
+        Effect::Read => a.read_only(true),
+        Effect::Write => a.read_only(false).destructive(false).open_world(false),
+        Effect::External => a.read_only(false).destructive(false).open_world(true),
+        Effect::Delete => a.read_only(false).destructive(true),
+    }
+}
+
+fn decision_meta(d: Decision) -> MetaObject {
+    let v = if d == Decision::Ask { "ask" } else { "run" };
+    let mut m = MetaObject::new();
+    m.0.insert(DECISION_META.to_owned(), Value::String(v.to_owned()));
+    m
 }
 
 #[derive(Clone)]
@@ -84,17 +113,20 @@ impl ServerHandler for Mcp {
             .into_iter()
             .filter_map(|(id, d)| {
                 let t = s.catalog.get(&id)?;
-                let mut desc = t.description().to_owned();
-                if d == Decision::Ask {
-                    desc.push_str(" (asks for approval)");
-                }
                 let Value::Object(schema) = t.input_schema() else {
                     return None;
                 };
-                Some(McpTool::new(id.to_string(), desc, schema))
+                Some(
+                    McpTool::new(id.to_string(), t.description(), schema)
+                        .with_annotations(annotations(t.effect(&Value::Null)))
+                        .with_meta(decision_meta(d)),
+                )
             })
             .collect();
-        Ok(ListToolsResult::with_all_items(tools))
+        // Depends on the caller's grants, so no cache may keep or share it.
+        Ok(ListToolsResult::with_all_items(tools)
+            .with_cache_scope(CacheScope::Private)
+            .with_ttl_ms(0))
     }
 
     async fn call_tool(
@@ -135,7 +167,11 @@ impl ServerHandler for Mcp {
             Outcome::Ask { approval } => CallToolResult::structured(
                 json!({ "status": "needs_approval", "approval": approval.to_string() }),
             ),
-            Outcome::Refuse { reason } => return Err(ErrorData::invalid_request(reason, None)),
+            // A tool result, not a protocol error, so the model reads the reason and stops
+            // retrying blindly; the gate has already audited it.
+            Outcome::Refuse { reason } => {
+                CallToolResult::error(vec![ContentBlock::text(format!("refused: {reason}"))])
+            }
         };
         Ok(result.into())
     }
@@ -143,12 +179,8 @@ impl ServerHandler for Mcp {
 
 async fn bearer(State(s): State<Arc<AppState>>, mut req: Request, next: Next) -> Response {
     let now = OffsetDateTime::now_utc().unix_timestamp();
-    let who = req
-        .headers()
-        .get(http::header::AUTHORIZATION)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|h| h.strip_prefix("Bearer "))
-        .and_then(|t| verify(t, &s.assertion_key, now).ok());
+    // `verify` takes only live `turn` tokens: a `forward` or `answer` token is 401 here.
+    let who = bearer_token(&req).and_then(|t| verify(t, &s.assertion_key, now).ok());
     match who {
         Some(a) => {
             crate::telemetry::record_tenant(a.tenant.as_str());
@@ -159,8 +191,122 @@ async fn bearer(State(s): State<Arc<AppState>>, mut req: Request, next: Next) ->
     }
 }
 
+fn bearer_token(req: &Request) -> Option<&str> {
+    req.headers()
+        .get(http::header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+}
+
+/// A private route's peer: the tunnel's `cloudflared` runs on loopback and eve never does, so a
+/// loopback peer (or none known) is refused (docs/channels.md, section 6.3).
+pub fn private_peer(req: &Request) -> bool {
+    req.extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .is_some_and(|ConnectInfo(a)| !a.ip().to_canonical().is_loopback())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenewBody {
+    session_id: String,
+}
+
+const NO_TURN: ApiError = ApiError::new(
+    StatusCode::FORBIDDEN,
+    "forbidden",
+    "No open turn in a live conversation.",
+);
+const UNAUTHORIZED: ApiError =
+    ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized", "Not authorized.");
+
+/// `POST /private/v1/assertions/renew`: a fresh `turn` token for a turn that is still open. The
+/// presented token may be up to `RENEW_GRACE` past expiry, because a turn can wait an hour on an
+/// approval; it must name a live conversation on this eve session with an open turn by its member,
+/// so a leaked token cannot outlive its turn. Writes nothing.
+#[tracing::instrument(name = "assertion.renew", skip_all, fields(outcome))]
+async fn renew(State(s): State<Arc<AppState>>, req: Request) -> Response {
+    let out = renewed(&s, req).await;
+    let outcome = match &out {
+        Ok(_) => "renewed",
+        Err(e) => e.code(),
+    };
+    tracing::Span::current().record("outcome", outcome);
+    match out {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn renewed(s: &AppState, req: Request) -> Result<Value, ApiError> {
+    if !private_peer(&req) {
+        return Err(ApiError::forbidden());
+    }
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let who = bearer_token(&req)
+        .and_then(|t| verify_with_grace(t, &s.assertion_key, now, RENEW_GRACE).ok())
+        .filter(|a| a.purpose() == Purpose::Turn)
+        .ok_or(UNAUTHORIZED)?;
+    let body = axum::body::to_bytes(req.into_body(), RENEW_BODY_BYTES)
+        .await
+        .map_err(|_| ApiError::invalid_input())?;
+    let body: RenewBody = serde_json::from_slice(&body).map_err(|_| {
+        ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_input",
+            "Invalid input.",
+        )
+    })?;
+    let conversation = who.conversation.ok_or(NO_TURN)?;
+    let mut tx = s.store.begin(&who.tenant).await?;
+    let row: Option<(String, String, bool)> = sqlx::query_as(
+        "select agent, eve_session, finished_at is not null from conversations \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+    )
+    .bind(conversation)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(StoreError::from)?;
+    let Some((agent, session, finished)) = row else {
+        return Err(NO_TURN);
+    };
+    if agent != who.agent.as_str() || finished {
+        return Err(NO_TURN);
+    }
+    if session != body.session_id {
+        return Err(ApiError::conflict(
+            "This session belongs to another conversation.",
+        ));
+    }
+    let open: bool = sqlx::query_scalar(
+        "select exists (select 1 from conversation_turns where tenant_id = current_setting('mandate.tenant', true) \
+         and conversation = $1 and principal_kind = 'member' and member = $2 and settled_at is null)",
+    )
+    .bind(conversation)
+    .bind(who.member.as_str())
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(StoreError::from)?;
+    // Removed since the turn began: the open turn renews nothing.
+    let member = crate::store::is_member(&mut tx, &who.member).await?;
+    tx.commit().await.map_err(StoreError::from)?;
+    if !open || !member {
+        return Err(NO_TURN);
+    }
+    let fresh = Assertion {
+        purpose: Some(Purpose::Turn),
+        expires_at: now + TTL_SECS,
+        ..who
+    };
+    Ok(json!({
+        "assertion": sign(&fresh, &s.assertion_signing_key),
+        "expires_at": fresh.expires_at,
+    }))
+}
+
 /// MCP streamable HTTP at `/mcp`, stateless: every request stands on its own bearer assertion.
 /// `POST /v1/assertions` sits outside that check: its bearer is a WorkOS token, not an assertion.
+/// `POST /private/v1/assertions/renew` checks its own (expired-within-grace) bearer.
 pub fn router(state: Arc<AppState>) -> axum::Router {
     let handler = Mcp(state.clone());
     let config = StreamableHttpServerConfig::default()
@@ -175,16 +321,69 @@ pub fn router(state: Arc<AppState>) -> axum::Router {
         Arc::new(NeverSessionManager::default()),
         config,
     );
-    let exchange = axum::Router::new()
+    let unauthenticated = axum::Router::new()
         .route("/v1/assertions", axum::routing::post(exchange))
+        .route("/private/v1/assertions/renew", axum::routing::post(renew))
         .with_state(state.clone());
     axum::Router::new()
         .nest_service("/mcp", mcp)
         .layer(middleware::from_fn_with_state(state, bearer))
-        .merge(exchange)
+        .merge(unauthenticated)
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             TIMEOUT,
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn annotations_follow_the_effect() {
+        let r = annotations(Effect::Read);
+        assert_eq!(r.read_only_hint, Some(true));
+        let w = annotations(Effect::Write);
+        assert_eq!(
+            (w.read_only_hint, w.destructive_hint, w.open_world_hint),
+            (Some(false), Some(false), Some(false))
+        );
+        let e = annotations(Effect::External);
+        assert_eq!(
+            (e.read_only_hint, e.destructive_hint, e.open_world_hint),
+            (Some(false), Some(false), Some(true))
+        );
+        assert_eq!(annotations(Effect::Delete).destructive_hint, Some(true));
+        // No tool keys its side effect yet, so none claims to be idempotent.
+        for e in [
+            Effect::Read,
+            Effect::Write,
+            Effect::External,
+            Effect::Delete,
+        ] {
+            assert_eq!(annotations(e).idempotent_hint, None);
+        }
+    }
+
+    #[test]
+    fn only_a_known_non_loopback_peer_is_private() {
+        let req = |peer: Option<&str>| {
+            let mut r = Request::new(axum::body::Body::empty());
+            if let Some(p) = peer {
+                r.extensions_mut()
+                    .insert(ConnectInfo(p.parse::<SocketAddr>().unwrap()));
+            }
+            r
+        };
+        assert!(private_peer(&req(Some("10.0.3.7:5000"))));
+        for bad in [
+            None,
+            Some("127.0.0.1:5000"),
+            Some("[::1]:5000"),
+            Some("[::ffff:127.0.0.1]:5000"),
+        ] {
+            assert!(!private_peer(&req(bad)), "{bad:?}");
+        }
+    }
 }

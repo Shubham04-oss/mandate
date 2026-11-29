@@ -48,7 +48,7 @@ const groups = (
 		title: "You",
 		sections: [
 			{ id: "account", label: "Account", icon: "user" },
-			{ id: "agent", label: "Your agent", icon: "bot" },
+			{ id: "agent", label: "Your agent", icon: "agent" },
 			{ id: "appearance", label: "Appearance", icon: "moon" },
 			{ id: "notifications", label: "Notifications", icon: "mail" },
 		],

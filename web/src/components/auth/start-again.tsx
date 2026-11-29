@@ -10,7 +10,7 @@ import {
 /** Shown when a step is opened without the sign-in that leads to it, or after it has expired. */
 export function StartAgain() {
 	return (
-		<AuthLayout scene="gate">
+		<AuthLayout scenes="sign-in">
 			<AuthForm label="Start again">
 				<Title>Start again</Title>
 				<Lead>

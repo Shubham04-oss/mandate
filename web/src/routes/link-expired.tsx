@@ -21,7 +21,7 @@ export const Route = createFileRoute("/link-expired")({
 
 function LinkExpired() {
 	return (
-		<AuthLayout scene="gate">
+		<AuthLayout scenes="sign-in">
 			<AuthStatus label="This link isn't available" alert>
 				<Title>This link isn't available</Title>
 				<Lead>Reset links expire, and each one works once.</Lead>

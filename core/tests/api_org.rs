@@ -143,9 +143,16 @@ async fn activity_shows_how_each_ask_ended() {
         let t = t.clone();
         async move {
             let mut tx = s.begin(&t).await.unwrap();
-            decide_approval(&mut tx, id, &member("ann"), d, now)
-                .await
-                .unwrap();
+            decide_approval(
+                &mut tx,
+                id,
+                &member("ann"),
+                d,
+                now,
+                mandate::channels::ChannelKind::Web,
+            )
+            .await
+            .unwrap();
             tx.commit().await.unwrap();
         }
     };
@@ -157,17 +164,21 @@ async fn activity_shows_how_each_ask_ended() {
     // Asked long enough ago that nobody decided in time.
     let mut tx = s.begin(&t).await.unwrap();
     let args = json!({ "n": 4 });
-    let expired = store::request_approval(
-        &mut tx,
-        &AgentId::parse("ann-bot").unwrap(),
-        &member("ann"),
-        &ToolId::parse("web.submit_form").unwrap(),
-        &args,
-        &mandate::gate::args_hash(&args),
-        now - Duration::days(1),
-    )
-    .await
-    .unwrap();
+    let (agent, ann, tool) = (
+        AgentId::parse("ann-bot").unwrap(),
+        member("ann"),
+        ToolId::parse("web.submit_form").unwrap(),
+    );
+    let ask_call = store::ApprovalCall {
+        agent: &agent,
+        member: &ann,
+        tool: &tool,
+        args: &args,
+        conversation: None,
+    };
+    let expired = store::request_approval(&mut tx, &ask_call, now - Duration::days(1))
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     // Asks from before the gate recorded their approval have no outcome to show.
     audit_ask(&s, &t, None).await;

@@ -30,6 +30,11 @@ fn who(t: &TenantId) -> Assertion {
         member: MemberId::parse("ann").unwrap(),
         agent: AgentId::parse("bot").unwrap(),
         space: None,
+        principal: None,
+        conversation: None,
+        thread: None,
+        body: None,
+        purpose: None,
         expires_at: 0,
     }
 }
@@ -495,4 +500,235 @@ async fn a_team_requesters_own_approval_is_never_spent() {
         authorize(&s, &p, &w, &tl, Effect::External, &args, now).await,
         Outcome::Ask { .. }
     ));
+}
+
+// ---- multiplayer (docs/channels.md, section 4) ----
+
+/// `bob` speaking to ann's `bot` in channel space `sp-1`: a member of the org who may not use it.
+fn guest(t: &TenantId, space: Option<&str>) -> Assertion {
+    Assertion {
+        member: MemberId::parse("bob").unwrap(),
+        space: space.map(|s| mandate::ids::SpaceId::parse(s).unwrap()),
+        ..who(t)
+    }
+}
+
+async fn add_members(t: &TenantId, ids: &[&str]) {
+    for m in ids {
+        sqlx::query("insert into members (tenant_id, id) values ($1, $2)")
+            .bind(t.as_str())
+            .bind(m)
+            .execute(&admin_pool().await)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_guest_speakers_call_always_asks_the_agents_deciders() {
+    let s = app_store().await;
+    let t = tenant();
+    // A standing grant: the owner's own calls of any effect but external and delete run.
+    seed(&t, &["docs.read", "docs.write"], true).await;
+    add_members(&t, &["ann", "bob"]).await;
+    let now = OffsetDateTime::now_utc();
+    let g = guest(&t, Some("sp-1"));
+    for (tl, effect) in [("docs.read", Effect::Read), ("docs.write", Effect::Write)] {
+        let out = authorize(&s, &policy(), &g, &tool(tl), effect, &json!({}), now).await;
+        let Outcome::Ask { approval } = out else {
+            panic!("{tl}: a guest's call ran unattended: {out:?}")
+        };
+        // The guest can never approve their own request; the agent's owner can.
+        let mut tx = s.begin(&t).await.unwrap();
+        assert!(
+            !common::approve(&mut tx, approval, &MemberId::parse("bob").unwrap())
+                .await
+                .unwrap()
+        );
+        assert!(
+            common::approve(&mut tx, approval, &MemberId::parse("ann").unwrap())
+                .await
+                .unwrap()
+        );
+        tx.commit().await.unwrap();
+        // Approved, the guest's exact call runs once.
+        let again = authorize(&s, &policy(), &g, &tool(tl), effect, &json!({}), now).await;
+        assert_eq!(again, Outcome::Run, "{tl}");
+    }
+    // The owner's own read runs unattended, as before.
+    let own = authorize(
+        &s,
+        &policy(),
+        &who(&t),
+        &tool("docs.read"),
+        Effect::Read,
+        &json!({}),
+        now,
+    )
+    .await;
+    assert_eq!(own, Outcome::Run);
+    // The listing tells eve the same: ask for the guest.
+    let l = list(&s, &policy(), &g, &[(tool("docs.read"), Effect::Read)], now).await;
+    assert_eq!(l, vec![(tool("docs.read"), Decision::Ask)]);
+    // Every row of a call in a space records the space.
+    let mut tx = s.begin(&t).await.unwrap();
+    let spaces: Vec<Option<String>> = sqlx::query_scalar(
+        "select space from audit where member = 'bob' and decision in ('ask', 'run') order by id",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(spaces, vec![Some("sp-1".to_owned()); 4]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_non_user_outside_a_space_or_outside_the_org_is_refused() {
+    let s = app_store().await;
+    let t = tenant();
+    seed(&t, &["docs.read"], true).await;
+    add_members(&t, &["ann", "bob"]).await;
+    let now = OffsetDateTime::now_utc();
+    let read = |w: Assertion| {
+        let (s, p) = (s.clone(), policy());
+        async move {
+            authorize(
+                &s,
+                &p,
+                &w,
+                &tool("docs.read"),
+                Effect::Read,
+                &json!({}),
+                now,
+            )
+            .await
+        }
+    };
+    // On the web or a direct client there are no guests.
+    assert_eq!(
+        read(guest(&t, None)).await,
+        Outcome::Refuse {
+            reason: "not_member"
+        }
+    );
+    // Someone who is not a member of this org is never a guest.
+    let stranger = Assertion {
+        member: MemberId::parse("mallory").unwrap(),
+        ..guest(&t, Some("sp-1"))
+    };
+    assert_eq!(
+        read(stranger).await,
+        Outcome::Refuse {
+            reason: "not_member"
+        }
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn guest_calls_follow_the_space_then_org_setting() {
+    let s = app_store().await;
+    let t = tenant();
+    seed(&t, &["docs.read"], true).await;
+    add_members(&t, &["ann", "bob"]).await;
+    let now = OffsetDateTime::now_utc();
+    let set = |scope: &'static str, id: &'static str, value: &'static str| {
+        let t = t.clone();
+        async move {
+            sqlx::query(
+                "insert into settings (tenant_id, scope, scope_id, name, value, updated_by) \
+                 values ($1, $2, $3, 'spaces.guest_tool_calls', $4::jsonb, 'ann') \
+                 on conflict (tenant_id, scope, scope_id, name) do update set value = excluded.value",
+            )
+            .bind(t.as_str())
+            .bind(scope)
+            .bind(id)
+            .bind(value)
+            .execute(&admin_pool().await)
+            .await
+            .unwrap();
+        }
+    };
+    let read = |space: &'static str| {
+        let (s, p, g) = (s.clone(), policy(), guest(&t, Some(space)));
+        async move {
+            authorize(
+                &s,
+                &p,
+                &g,
+                &tool("docs.read"),
+                Effect::Read,
+                &json!({}),
+                now,
+            )
+            .await
+        }
+    };
+    set("org", "", "\"refuse\"").await;
+    assert_eq!(
+        read("sp-1").await,
+        Outcome::Refuse {
+            reason: "guest_refused"
+        }
+    );
+    // A space can ask where the org refuses.
+    set("space", "sp-2", "\"ask\"").await;
+    assert!(matches!(read("sp-2").await, Outcome::Ask { .. }));
+    // A value the core cannot read is the stricter choice.
+    set("space", "sp-3", "\"maybe\"").await;
+    assert_eq!(
+        read("sp-3").await,
+        Outcome::Refuse {
+            reason: "guest_refused"
+        }
+    );
+    // The owner is never affected by the guest rule.
+    let own = Assertion {
+        space: Some(mandate::ids::SpaceId::parse("sp-1").unwrap()),
+        ..who(&t)
+    };
+    let out = authorize(
+        &s,
+        &policy(),
+        &own,
+        &tool("docs.read"),
+        Effect::Read,
+        &json!({}),
+        now,
+    )
+    .await;
+    assert_eq!(out, Outcome::Run);
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_agent_principal_is_refused_until_schedules_land() {
+    let s = app_store().await;
+    let t = tenant();
+    seed(&t, &["docs.read"], true).await;
+    let agent = Assertion {
+        principal: Some(mandate::assertion::PrincipalKind::Agent),
+        ..who(&t)
+    };
+    let out = authorize(
+        &s,
+        &policy(),
+        &agent,
+        &tool("docs.read"),
+        Effect::Read,
+        &json!({}),
+        OffsetDateTime::now_utc(),
+    )
+    .await;
+    assert_eq!(
+        out,
+        Outcome::Refuse {
+            reason: "agent_principal"
+        }
+    );
+    assert_eq!(
+        audit_rows(&s, &t).await,
+        vec![("refuse".to_owned(), Some("agent_principal".to_owned()))]
+    );
 }
