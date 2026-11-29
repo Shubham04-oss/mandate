@@ -42,12 +42,6 @@ enum Cmd {
     Serve,
     /// GET /healthz on the local server; exit 0 if it answers 2xx (the image has no curl).
     Healthcheck,
-    /// ORY-93 one-off: make each org's earliest active admin its owner. Dry run unless --apply.
-    BackfillOwners {
-        /// Change WorkOS and the database; without it, only report what would change.
-        #[arg(long)]
-        apply: bool,
-    },
     /// Print a signed assertion; only with MANDATE_ENV=dev.
     DevAssert {
         #[arg(long, value_parser = TenantId::parse)]
@@ -85,7 +79,6 @@ async fn main() -> ExitCode {
         Cmd::Migrate => migrate().await,
         Cmd::Serve => serve().await,
         Cmd::Healthcheck => healthcheck().await,
-        Cmd::BackfillOwners { apply } => backfill_owners(apply).await,
         Cmd::DevAssert {
             tenant,
             member,
@@ -146,23 +139,6 @@ async fn probe(url: &str) -> Result<()> {
         return Err(format!("{url}: {}", res.status()).into());
     }
     Ok(())
-}
-
-/// One line per tenant on stdout, ids only, then the counts; fails if any tenant failed.
-async fn backfill_owners(apply: bool) -> Result<()> {
-    use mandate::roles_backfill::{backfill, failures, summary, tenants};
-    let store = Store::connect(&env("DATABASE_URL")?).await?;
-    let workos = workos::Client::new(env("WORKOS_API_KEY")?);
-    let outcomes = backfill(&store, &workos, &tenants(&store).await?, apply).await;
-    for o in &outcomes {
-        println!("{o}");
-    }
-    let mode = if apply { "" } else { " (dry run)" };
-    println!("{}{mode}", summary(&outcomes));
-    match failures(&outcomes) {
-        0 => Ok(()),
-        n => Err(format!("{n} tenants failed").into()),
-    }
 }
 
 fn dev_assert(
@@ -323,7 +299,7 @@ fn email(
         Option<tokio::task::JoinHandle<()>>,
     )>,
 > {
-    use mandate::email::{Ses, WorkosOrgs, feedback, templates::Templates};
+    use mandate::email::{Ses, WorkosNames, feedback, templates::Templates};
     use mandate::events::email::{Email, TEMPLATES};
     let Ok(configuration_set) = env("MANDATE_EMAIL_CONFIGURATION_SET") else {
         tracing::info!("MANDATE_EMAIL_CONFIGURATION_SET not set: no email is sent");
@@ -336,7 +312,7 @@ fn email(
         store.clone(),
         Arc::new(templates),
         Arc::new(Ses::new(aws, configuration_set)),
-        Arc::new(WorkosOrgs(workos)),
+        Arc::new(WorkosNames(workos)),
         &env("MANDATE_WEB_ORIGIN")?,
     );
     let feedback = match env("MANDATE_EMAIL_FEEDBACK_QUEUE") {
