@@ -423,7 +423,9 @@ It changes production WorkOS data, so run it once, by hand:
    `WORKOS_API_KEY`, inside the VPC (a one-off task of the core image with the command overridden;
    the image's entrypoint passes it through). It changes nothing and prints one line per tenant, ids
    only: `has_owner`, `would_promote`, `no_admin_to_promote` or `failed`, then the counts.
-3. With the owner's OK on that output, run `mandate backfill-owners --apply`. It exits non-zero if
+3. Only once a rollback past the org-roles release is off the table (the previous release treats
+   `owner` as not an admin, so after a rollback an org whose only admin was promoted would have
+   none), and with the owner's OK on that output, run `mandate backfill-owners --apply`. It exits non-zero if
    any tenant failed; rerun it after fixing the cause: orgs that already have a WorkOS owner are
    not changed in WorkOS, and `--apply` only brings Mandate's copy of that role up to date. Then delete the command (it carries a `ponytail:` note).
 

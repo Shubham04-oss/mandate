@@ -680,6 +680,8 @@ async fn prepare(
             let change = if kind == "organization_membership.updated"
                 && m.status.as_deref() == Some("active")
             {
+                // ponytail: the role in an active update is not followed here; it reaches Mandate at
+                // the person's next sign-in or session re-check, so the members list can lag until then.
                 Change::Nothing
             } else {
                 Change::RemoveWorkosUser(user.to_owned())
