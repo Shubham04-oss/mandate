@@ -246,7 +246,7 @@ async fn list(State(s): State<Arc<ApiState>>, session: Session) -> Result<Json<V
         .into_iter()
         .filter(|i| i.org.as_deref() == Some(c.org.as_str()) && i.state == InviteState::Pending)
         .collect();
-    invites.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    invites.sort_by_key(|i| std::cmp::Reverse(i.created_at));
     let items = finish(&s, &session, None, invites).await?;
     Ok(Json(json!({ "items": items })))
 }
