@@ -76,22 +76,31 @@ impl Names for Acme {
 /// A template with every placeholder the real one uses, in each part.
 fn templates() -> Arc<Templates> {
     let dir = tempfile::tempdir().unwrap();
-    let all = "{{email}}|{{requester}}|{{agent}}|{{agent_inline}}|{{organization}}|{{url}}|{{expires_in}}";
     std::fs::write(
         dir.path().join("manifest.json"),
         json!({"approval-requested": {
             "subject": "{{agent}} is waiting for your yes",
             "placeholders": ["email", "requester", "agent", "agent_inline", "organization", "url", "expires_in"],
+        }, "member-request": {
+            "subject": "{{requester}} asked you something",
+            "placeholders": ["email", "requester", "agent", "organization", "url", "expires_in"],
         }})
         .to_string(),
     )
     .unwrap();
-    std::fs::write(
-        dir.path().join("approval-requested.html"),
-        format!("<p>{all}</p>"),
-    )
-    .unwrap();
-    std::fs::write(dir.path().join("approval-requested.txt"), all).unwrap();
+    for (name, placeholders) in TEMPLATES {
+        let all = placeholders
+            .iter()
+            .map(|p| format!("{{{{{p}}}}}"))
+            .collect::<Vec<_>>()
+            .join("|");
+        std::fs::write(
+            dir.path().join(format!("{name}.html")),
+            format!("<p>{all}</p>"),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join(format!("{name}.txt")), &all).unwrap();
+    }
     Arc::new(Templates::load(dir.path(), TEMPLATES).unwrap())
 }
 

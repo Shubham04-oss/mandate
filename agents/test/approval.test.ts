@@ -11,7 +11,7 @@ import {
   listTools,
 } from "../agent/lib/core.ts";
 import { postCore } from "../agent/lib/state.ts";
-import { core, forger, turn } from "./tokens.ts";
+import { CONVERSATION, core, forger, OTHER_RUN, RUN, turn } from "./tokens.ts";
 
 const ann: Assertion = {
   tenant: "acme",
@@ -78,6 +78,59 @@ test("a core error, no caller, another tenant or agent, or an agent principal de
   }
 });
 
+const run: Assertion = {
+  tenant: "acme",
+  principal: "agent",
+  agent: "ann-op",
+  run: RUN,
+  conversation: CONVERSATION,
+  purpose: "turn",
+  expires_at: 2e9,
+};
+
+test("a scheduled run's own token runs in the session the run started", async () => {
+  const c = { current: run, initiator: run };
+  assert.equal(await approvalFor("mandate__web.read_page", c, list), undefined);
+  assert.equal(await approvalFor("mandate__web.submit_form", c, list), "user-approval");
+});
+
+test("a member speaking in a run's session is allowed; the core's gate decides as that member", async () => {
+  const bob = { ...ann, member: "bob" };
+  const s = await approvalFor("mandate__web.read_page", { current: bob, initiator: run }, list);
+  assert.equal(s, undefined);
+});
+
+test("a run's token is denied in any session but its own run's", async () => {
+  for (const initiator of [
+    ann, // a member's session
+    { ...run, run: OTHER_RUN }, // another run's session
+    { ...run, tenant: "evil" },
+    { ...run, agent: "evil-op" },
+  ]) {
+    const s = await approvalFor("mandate__web.read_page", { current: run, initiator }, list);
+    assert.equal(denied(s), "denied", JSON.stringify(initiator));
+  }
+});
+
+test("core tools are decided by their _meta listing alone, whatever their name", async () => {
+  const tools: Listing = new Map([
+    ["memory.forget", "ask"],
+    ["memory.recall", "run"],
+    ["pending.get", "run"],
+    ["schedule.create", "ask"],
+    ["ask_member", "run"],
+  ]);
+  const l = async () => tools;
+  for (const [name, decision] of tools) {
+    const want = decision === "ask" ? "user-approval" : undefined;
+    assert.equal(await approvalFor(`mandate__${name}`, caller, l), want, name);
+  }
+  // A name that sounds harmless but is not listed is still denied.
+  for (const name of ["mandate__memory.read", "mandate__pending.list", "mandate__web.search"]) {
+    assert.equal(denied(await approvalFor(name, caller, l)), "denied", name);
+  }
+});
+
 test("a core that refuses the turn's token says the request expired, not that the core is down", async () => {
   const refusing = (status: number) => async (): Promise<Listing> => {
     throw new CoreRefused(status);
@@ -134,6 +187,10 @@ test("the core's attributes replace any same-named channel attribute, never merg
   assert.equal(out.user_id, "U1");
   assert.equal(out.tenant, "acme");
   assert.equal(out.member, undefined);
+  assert.equal(out.run, undefined);
+  const ran = mandateAttributes({ run: "planted" }, run, "tok", "web");
+  assert.equal(ran.run, RUN);
+  assert.equal(ran.principal, "agent");
   assert.equal(out.channel, "slack");
   assert.equal(out.assertion, "tok");
 });

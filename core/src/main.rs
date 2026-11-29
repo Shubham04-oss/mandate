@@ -2,6 +2,7 @@ use clap::{Parser, Subcommand};
 use ed25519_dalek::pkcs8::{DecodePrivateKey, DecodePublicKey};
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use mandate::api::conversations::{self, Conversations, Resume};
+use mandate::api::requests::Requests;
 use mandate::api::{self, ApiState, auth::WorkosAuth};
 use mandate::assertion::{Assertion, TTL_SECS, sign};
 use mandate::channels::credentials::{Cleanup, SecretsManagerStore};
@@ -12,16 +13,24 @@ use mandate::channels::slack::{SlackAdapter, SlackApi, SlackDeliver, SlackHttp, 
 use mandate::channels::twilio::Twilio;
 use mandate::channels::{CoreActions, CredentialStore, Deliver, Secret, gateway, proxy};
 use mandate::eve::EveClient;
+use mandate::events::email::Email;
 use mandate::events::posthog::Posthog;
-use mandate::guard::{BedrockGuard, Guard, Unconfigured};
+use mandate::guard::{BedrockGuard, BedrockScreen, Guard, Screen, Unconfigured};
 use mandate::identity::{Workos, sync_directory};
 use mandate::ids::{AgentId, MemberId, SpaceId, TenantId};
 use mandate::mcp::{AppState, router};
+use mandate::pending::notify::RequestNotify;
 use mandate::policy::Policy;
+use mandate::schedules::run::Run;
+use mandate::schedules::sync::{EventBridgeScheduler, ScheduleSync, Scheduler};
 use mandate::store::Store;
-use mandate::tools::Catalog;
 use mandate::tools::agentcore::AgentCoreBrowser;
+use mandate::tools::ask_member::Asks;
 use mandate::tools::browser::{BrowserBackend, ReadPage, SubmitForm};
+use mandate::tools::memory::{AgentCoreMemory, Memory, Purge};
+use mandate::tools::search::{AgentCoreSearch, WebSearch};
+use mandate::tools::session::{self, Sessions};
+use mandate::tools::{Catalog, Tool};
 use std::error::Error;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -160,8 +169,9 @@ fn dev_assert(
     let key = signing_key()?;
     let a = Assertion {
         tenant,
-        member,
+        member: Some(member),
         agent,
+        run: None,
         space,
         principal: None,
         conversation: None,
@@ -210,12 +220,41 @@ async fn serve() -> Result<()> {
     let store = Store::connect(&env("DATABASE_URL")?).await?;
 
     let aws = aws_config::load_defaults(aws_config::BehaviorVersion::latest()).await;
-    let backend: Arc<dyn BrowserBackend> = Arc::new(AgentCoreBrowser::new(&aws, browser_id));
+    let browser = Arc::new(AgentCoreBrowser::new(&aws, browser_id));
+    let backend: Arc<dyn BrowserBackend> = browser.clone();
     let hosts = read_hosts(&std::env::var("MANDATE_READ_HOSTS").unwrap_or_default());
-    let catalog = Catalog::new(vec![
+    let sessions = Arc::new(Sessions {
+        store: store.clone(),
+        backend: browser,
+        read_hosts: hosts.clone(),
+        web_origin: std::env::var("MANDATE_WEB_ORIGIN")
+            .unwrap_or_default()
+            .trim_end_matches('/')
+            .to_owned(),
+    });
+    let memory = memory(&store, &aws);
+    let mut tools: Vec<Arc<dyn Tool>> = vec![
         Arc::new(ReadPage::new(backend.clone(), hosts)),
         Arc::new(SubmitForm::new(backend)),
-    ]);
+    ];
+    tools.extend(session::tools(sessions.clone()));
+    if let Some(m) = &memory {
+        tools.extend(mandate::tools::memory::tools(m.clone()));
+    }
+    tools.extend(web_search(&store, &aws));
+    let schedules = schedules_config(&aws)?;
+    if schedules.is_some() {
+        tools.extend(mandate::tools::schedule::tools(store.clone()));
+    }
+    // Member requests and pending items; without the screen every question is refused.
+    let asks = Arc::new(Asks {
+        store: store.clone(),
+        screen: screen(&aws, "member requests are refused"),
+        guard: output_guard(&aws),
+    });
+    tools.extend(mandate::tools::ask_member::tools(asks.clone()));
+    tools.extend(mandate::tools::pending::tools(store.clone()));
+    let catalog = Catalog::new(tools);
 
     let workos = match (env("WORKOS_API_KEY"), env("WORKOS_CLIENT_ID")) {
         (Ok(key), Ok(client_id)) => Some((workos::Client::new(key), client_id)),
@@ -239,7 +278,8 @@ async fn serve() -> Result<()> {
         workos: workos.map(|(client, id)| Arc::new(Workos::new(client, id))),
     });
     let channels_config = channels_config(&aws)?;
-    let (web_api, conv) = web_api(&state, &aws, channels_config.as_ref())?.unzip();
+    let t1 = (memory.clone(), sessions.clone());
+    let (web_api, conv) = web_api(&state, &aws, channels_config.as_ref(), t1, &asks)?.unzip();
     let conv = conv.flatten();
     let mut consumers: Vec<_> = conv
         .clone()
@@ -250,14 +290,65 @@ async fn serve() -> Result<()> {
         Some(config) => channels(&state, config, conv.clone())?,
         None => None,
     };
+    // Member-request cards go only where channels are fully on; Slack is the kind that renders them.
+    let notice_delivers: Vec<Arc<dyn Deliver>> = match (&channels, &channels_config) {
+        (Some(_), Some(c)) => vec![Arc::new(SlackDeliver::new(
+            c.slack.clone(),
+            c.creds.clone(),
+        ))],
+        _ => vec![],
+    };
     let (channel_routes, channel_consumers) = channels.unzip();
     consumers.extend(channel_consumers.into_iter().flatten());
     consumers.extend(posthog()?);
+    consumers.extend(
+        memory.map(|m| mandate::events::consumer("memory-purge", Purge(m.backend.clone()))),
+    );
+    let mut fire = None;
+    if let Some(sc) = schedules {
+        consumers.push(mandate::events::consumer(
+            "schedule-sync",
+            ScheduleSync(sc.scheduler),
+        ));
+        consumers.push(mandate::events::consumer(
+            "schedule-run",
+            Run {
+                store: store.clone(),
+                signing: state.assertion_signing_key.clone(),
+                // Without the web conversations a web run fails (logged); Slack runs start.
+                web: conv
+                    .clone()
+                    .map(|c| Arc::new(c) as Arc<dyn mandate::schedules::run::WebRuns>),
+                slack: Arc::new(sc.eve),
+            },
+        ));
+        fire = Some(tokio::spawn(mandate::schedules::fire::run(
+            store.clone(),
+            aws_sdk_sqs::Client::new(&aws),
+            sc.fire_queue,
+        )));
+    }
     let (email, email_tasks) = email(&store, &aws, workos_client)?.unzip();
-    consumers.extend(email);
+    if let Some(e) = &email {
+        consumers.push(mandate::events::consumer("email", e.clone()));
+    }
+    let notify = RequestNotify::new(
+        store.clone(),
+        notice_delivers,
+        email,
+        conv.clone(),
+        &std::env::var("MANDATE_WEB_ORIGIN").unwrap_or_default(),
+    );
+    consumers.push(mandate::events::consumer("member-request-notify", notify));
     let mut events = mandate::events::start(&store, &aws, consumers).await?;
+    events.extend(fire);
     events.extend(email_tasks.into_iter().flatten());
     events.push(mandate::api::approvals::spawn_expiry_sweep(store.clone()));
+    events.push(mandate::pending::sweep::spawn_sweep(store.clone()));
+    events.push(session::spawn_sweep(
+        store.clone(),
+        sessions.backend.clone(),
+    ));
     let mut app = router(state).route("/healthz", axum::routing::get(|| async { "ok" }));
     if let Some(web_api) = web_api {
         app = app.merge(web_api);
@@ -296,6 +387,101 @@ async fn serve() -> Result<()> {
     Ok(())
 }
 
+/// The output guard for text the core stores or sends out (memory, search queries); without a
+/// guardrail nothing passes.
+fn output_guard(aws: &aws_config::SdkConfig) -> Arc<dyn Guard> {
+    match (
+        env("MANDATE_GUARDRAIL_ID"),
+        env("MANDATE_GUARDRAIL_VERSION"),
+    ) {
+        (Ok(id), Ok(version)) => Arc::new(BedrockGuard::new(aws, id, version)),
+        _ => Arc::new(Unconfigured),
+    }
+}
+
+/// The injection screen for text the core stores for an agent; without it nothing passes and
+/// `refused` says what that stops.
+fn screen(aws: &aws_config::SdkConfig, refused: &str) -> Arc<dyn Screen> {
+    match (
+        env("MANDATE_SCREEN_GUARDRAIL_ID"),
+        env("MANDATE_SCREEN_GUARDRAIL_VERSION"),
+    ) {
+        (Ok(id), Ok(version)) => Arc::new(BedrockScreen::new(aws, id, version)),
+        _ => {
+            tracing::warn!("MANDATE_SCREEN_GUARDRAIL_ID not set: {refused}");
+            Arc::new(Unconfigured)
+        }
+    }
+}
+
+/// AgentCore Memory and its tools; off unless `MANDATE_MEMORY_ID` is set. Without the screen
+/// guardrail every write is refused (fail closed).
+fn memory(store: &Store, aws: &aws_config::SdkConfig) -> Option<Arc<Memory>> {
+    let Ok(id) = env("MANDATE_MEMORY_ID") else {
+        tracing::info!("MANDATE_MEMORY_ID not set: memory tools are off");
+        return None;
+    };
+    let screen = screen(aws, "every memory write is refused");
+    // An empty value reads as unset, as an unwired tofu variable leaves it.
+    let strategy = env("MANDATE_MEMORY_STRATEGY_ID")
+        .ok()
+        .filter(|s| !s.is_empty());
+    Some(Arc::new(Memory {
+        store: store.clone(),
+        backend: Arc::new(AgentCoreMemory::new(aws, id, strategy)),
+        screen,
+        guard: output_guard(aws),
+    }))
+}
+
+/// `web.search` on AgentCore Web Search in its own region; off unless `MANDATE_WEB_SEARCH_REGION`
+/// is set.
+fn web_search(store: &Store, aws: &aws_config::SdkConfig) -> Option<Arc<dyn Tool>> {
+    let Ok(region) = env("MANDATE_WEB_SEARCH_REGION") else {
+        tracing::info!("MANDATE_WEB_SEARCH_REGION not set: web.search is off");
+        return None;
+    };
+    let config = aws
+        .clone()
+        .into_builder()
+        .region(aws_config::Region::new(region))
+        .build();
+    Some(Arc::new(WebSearch::new(
+        store.clone(),
+        Arc::new(AgentCoreSearch::new(&config)),
+        output_guard(aws),
+    )))
+}
+
+/// What schedules need from the environment (docs/tools.md 10); off unless
+/// `MANDATE_SCHEDULE_GROUP` is set, and then every schedule variable and eve are required.
+struct SchedulesConfig {
+    scheduler: Arc<dyn Scheduler>,
+    fire_queue: String,
+    eve: EveClient,
+}
+
+fn schedules_config(aws: &aws_config::SdkConfig) -> Result<Option<SchedulesConfig>> {
+    let Ok(group) = env("MANDATE_SCHEDULE_GROUP") else {
+        tracing::info!("MANDATE_SCHEDULE_GROUP not set: schedules are off");
+        return Ok(None);
+    };
+    let scheduler = EventBridgeScheduler::new(
+        aws,
+        group,
+        env("MANDATE_SCHEDULE_TARGET_ARN")?,
+        env("MANDATE_SCHEDULE_ROLE_ARN")?,
+        env("MANDATE_SCHEDULE_DLQ_ARN")?,
+    );
+    let eve = env("MANDATE_EVE_URL").map_err(|_| "schedules need MANDATE_EVE_URL")?;
+    let eve = EveClient::new(url::Url::parse(&eve).map_err(|e| format!("MANDATE_EVE_URL: {e}"))?)?;
+    Ok(Some(SchedulesConfig {
+        scheduler: Arc::new(scheduler),
+        fire_queue: env("MANDATE_SCHEDULE_FIRE_QUEUE")?,
+        eve,
+    }))
+}
+
 /// Product events to PostHog; off unless `POSTHOG_API_KEY` is set.
 fn posthog() -> Result<Option<mandate::events::Consumer>> {
     let Some(handler) = posthog_client()? else {
@@ -314,6 +500,8 @@ fn posthog_client() -> Result<Option<Posthog>> {
     Ok(Some(Posthog::new(&host, key)?))
 }
 
+type Tasks = Vec<tokio::task::JoinHandle<()>>;
+
 /// Email through SES: the event subscriber, the auth and invitation emails from WorkOS's events,
 /// and bounce and complaint feedback; off unless `MANDATE_EMAIL_CONFIGURATION_SET` is set, and
 /// then it needs its templates, WorkOS (for codes and names) and the web origin (for links).
@@ -321,10 +509,10 @@ fn email(
     store: &Store,
     aws: &aws_config::SdkConfig,
     workos: Option<workos::Client>,
-) -> Result<Option<(mandate::events::Consumer, Vec<tokio::task::JoinHandle<()>>)>> {
+) -> Result<Option<(Arc<Email>, Tasks)>> {
     use mandate::email::auth::{AuthMail, WorkosAuth};
     use mandate::email::{Ses, WorkosNames, feedback, templates::Templates};
-    use mandate::events::email::{Email, TEMPLATES};
+    use mandate::events::email::TEMPLATES;
     let Ok(configuration_set) = env("MANDATE_EMAIL_CONFIGURATION_SET") else {
         tracing::info!("MANDATE_EMAIL_CONFIGURATION_SET not set: no email is sent");
         return Ok(None);
@@ -336,13 +524,13 @@ fn email(
     let web_origin = env("MANDATE_WEB_ORIGIN")?;
     let ses: Arc<Ses> = Arc::new(Ses::new(aws, configuration_set));
     let names = Arc::new(WorkosNames(workos.clone()));
-    let handler = Email::new(
+    let handler = Arc::new(Email::new(
         store.clone(),
         templates.clone(),
         ses.clone(),
         names.clone(),
         &web_origin,
-    );
+    ));
     let auth = AuthMail::new(
         store.clone(),
         templates,
@@ -362,7 +550,7 @@ fn email(
             tracing::warn!("MANDATE_EMAIL_FEEDBACK_QUEUE not set: bounces are not suppressed")
         }
     }
-    Ok(Some((mandate::events::consumer("email", handler), tasks)))
+    Ok(Some((handler, tasks)))
 }
 
 /// What the channels need from the environment (docs/channels.md 13); off unless
@@ -507,6 +695,8 @@ fn web_api(
     state: &Arc<AppState>,
     aws: &aws_config::SdkConfig,
     channels: Option<&ChannelsConfig>,
+    (memory, sessions): (Option<Arc<Memory>>, Arc<Sessions>),
+    asks: &Asks,
 ) -> Result<Option<(axum::Router, Option<Arc<Conversations>>)>> {
     let (Ok(key), Ok(client_id), Ok(web_origin), Ok(api_origin)) = (
         env("WORKOS_API_KEY"),
@@ -553,6 +743,17 @@ fn web_api(
             web = web.merge(api::with_routes(t.web_routes(), api_state.clone()));
         }
     }
+    web = web.merge(api::with_routes(
+        api::browser::routes(sessions),
+        api_state.clone(),
+    ));
+    if let Some(m) = memory {
+        web = web.merge(api::with_routes(api::memory::routes(m), api_state.clone()));
+    }
+    web = web.merge(api::with_routes(
+        api::schedules::routes(),
+        api_state.clone(),
+    ));
     let conv = agent_conversations(state, &api_state, aws)?;
     if let Some(conv) = &conv {
         web = web.merge(api::with_routes(
@@ -560,6 +761,16 @@ fn web_api(
             api_state.clone(),
         ));
     }
+    let requests = Arc::new(Requests {
+        store: state.store.clone(),
+        screen: asks.screen.clone(),
+        guard: asks.guard.clone(),
+        conversations: conv.clone(),
+    });
+    web = web.merge(api::with_routes(
+        api::requests::routes(requests),
+        api_state.clone(),
+    ));
     web = web.merge(api::with_routes(
         api::debug::routes(&api_state, conv.clone()),
         api_state,

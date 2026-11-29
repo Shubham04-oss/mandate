@@ -379,8 +379,9 @@ async fn issue(
     tx.commit().await.map_err(StoreError::from)?;
     Ok(Some(Assertion {
         tenant,
-        member,
+        member: Some(member),
         agent: req.agent,
+        run: None,
         space: None,
         principal: None,
         conversation: None,
@@ -786,6 +787,14 @@ pub async fn remove_member(
 ) -> Result<bool, StoreError> {
     let existed = member_exists(tx, member).await?;
     store::remove_member(tx, member).await?;
+    // Their browser sessions close at commit; the session sweep stops them (tools.md 3.2).
+    crate::tools::session::close_for_member(tx, member).await?;
+    // Their schedules stop at commit: no firing starts and no run's call passes the gate.
+    crate::schedules::remove_for_member(tx, member).await?;
+    // What they asked or were asked is cancelled at commit (tools.md 5.5).
+    crate::pending::cancel_for_member(tx, member).await?;
+    // Their memory is hidden at commit; `memory-purge` deletes what this marked.
+    crate::tools::memory::remove_for_member(tx, member).await?;
     // Their channel accounts stop mapping to anyone the moment this commits.
     crate::channels::identity::unlink_all(tx, member, actor.clone()).await?;
     if existed {

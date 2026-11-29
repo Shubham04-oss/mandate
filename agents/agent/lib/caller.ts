@@ -17,6 +17,7 @@ const MANDATE_ATTRIBUTES = [
   "principal",
   "member",
   "agent",
+  "run",
   "space",
   "conversation",
   "thread",
@@ -49,7 +50,7 @@ export function mandateAttributes(
 ): Record<string, string | readonly string[]> {
   const out: Record<string, string | readonly string[]> = { ...base };
   for (const name of MANDATE_ATTRIBUTES) delete out[name];
-  for (const name of ["member", "space", "conversation", "thread"] as const) {
+  for (const name of ["member", "run", "space", "conversation", "thread"] as const) {
     const v = a[name];
     if (v !== undefined) out[name] = v;
   }
@@ -61,6 +62,30 @@ export function mandateAttributes(
   out.channel = channel;
   out.assertion = token;
   return out;
+}
+
+/**
+ * eve's principal id for a verified caller: a member, or one scheduled run, so a member's later
+ * message in a run's session never matches the run (turn policy `principal: "match"`).
+ */
+export function principalIdOf(a: Assertion): string {
+  return a.principal === "agent"
+    ? `${a.tenant}:agent:${a.agent}:${a.run}`
+    : `${a.tenant}:${a.member}`;
+}
+
+/**
+ * The session auth for a verified token. Always `principalType: "user"`, a run's too: eve's
+ * user-scoped mandate connection refuses any other type (`principal_required`).
+ */
+export function sessionAuth(a: Assertion, token: string, channel: ChannelAttr) {
+  return {
+    authenticator: AUTHENTICATOR,
+    issuer: "mandate",
+    principalType: "user",
+    principalId: principalIdOf(a),
+    attributes: mandateAttributes({}, a, token, channel),
+  };
 }
 
 /** The mandate connection's instance: the verified tenant and agent ids (stable, not secret). */

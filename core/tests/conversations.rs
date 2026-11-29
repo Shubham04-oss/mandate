@@ -14,7 +14,7 @@ use futures::StreamExt;
 use http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use mandate::api::approvals::{Decision, decide_approval};
-use mandate::api::conversations::{Conversations, Resume, registry_routes, routes};
+use mandate::api::conversations::{Conversations, Internal, Resume, registry_routes, routes};
 use mandate::api::{self, ApiState};
 use mandate::assertion::{self, Assertion};
 use mandate::eve::{EveClient, EveSessionId, Record};
@@ -22,9 +22,10 @@ use mandate::events::consume::Outcome;
 use mandate::events::sign::{Keyring, Signer};
 use mandate::events::{Envelope, EventType, Source, consumer};
 use mandate::guard::{Guard, GuardError, NOTICE, Verdict};
-use mandate::ids::{MemberId, TenantId};
+use mandate::ids::{AgentId, MemberId, TenantId};
 use mandate::mcp::AppState;
 use mandate::policy::Policy;
+use mandate::schedules::run::{StartError, WebRuns};
 use mandate::store::Store;
 use mandate::tools::browser::{BrowserBackend, Page, ReadPage, SubmitForm};
 use mandate::tools::{Catalog, ToolError};
@@ -697,7 +698,11 @@ async fn start_conversation_returns_201_and_starts_eve() {
     );
     let a = assertion_of(&seen[0]);
     assert_eq!(
-        (a.tenant, a.member.as_str(), a.agent.as_str()),
+        (
+            a.tenant.clone(),
+            a.speaker().unwrap().as_str(),
+            a.agent.as_str()
+        ),
         (t.clone(), "ann", "ann-op")
     );
 
@@ -981,7 +986,7 @@ async fn cancel_stops_the_turn() {
         .find(|s| s.path.ends_with("/cancel"))
         .unwrap();
     assert_eq!(cancel.path, "/eve/v1/session/wrun_FAKE01/cancel");
-    assert_eq!(assertion_of(&cancel).member.as_str(), "ann");
+    assert_eq!(assertion_of(&cancel).speaker().unwrap().as_str(), "ann");
     h.fake.push(fact_line(json!([
         { "type": "turn.settled", "data": { "turnId": "turn_0", "outcome": "cancelled" } }
     ])));
@@ -1455,7 +1460,10 @@ async fn approval_decided_resumes_the_turn() {
         json!({ "answers": [{ "interactionId": "int_1", "optionId": "approve" }] })
     );
     let a = assertion_of(&sent[0]);
-    assert_eq!((a.member.as_str(), a.agent.as_str()), ("ann", "ann-op"));
+    assert_eq!(
+        (a.speaker().unwrap().as_str(), a.agent.as_str()),
+        ("ann", "ann-op")
+    );
     finish_turn(&h.fake, true);
     h.settle(&t, &id).await;
     let got = read_sse(&h.app(&t, "ann").await, &id, None, 7).await;
@@ -1689,7 +1697,7 @@ async fn an_approval_is_bound_to_the_conversation_that_asked() {
     assert_eq!(a.len(), 1);
     let token = assertion_of(&a[0]);
     assert_eq!(token.purpose(), assertion::Purpose::Answer);
-    assert_eq!(token.member.as_str(), "ann");
+    assert_eq!(token.speaker().unwrap().as_str(), "ann");
     assert_eq!(
         token.conversation.map(|c| c.to_string()),
         Some(first.clone())
@@ -2398,7 +2406,11 @@ async fn a_forced_eve_error_calls_eves_debug_route_as_the_admin() {
     assert_eq!(call.path, "/mandate/v1/debug/error");
     let a = assertion_of(call);
     assert_eq!(
-        (a.tenant, a.member.as_str(), a.agent.as_str()),
+        (
+            a.tenant.clone(),
+            a.speaker().unwrap().as_str(),
+            a.agent.as_str()
+        ),
         (t, "ann", "debug")
     );
 }
@@ -2615,7 +2627,7 @@ async fn an_approval_that_expires_undecided_answers_eve_deny() {
     // Answered with an `answer` token for the requester, never a turn token.
     let a = assertion_of(&sent[0]);
     assert_eq!(a.purpose(), assertion::Purpose::Answer);
-    assert_eq!(a.member.as_str(), "ann");
+    assert_eq!(a.speaker().unwrap().as_str(), "ann");
     // A redelivery answers nobody again.
     assert_eq!(deliver(&h, &t).await, vec![Outcome::Skipped]);
     assert_eq!(answers(&h).len(), 1);
@@ -2753,7 +2765,10 @@ async fn continue_on_the_web_opens_a_linked_conversation_with_a_guarded_note() {
     assert_eq!(seen[0].path, "/eve/v1/session");
     assert_eq!(seen[0].body, json!({ "operationId": id }));
     let a = assertion_of(&seen[0]);
-    assert_eq!((a.member.as_str(), a.agent.as_str()), ("ann", "ann-op"));
+    assert_eq!(
+        (a.speaker().unwrap().as_str(), a.agent.as_str()),
+        ("ann", "ann-op")
+    );
     assert_eq!(a.conversation, Some(Uuid::parse_str(&id).unwrap()));
     assert_eq!(a.space, None);
     assert_eq!(seen[1].body["idempotencyKey"], format!("{id}:1"));
@@ -2867,7 +2882,10 @@ async fn only_the_owner_or_a_space_participant_may_continue() {
     let (status, body) = continue_on(&h, &t, "bob", source, web.clone()).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let a = assertion_of(&h.fake.seen()[0]);
-    assert_eq!((a.member.as_str(), a.agent.as_str()), ("bob", "bob-op"));
+    assert_eq!(
+        (a.speaker().unwrap().as_str(), a.agent.as_str()),
+        ("bob", "bob-op")
+    );
 
     // A web conversation has no space: only its owner may continue it.
     let mine = Uuid::parse_str(&start(&h, &t, "hello").await).unwrap();
@@ -2952,6 +2970,85 @@ async fn a_failed_publish_opens_no_continued_conversation() {
             .unwrap();
     assert_eq!(logged, 0);
     assert!(h.fake.seen().is_empty());
+}
+
+// ---- tools review: an internal start that a redelivery retries ----
+
+/// Ann's conversation the core opened (as a run or a delegation does), committed, not started.
+async fn opened_internal(h: &Harness, t: &TenantId) -> Uuid {
+    let mut tx = h.store.begin(t).await.unwrap();
+    let o = Conversations::open_internal(
+        &mut tx,
+        &Internal {
+            member: &MemberId::parse("ann").unwrap(),
+            agent: &AgentId::parse("ann-op").unwrap(),
+            title: "Weekly digest",
+            note: "Write the weekly digest.",
+            origin_request: None,
+            run: None,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    o.id
+}
+
+async fn still_unstarted(h: &Harness, t: &TenantId, id: Uuid) -> bool {
+    let mut tx = h.store.begin(t).await.unwrap();
+    Conversations::opened(&mut tx, id).await.unwrap().is_some()
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_eve_fault_on_an_internal_create_leaves_it_for_the_redelivery() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let id = opened_internal(&h, &t).await;
+    *h.fake.start_status.lock().unwrap() = Some(503);
+    let first = WebRuns::start(&h.conv, &t, id).await;
+    assert!(matches!(first, Err(StartError::Retry(_))), "{first:?}");
+    // Not failed: still working and unstarted, nothing sent.
+    assert_eq!(h.state(&t, &id.to_string()).await, "working");
+    assert!(still_unstarted(&h, &t, id).await);
+    assert_eq!(sends(&h), 0);
+    *h.fake.start_status.lock().unwrap() = None;
+    WebRuns::start(&h.conv, &t, id).await.unwrap();
+    assert_eq!(
+        h.fake.messages_run().into_iter().collect::<Vec<_>>(),
+        vec![format!("{id}:1")]
+    );
+    assert!(!still_unstarted(&h, &t, id).await);
+    // Started: another redelivery sends nothing.
+    WebRuns::start(&h.conv, &t, id).await.unwrap();
+    assert_eq!(sends(&h), 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_note_eve_did_not_take_is_sent_again_once_on_redelivery() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let id = opened_internal(&h, &t).await;
+    *h.fake.send_status.lock().unwrap() = Some((503, json!({ "ok": false })));
+    let first = WebRuns::start(&h.conv, &t, id).await;
+    assert!(matches!(first, Err(StartError::Retry(_))), "{first:?}");
+    assert_eq!(h.state(&t, &id.to_string()).await, "working");
+    assert!(still_unstarted(&h, &t, id).await);
+    assert_eq!(sends(&h), 1);
+    *h.fake.send_status.lock().unwrap() = None;
+    WebRuns::start(&h.conv, &t, id).await.unwrap();
+    // Sent again once, under the same key, so eve runs the note once.
+    assert_eq!(sends(&h), 2);
+    assert_eq!(
+        h.fake.messages_run().into_iter().collect::<Vec<_>>(),
+        vec![format!("{id}:1")]
+    );
+    assert!(!still_unstarted(&h, &t, id).await);
+    WebRuns::start(&h.conv, &t, id).await.unwrap();
+    assert_eq!(sends(&h), 2);
 }
 
 /// One JSON POST to a private route from eve's address (never loopback, which is the tunnel).
@@ -3065,7 +3162,7 @@ async fn without_channels_eve_reports_its_turn_and_renews_its_token() {
     )
     .unwrap();
     assert_eq!(fresh.purpose(), assertion::Purpose::Turn);
-    assert_eq!(fresh.member.as_str(), "ann");
+    assert_eq!(fresh.member.as_ref().map(|m| m.as_str()), Some("ann"));
     assert_eq!(fresh.conversation.map(|c| c.to_string()), Some(id));
     // Once the turn settles there is nothing left to renew.
     let fresh_token = body["assertion"].as_str().unwrap();

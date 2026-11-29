@@ -59,8 +59,8 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `member.signed_up.v1` | `member`, `method` | sign-up and first sign-in (`api::auth`) | `posthog` |
 | `member.signed_in.v1` | `member`, `method` | every new session (`api::auth`) | `posthog` |
 | `organization.chosen.v1` | `member` | the organization picker (`api::auth`) | `posthog` |
-| `setting.changed.v1` | `by`, `setting`, + optional `space`, `kind` | turning two-step on (`api::auth`); `settings` (`PUT`, `DELETE /v1/settings/...`) | `posthog` |
-| `email.sent.v1` | `member`, `template`, `cause` | the `email` subscriber, once SES accepts an email (`cause` is the event that asked for it) | `posthog` |
+| `setting.changed.v1` | `by`, `setting`, + optional `space`, `kind`, `agent` | turning two-step on (`api::auth`); `settings` (`PUT`, `DELETE /v1/settings/...`) | `posthog` |
+| `email.sent.v1` | `member`, `template`, `cause` | the `email` subscriber (and `member-request-notify` through it, `template` `member_request`), once SES accepts an email (`cause` is the event that asked for it) | `posthog` |
 | `email.bounced.v1` | `member`, `template` | the SES feedback reader, on a permanent bounce | `posthog` |
 | `email.complained.v1` | `member`, `template` | the SES feedback reader, on a complaint | `posthog` |
 | `invite.sent.v1` | `invitation`, `role`, `actor` | `api::invites` (send), once WorkOS has the invitation | `posthog` |
@@ -71,8 +71,22 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `channel.removed.v1` | `installation`, `kind`, `actor` | `channels::identity` (admin), `channels::gateway` (Slack lifecycle) | `channel-cleanup`, `posthog` |
 | `channel_identity.linked.v1` | `member`, `kind` | `channels::identity` (link callback, verify) | `posthog` |
 | `channel_identity.unlinked.v1` | `member`, `kind`, `actor` | `channels::identity` (unlink; member removal in directory sync) | `posthog` |
-| `notification.sent.v1` | `kind`, `cause`, + optional `member`, `approval` | `channels::notify`, once the provider accepts a card or its edit (`cause` is the event that asked; no `member` is a thread card) | `posthog` |
+| `notification.sent.v1` | `kind`, `cause`, + optional `member`, `approval` | `channels::notify` and `pending::notify` (member-request cards, no `approval`), once the provider accepts a card or its edit (`cause` is the event that asked; no `member` is a thread card) | `posthog` |
 | `message.withheld.v1` | `agent`, `kind`, `reason`, + optional `member`, `conversation` | `channels::proxy`; `api::conversations` (relay) | `posthog` |
+| `memory.written.v1` | `record`, `scope`, `agent`, + optional `member`, `space` | `tools::memory` (save) | `posthog` |
+| `memory.removed.v1` | `record`, `actor` | `tools::memory` (forget), `api::memory` (delete) | `memory-purge`, `posthog` |
+| `schedule.created.v1` | `schedule`, `agent`, `by`, `run_mode`, `target` | `tools::schedule` (create) | `schedule-sync`, `posthog` |
+| `schedule.updated.v1` | `schedule`, `by`, + optional `state`, `run_mode` | `api::schedules` (patch) | `schedule-sync`, `posthog` |
+| `schedule.removed.v1` | `schedule`, `actor` | `tools::schedule` (cancel), `api::schedules` (delete), directory sync (creator removed) | `schedule-sync`, `posthog` |
+| `schedule.fired.v1` | `schedule`, `run` | `schedules::fire` (the fire reader) | `schedule-run`, `posthog` |
+| `member_request.created.v1` | `request`, `agent`, `from`, `to`, `hop` | `tools::ask_member` | `member-request-notify`, `posthog` |
+| `member_request.delegated.v1` | `request`, `by` | `api::requests` (delegate) | `member-request-notify`, `posthog` |
+| `member_request.answered.v1` | `request`, `by`, `via`, `audience` | `api::requests` (answer), `tools::ask_member` (`member_request.answer`) | `agent-resume`, `member-request-notify`, `posthog` |
+| `member_request.declined.v1` | `request`, `by` | `api::requests` (decline) | `agent-resume`, `member-request-notify`, `posthog` |
+| `member_request.expired.v1` | `request` | the pending sweep (`pending::sweep`) | `agent-resume`, `member-request-notify`, `posthog` |
+| `member_request.cancelled.v1` | `request`, `actor` | `tools::pending` (cancel), `api::requests`, directory sync (member removed) | `member-request-notify`, `posthog` |
+| `tool_task.created.v1` | `task`, `kind`, `agent` | `tools::session` (handoff) | `posthog` |
+| `tool_task.completed.v1` | `task`, `outcome` | `api::browser` (release), `tools::session` (close, the session sweep), directory sync (member removed) | `agent-resume`, `posthog` |
 
 `member.*` and `organization.created.v1` are also written to `lifecycle_log` in the same
 transaction. `invite.*` are not: an invitee is no member yet. The invitation email is sent from WorkOS's own
@@ -83,6 +97,17 @@ suppresses the address, as rule 8 of ORY-70 asks of outside sources. Subscribers
 `infra/envs/dev/events.tf`; the `email` subscriber exists only while `email_enabled` is on, and
 `approval-notify`, `card-update` and `channel-cleanup` only while `channels_enabled` is on
 ([channels.md](channels.md), section 10.3).
+
+The agent tools' types (memory, schedules, member requests, tool tasks) are typed and listed here
+ahead of their publishers; each stream publishes its own ([tools.md](tools.md), section 8). Their
+`data` never carries memory text, queries, questions, answers, prompts, cron expressions, titles,
+URLs or AgentCore ids; `hop` is the only number. `schedule-sync`, `schedule-run`, `memory-purge`
+and `member-request-notify` are the subscribers of tools.md section 9. `agent-resume` wakes the
+asking conversation on a settled member request or tool task, keyed by the event id
+(`wake:<event id>`), and `member-request-notify` sends its email through the `email` subscriber's
+claim in `email_sends`, so neither repeats on a redelivery. `member-request-notify` also starts a
+delegated request's drafting conversation on `member_request.delegated.v1`, retried while eve is
+down and sent to eve once ([tools.md](tools.md), section 5.7).
 
 ## Adding an event or a subscriber
 

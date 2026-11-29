@@ -400,7 +400,7 @@ async fn a_linked_phone_is_forwarded_once_with_a_resignature_eve_verifies() {
     let now = OffsetDateTime::now_utc().unix_timestamp();
     let a = verify_with_grace(token, &signing().verifying_key(), now, 0).unwrap();
     assert_eq!(a.purpose(), Purpose::Forward);
-    assert_eq!(a.member.as_str(), "ann");
+    assert_eq!(a.speaker().unwrap().as_str(), "ann");
     assert_eq!(a.body, Some(BodyHash::of(&r.body)));
     // Media points at the proxy; no phone reached the assertion.
     let url = field(&params, "MediaUrl0").unwrap();

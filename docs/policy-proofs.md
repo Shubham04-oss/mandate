@@ -8,11 +8,19 @@ keep these properties for every request the schema allows:
 2. Nothing (neither `invoke` nor `invoke_unattended`) is allowed when `context.granted` is false.
 3. `invoke_unattended` is never allowed when `context.guest` is true: a guest speaker's call always
    asks the agent's deciders ([channels.md](channels.md), section 4).
+4. Neither `invoke` nor `invoke_unattended` is allowed for a Tool whose `effect` is not `"read"` when
+   `context.scheduled` and `context.run_mode == "read_only"` ([tools.md](tools.md), section 4.5).
+5. `invoke_unattended` is never allowed for a Tool whose `effect` is not `"read"` when
+   `context.scheduled` and `context.run_mode != "read_write"`.
+6. Nothing is allowed when `context.scheduled` and `context.run_mode` is none of `"read_only"`,
+   `"writes_ask"` and `"read_write"`.
 
 A third test, `removing_the_forbid_breaks_proof_one`, removes the `forbid` policies in memory and
 expects proof 1 to fail with a counterexample. It shows the harness can catch a violation.
 `removing_the_guest_forbid_breaks_proof_three` does the same for the one policy (`@id("guest_never_unattended")`)
-that proof 3 rests on.
+that proof 3 rests on. `removing_scheduled_read_only_breaks_proof_four`,
+`removing_scheduled_writes_ask_breaks_proof_five` and `removing_scheduled_mode_known_breaks_proof_six`
+do the same for proofs 4 to 6, each removing the one policy (by its `@id`) that carries it.
 
 ## Install cvc5 1.3.1
 

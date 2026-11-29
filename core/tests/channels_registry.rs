@@ -95,7 +95,8 @@ fn forward(t: &TenantId, member: &str, thread: Uuid) -> Assertion {
     Assertion {
         tenant: t.clone(),
         principal: Some(PrincipalKind::Member),
-        member: MemberId::parse(member).unwrap(),
+        run: None,
+        member: Some(MemberId::parse(member).unwrap()),
         agent: AgentId::parse(AGENT).unwrap(),
         space: Some(SpaceId::parse("sp-1").unwrap()),
         conversation: None,
@@ -201,7 +202,7 @@ async fn the_first_report_starts_the_conversation_and_answers_the_speakers_turn_
     .unwrap();
     assert_eq!(turn.purpose(), Purpose::Turn);
     assert_eq!(turn.conversation, Some(conv));
-    assert_eq!(turn.member.as_str(), "ann");
+    assert_eq!(turn.speaker().unwrap().as_str(), "ann");
     assert_eq!(turn.space, a.space);
     assert_eq!(v["expires_at"], json!(turn.expires_at));
     let mut tx = e.s.begin(&e.t).await.unwrap();
@@ -254,7 +255,7 @@ async fn the_first_report_starts_the_conversation_and_answers_the_speakers_turn_
         now(),
     )
     .unwrap();
-    assert_eq!(bobs.member.as_str(), "bob");
+    assert_eq!(bobs.speaker().unwrap().as_str(), "bob");
     let joined: Vec<String> = outbox(&e.s, &e.t)
         .await
         .into_iter()
@@ -430,6 +431,7 @@ async fn a_turn_token_reports_only_its_own_conversations_session() {
     tx.commit().await.unwrap();
     let turn = Assertion {
         principal: None,
+        run: None,
         space: None,
         thread: None,
         body: None,

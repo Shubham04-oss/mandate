@@ -1,5 +1,6 @@
 use super::ToolError;
 use super::browser::{BrowserBackend, Page, check_url};
+use super::session::{Action, SessionBackend, SessionPage, Started};
 use async_trait::async_trait;
 use aws_credential_types::provider::ProvideCredentials;
 use aws_sigv4::http_request::{
@@ -17,11 +18,21 @@ use chromiumoxide::cdp::browser_protocol::target::{
     CloseTargetParams, CreateTargetParams, EventAttachedToTarget, EventTargetCreated,
 };
 use futures::StreamExt;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 use url::Url;
+use uuid::Uuid;
 
 const SESSION_TIMEOUT_SECS: i32 = 300;
+// An automation URL is used at once; it need not outlive one call.
+const PRESIGN: Duration = Duration::from_secs(SESSION_TIMEOUT_SECS as u64);
+// A session that outlives one call (docs/tools.md 3.2); AgentCore's own TTL is the backstop.
+const LONG_SESSION_SECS: i32 = 1800;
+// A live view URL is a bearer credential: short, and fetched only when a person opens it.
+const LIVE_VIEW: Duration = Duration::from_secs(300);
+// How long a click or key press may take to start a navigation before the page is read as is.
+const SETTLE: Duration = Duration::from_secs(3);
 // Start plus drive, then a bounded stop: the call ends before the 60 s MCP handler timeout.
 const OVERALL_TIMEOUT: Duration = Duration::from_secs(50);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -55,7 +66,7 @@ impl AgentCoreBrowser {
 
     /// The automation endpoint wants SigV4. chromiumoxide cannot add headers to the WebSocket
     /// upgrade, so the signature goes in the query string (a presigned URL), which AgentCore accepts.
-    async fn presign(&self, endpoint: &str) -> Result<String, ToolError> {
+    async fn presign(&self, endpoint: &str, expires: Duration) -> Result<String, ToolError> {
         let mut url = Url::parse(endpoint).map_err(backend)?;
         let https = endpoint.replacen("wss://", "https://", 1);
         let provider = self
@@ -73,7 +84,7 @@ impl AgentCoreBrowser {
             .ok_or_else(|| backend("no AWS region"))?;
         let mut settings = SigningSettings::default();
         settings.signature_location = SignatureLocation::QueryParams;
-        settings.expires_in = Some(Duration::from_secs(SESSION_TIMEOUT_SECS as u64));
+        settings.expires_in = Some(expires);
         let params = v4::SigningParams::builder()
             .identity(&identity)
             .region(region.as_ref())
@@ -147,7 +158,7 @@ impl AgentCoreBrowser {
             .and_then(|s| s.stream_endpoint())
             .map(str::to_owned);
 
-        let (mut browser, mut handler) = Browser::connect(self.presign(endpoint).await?)
+        let (mut browser, mut handler) = Browser::connect(self.presign(endpoint, PRESIGN).await?)
             .await
             .map_err(backend)?;
         let pump = tokio::spawn(async move { while handler.next().await.is_some() {} });
@@ -180,6 +191,11 @@ impl StopOnDrop {
         Self {
             stop: Some((client.clone(), browser_id.to_owned(), session_id.to_owned())),
         }
+    }
+
+    /// The session is meant to outlive this call: nothing stops it on drop.
+    fn disarm(mut self) {
+        self.stop = None;
     }
 
     async fn stop(mut self) {
@@ -407,6 +423,374 @@ impl BrowserBackend for AgentCoreBrowser {
     }
 }
 
+/// Aborts the CDP handler's pump when dropped, which closes the connection: a finished or
+/// cancelled call never leaves one open, and the browser session itself keeps running.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// One CDP connection to a running session, for one call.
+struct Cdp {
+    browser: Browser,
+    _pump: AbortOnDrop,
+}
+
+fn kind<E, R>(e: aws_sdk_bedrockagentcore::error::SdkError<E, R>) -> ToolError
+where
+    E: aws_sdk_bedrockagentcore::error::ProvideErrorMetadata,
+{
+    use aws_sdk_bedrockagentcore::error::ProvideErrorMetadata as _;
+    backend(format!(
+        "agentcore browser: {}",
+        e.code().unwrap_or("unknown")
+    ))
+}
+
+impl AgentCoreBrowser {
+    async fn connect_to(&self, endpoint: &str) -> Result<Cdp, ToolError> {
+        let (browser, mut handler) = Browser::connect(self.presign(endpoint, PRESIGN).await?)
+            .await
+            .map_err(backend)?;
+        let pump = tokio::spawn(async move { while handler.next().await.is_some() {} });
+        Ok(Cdp {
+            browser,
+            _pump: AbortOnDrop(pump),
+        })
+    }
+
+    /// Reconnects to a running session through its current automation endpoint (spike 2).
+    async fn reconnect(&self, session: &str) -> Result<Cdp, ToolError> {
+        let got = self
+            .client
+            .get_browser_session()
+            .browser_identifier(&self.browser_id)
+            .session_id(session)
+            .send()
+            .await
+            .map_err(kind)?;
+        let endpoint = got
+            .streams()
+            .and_then(|s| s.automation_stream())
+            .map(|a| a.stream_endpoint().to_owned())
+            .ok_or_else(|| backend("session has no automation stream"))?;
+        self.connect_to(&endpoint).await
+    }
+
+    /// The tab this session drives, found by the target id recorded at open.
+    async fn tab(cdp: &mut Cdp, target: &str) -> Result<chromiumoxide::Page, ToolError> {
+        cdp.browser.fetch_targets().await.map_err(backend)?;
+        let id = chromiumoxide::cdp::browser_protocol::target::TargetId::new(target);
+        // Targets fetched on connect are attached in the background.
+        for _ in 0..20 {
+            if let Ok(page) = cdp.browser.get_page(id.clone()).await {
+                return Ok(page);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Err(backend("the session's tab is gone"))
+    }
+
+    /// Runs `work` on the session's tab with the host block and popup watch of `drive`.
+    async fn on_tab<F, Fut>(
+        &self,
+        s: &Started,
+        hosts: &[String],
+        work: F,
+    ) -> Result<SessionPage, ToolError>
+    where
+        F: FnOnce(chromiumoxide::Page) -> Fut + Send,
+        Fut: std::future::Future<Output = Result<(), ToolError>> + Send,
+    {
+        let deadline = tokio::time::Instant::now() + OVERALL_TIMEOUT;
+        let run = async {
+            let mut cdp = self.reconnect(&s.session).await?;
+            let page = Self::tab(&mut cdp, &s.page_target).await?;
+            block_other_hosts(&page, hosts).await?;
+            let other_target = watch_other_targets(&cdp.browser, &page).await?;
+            let read = async {
+                work(page.clone()).await?;
+                read_tab(&page, hosts).await
+            };
+            tokio::select! {
+                r = read => r,
+                () = other_target => Err(backend("page opened another window")),
+            }
+            // `cdp` drops here: the connection closes and the session keeps running.
+        };
+        tokio::time::timeout_at(deadline, run)
+            .await
+            .unwrap_or_else(|_| Err(backend("browser call timed out")))
+    }
+}
+
+/// The tab's title, text and host, refused unless it is on an allowed host before and after.
+async fn read_tab(page: &chromiumoxide::Page, hosts: &[String]) -> Result<SessionPage, ToolError> {
+    final_url(page, hosts).await?;
+    let title: String = page
+        .evaluate("document.title")
+        .await
+        .map_err(backend)?
+        .into_value()
+        .map_err(backend)?;
+    let text: String = page
+        .evaluate("document.body ? document.body.innerText : ''")
+        .await
+        .map_err(backend)?
+        .into_value()
+        .map_err(backend)?;
+    let url = final_url(page, hosts).await?;
+    Ok(SessionPage {
+        title,
+        text,
+        host: url.host_str().unwrap_or_default().to_owned(),
+    })
+}
+
+/// One action on the tab; every URL it ends on is checked by the caller's read.
+async fn perform(
+    page: &chromiumoxide::Page,
+    action: &Action,
+    hosts: &[String],
+) -> Result<(), ToolError> {
+    let js = |f: &str, args: Value| format!("({f})(...{args})");
+    match action {
+        Action::Click { selector } => {
+            page.find_element(selector.as_str())
+                .await
+                .map_err(|_| backend("element not found on page"))?
+                .click()
+                .await
+                .map_err(backend)?;
+            settle(page).await;
+        }
+        Action::Fill { selector, value } | Action::Select { selector, value } => {
+            let out: String = page
+                .evaluate(js(SET_JS, json!([selector, value])))
+                .await
+                .map_err(backend)?
+                .into_value()
+                .map_err(backend)?;
+            if out != "ok" {
+                return Err(backend("element not found on page"));
+            }
+        }
+        Action::Press { key } => {
+            // The focused element, else the page.
+            let el = match page.find_element("*:focus").await {
+                Ok(el) => el,
+                Err(_) => page.find_element("body").await.map_err(backend)?,
+            };
+            el.press_key(key.as_str()).await.map_err(backend)?;
+            settle(page).await;
+        }
+        Action::Submit { selector } => {
+            let out: String = page
+                .evaluate(js(FORM_SUBMIT_JS, json!([selector])))
+                .await
+                .map_err(backend)?
+                .into_value()
+                .map_err(backend)?;
+            match out.as_str() {
+                "submitted" => settle(page).await,
+                "cross_origin" => return Err(backend("form posts to a different origin")),
+                _ => return Err(backend("form not found on page")),
+            }
+        }
+        Action::Navigate { url } => {
+            let url = Url::parse(url).map_err(|_| backend("bad url"))?;
+            if !allowed(&url, hosts) {
+                return Err(backend("url is not on this session's hosts"));
+            }
+            page.goto(url.as_str()).await.map_err(backend)?;
+        }
+    }
+    final_url(page, hosts).await.map(drop)
+}
+
+/// Gives an action's navigation, if any, a moment to land before the page is read.
+// ponytail: a navigation that starts later than SETTLE is read before it lands.
+async fn settle(page: &chromiumoxide::Page) {
+    let _ = tokio::time::timeout(SETTLE, page.wait_for_navigation()).await;
+}
+
+// Sets an input's or select's value as typing would, with the events a page listens for.
+const SET_JS: &str = r#"(selector, value) => {
+  const el = document.querySelector(selector);
+  if (!el || !('value' in el)) return 'missing';
+  el.focus();
+  el.value = value;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  return 'ok';
+}"#;
+
+// Submits the named form (or the form of the named element, or the focused element's), only if it
+// posts over https to the page's own origin; prototype calls as in SUBMIT_JS.
+const FORM_SUBMIT_JS: &str = r#"(selector) => {
+  let el = selector ? document.querySelector(selector) : document.activeElement;
+  if (!el) return 'missing';
+  const form = el instanceof HTMLFormElement ? el : el.form;
+  if (!form) return 'missing';
+  const proto = HTMLFormElement.prototype;
+  const action = new URL(Object.getOwnPropertyDescriptor(proto, 'action').get.call(form));
+  if (action.protocol !== 'https:' || action.origin !== location.origin) return 'cross_origin';
+  proto.requestSubmit.call(form);
+  return 'submitted';
+}"#;
+
+#[async_trait]
+impl SessionBackend for AgentCoreBrowser {
+    async fn start(&self, id: Uuid) -> Result<Started, ToolError> {
+        let deadline = tokio::time::Instant::now() + OVERALL_TIMEOUT;
+        let start = self
+            .client
+            .start_browser_session()
+            .browser_identifier(&self.browser_id)
+            .session_timeout_seconds(LONG_SESSION_SECS)
+            .client_token(id.to_string())
+            .send();
+        let started = tokio::time::timeout_at(deadline, start)
+            .await
+            .map_err(|_| backend("browser start timed out"))?
+            .map_err(kind)?;
+        // Until the tab exists, a failure or a cancelled caller stops the session.
+        let guard = StopOnDrop::new(&self.client, &self.browser_id, started.session_id());
+        let tab = async {
+            let endpoint = started
+                .streams()
+                .and_then(|s| s.automation_stream())
+                .map(|a| a.stream_endpoint().to_owned())
+                .ok_or_else(|| backend("session has no automation stream"))?;
+            let cdp = self.connect_to(&endpoint).await?;
+            let page = cdp
+                .browser
+                .new_page(CreateTargetParams::new("about:blank"))
+                .await
+                .map_err(backend)?;
+            Ok::<_, ToolError>(page.target_id().inner().clone())
+        };
+        let target = match tokio::time::timeout_at(deadline, tab).await {
+            Ok(Ok(t)) => t,
+            Ok(Err(e)) => {
+                guard.stop().await;
+                return Err(e);
+            }
+            Err(_) => {
+                guard.stop().await;
+                return Err(backend("browser start timed out"));
+            }
+        };
+        guard.disarm();
+        Ok(Started {
+            session: started.session_id().to_owned(),
+            page_target: target,
+        })
+    }
+
+    async fn visit(
+        &self,
+        s: &Started,
+        url: &Url,
+        hosts: &[String],
+    ) -> Result<SessionPage, ToolError> {
+        let url = url.clone();
+        let hosts_owned = hosts.to_vec();
+        self.on_tab(s, hosts, move |page| async move {
+            page.goto(url.as_str()).await.map_err(backend)?;
+            final_url(&page, &hosts_owned).await.map(drop)
+        })
+        .await
+    }
+
+    async fn read(&self, s: &Started, hosts: &[String]) -> Result<SessionPage, ToolError> {
+        self.on_tab(s, hosts, |_| async { Ok(()) }).await
+    }
+
+    async fn act(
+        &self,
+        s: &Started,
+        actions: &[Action],
+        hosts: &[String],
+    ) -> Result<SessionPage, ToolError> {
+        let actions = actions.to_vec();
+        let hosts_owned = hosts.to_vec();
+        self.on_tab(s, hosts, move |page| async move {
+            for a in &actions {
+                perform(&page, a, &hosts_owned).await?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn stop(&self, session: &str) -> Result<(), ToolError> {
+        // Idempotent at AgentCore; a session already gone counts as stopped.
+        let out = self
+            .client
+            .stop_browser_session()
+            .browser_identifier(&self.browser_id)
+            .session_id(session)
+            .send();
+        match tokio::time::timeout(STOP_TIMEOUT, out).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(e))
+                if e.as_service_error()
+                    .is_some_and(|s| s.is_resource_not_found_exception()) =>
+            {
+                Ok(())
+            }
+            Ok(Err(e)) => Err(kind(e)),
+            Err(_) => Err(backend("stop_browser_session timed out")),
+        }
+    }
+
+    async fn set_automation(&self, session: &str, enabled: bool) -> Result<(), ToolError> {
+        use aws_sdk_bedrockagentcore::types::{
+            AutomationStreamStatus, AutomationStreamUpdate, StreamUpdate,
+        };
+        let status = if enabled {
+            AutomationStreamStatus::Enabled
+        } else {
+            AutomationStreamStatus::Disabled
+        };
+        // ponytail: spike 3 confirms DISABLED blocks CDP while a person drives the live view.
+        self.client
+            .update_browser_stream()
+            .browser_identifier(&self.browser_id)
+            .session_id(session)
+            .stream_update(StreamUpdate::AutomationStreamUpdate(
+                AutomationStreamUpdate::builder()
+                    .stream_status(status)
+                    .build(),
+            ))
+            .send()
+            .await
+            .map_err(kind)
+            .map(drop)
+    }
+
+    async fn live_url(&self, session: &str) -> Result<String, ToolError> {
+        let got = self
+            .client
+            .get_browser_session()
+            .browser_identifier(&self.browser_id)
+            .session_id(session)
+            .send()
+            .await
+            .map_err(kind)?;
+        let endpoint = got
+            .streams()
+            .and_then(|s| s.live_view_stream())
+            .and_then(|l| l.stream_endpoint())
+            .ok_or_else(|| backend("session has no live view"))?;
+        self.presign(endpoint, LIVE_VIEW).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,6 +878,39 @@ mod tests {
         let (client, mut rx) = fake(true).await;
         StopOnDrop::new(&client, "br", "sess").stop().await;
         assert_eq!(requests(&mut rx).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_session_call_never_stops_the_session() {
+        let (client, mut rx) = fake(false).await;
+        let b = AgentCoreBrowser {
+            client,
+            config: aws_config::SdkConfig::builder().build(),
+            browser_id: "br".into(),
+        };
+        let s = Started {
+            session: "sess".into(),
+            page_target: "t1".into(),
+        };
+        let hosts = ["example.com".to_owned()];
+        // The endpoint never answers, so the caller gives up mid-call.
+        let r = tokio::time::timeout(Duration::from_millis(200), b.read(&s, &hosts)).await;
+        assert!(r.is_err());
+        let seen = requests(&mut rx).await;
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(seen[0].contains("/browsers/br/sessions/get"), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn dropping_a_connection_ends_its_pump() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        // The pump holds `tx` until it is aborted.
+        let pump = tokio::spawn(async move {
+            let _tx = tx;
+            std::future::pending::<()>().await
+        });
+        drop(AbortOnDrop(pump));
+        assert!(rx.await.is_err());
     }
 
     #[test]

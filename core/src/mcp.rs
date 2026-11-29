@@ -1,14 +1,14 @@
 //! The MCP server: the only door from the agent to tools. Lists what the gate allows, gates every call.
 use crate::api::ApiError;
 use crate::assertion::{
-    Assertion, Purpose, RENEW_GRACE, TTL_SECS, sign, verify, verify_with_grace,
+    Assertion, Principal, Purpose, RENEW_GRACE, TTL_SECS, sign, verify, verify_with_grace,
 };
-use crate::gate::{Outcome, authorize, list};
+use crate::gate::{Outcome, authorize_tool, list_tools};
 use crate::identity::{Workos, exchange};
 use crate::ids::ToolId;
 use crate::policy::{Decision, Effect, Policy};
 use crate::store::{Store, StoreError};
-use crate::tools::{Catalog, ToolError};
+use crate::tools::{Catalog, GrantRule, ToolError};
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{Request, State};
 use axum::middleware::{self, Next};
@@ -41,6 +41,8 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 /// (`agents/agent/lib/core.ts`).
 pub const DECISION_META: &str = "mandate/decision";
 const RENEW_BODY_BYTES: usize = 1024;
+/// Where a pending tool result names its pending item (docs/tools.md 2.3).
+pub const PENDING_META: &str = "mandate/pending";
 
 pub struct AppState {
     pub store: Store,
@@ -62,8 +64,11 @@ fn caller(ctx: &RequestContext<RoleServer>) -> Result<Assertion, ErrorData> {
 }
 
 /// Standard hints from the tool's most conservative effect; the gate stays authoritative.
-fn annotations(effect: Effect) -> ToolAnnotations {
-    let a = ToolAnnotations::new();
+fn annotations(effect: Effect, idempotent: bool) -> ToolAnnotations {
+    let mut a = ToolAnnotations::new();
+    if idempotent {
+        a = a.idempotent(true);
+    }
     match effect {
         Effect::Read => a.read_only(true),
         Effect::Write => a.read_only(false).destructive(false).open_world(false),
@@ -95,13 +100,16 @@ impl ServerHandler for Mcp {
         let who = caller(&ctx)?;
         let s = &self.0;
         // No args at listing time; Null gives each tool its most conservative effect.
-        let catalog: Vec<(ToolId, Effect)> = s
+        let catalog: Vec<(ToolId, Effect, GrantRule)> = s
             .catalog
             .ids()
             .into_iter()
-            .filter_map(|id| s.catalog.get(&id).map(|t| (id, t.effect(&Value::Null))))
+            .filter_map(|id| {
+                let t = s.catalog.get(&id)?;
+                Some((id, t.effect(&Value::Null), t.grant()))
+            })
             .collect();
-        let allowed = list(
+        let allowed = list_tools(
             &s.store,
             &s.policy,
             &who,
@@ -118,7 +126,7 @@ impl ServerHandler for Mcp {
                 };
                 Some(
                     McpTool::new(id.to_string(), t.description(), schema)
-                        .with_annotations(annotations(t.effect(&Value::Null)))
+                        .with_annotations(annotations(t.effect(&Value::Null), t.idempotent()))
                         .with_meta(decision_meta(d)),
                 )
             })
@@ -148,14 +156,26 @@ impl ServerHandler for Mcp {
         // The effect of these exact args: the same tool can be Read for one call and External for another.
         let effect = tool.effect(&args);
         let now = OffsetDateTime::now_utc();
-        let result = match authorize(&s.store, &s.policy, &who, &id, effect, &args, now).await {
+        let rule = tool.grant();
+        let outcome = authorize_tool(&s.store, &s.policy, &who, &id, &rule, effect, &args, now);
+        let result = match outcome.await {
             Outcome::Run => match tool
                 .call(&who, args)
                 .instrument(tracing::info_span!("tool.call", tool = %id))
                 .await
             {
-                Ok(v) => CallToolResult::structured(v),
-                Err(e @ ToolError::InvalidArgs(_)) => {
+                Ok(v) => {
+                    // A pending result names its item for the client (tools.md 2.3).
+                    let pending = crate::pending::pending_id(&v).map(str::to_owned);
+                    let mut r = CallToolResult::structured(v);
+                    if let Some(id) = pending {
+                        let mut m = MetaObject::new();
+                        m.0.insert(PENDING_META.to_owned(), Value::String(id));
+                        r.meta = Some(m);
+                    }
+                    r
+                }
+                Err(e @ (ToolError::InvalidArgs(_) | ToolError::Refused(_))) => {
                     CallToolResult::error(vec![ContentBlock::text(e.to_string())])
                 }
                 // The agent is untrusted: backend detail goes to the operator log only.
@@ -222,8 +242,9 @@ const UNAUTHORIZED: ApiError =
 
 /// `POST /private/v1/assertions/renew`: a fresh `turn` token for a turn that is still open. The
 /// presented token may be up to `RENEW_GRACE` past expiry, because a turn can wait an hour on an
-/// approval; it must name a live conversation on this eve session with an open turn by its member,
-/// so a leaked token cannot outlive its turn. Writes nothing.
+/// approval; it must name a live conversation on this eve session with an open turn by its member
+/// (or, for a scheduled run, its run still live), so a leaked token cannot outlive its turn.
+/// Writes nothing.
 #[tracing::instrument(name = "assertion.renew", skip_all, fields(outcome))]
 async fn renew(State(s): State<Arc<AppState>>, req: Request) -> Response {
     let out = renewed(&s, req).await;
@@ -258,6 +279,7 @@ async fn renewed(s: &AppState, req: Request) -> Result<Value, ApiError> {
         )
     })?;
     let conversation = who.conversation.ok_or(NO_TURN)?;
+    let principal = who.principal().ok_or(NO_TURN)?;
     let mut tx = s.store.begin(&who.tenant).await?;
     let row: Option<(String, String, bool)> = sqlx::query_as(
         "select agent, eve_session, finished_at is not null from conversations \
@@ -278,17 +300,37 @@ async fn renewed(s: &AppState, req: Request) -> Result<Value, ApiError> {
             "This session belongs to another conversation.",
         ));
     }
-    let open: bool = sqlx::query_scalar(
-        "select exists (select 1 from conversation_turns where tenant_id = current_setting('mandate.tenant', true) \
-         and conversation = $1 and principal_kind = 'member' and member = $2 and settled_at is null)",
-    )
-    .bind(conversation)
-    .bind(who.member.as_str())
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(StoreError::from)?;
-    // Removed since the turn began: the open turn renews nothing.
-    let member = crate::store::is_member(&mut tx, &who.member).await?;
+    let (open, member) = match &principal {
+        Principal::Member(member) => (
+            sqlx::query_scalar(
+                "select exists (select 1 from conversation_turns where tenant_id = current_setting('mandate.tenant', true) \
+                 and conversation = $1 and principal_kind = 'member' and member = $2 and settled_at is null)",
+            )
+            .bind(conversation)
+            .bind(member.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(StoreError::from)?,
+            // Removed since the turn began: the open turn renews nothing.
+            crate::store::is_member(&mut tx, member).await?,
+        ),
+        // A run's token renews only while the run may still act, in its own conversation, with
+        // its turn open (tools.md 4.3). A removed creator's schedules are gone, so the run is not live.
+        Principal::Agent { run } => {
+            let at = OffsetDateTime::now_utc();
+            let live = crate::schedules::live_run(&mut tx, &who.agent, *run, at).await?;
+            let open = live.is_ok_and(|l| l.conversation == Some(conversation))
+                && sqlx::query_scalar(
+                    "select exists (select 1 from conversation_turns where tenant_id = current_setting('mandate.tenant', true) \
+                     and conversation = $1 and principal_kind = 'agent' and settled_at is null)",
+                )
+                .bind(conversation)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(StoreError::from)?;
+            (open, true)
+        }
+    };
     tx.commit().await.map_err(StoreError::from)?;
     if !open || !member {
         return Err(NO_TURN);
@@ -342,27 +384,31 @@ mod tests {
 
     #[test]
     fn annotations_follow_the_effect() {
-        let r = annotations(Effect::Read);
+        let r = annotations(Effect::Read, false);
         assert_eq!(r.read_only_hint, Some(true));
-        let w = annotations(Effect::Write);
+        let w = annotations(Effect::Write, false);
         assert_eq!(
             (w.read_only_hint, w.destructive_hint, w.open_world_hint),
             (Some(false), Some(false), Some(false))
         );
-        let e = annotations(Effect::External);
+        let e = annotations(Effect::External, false);
         assert_eq!(
             (e.read_only_hint, e.destructive_hint, e.open_world_hint),
             (Some(false), Some(false), Some(true))
         );
-        assert_eq!(annotations(Effect::Delete).destructive_hint, Some(true));
-        // No tool keys its side effect yet, so none claims to be idempotent.
+        assert_eq!(
+            annotations(Effect::Delete, false).destructive_hint,
+            Some(true)
+        );
+        // Only a tool that keys its side effect claims to be idempotent.
         for e in [
             Effect::Read,
             Effect::Write,
             Effect::External,
             Effect::Delete,
         ] {
-            assert_eq!(annotations(e).idempotent_hint, None);
+            assert_eq!(annotations(e, false).idempotent_hint, None);
+            assert_eq!(annotations(e, true).idempotent_hint, Some(true));
         }
     }
 

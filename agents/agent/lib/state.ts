@@ -5,11 +5,21 @@ import { type Assertion, coreKey, readAssertion } from "./assertion.ts";
 import { identityOf } from "./caller.ts";
 import { checkCoreAnswer, corePrivateUrl } from "./core.ts";
 
-/** A `turn` token for one member's turn in this session's conversation. */
+/** A `turn` token for one caller's turn in this session's conversation: a member or a run. */
 export interface TurnGrant {
   token: string;
   expires_at: number;
-  member: string;
+  member?: string;
+  /** A scheduled run's id, for an agent principal. */
+  run?: string;
+}
+
+type Caller = Pick<Assertion, "member" | "run">;
+
+/** Whose turn this is: one member, or one scheduled run; null for neither. */
+export function callerKey(c: Caller | null | undefined): string | null {
+  if (c?.member !== undefined) return `member:${c.member}`;
+  return c?.run !== undefined ? `run:${c.run}` : null;
 }
 
 export const turnGrant = defineState<TurnGrant | null>("mandate.turn", () => null);
@@ -18,16 +28,25 @@ export const turnGrant = defineState<TurnGrant | null>("mandate.turn", () => nul
 export const MIN_LEFT_SECS = 30;
 
 /**
- * The core's `{ assertion, expires_at }` as a grant, only if it is a signed `turn` token for
- * `member`. Anything else throws, which fails the turn.
+ * The core's `{ assertion, expires_at }` as a grant, only if it is a signed `turn` token for the
+ * same caller (member or run). Anything else throws, which fails the turn.
  */
-export function grantFrom(body: unknown, key: KeyObject, member: string | undefined): TurnGrant {
+export function grantFrom(
+  body: unknown,
+  key: KeyObject,
+  caller: Caller | null | undefined,
+): TurnGrant {
   const token = (body as { assertion?: unknown } | null)?.assertion;
   const a = typeof token === "string" ? readAssertion(token, key) : null;
-  if (a?.purpose !== "turn" || a.member === undefined || a.member !== member) {
+  const want = callerKey(caller);
+  if (a?.purpose !== "turn" || want === null || callerKey(a) !== want) {
     throw new Error("the core returned no valid turn token for this caller");
   }
-  return { token: token as string, expires_at: a.expires_at, member: a.member };
+  return {
+    token: token as string,
+    expires_at: a.expires_at,
+    ...(a.member !== undefined ? { member: a.member } : { run: a.run }),
+  };
 }
 
 /** POST a JSON body to a core private route with a bearer token; the JSON answer, or a throw. */
@@ -56,9 +75,10 @@ export async function freshGrant(
   nowSecs: number,
   renew: (held: TurnGrant) => Promise<TurnGrant>,
 ): Promise<TurnGrant> {
-  if (current?.member === undefined) throw new Error("this turn has no member caller");
-  // Another member's turn token never stands in for this caller.
-  if (!held || held.member !== current.member) throw new Error("no turn token for this caller");
+  const who = callerKey(current);
+  if (who === null) throw new Error("this turn has no caller");
+  // Another member's or run's turn token never stands in for this caller.
+  if (!held || callerKey(held) !== who) throw new Error("no turn token for this caller");
   if (held.expires_at - nowSecs >= MIN_LEFT_SECS) return held;
   return renew(held);
 }
@@ -77,7 +97,7 @@ export async function renewGrant(
     { session_id: sessionId },
     fetchFn,
   );
-  return grantFrom(body, key, held.member);
+  return grantFrom(body, key, held);
 }
 
 interface SessionLike {

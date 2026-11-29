@@ -11,7 +11,20 @@ import {
   renewGrant,
   type TurnGrant,
 } from "../agent/lib/state.ts";
-import { CONVERSATION, core, forger, NOW, PEM, signed, THREAD, turn } from "./tokens.ts";
+import {
+  annRun,
+  CONVERSATION,
+  core,
+  forger,
+  NOW,
+  OTHER_RUN,
+  PEM,
+  RUN,
+  runTurn,
+  signed,
+  THREAD,
+  turn,
+} from "./tokens.ts";
 
 const BASE = "http://core.internal:8080";
 const forward = signed({
@@ -159,6 +172,48 @@ test("another member's grant, no grant, or no member caller is refused", async (
   await assert.rejects(freshGrant(null, held, NOW, never));
 });
 
+const runForward = signed({ ...annRun, thread: THREAD, purpose: "forward" });
+const runSpeaker = { token: runForward, identity: readAssertion(runForward, core.publicKey) };
+const runIssued = runTurn();
+
+test("a scheduled run's started turn gets that run's turn token and nothing else", async () => {
+  const deps = { base: BASE, key: core.publicKey };
+  const grant = await report(started, runSpeaker, null, {
+    ...deps,
+    fetch: coreAnswering(200, { assertion: runIssued }),
+  });
+  assert.deepEqual(grant, { token: runIssued, expires_at: NOW + 300, run: RUN });
+  // A member's token, or another run's, never becomes this run's grant.
+  for (const assertion of [turn(), runTurn({ run: OTHER_RUN })]) {
+    await assert.rejects(
+      report(started, runSpeaker, null, { ...deps, fetch: coreAnswering(200, { assertion }) }),
+    );
+  }
+});
+
+test("a run's grant serves only that run; a member's only that member", async () => {
+  const run = readAssertion(runIssued, core.publicKey);
+  const runHeld: TurnGrant = { token: runIssued, expires_at: NOW + 300, run: RUN };
+  assert.equal(await freshGrant(run, runHeld, NOW, never), runHeld);
+  const otherRun = run && { ...run, run: OTHER_RUN };
+  await assert.rejects(freshGrant(otherRun, runHeld, NOW, never));
+  // A member speaking in a run's session never uses the run's token, nor the run a member's.
+  await assert.rejects(freshGrant(ann, runHeld, NOW, never));
+  await assert.rejects(freshGrant(run, held, NOW, never));
+  // Renewal keeps the run: the core must answer with the same run's token.
+  const next = runTurn({ expires_at: NOW + 600 });
+  const renewed = await renewGrant(
+    BASE,
+    "wrun_1",
+    runHeld,
+    core.publicKey,
+    coreAnswering(200, { assertion: next }),
+  );
+  assert.deepEqual(renewed, { token: next, expires_at: NOW + 600, run: RUN });
+  const wrong = coreAnswering(200, { assertion: turn({ expires_at: NOW + 600 }) });
+  await assert.rejects(renewGrant(BASE, "wrun_1", runHeld, core.publicKey, wrong));
+});
+
 test("renewal posts the held token and the session, and checks what comes back", async () => {
   const calls: Call[] = [];
   const next = turn({ expires_at: NOW + 600 });
@@ -265,5 +320,52 @@ test("with only the core's private URL (channels off) the hook reports and the t
       if (v === undefined) delete process.env[name];
       else process.env[name] = v;
     }
+  }
+});
+
+test("a scheduled run's turn reports and renews through the registry, as the run", async () => {
+  const saved = process.env.MANDATE_CORE_PRIVATE_URL;
+  const savedFetch = globalThis.fetch;
+  process.env.MANDATE_ASSERTION_PUBLIC_KEY ??= PEM;
+  process.env.MANDATE_CORE_PRIVATE_URL = BASE;
+  const calls: Call[] = [];
+  const renewed = runTurn({ expires_at: NOW + 600 });
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    calls.push({ url, auth: new Headers(init?.headers).get("authorization"), body: null });
+    const answer = url.endsWith("/renew")
+      ? { assertion: renewed, expires_at: NOW + 600 }
+      : { conversation: CONVERSATION, assertion: runIssued, expires_at: NOW + 300 };
+    return new Response(JSON.stringify(answer));
+  }) as typeof fetch;
+  try {
+    const { default: hook } = await import("../agent/hooks/registry.ts");
+    const events = hook.events as Record<string, (e: unknown, ctx: unknown) => Promise<void>>;
+    // The run's own turn token is the caller; the registry's issued token is what renews.
+    const own = runTurn();
+    const session = { id: "wrun_2", auth: { current: { attributes: { assertion: own } } } };
+    const ctx = { session, channel: { kind: "http" } };
+    const grant = await inEveContext(async () => {
+      await events["turn.started"]?.({ data: { turnId: "turn_1" } }, ctx);
+      return currentGrant(session);
+    });
+    assert.deepEqual(grant, { token: renewed, expires_at: NOW + 600, run: RUN });
+    assert.deepEqual(
+      calls.map((c) => [c.url, c.auth]),
+      [
+        [`${BASE}/private/v1/sessions/report`, `Bearer ${own}`],
+        [`${BASE}/private/v1/assertions/renew`, `Bearer ${runIssued}`],
+      ],
+    );
+    // With no registry grant held, a caller's own token never stands in (the old fallback).
+    await inEveContext(async () => {
+      for (const t of [own, issued, turn({}, forger.privateKey)]) {
+        const s = { id: "wrun_3", auth: { current: { attributes: { assertion: t } } } };
+        await assert.rejects(currentGrant(s));
+      }
+    });
+  } finally {
+    globalThis.fetch = savedFetch;
+    if (saved === undefined) delete process.env.MANDATE_CORE_PRIVATE_URL;
+    else process.env.MANDATE_CORE_PRIVATE_URL = saved;
   }
 });

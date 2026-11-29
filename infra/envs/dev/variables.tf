@@ -182,3 +182,22 @@ variable "twilio_approval_template" {
   type    = string
   default = ""
 }
+
+# Agent tools (docs/tools.md 10), each off until the owner turns it on (docs/deploy.md, Agent tools).
+# AgentCore Memory in the region, the memory-purge consumer, and the core's memory env and IAM.
+variable "memory_enabled" {
+  type    = bool
+  default = false
+}
+
+# web.search on AgentCore Web Search, which runs only in us-east-1: query text leaves India.
+variable "web_search_enabled" {
+  type    = bool
+  default = false
+}
+
+# Schedules on EventBridge Scheduler: the group, its role, the fire queue, schedule-sync and schedule-run.
+variable "schedules_enabled" {
+  type    = bool
+  default = false
+}

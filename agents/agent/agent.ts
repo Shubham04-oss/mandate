@@ -3,7 +3,7 @@ import { defineDynamic } from "eve/models";
 import { coreKey } from "#lib/assertion.ts";
 import { identityOf } from "#lib/caller.ts";
 import { sessionApproval } from "#lib/connection.ts";
-import { gatewayModel, withMetadata } from "#lib/model.ts";
+import { gatewayModel, testModel, withMetadata } from "#lib/model.ts";
 import { rememberCaller } from "#lib/posthog.ts";
 
 function env(name: string): string {
@@ -21,12 +21,14 @@ export default defineAgent({
     // Model-call events carry only the session id; this is where its caller's ids are known.
     rememberCaller(session.id, caller ?? {});
     return {
-      model: gatewayModel(
-        env("MANDATE_AI_GATEWAY_URL"),
-        env("MANDATE_AI_GATEWAY_KEY"),
-        env("MANDATE_MODEL_DEFAULT"),
-        withMetadata(fetch, ids),
-      ),
+      model:
+        testModel(process.env) ??
+        gatewayModel(
+          env("MANDATE_AI_GATEWAY_URL"),
+          env("MANDATE_AI_GATEWAY_KEY"),
+          env("MANDATE_MODEL_DEFAULT"),
+          withMetadata(fetch, ids),
+        ),
       modelContextWindowTokens: Number(process.env.MANDATE_MODEL_CONTEXT_TOKENS ?? 128000),
     };
   }),

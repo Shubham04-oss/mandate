@@ -1,9 +1,11 @@
 # The EventBridge enhanced custom bus (spec 6a). Adding a consumer is one entry here: a FIFO
 # subscriber, its SQS FIFO queue and a dead-letter queue.
 locals {
+  # Member requests' answers and a browser handoff's end wake the asking session (docs/tools.md 9).
+  member_request_ends = ["member_request.answered.v1", "member_request.declined.v1", "member_request.expired.v1"]
   consumers = merge({
     # Expiry answers eve deny (docs/channels.md 10.1), so a waiting agent never hangs.
-    "agent-resume" = ["approval.decided.v1", "approval.expired.v1"]
+    "agent-resume" = concat(["approval.decided.v1", "approval.expired.v1"], local.member_request_ends, ["tool_task.completed.v1"])
     # Ids-only product events to PostHog's /batch. Always here, so the core starts whenever the key appears.
     "posthog" = [
       "approval.requested.v1", "approval.decided.v1", "conversation.started.v1", "conversation.finished.v1",
@@ -15,7 +17,13 @@ locals {
       "channel.installed.v1", "channel.updated.v1", "channel.removed.v1", "channel_identity.linked.v1",
       "channel_identity.unlinked.v1", "conversation.session_replaced.v1", "conversation.joined.v1",
       "approval.expired.v1", "notification.sent.v1", "message.withheld.v1",
+      "memory.written.v1", "memory.removed.v1", "schedule.created.v1", "schedule.updated.v1",
+      "schedule.removed.v1", "schedule.fired.v1", "member_request.created.v1", "member_request.delegated.v1",
+      "member_request.answered.v1", "member_request.declined.v1", "member_request.expired.v1",
+      "member_request.cancelled.v1", "tool_task.created.v1", "tool_task.completed.v1",
     ]
+    # Tells the asked member, and the asker, as a request moves (docs/tools.md 5.2). ask_member has no switch.
+    "member-request-notify" = concat(["member_request.created.v1", "member_request.delegated.v1"], local.member_request_ends, ["member_request.cancelled.v1"])
     # The core's own email (email.tf), only while email_enabled is on.
     }, var.email_enabled ? { "email" = ["approval.requested.v1"] } : {},
     # Cards on Slack, WhatsApp and SMS, and token cleanup (docs/channels.md 10.3), only while channels_enabled is on.
@@ -23,10 +31,20 @@ locals {
       "approval-notify" = ["approval.requested.v1"]
       "card-update"     = ["approval.decided.v1", "approval.expired.v1"]
       "channel-cleanup" = ["channel.removed.v1"]
+    } : {},
+    # Deletes forgotten records, and a removed member's, from AgentCore Memory (memory.tf).
+    var.memory_enabled ? { "memory-purge" = ["memory.removed.v1", "member.removed.v1"] } : {},
+    # Makes EventBridge Scheduler match the schedules table, and starts each fired run (schedules.tf).
+    var.schedules_enabled ? {
+      "schedule-sync" = ["schedule.created.v1", "schedule.updated.v1", "schedule.removed.v1"]
+      "schedule-run"  = ["schedule.fired.v1"]
   } : {})
-  # Receives before the dead-letter queue: PostHog, SES, Slack and Twilio are outside services, so
-  # ride out about 50 and 20 minutes of outage (60 s visibility each) instead of 5.
-  receive_limits = { "posthog" = 50, "email" = 20, "approval-notify" = 20, "card-update" = 20, "channel-cleanup" = 20 }
+  # Receives before the dead-letter queue: PostHog, SES, Slack, Twilio, Scheduler and AgentCore are
+  # outside services, so ride out about 50 and 20 minutes of outage (60 s visibility each) instead of 5.
+  receive_limits = merge(
+    { "posthog" = 50, "email" = 20, "approval-notify" = 20, "card-update" = 20, "channel-cleanup" = 20 },
+    { "schedule-sync" = 20, "member-request-notify" = 20, "memory-purge" = 20 },
+  )
 }
 
 resource "awscc_eventsv2_event_bus" "main" {
