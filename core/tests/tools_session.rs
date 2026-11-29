@@ -1025,6 +1025,15 @@ async fn the_live_view_goes_only_to_the_opener_or_a_decider_and_is_not_stored() 
         web(&w, "POST", &take, &t, Some("ann")).await.0,
         StatusCode::CONFLICT
     );
+    // While Ann drives, only she sees the live view (docs/tools.md 3.2).
+    assert_eq!(
+        web(&w, "POST", &live, &t, Some("cat")).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        web(&w, "POST", &live, &t, Some("ann")).await.0,
+        StatusCode::OK
+    );
     let s = json!({ "session": id });
     assert_eq!(
         refused(w.call("web.session.read", &ann, s.clone()).await),
@@ -1170,7 +1179,8 @@ fn dsync(kind: &str, org: &str, state: &str) -> workos::EventSchema {
 
 #[tokio::test]
 #[ignore]
-async fn a_members_removal_closes_their_sessions_in_the_removal_transaction() {
+async fn a_members_removal_closes_their_sessions_and_hides_their_memory_in_the_removal_transaction()
+{
     let w = World::new().await;
     let org = format!("org_{}", Uuid::new_v4().simple().to_string().to_uppercase());
     // The directory cursor is global: start this sync from the beginning.
@@ -1184,8 +1194,28 @@ async fn a_members_removal_closes_their_sessions_in_the_removal_transaction() {
     api_support::personal_agent(&w.store, &t, "carl-bot", "directory_user_carl").await;
     let carl = who(&t, "directory_user_carl", "carl-bot", None);
     let id = w.open(&carl, "https://a.example.com/").await;
+    sqlx::query(
+        "insert into memory_records (tenant_id, id, scope, member, visibility, backend_record, \
+         content_hash, written_by, agent) values ($1, $2, 'member', 'directory_user_carl', \
+         array['m:directory_user_carl'], $3, '\\x00', 'directory_user_carl', 'carl-bot')",
+    )
+    .bind(t.as_str())
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4().to_string())
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
     let gone = Events(vec![dsync("dsync.user.deleted", &org, "inactive")]);
     sync_directory(&w.store, &gone, &NoUsers).await.unwrap();
+    // Their memory is hidden at commit too; `memory-purge` deletes what this marked.
+    let hidden: bool = sqlx::query_scalar(
+        "select bool_and(removed_at is not null) from memory_records where tenant_id = $1",
+    )
+    .bind(t.as_str())
+    .fetch_one(&admin_pool().await)
+    .await
+    .unwrap();
+    assert!(hidden);
     // Stopping it is the sweep's (a parallel test's sweep may already have).
     let (state, reason, _) = state_of(&t, &id).await;
     assert_eq!(

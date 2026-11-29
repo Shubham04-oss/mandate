@@ -949,6 +949,20 @@ impl Purge {
     }
 }
 
+/// A member who leaves takes their memory with them: hidden from every recall at commit, in the
+/// removal's transaction; `Purge` deletes it from the backend.
+pub async fn remove_for_member(tx: &mut Tx, member: &MemberId) -> Result<(), StoreError> {
+    sqlx::query(
+        "update memory_records set removed_at = now() \
+         where tenant_id = current_setting('mandate.tenant', true) \
+         and scope = 'member' and member = $1 and removed_at is null",
+    )
+    .bind(member.as_str())
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 #[async_trait]
 impl Handler for Purge {
     async fn handle(&self, tx: &mut Tx, env: &Envelope) -> Result<(), HandlerError> {
@@ -966,28 +980,18 @@ impl Handler for Purge {
                 .fetch_all(&mut **tx)
                 .await
                 .map_err(StoreError::from)?,
-                Ok(Event::MemberRemoved { member, .. }) => {
-                    // No turn has a removed member as its audience; mark the rows to match.
-                    let rows = sqlx::query_as(
-                        "select scope, member, space, backend_record from memory_records \
-                         where tenant_id = current_setting('mandate.tenant', true) \
-                         and scope = 'member' and member = $1",
-                    )
-                    .bind(member.as_str())
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(StoreError::from)?;
-                    sqlx::query(
-                        "update memory_records set removed_at = now() \
-                         where tenant_id = current_setting('mandate.tenant', true) \
-                         and scope = 'member' and member = $1 and removed_at is null",
-                    )
-                    .bind(member.as_str())
-                    .execute(&mut **tx)
-                    .await
-                    .map_err(StoreError::from)?;
-                    rows
-                }
+                // Only what the removal hid (`remove_for_member`, same `now()` as the event): a
+                // member reactivated since keeps what they saved after.
+                Ok(Event::MemberRemoved { member, .. }) => sqlx::query_as(
+                    "select scope, member, space, backend_record from memory_records \
+                     where tenant_id = current_setting('mandate.tenant', true) \
+                     and scope = 'member' and member = $1 and removed_at <= $2",
+                )
+                .bind(member.as_str())
+                .bind(env.occurred_at)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(StoreError::from)?,
                 _ => return Ok(()),
             };
         for (scope, member, space, rec) in rows {

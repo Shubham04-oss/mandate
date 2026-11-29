@@ -892,24 +892,34 @@ async fn purge_deletes_a_forgotten_record_once_and_a_removed_members_records() {
         Consumed::Skipped
     );
     assert_eq!(w.backend.deletes.lock().unwrap().len(), 1);
+    // The removal's transaction hides ann's member records; its event bounds the purge.
+    let ann_id = MemberId::parse("ann").unwrap();
+    let mut tx = w.store.begin(&t).await.unwrap();
+    mandate::tools::memory::remove_for_member(&mut tx, &ann_id)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(w.recall(&ann).await.is_empty());
     let gone = signed(
         &signer,
         &t,
         &Event::MemberRemoved {
-            member: MemberId::parse("ann").unwrap(),
+            member: ann_id,
             actor: Actor::Directory,
         },
     );
+    // Reactivated before the purge ran: what ann saves now is not the removal's to delete.
+    w.save(&ann, json!({ "text": "three" })).await.unwrap();
     assert_eq!(
         c.process(&w.store, &keys, &gone, now).await,
         Consumed::Handled
     );
-    // Both member records (a missing one counts as done); the space's record stays.
+    // Both removed member records (a missing one counts as done); the space's and the new stay.
     assert_eq!(w.backend.deletes.lock().unwrap().len(), 3);
     let live = scalar(
         &t,
         "select count(*) from memory_records where tenant_id = $1 and removed_at is null",
     )
     .await;
-    assert_eq!(live, 1);
+    assert_eq!(live, 2);
 }

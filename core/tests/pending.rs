@@ -1841,3 +1841,33 @@ async fn an_expired_request_the_sweep_has_not_reached_reads_as_settled_to_a_repe
     let anew = w.asked(&bo, "ana", "Is the deck ready?").await;
     assert_ne!(anew, first);
 }
+
+#[tokio::test]
+#[ignore]
+async fn pending_list_in_a_shared_space_shows_only_that_spaces_asks() {
+    let w = world().await;
+    let t = tenant_named("t");
+    seed(&w.store, &t).await;
+    let c = slack_conversation(&t).await;
+    let dm = w
+        .asked(&who(&t, "bo", None), "ana", "Your salary band?")
+        .await;
+    let mut bo = who(&t, "bo", Some(c));
+    bo.space = Some(SpaceId::parse("sp-shared").unwrap());
+    let here = w.asked(&bo, "ana", "Is the deck ready?").await;
+    let ids = |v: Value| -> Vec<String> {
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let shared = w.call("pending.list", &bo, json!({})).await.unwrap();
+    assert_eq!(ids(shared), vec![here.to_string()]);
+    let alone = w
+        .call("pending.list", &who(&t, "bo", None), json!({}))
+        .await
+        .unwrap();
+    assert_eq!(ids(alone), vec![here.to_string(), dm.to_string()]);
+}

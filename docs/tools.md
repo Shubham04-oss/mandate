@@ -92,7 +92,7 @@ Delete: destructive); `idempotent` is set only where the tool keys its side effe
 | `members.find` | find a colleague's member id by name | core `members` | Read | `Builtin(tools.ask_member, Never)` | run | no | names only, same tenant, never emails |
 | `ask_member` | ask another member something | core pending item; their consent | Write | `Builtin(tools.ask_member, Always)` | run (the asked member's consent is the gate) | **yes**: pending | spam (rate limit, repeat refusal), loops (hop limit), injection (screen) |
 | `member_request.answer` | the asked member's operator drafts the answer | core | External | `Builtin(tools.ask_member, Never)` | ask (always: the asked member approves the exact text) | no | leaking the asked member's data (they approve it) |
-| `pending.list`, `pending.get` | see this speaker's pending items and answers | core | Read | `Builtin(tools.ask_member, Never)` | run | no | answer shown only where its audience allows |
+| `pending.list`, `pending.get` | see this speaker's pending items and answers | core | Read | `Builtin(tools.ask_member, Never)` | run | no | answer shown only where its audience allows; in a shared space, `pending.list` shows only that space's items |
 | `pending.cancel` | cancel one's own pending item | core | Write, idempotent | `Builtin(tools.ask_member, Always)` | run | no | none |
 | `schedule.create` | create a recurring or one-time run | core + EventBridge Scheduler | Write | `Builtin(tools.schedules, Setting(schedules.creation))` | **ask** (default) | no (fires later) | standing work that outlives the turn |
 | `schedule.list` | list this agent's schedules the speaker may see | core | Read | `Builtin(tools.schedules, Never)` | run | no | none |
@@ -194,9 +194,9 @@ Lifecycle (T1, `tools/session.rs`):
 3. **Handoff** (`web.session.handoff`): `UpdateBrowserStream` with the automation stream
    `DISABLED`, `state = human`, a `tool_task` pending item (section 5.3), and the `takeover_url`.
    While `human`, every agent call on the session is refused `human_in_control`.
-4. **Live view and takeover** (web routes, section 7): the opener, or a decider of a pending
-   approval whose call names the session, may get a presigned live view URL (300 s, `POST`,
-   `Cache-Control: no-store`). Only the opener may take control (`takeover`: automation
+4. **Live view and takeover** (web routes, section 7): the opener, or (while the agent drives,
+   `open`) a decider of a pending approval whose call names the session, may get a presigned
+   live view URL (300 s, `POST`, `Cache-Control: no-store`). Only the opener may take control (`takeover`: automation
    `DISABLED`) and give it back (`release`: `ENABLED`; completes a waiting handoff task). The URL
    goes to that person's browser only: never to eve, a tool result, an event, a span, a log or
    Linear. Takeover and release write an `audit` row (tool `browser.takeover`, `browser.release`).
@@ -271,9 +271,9 @@ counted. Records go to eve as data; the instructions say so (section 14).
 record; a `space` record may be forgotten from a turn in that space by a member who may use the
 agent, or by an org admin on the web. In one transaction: `removed_at`, `removed_by`, and
 `memory.removed.v1`. Recall stops at commit. `memory-purge` then calls `DeleteMemoryRecord` (a
-missing record counts as done). On `member.removed.v1`, `memory-purge` deletes that member's
-namespace records too; nothing can recall them from the removal on, since no turn has that member
-as its audience.
+missing record counts as done). A member's removal marks their `member` records removed in its
+own transaction, so recall stops at commit; on `member.removed.v1`, `memory-purge` deletes the
+records removed at or before the event, so what a reactivated member saves since stays.
 
 Memory never holds credentials (the output guard blocks them), and is never used for
 instructions, policy, schedules or grants: it reaches eve only as a tool result.
@@ -346,8 +346,8 @@ Where the build differs from, or settles, the sections above:
   asked for from the session's conversation lets its deciders watch; anyone can name a session id.
 - **The view's host** is `hosts[0]`: `open` puts the opened host first, a read allowlist session's
   too (no new column).
-- **`memory-purge`** on `member.removed.v1` also marks that member's index rows removed (bookkeeping,
-  no event; `removed_by` null). `MANDATE_MEMORY_STRATEGY_ID` is read when set.
+- **A member's removal** marks that member's index rows removed in the removal transaction
+  (`memory::remove_for_member`, no event of its own; `removed_by` null). `MANDATE_MEMORY_STRATEGY_ID` is read when set.
 - **Screening.** `guard::screen_stored(screen, guard, text)` runs the screen and then the output
   guard; any block or error is `screened_out`. Without `MANDATE_SCREEN_GUARDRAIL_ID` every write is
   refused (`guard::Unconfigured`).

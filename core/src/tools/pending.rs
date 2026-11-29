@@ -135,6 +135,11 @@ impl Tool for PendingTool {
         match self.op {
             Op::List => {
                 parse::<Empty>(&args)?;
+                // In a shared space, only what was asked there: an ask from a DM stays out of it.
+                let space = match memory::audience(&mut tx, who).await.map_err(db)? {
+                    Some(memory::Audience::Member(_)) => None,
+                    _ => Some(who.space.as_ref().map_or("", |s| s.as_str())),
+                };
                 let rows: Vec<(
                     Uuid,
                     String,
@@ -147,10 +152,12 @@ impl Tool for PendingTool {
                          from pending_items p left join member_requests r \
                            on r.tenant_id = p.tenant_id and r.id = p.id \
                          where p.tenant_id = current_setting('mandate.tenant', true) \
-                         and p.requested_by = $1 order by p.created_at desc limit $2",
+                         and p.requested_by = $1 and ($3::text is null or p.space = $3) \
+                         order by p.created_at desc limit $2",
                 )
                 .bind(me.as_str())
                 .bind(LISTED)
+                .bind(space)
                 .fetch_all(&mut *tx)
                 .await
                 .map_err(db)?;

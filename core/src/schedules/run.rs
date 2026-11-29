@@ -121,6 +121,22 @@ async fn fail(tx: &mut Tx, run: Uuid) -> Result<(), StoreError> {
     .bind(run)
     .execute(&mut **tx)
     .await?;
+    // Its web conversation, opened at firing and never started, would otherwise stay `working`.
+    let ended: Vec<Uuid> = sqlx::query_scalar(
+        "update conversations set state = 'failed', finished_at = now(), updated_at = now() \
+         where tenant_id = current_setting('mandate.tenant', true) and schedule_run = $1 \
+         and eve_session = '' and state = 'working' and finished_at is null returning id",
+    )
+    .bind(run)
+    .fetch_all(&mut **tx)
+    .await?;
+    for conversation in ended {
+        crate::events::publish(
+            tx,
+            crate::events::Event::ConversationFinished { conversation },
+        )
+        .await?;
+    }
     Ok(())
 }
 

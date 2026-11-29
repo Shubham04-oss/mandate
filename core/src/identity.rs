@@ -762,6 +762,8 @@ async fn apply(
             crate::schedules::remove_for_member(&mut tx, &id).await?;
             // What they asked or were asked is cancelled at commit (tools.md 5.5).
             crate::pending::cancel_for_member(&mut tx, &id).await?;
+            // Their memory is hidden at commit; `memory-purge` deletes what this marked.
+            crate::tools::memory::remove_for_member(&mut tx, &id).await?;
             // Their channel accounts stop mapping to anyone the moment this commits.
             crate::channels::identity::unlink_all(&mut tx, &id, Actor::Directory).await?;
             if existed {

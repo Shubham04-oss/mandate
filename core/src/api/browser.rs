@@ -114,8 +114,12 @@ async fn live(
 ) -> Result<Response, ApiError> {
     let span = tracing::info_span!("browser.session", op = "live", outcome = Empty);
     let mut tx = s.store.begin(&session.tenant).await?;
-    let (row, _) = find(&mut tx, &session, &raw).await?;
+    let (row, v) = find(&mut tx, &session, &raw).await?;
     drop(tx);
+    // While a person drives (`human`), only the opener watches (docs/tools.md 3.2).
+    if v == Viewer::Decider && row.state != "open" {
+        return Err(ApiError::not_found());
+    }
     if ended(&row) {
         span.record("outcome", "closed");
         return Err(CLOSED);

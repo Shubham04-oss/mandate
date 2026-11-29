@@ -1502,6 +1502,59 @@ async fn a_web_run_opens_one_conversation_for_its_creator() {
     assert_eq!(outcome[0].0, "failed");
 }
 
+#[tokio::test]
+#[ignore]
+async fn a_refused_web_run_fails_its_conversation_too() {
+    let s = app_store().await;
+    let t = tenant();
+    seed(&t).await;
+    let web = Arc::new(FakeWeb::default());
+    let h = Run {
+        store: s.clone(),
+        signing: key(),
+        web: Some(web.clone()),
+        slack: Arc::new(FakeStarter::default()),
+    };
+    let sched = schedule(&t, "ann-op", "ann", "read_only", None, None).await;
+    let Fired::Started(run) = apply(&s, &firing(&t, sched, 1, hour()), OffsetDateTime::now_utc())
+        .await
+        .unwrap()
+    else {
+        panic!("starts");
+    };
+    // Paused after it fired: the run never starts, and its conversation is not left working.
+    update(
+        &s,
+        &t,
+        "update schedules set state = 'paused' where id = $1",
+        sched,
+    )
+    .await;
+    let fired = Event::ScheduleFired {
+        schedule: sched,
+        run,
+    };
+    assert!(handle(&s, &h, &t, &fired).await);
+    assert!(web.0.lock().unwrap().is_empty());
+    let rows: Vec<(String, bool)> = query(
+        &s,
+        &t,
+        "select state, finished_at is not null from conversations",
+    )
+    .await;
+    assert_eq!(rows, vec![("failed".into(), true)]);
+    let outcome: Vec<(String,)> = query(&s, &t, "select outcome from schedule_runs").await;
+    assert_eq!(outcome[0].0, "failed");
+    assert_eq!(
+        outbox(&s, &t).await,
+        vec![
+            "schedule.fired.v1",
+            "conversation.started.v1",
+            "conversation.finished.v1"
+        ]
+    );
+}
+
 /// A Slack space `sp-run` (channel `C123`) on an installation for `eng-bot`.
 async fn slack_space(s: &Store, t: &TenantId) -> (Uuid, String) {
     let team = channels_support::team();
