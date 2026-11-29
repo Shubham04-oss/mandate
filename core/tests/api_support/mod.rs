@@ -7,13 +7,13 @@ use axum::body::Body;
 use http::StatusCode;
 use http_body_util::BodyExt;
 use mandate::api::auth::{
-    AuthError, AuthProvider, AuthUser, Authenticated, Invitation, Membership, OrgRef,
-    TotpEnrollment, WorkosAuth,
+    AuthError, AuthProvider, AuthUser, Authenticated, Invitation, InviteState, Membership,
+    OrgInvite, OrgRef, TotpEnrollment, WorkosAuth,
 };
 use mandate::api::{self, ApiState, session};
 use mandate::assertion::Assertion;
 use mandate::events::Role;
-use mandate::ids::{AgentId, MemberId, TenantId, ToolId};
+use mandate::ids::{AgentId, InvitationId, MemberId, TenantId, ToolId};
 use mandate::policy::Effect;
 use mandate::store::{self, Store};
 use mandate::tools::{Catalog, Tool, ToolError};
@@ -264,10 +264,27 @@ pub async fn outbox(s: &Store, t: &TenantId) -> Vec<(String, Value)> {
     rows.into_iter().map(|(k, d)| (k, d.0)).collect()
 }
 
-/// WorkOS for the org-role routes: memberships, roles and owners are faked; every other call
-/// fails.
+/// A faked WorkOS invitation, with the secrets WorkOS would hold beside it.
+pub struct FakeInvite {
+    pub invite: OrgInvite,
+    pub token: String,
+    pub accept_url: String,
+}
+
+/// WorkOS for the org-role and invites routes: memberships, roles, owners and invitations are
+/// faked; every other call fails.
 #[derive(Default)]
 pub struct Roles {
+    /// Every invitation, any org or state.
+    pub invites: Mutex<Vec<FakeInvite>>,
+    /// `(email, org)` already in the org, so inviting them is a conflict.
+    pub joined: Mutex<Vec<(String, String)>>,
+    /// Every invitation write (`send <email> <org> <role> <inviter>`, `resend <id>`, `revoke <id>`).
+    pub invite_calls: Mutex<Vec<String>>,
+    /// Invitation calls fail as if WorkOS were down.
+    pub invites_down: AtomicBool,
+    /// `org_invitation` skips its org check, as a careless adapter would: the route must still refuse.
+    pub ignore_invite_org: AtomicBool,
     /// `(user, org)` to `(role slug, active)`.
     pub memberships: Mutex<HashMap<(String, String), (String, bool)>>,
     /// Every `set_role` call, in order.
@@ -309,6 +326,72 @@ impl Roles {
 
     pub fn calls(&self) -> Vec<(String, String, Role)> {
         self.calls.lock().unwrap().clone()
+    }
+
+    /// An invitation as WorkOS would hold it, e.g. one sent from its dashboard or another org.
+    pub fn seed_invite(
+        &self,
+        email: &str,
+        org: &str,
+        role: Role,
+        state: InviteState,
+    ) -> InvitationId {
+        let mut invites = self.invites.lock().unwrap();
+        let n = invites.len() + 1;
+        let now = OffsetDateTime::now_utc();
+        let id = InvitationId::parse(&format!("invitation_01FAKE{n}")).unwrap();
+        invites.push(FakeInvite {
+            invite: OrgInvite {
+                id: id.clone(),
+                email: email.to_owned(),
+                org: Some(org.to_owned()),
+                role,
+                state,
+                inviter: None,
+                expires_at: now + time::Duration::days(7),
+                created_at: now,
+            },
+            token: format!("FAKE_INVITE_TOKEN_{n}_SECRET"),
+            accept_url: format!("https://accept.example/FAKE_INVITE_TOKEN_{n}_SECRET"),
+        });
+        id
+    }
+
+    /// The tokens and accept URLs of every invitation: none may ever reach a response.
+    pub fn invite_secrets(&self) -> Vec<String> {
+        let invites = self.invites.lock().unwrap();
+        invites
+            .iter()
+            .flat_map(|i| [i.token.clone(), i.accept_url.clone()])
+            .collect()
+    }
+
+    pub fn invite_calls(&self) -> Vec<String> {
+        self.invite_calls.lock().unwrap().clone()
+    }
+
+    pub fn invite_state(&self, id: &str) -> Option<InviteState> {
+        let invites = self.invites.lock().unwrap();
+        invites
+            .iter()
+            .find(|i| i.invite.id.as_str() == id)
+            .map(|i| i.invite.state)
+    }
+
+    fn invite_writes(&self, call: String) -> Result<(), AuthError> {
+        self.invite_calls.lock().unwrap().push(call);
+        if self.invites_down.load(Ordering::SeqCst) {
+            return Err(AuthError::Upstream("fake down".into()));
+        }
+        Ok(())
+    }
+
+    fn invite(&self, id: &InvitationId) -> Option<OrgInvite> {
+        let invites = self.invites.lock().unwrap();
+        invites
+            .iter()
+            .find(|i| i.invite.id == *id)
+            .map(|i| i.invite.clone())
     }
 
     fn reads(&self) -> Result<(), AuthError> {
@@ -459,6 +542,69 @@ impl AuthProvider for Roles {
             .collect();
         owners.sort();
         Ok(owners)
+    }
+    async fn send_invitation(
+        &self,
+        email: &str,
+        org: &str,
+        role: Role,
+        inviter: &str,
+    ) -> Result<OrgInvite, AuthError> {
+        self.invite_writes(format!("send {email} {org} {} {inviter}", role.as_str()))?;
+        let taken = |e: &str, o: &str| e.eq_ignore_ascii_case(email) && o == org;
+        let joined = self.joined.lock().unwrap().iter().any(|(e, o)| taken(e, o));
+        let invited = self.invites.lock().unwrap().iter().any(|i| {
+            i.invite.state == InviteState::Pending
+                && taken(&i.invite.email, i.invite.org.as_deref().unwrap_or_default())
+        });
+        if joined || invited {
+            return Err(AuthError::Conflict);
+        }
+        let id = self.seed_invite(email, org, role, InviteState::Pending);
+        let mut invites = self.invites.lock().unwrap();
+        let i = invites.iter_mut().find(|i| i.invite.id == id).unwrap();
+        i.invite.inviter = Some(inviter.to_owned());
+        Ok(i.invite.clone())
+    }
+    async fn pending_invitations(&self, org: &str) -> Result<Vec<OrgInvite>, AuthError> {
+        if self.invites_down.load(Ordering::SeqCst) {
+            return Err(AuthError::Upstream("fake down".into()));
+        }
+        let invites = self.invites.lock().unwrap();
+        Ok(invites
+            .iter()
+            .map(|i| i.invite.clone())
+            .filter(|i| i.org.as_deref() == Some(org) && i.state == InviteState::Pending)
+            .collect())
+    }
+    async fn org_invitation(&self, id: &InvitationId, org: &str) -> Result<OrgInvite, AuthError> {
+        if self.invites_down.load(Ordering::SeqCst) {
+            return Err(AuthError::Upstream("fake down".into()));
+        }
+        let any_org = self.ignore_invite_org.load(Ordering::SeqCst);
+        self.invite(id)
+            .filter(|i| any_org || i.org.as_deref() == Some(org))
+            .ok_or(AuthError::NotFound)
+    }
+    async fn resend_invitation(&self, id: &InvitationId) -> Result<OrgInvite, AuthError> {
+        self.invite_writes(format!("resend {id}"))?;
+        self.invite(id)
+            .filter(|i| i.state == InviteState::Pending)
+            .ok_or(AuthError::NotFound)
+    }
+    async fn revoke_invitation(&self, id: &InvitationId) -> Result<(), AuthError> {
+        self.invite_writes(format!("revoke {id}"))?;
+        let mut invites = self.invites.lock().unwrap();
+        match invites
+            .iter_mut()
+            .find(|i| i.invite.id == *id && i.invite.state == InviteState::Pending)
+        {
+            Some(i) => {
+                i.invite.state = InviteState::Revoked;
+                Ok(())
+            }
+            None => Err(AuthError::NotFound),
+        }
     }
     async fn enroll_auth_factor(&self, _: &str) -> Result<TotpEnrollment, AuthError> {
         unfaked()

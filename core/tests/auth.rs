@@ -1065,6 +1065,42 @@ impl AuthProvider for Fake {
         Ok(ms.into_iter().find(|m| m.org == org))
     }
 
+    async fn send_invitation(
+        &self,
+        _: &str,
+        _: &str,
+        _: mandate::events::Role,
+        _: &str,
+    ) -> Result<mandate::api::auth::OrgInvite, AuthError> {
+        Err(AuthError::Upstream("not faked".into()))
+    }
+
+    async fn pending_invitations(
+        &self,
+        _: &str,
+    ) -> Result<Vec<mandate::api::auth::OrgInvite>, AuthError> {
+        Err(AuthError::Upstream("not faked".into()))
+    }
+
+    async fn org_invitation(
+        &self,
+        _: &mandate::ids::InvitationId,
+        _: &str,
+    ) -> Result<mandate::api::auth::OrgInvite, AuthError> {
+        Err(AuthError::Upstream("not faked".into()))
+    }
+
+    async fn resend_invitation(
+        &self,
+        _: &mandate::ids::InvitationId,
+    ) -> Result<mandate::api::auth::OrgInvite, AuthError> {
+        Err(AuthError::Upstream("not faked".into()))
+    }
+
+    async fn revoke_invitation(&self, _: &mandate::ids::InvitationId) -> Result<(), AuthError> {
+        Err(AuthError::Upstream("not faked".into()))
+    }
+
     async fn enroll_auth_factor(&self, user: &str) -> Result<TotpEnrollment, AuthError> {
         self.call(format!("enroll {user}"));
         Ok(TotpEnrollment {

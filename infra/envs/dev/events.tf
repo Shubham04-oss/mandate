@@ -11,6 +11,7 @@ locals {
       "member.role_changed.v1",
       "organization.created.v1", "member.signed_up.v1", "member.signed_in.v1", "organization.chosen.v1",
       "setting.changed.v1", "email.sent.v1", "email.bounced.v1", "email.complained.v1",
+      "invite.sent.v1", "invite.resent.v1", "invite.revoked.v1",
       "channel.installed.v1", "channel.updated.v1", "channel.removed.v1", "channel_identity.linked.v1",
       "channel_identity.unlinked.v1", "conversation.session_replaced.v1", "conversation.joined.v1",
       "approval.expired.v1", "notification.sent.v1", "message.withheld.v1",

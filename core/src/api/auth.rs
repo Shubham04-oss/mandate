@@ -5,7 +5,7 @@ use super::session::{self, NewPending, Session};
 use super::{ApiError, ApiState, Input, ratelimit};
 use crate::events::{self, Role, SignInMethod};
 use crate::identity::slug;
-use crate::ids::{MemberId, TenantId};
+use crate::ids::{InvitationId, MemberId, TenantId};
 use crate::store::{self, StoreError, Tx};
 use async_trait::async_trait;
 use axum::Router;
@@ -75,6 +75,45 @@ pub struct Invitation {
     pub org: Option<String>,
     pub inviter: Option<String>,
     pub pending: bool,
+}
+
+/// Where a WorkOS invitation stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InviteState {
+    Pending,
+    Accepted,
+    Expired,
+    Revoked,
+    /// A state this crate version does not know.
+    Other,
+}
+
+impl InviteState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InviteState::Pending => "pending",
+            InviteState::Accepted => "accepted",
+            InviteState::Expired => "expired",
+            InviteState::Revoked => "revoked",
+            InviteState::Other => "unknown",
+        }
+    }
+}
+
+/// An invitation to an organization, as the invites routes need it. Deliberately no token or
+/// accept URL: those stay in WorkOS and the email path, so nothing here can leak them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrgInvite {
+    pub id: InvitationId,
+    pub email: String,
+    pub org: Option<String>,
+    /// The role on joining; an invitation without a role slug joins as WorkOS's default, member.
+    pub role: Role,
+    pub state: InviteState,
+    /// The inviter's WorkOS user id.
+    pub inviter: Option<String>,
+    pub expires_at: OffsetDateTime,
+    pub created_at: OffsetDateTime,
 }
 
 /// Another step WorkOS asks for before it finishes a sign-in.
@@ -210,6 +249,23 @@ pub trait AuthProvider: Send + Sync {
     async fn set_role(&self, user: &str, org: &str, role: Role) -> Result<(), AuthError>;
     /// WorkOS user ids of the active `owner` memberships in `org`, every page.
     async fn active_owners(&self, org: &str) -> Result<Vec<String>, AuthError>;
+    /// Invites `email` to `org` for `role`, from WorkOS user `inviter`, valid 7 days. `Conflict`
+    /// if they are already a member or already have a pending invitation.
+    async fn send_invitation(
+        &self,
+        email: &str,
+        org: &str,
+        role: Role,
+        inviter: &str,
+    ) -> Result<OrgInvite, AuthError>;
+    /// The pending invitations to exactly `org`, every page.
+    async fn pending_invitations(&self, org: &str) -> Result<Vec<OrgInvite>, AuthError>;
+    /// The invitation, only if it is to exactly `org`; `NotFound` otherwise.
+    async fn org_invitation(&self, id: &InvitationId, org: &str) -> Result<OrgInvite, AuthError>;
+    /// Sends a pending invitation again; check it with `org_invitation` first.
+    async fn resend_invitation(&self, id: &InvitationId) -> Result<OrgInvite, AuthError>;
+    /// Revokes a pending invitation; check it with `org_invitation` first.
+    async fn revoke_invitation(&self, id: &InvitationId) -> Result<(), AuthError>;
     async fn enroll_auth_factor(&self, user: &str) -> Result<TotpEnrollment, AuthError>;
     /// A new challenge on a factor; its id.
     async fn challenge_factor(&self, factor: &str) -> Result<String, AuthError>;
@@ -1868,6 +1924,60 @@ fn classify(e: workos::Error) -> AuthError {
     }
 }
 
+/// The codes WorkOS gives for an invitee already in the org or already invited.
+const INVITE_CONFLICTS: &[&str] = &[
+    "email_already_invited",
+    "email_already_invited_to_organization",
+    "user_already_organization_member",
+];
+
+/// `classify`, except that an invitee already in the org or already invited is `Conflict`
+/// whether WorkOS names it in `code` or in `errors[].code`.
+fn invite_error(e: workos::Error) -> AuthError {
+    if let workos::Error::Api(a) = &e {
+        let body: Value = serde_json::from_slice(&a.raw_body).unwrap_or(Value::Null);
+        let nested = body
+            .get("errors")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.get("code")?.as_str());
+        if a.code
+            .as_deref()
+            .into_iter()
+            .chain(nested)
+            .any(|c| INVITE_CONFLICTS.contains(&c))
+        {
+            return AuthError::Conflict;
+        }
+    }
+    classify(e)
+}
+
+/// The invite without its token and accept URL; a malformed id or timestamp is WorkOS's fault.
+fn org_invite(i: workos::UserInvite) -> Result<OrgInvite, AuthError> {
+    let at = |t: &str| {
+        OffsetDateTime::parse(t, &time::format_description::well_known::Rfc3339)
+            .map_err(|_| AuthError::Upstream("invitation timestamp".into()))
+    };
+    Ok(OrgInvite {
+        id: InvitationId::parse(&i.id).map_err(|_| AuthError::Upstream("invitation id".into()))?,
+        state: match i.state {
+            workos::UserInviteState::Pending => InviteState::Pending,
+            workos::UserInviteState::Accepted => InviteState::Accepted,
+            workos::UserInviteState::Expired => InviteState::Expired,
+            workos::UserInviteState::Revoked => InviteState::Revoked,
+            _ => InviteState::Other,
+        },
+        role: Role::from_workos(i.role_slug.as_deref().unwrap_or_default()),
+        expires_at: at(&i.expires_at)?,
+        created_at: at(&i.created_at)?,
+        email: i.email,
+        org: i.organization_id,
+        inviter: i.inviter_user_id,
+    })
+}
+
 fn auth_user(u: workos::User) -> AuthUser {
     let joined = [u.first_name.as_deref(), u.last_name.as_deref()]
         .into_iter()
@@ -2319,6 +2429,96 @@ impl AuthProvider for WorkosAuth {
             .collect())
     }
 
+    #[tracing::instrument(name = "workos.send_invitation", skip_all)]
+    async fn send_invitation(
+        &self,
+        email: &str,
+        org: &str,
+        role: Role,
+        inviter: &str,
+    ) -> Result<OrgInvite, AuthError> {
+        let body = workos::CreateUserInviteOptions {
+            email: email.to_owned(),
+            organization_id: Some(org.to_owned()),
+            role_slug: Some(role.as_str().to_owned()),
+            expires_in_days: Some(7),
+            inviter_user_id: Some(inviter.to_owned()),
+            locale: None,
+        };
+        let p = workos::user_management::SendInvitationParams::new(body);
+        let i = self
+            .client
+            .user_management()
+            .send_invitation(p)
+            .await
+            .map_err(invite_error)?;
+        org_invite(i)
+    }
+
+    #[tracing::instrument(name = "workos.pending_invitations", skip_all)]
+    async fn pending_invitations(&self, org: &str) -> Result<Vec<OrgInvite>, AuthError> {
+        use futures::TryStreamExt;
+        let p = workos::user_management::ListInvitationsParams {
+            organization_id: Some(org.to_owned()),
+            limit: Some(100),
+            ..Default::default()
+        };
+        let all: Vec<_> = self
+            .client
+            .user_management()
+            .list_invitations_auto_paging(p)
+            .try_collect()
+            .await
+            .map_err(classify)?;
+        // Filtered again here: the list shows invitees' emails, so only this org's.
+        all.into_iter()
+            .filter(|i| {
+                i.organization_id.as_deref() == Some(org)
+                    && matches!(i.state, workos::UserInviteState::Pending)
+            })
+            .map(org_invite)
+            .collect()
+    }
+
+    #[tracing::instrument(name = "workos.org_invitation", skip_all)]
+    async fn org_invitation(&self, id: &InvitationId, org: &str) -> Result<OrgInvite, AuthError> {
+        let r = self
+            .client
+            .user_management()
+            .get_invitation(id.as_str())
+            .await;
+        let i = org_invite(r.map_err(classify)?)?;
+        // Another org's invitation is as good as missing.
+        if i.org.as_deref() != Some(org) {
+            return Err(AuthError::NotFound);
+        }
+        Ok(i)
+    }
+
+    #[tracing::instrument(name = "workos.resend_invitation", skip_all)]
+    async fn resend_invitation(&self, id: &InvitationId) -> Result<OrgInvite, AuthError> {
+        let p =
+            workos::user_management::ResendInvitationParams::new(workos::ResendUserInviteOptions {
+                locale: None,
+            });
+        let r = self
+            .client
+            .user_management()
+            .resend_invitation(id.as_str(), p)
+            .await;
+        org_invite(r.map_err(classify)?)
+    }
+
+    #[tracing::instrument(name = "workos.revoke_invitation", skip_all)]
+    async fn revoke_invitation(&self, id: &InvitationId) -> Result<(), AuthError> {
+        let r = self
+            .client
+            .user_management()
+            .revoke_invitation(id.as_str())
+            .await;
+        r.map(|_| ()).map_err(classify)
+    }
+
     #[tracing::instrument(name = "workos.enroll_auth_factor", skip_all)]
     async fn enroll_auth_factor(&self, user: &str) -> Result<TotpEnrollment, AuthError> {
         let p = workos::multi_factor_auth::CreateUserAuthFactorParams::new(
@@ -2609,5 +2809,73 @@ mod tests {
         assert!(password("p@ss wörd") && !password("") && !password("a\u{0}b"));
         assert_eq!(format!("{:?}", Password("hunter22".into())), "Password(..)");
         assert_eq!(format!("{:?}", Secret("pat".into())), "Secret(..)");
+    }
+
+    #[test]
+    fn an_invitee_already_in_or_invited_is_a_conflict() {
+        for body in [
+            json!({ "code": "email_already_invited_to_organization" }),
+            json!({ "code": "email_already_invited" }),
+            json!({ "code": "user_already_organization_member" }),
+            json!({ "code": "invalid_request_parameters",
+                    "errors": [{ "code": "user_already_organization_member" }] }),
+        ] {
+            for status in [400, 409, 422] {
+                assert!(
+                    matches!(
+                        invite_error(api_error(status, body.clone())),
+                        AuthError::Conflict
+                    ),
+                    "{status} {body}"
+                );
+            }
+        }
+        // Anything else is classified as every other WorkOS answer.
+        assert!(matches!(
+            invite_error(api_error(422, json!({ "code": "invalid_email" }))),
+            AuthError::Invalid
+        ));
+        assert!(matches!(
+            invite_error(api_error(503, json!({}))),
+            AuthError::Upstream(_)
+        ));
+    }
+
+    fn user_invite(state: &str, role: Option<&str>) -> workos::UserInvite {
+        serde_json::from_value(json!({
+            "object": "invitation",
+            "id": "invitation_01HXYZ",
+            "email": "ann@x.com",
+            "state": state,
+            "expires_at": "2026-12-06T10:00:00.000Z",
+            "organization_id": "org_1",
+            "inviter_user_id": "user_oli",
+            "role_slug": role,
+            "created_at": "2026-11-29T10:00:00.000Z",
+            "updated_at": "2026-11-29T10:00:00.000Z",
+            "token": "TOKEN_DO_NOT_LEAK",
+            "accept_invitation_url": "https://accept.example/TOKEN_DO_NOT_LEAK",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_org_invite_keeps_no_token_or_accept_url() {
+        let i = org_invite(user_invite("pending", Some("owner"))).unwrap();
+        assert_eq!(i.id.as_str(), "invitation_01HXYZ");
+        assert_eq!(i.state, InviteState::Pending);
+        assert_eq!(i.role, Role::Owner);
+        assert_eq!(i.org.as_deref(), Some("org_1"));
+        assert_eq!(i.inviter.as_deref(), Some("user_oli"));
+        assert_eq!(i.expires_at - i.created_at, time::Duration::days(7));
+        assert!(!format!("{i:?}").contains("TOKEN_DO_NOT_LEAK"));
+        // No role slug joins as member; a state this crate doesn't know is not pending.
+        let i = org_invite(user_invite("revoked", None)).unwrap();
+        assert_eq!((i.role, i.state), (Role::Member, InviteState::Revoked));
+        let i = org_invite(user_invite("bounced", Some("admin"))).unwrap();
+        assert_eq!((i.role, i.state), (Role::Admin, InviteState::Other));
+        let mut bad = user_invite("pending", None);
+        bad.id = "invitation/../x".into();
+        assert!(matches!(org_invite(bad), Err(AuthError::Upstream(_))));
     }
 }
