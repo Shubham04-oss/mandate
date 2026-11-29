@@ -36,6 +36,7 @@ import {
 	shownState,
 	thinkingLabel,
 	timeline,
+	turnGoing,
 	WITHHELD,
 } from "#/lib/conversation.ts";
 import { type Listening, listen } from "#/lib/conversation-stream.ts";
@@ -169,7 +170,7 @@ export function ConversationView({
 								<ChatSteps
 									key={m.key}
 									steps={m.steps}
-									working={state === "working"}
+									working={turnGoing(state)}
 								/>
 							),
 						)}

@@ -1,5 +1,12 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useReducer, useState } from "react";
+import {
+	type Ref,
+	useEffect,
+	useId,
+	useReducer,
+	useRef,
+	useState,
+} from "react";
 import { ApprovalDetails, Decide } from "#/components/agent/decide.tsx";
 import { PersonAvatar } from "#/components/auth/parts.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
@@ -7,13 +14,20 @@ import { agentName, describeApproval } from "#/lib/activity.ts";
 import type { Approval } from "#/lib/api/index.ts";
 import {
 	type ApprovalTab,
+	arrowTab,
 	choiceLines,
 	effectLine,
 	inTab,
 	outcome,
 	timeLeft,
 } from "#/lib/approvals.ts";
-import { clock, formatTime, formatWhen, usePref } from "#/lib/preferences.ts";
+import {
+	clock,
+	formatTime,
+	formatWhen,
+	scrollBehavior,
+	usePref,
+} from "#/lib/preferences.ts";
 
 const tabs: { id: ApprovalTab; label: string }[] = [
 	{ id: "waiting", label: "Waiting" },
@@ -54,6 +68,26 @@ export function ApprovalList({
 		list[Math.min(at, list.length - 1)] ??
 		null;
 	const waitingCount = approvals.filter((a) => a.can_decide).length;
+	const tabsId = useId();
+	const tabList = useRef<HTMLDivElement>(null);
+	const detail = useRef<HTMLElement>(null);
+	// Set by a decision: once the next ask takes its place, focus goes to that ask's heading.
+	const refocus = useRef(false);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: it must run when the shown ask changes
+	useEffect(() => {
+		if (!refocus.current) return;
+		refocus.current = false;
+		const next =
+			detail.current?.querySelector<HTMLElement>("h3") ??
+			// nothing left to show: back to the tabs, rather than the top of the page
+			tabList.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+		next?.focus();
+	}, [shown?.id]);
+	const pickTab = (t: ApprovalTab) => {
+		setTab(t);
+		setChosen(null);
+		setAt(0);
+	};
 
 	return (
 		<div className="flex flex-1 flex-col gap-4 p-3 sm:p-5 lg:flex-row lg:items-start">
@@ -65,8 +99,23 @@ export function ApprovalList({
 					Approvals
 				</h2>
 				<div
+					ref={tabList}
 					role="tablist"
 					aria-label="Which asks"
+					// arrow keys move between the tabs, as on Home
+					onKeyDown={(e) => {
+						const next = arrowTab(
+							tabs.map((t) => t.id),
+							tab,
+							e.key,
+						);
+						if (!next) return;
+						e.preventDefault();
+						pickTab(next);
+						tabList.current
+							?.querySelector<HTMLElement>(`[data-tab="${next}"]`)
+							?.focus();
+					}}
 					className="flex gap-0.5 self-start rounded-full bg-[color-mix(in_srgb,var(--text)_6%,transparent)] p-[3px] shadow-[inset_0_0_0_1px_var(--border-quiet)]"
 				>
 					{tabs.map((t) => (
@@ -74,12 +123,12 @@ export function ApprovalList({
 							key={t.id}
 							type="button"
 							role="tab"
+							id={`${tabsId}-${t.id}`}
+							data-tab={t.id}
 							aria-selected={t.id === tab}
-							onClick={() => {
-								setTab(t.id);
-								setChosen(null);
-								setAt(0);
-							}}
+							aria-controls={`${tabsId}-panel`}
+							tabIndex={t.id === tab ? 0 : -1}
+							onClick={() => pickTab(t.id)}
 							className={`flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 px-3.5 font-medium text-[12px] transition-[background-color,color] duration-200 ${t.id === tab ? "bg-raised text-foreground shadow-raised" : "bg-transparent text-muted-foreground hover:text-foreground"}`}
 						>
 							{t.label}
@@ -93,43 +142,60 @@ export function ApprovalList({
 				</div>
 				{/* outlives the ask it came from, so the decision is still announced */}
 				<output className="sr-only">{said}</output>
-				{tab === "decided" && decided === null ? (
-					<p className="m-0 px-3 py-6 text-[13px] text-muted-foreground">
-						Decided asks couldn't be loaded. Try again in a moment.
-					</p>
-				) : list.length === 0 ? (
-					<p className="m-0 px-3 py-6 text-[13px] text-muted-foreground">
-						{tab === "waiting"
-							? "Nothing is waiting for an OK."
-							: tab === "decided"
-								? "Nothing has been decided yet."
-								: "You haven't asked for anything."}
-					</p>
-				) : (
-					<ul className="m-0 flex list-none flex-col gap-0.5 p-0">
-						{list.map((a, i) => (
-							<li key={a.id}>
-								<AskRow
-									approval={a}
-									on={a.id === shown?.id}
-									onPick={() => {
-										setChosen(a.id);
-										setAt(i);
-									}}
-								/>
-							</li>
-						))}
-					</ul>
-				)}
+				<div
+					role="tabpanel"
+					id={`${tabsId}-panel`}
+					aria-labelledby={`${tabsId}-${tab}`}
+				>
+					{tab === "decided" && decided === null ? (
+						<p className="m-0 px-3 py-6 text-[13px] text-muted-foreground">
+							Decided asks couldn't be loaded. Try again in a moment.
+						</p>
+					) : list.length === 0 ? (
+						<p className="m-0 px-3 py-6 text-[13px] text-muted-foreground">
+							{tab === "waiting"
+								? "Nothing is waiting for an OK."
+								: tab === "decided"
+									? "Nothing has been decided yet."
+									: "You haven't asked for anything."}
+						</p>
+					) : (
+						<ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+							{list.map((a, i) => (
+								<li key={a.id}>
+									<AskRow
+										approval={a}
+										on={a.id === shown?.id}
+										onPick={() => {
+											setChosen(a.id);
+											setAt(i);
+											refocus.current = false;
+											// below lg the detail sits under the whole list, out of sight
+											if (!window.matchMedia("(min-width: 64rem)").matches)
+												requestAnimationFrame(() =>
+													detail.current?.scrollIntoView({
+														block: "start",
+														behavior: scrollBehavior(),
+													}),
+												);
+										}}
+									/>
+								</li>
+							))}
+						</ul>
+					)}
+				</div>
 			</section>
 			{shown ? (
 				<AskDetail
 					key={shown.id}
+					ref={detail}
 					approval={shown}
 					mine={shown.requested_by.id === me}
 					onDecided={(text) => {
 						setSaid(text);
 						setChosen(null);
+						refocus.current = true;
 					}}
 				/>
 			) : null}
@@ -194,10 +260,12 @@ function AskRow({
 
 /** The chosen ask in full: who asked, what it would do, its details, and the choice. */
 function AskDetail({
+	ref,
 	approval,
 	mine,
 	onDecided,
 }: {
+	ref?: Ref<HTMLElement>;
 	approval: Approval;
 	mine: boolean;
 	onDecided: (outcome: string) => void;
@@ -208,6 +276,7 @@ function AskDetail({
 	const heading = "m-0 font-semibold text-[12px] text-muted-foreground";
 	return (
 		<article
+			ref={ref}
 			aria-label={describeApproval(approval)}
 			className="rim flex min-w-0 flex-1 flex-col gap-6 rounded-window bg-raised p-5 sm:p-7"
 		>
@@ -231,7 +300,11 @@ function AskDetail({
 							: outcome(approval)}
 					</span>
 				</div>
-				<h3 className="m-0 font-semibold text-[20px] tracking-[-0.01em]">
+				{/* focused after a decision brings this ask into the last one's place */}
+				<h3
+					tabIndex={-1}
+					className="m-0 font-semibold text-[20px] tracking-[-0.01em]"
+				>
 					{describeApproval(approval)}
 				</h3>
 				{mine && approval.conversation ? (

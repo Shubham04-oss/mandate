@@ -17,6 +17,10 @@ describe("a header action", () => {
 		expect(html).toContain('aria-label="2 need you"');
 		expect(html).toContain('aria-expanded="false"');
 		expect(html).toMatch(/<section[^>]*aria-label="2 need you"[^>]*inert/);
+		// mounted on first open, so an ask in it isn't counted as shown on every page load
+		expect(html).not.toContain("inside");
+		// below the split it spans the screen with a gutter, rather than running off the left
+		expect(html).toMatch(/class="fixed[^"]*right-3 left-3[^"]*split:absolute/);
 	});
 
 	it("is not there at all when nothing waits", () => {

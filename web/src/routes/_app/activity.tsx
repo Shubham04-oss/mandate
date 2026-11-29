@@ -5,7 +5,7 @@ import { RowItem } from "#/components/app/row-item.tsx";
 import { activityRow } from "#/lib/activity.ts";
 import { api } from "#/lib/api/index.ts";
 import { brand } from "#/lib/brand.ts";
-import { clock, formatWhen, usePref } from "#/lib/preferences.ts";
+import { clock, usePref } from "#/lib/preferences.ts";
 
 export const Route = createFileRoute("/_app/activity")({
 	head: () => ({ meta: [{ title: `Activity · ${brand.name}` }] }),
@@ -37,11 +37,7 @@ function Activity() {
 					</p>
 				) : (
 					activity.map((a) => (
-						<RowItem
-							key={a.id}
-							// the page goes back past today, so older rows show their date
-							row={{ ...activityRow(a), when: formatWhen(a.at, timeFormat) }}
-						/>
+						<RowItem key={a.id} row={activityRow(a, timeFormat)} />
 					))
 				)}
 			</section>

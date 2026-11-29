@@ -4,6 +4,13 @@ import type { Approval } from "#/lib/api/index.ts";
 /** The tabs on the Approvals page. */
 export type ApprovalTab = "waiting" | "decided" | "mine";
 
+/** The tab an arrow key moves to, wrapping round; null for any other key. */
+export function arrowTab<T>(tabs: T[], current: T, key: string): T | null {
+	const step = key === "ArrowRight" ? 1 : key === "ArrowLeft" ? -1 : 0;
+	if (!step) return null;
+	return tabs[(tabs.indexOf(current) + step + tabs.length) % tabs.length];
+}
+
 /** The asks a tab lists: everything waiting, what was decided, or what you asked for, newest first. */
 export function inTab(
 	tab: ApprovalTab,
