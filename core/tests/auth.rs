@@ -1436,8 +1436,8 @@ async fn org_selection_returns_choose_org_with_orgs() {
     assert_eq!(orgs.len(), 2);
     assert_eq!(orgs[1]["id"], tenant_of(&second.id).as_str());
     assert_eq!(orgs[1]["name"], "Beta");
-    // Beta has no tenant yet: nothing to count.
-    assert_eq!(orgs[1]["summary"]["people"], 0);
+    // Sign-in hasn't finished: no counts at all, not made-up zeros.
+    assert_eq!(orgs[1]["summary"], Value::Null);
     assert_no_workos_token(&v);
 }
 
@@ -1485,7 +1485,7 @@ async fn org_picker_reveals_no_counts() {
     assert_eq!(v["next"], "choose_org", "{v}");
     let orgs = v["orgs"].as_array().unwrap();
     assert_eq!(orgs[0]["id"], tenant.as_str());
-    assert_eq!(orgs[0]["summary"], json!({ "people": 0, "agents": 0 }));
+    assert_eq!(orgs[0]["summary"], Value::Null);
 }
 
 #[tokio::test]
@@ -2449,7 +2449,17 @@ async fn choose_org_signs_into_that_org() {
     assert_eq!(v["me"]["org"]["id"], beta_tenant.as_str());
     assert_eq!(v["me"]["org"]["name"], "Beta");
     assert_eq!(v["me"]["is_admin"], true);
-    assert_eq!(v["me"]["orgs"].as_array().unwrap().len(), 2);
+    // Counts only for the org this session is in; the other org is not read, so it has none.
+    let orgs = v["me"]["orgs"].as_array().unwrap();
+    assert_eq!(orgs.len(), 2);
+    for o in orgs {
+        if o["id"] == beta_tenant.as_str() {
+            assert_eq!(o["summary"], v["me"]["org"]["summary"], "{o}");
+            assert!(o["summary"]["people"].is_i64(), "{o}");
+        } else {
+            assert_eq!(o["summary"], Value::Null, "{o}");
+        }
+    }
     assert!(cookie.starts_with(&format!("{beta_tenant}.")));
     assert!(h.fake.called(&format!("select-org {}", beta.id)));
 }

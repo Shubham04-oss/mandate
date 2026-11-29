@@ -1326,16 +1326,18 @@ async fn invite(
         Some(id) => Some(s.auth.user(id).await?),
         None => None,
     };
-    let mut summary = (0, 0);
+    let mut summary = None;
     let mut inviter_id = inviter.as_ref().map(|u| slug(&u.id));
     if let Some(tenant) = s.store.tenant_for_org(org_id).await? {
         let mut tx = s.store.begin(&tenant).await?;
-        summary = sqlx::query_as(
-            "select (select count(*) from members where tenant_id = current_setting('mandate.tenant', true)), \
-                    (select count(*) from agents where tenant_id = current_setting('mandate.tenant', true) and not disabled)",
-        )
-        .fetch_one(&mut *tx)
-        .await?;
+        summary = Some(
+            sqlx::query_as(
+                "select (select count(*) from members where tenant_id = current_setting('mandate.tenant', true)), \
+                        (select count(*) from agents where tenant_id = current_setting('mandate.tenant', true) and not disabled)",
+            )
+            .fetch_one(&mut *tx)
+            .await?,
+        );
         if let Some(u) = &inviter
             && let Some(m) = store::member_for_workos_user(&mut tx, &u.id).await?
         {
@@ -1458,8 +1460,10 @@ async fn sign_out(
 }
 
 /// An org as the web app sees it; its id is the tenant id the org has (or will have).
-fn org_json(id: &str, name: &str, summary: (i64, i64)) -> Value {
-    json!({ "id": id, "name": name, "summary": { "people": summary.0, "agents": summary.1 } })
+/// `summary` is null where the core reads no counts, never made-up zeros.
+fn org_json(id: &str, name: &str, summary: Option<(i64, i64)>) -> Value {
+    let summary = summary.map(|(people, agents)| json!({ "people": people, "agents": agents }));
+    json!({ "id": id, "name": name, "summary": summary })
 }
 
 /// Stores a tenantless step for 10 minutes; returns the id the browser holds.
@@ -1521,7 +1525,7 @@ async fn next(s: &ApiState, step: Step, via: Via) -> Result<Response, ApiError> 
             // No counts: sign-in hasn't finished (MFA may follow), so no tenant data is read yet.
             body["orgs"] = orgs
                 .iter()
-                .map(|o| org_json(&slug(&o.id), &o.name, (0, 0)))
+                .map(|o| org_json(&slug(&o.id), &o.name, None))
                 .collect();
             let offered: Vec<Value> = orgs
                 .iter()
@@ -1747,11 +1751,7 @@ pub(crate) async fn me(
         .flatten()
         .map(|o| {
             let id = name(&o["id"]);
-            let summary = if id == tenant.as_str() {
-                (people, agents)
-            } else {
-                (0, 0)
-            };
+            let summary = (id == tenant.as_str()).then_some((people, agents));
             org_json(&id, &name(&o["name"]), summary)
         })
         .collect();
@@ -1762,7 +1762,7 @@ pub(crate) async fn me(
             "email": profile["email"],
             "avatar_url": profile["avatar_url"],
         },
-        "org": org_json(tenant.as_str(), &name(&profile["org_name"]), (people, agents)),
+        "org": org_json(tenant.as_str(), &name(&profile["org_name"]), Some((people, agents))),
         "orgs": orgs,
         "mfa_enabled": profile["mfa_enabled"].as_bool().unwrap_or(false),
         "is_admin": role.is_admin(),

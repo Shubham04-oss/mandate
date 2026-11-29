@@ -36,6 +36,10 @@ describe("the invitation card", () => {
 		expect(render({ org: zero, inviter: null, email: "a@x.io" })).not.toContain(
 			"people",
 		);
+		const unread = { ...org, summary: null };
+		expect(
+			render({ org: unread, inviter: null, email: "a@x.io" }),
+		).not.toContain("people");
 		const none = { id: "org_2", name: "Bare" } as Invitation["org"];
 		expect(render({ org: none, inviter: null, email: "a@x.io" })).not.toContain(
 			"people",
