@@ -3,9 +3,11 @@ import {
 	clock,
 	desktopNotifications,
 	formatTime,
+	homeView,
 	motionScript,
 	readPref,
 	reduceMotion,
+	sidebarExpanded,
 	writePref,
 } from "./preferences.ts";
 
@@ -38,6 +40,16 @@ describe("device settings", () => {
 		expect(readPref(clock)).toBe("system");
 		expect(readPref(reduceMotion)).toBe(false);
 		expect(readPref(desktopNotifications)).toBe(false);
+		expect(readPref(sidebarExpanded)).toBe(false);
+	});
+
+	it("keep the sidebar open or closed", () => {
+		const p = page();
+		writePref(sidebarExpanded, true);
+		expect(p.store.get("mandate.sidebar")).toBe("1");
+		expect(readPref(sidebarExpanded)).toBe(true);
+		writePref(sidebarExpanded, false);
+		expect(readPref(sidebarExpanded)).toBe(false);
 	});
 
 	it("read back what was written", () => {
@@ -87,5 +99,14 @@ describe("formatTime", () => {
 	it("shows the afternoon as the chosen clock reads it", () => {
 		expect(formatTime(afternoon, "24")).toBe("14:30");
 		expect(formatTime(afternoon, "12")).toMatch(/^2:30\s?PM$/i);
+	});
+});
+
+describe("Home's panel view", () => {
+	it("keeps a known view and falls back to agents for anything else", () => {
+		expect(homeView.parse("feed")).toBe("feed");
+		expect(homeView.parse("access")).toBe("access");
+		expect(homeView.parse(null)).toBe("agents");
+		expect(homeView.parse("planets")).toBe("agents");
 	});
 });

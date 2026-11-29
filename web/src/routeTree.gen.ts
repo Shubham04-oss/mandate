@@ -31,6 +31,7 @@ import { Route as SignInCodeRouteImport } from './routes/sign-in_.code'
 import { Route as SignInRequiredRouteImport } from './routes/sign-in_.required'
 import { Route as AppAgentIndexRouteImport } from './routes/_app/agent/index'
 import { Route as AppAgentConversationIdRouteImport } from './routes/_app/agent/$conversationId'
+import { Route as AppAgentChatsRouteImport } from './routes/_app/agent/chats'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -141,6 +142,11 @@ const AppAgentConversationIdRoute = AppAgentConversationIdRouteImport.update({
   path: '/agent/$conversationId',
   getParentRoute: () => AppRoute,
 } as any)
+const AppAgentChatsRoute = AppAgentChatsRouteImport.update({
+  id: '/agent/chats',
+  path: '/agent/chats',
+  getParentRoute: () => AppRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
@@ -163,6 +169,7 @@ export interface FileRoutesByFullPath {
   '/sign-in/code': typeof SignInCodeRoute
   '/sign-in/required': typeof SignInRequiredRoute
   '/agent/$conversationId': typeof AppAgentConversationIdRoute
+  '/agent/chats': typeof AppAgentChatsRoute
   '/agent/': typeof AppAgentIndexRoute
 }
 export interface FileRoutesByTo {
@@ -186,6 +193,7 @@ export interface FileRoutesByTo {
   '/sign-in/required': typeof SignInRequiredRoute
   '/': typeof AppIndexRoute
   '/agent/$conversationId': typeof AppAgentConversationIdRoute
+  '/agent/chats': typeof AppAgentChatsRoute
   '/agent': typeof AppAgentIndexRoute
 }
 export interface FileRoutesById {
@@ -211,6 +219,7 @@ export interface FileRoutesById {
   '/sign-in_/required': typeof SignInRequiredRoute
   '/_app/': typeof AppIndexRoute
   '/_app/agent/$conversationId': typeof AppAgentConversationIdRoute
+  '/_app/agent/chats': typeof AppAgentChatsRoute
   '/_app/agent/': typeof AppAgentIndexRoute
 }
 export interface FileRouteTypes {
@@ -236,6 +245,7 @@ export interface FileRouteTypes {
     | '/sign-in/code'
     | '/sign-in/required'
     | '/agent/$conversationId'
+    | '/agent/chats'
     | '/agent/'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -259,6 +269,7 @@ export interface FileRouteTypes {
     | '/sign-in/required'
     | '/'
     | '/agent/$conversationId'
+    | '/agent/chats'
     | '/agent'
   id:
     | '__root__'
@@ -283,6 +294,7 @@ export interface FileRouteTypes {
     | '/sign-in_/required'
     | '/_app/'
     | '/_app/agent/$conversationId'
+    | '/_app/agent/chats'
     | '/_app/agent/'
   fileRoutesById: FileRoutesById
 }
@@ -462,6 +474,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppAgentConversationIdRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/agent/chats': {
+      id: '/_app/agent/chats'
+      path: '/agent/chats'
+      fullPath: '/agent/chats'
+      preLoaderRoute: typeof AppAgentChatsRouteImport
+      parentRoute: typeof AppRoute
+    }
   }
 }
 
@@ -470,6 +489,7 @@ interface AppRouteChildren {
   AppApprovalsRoute: typeof AppApprovalsRoute
   AppIndexRoute: typeof AppIndexRoute
   AppAgentConversationIdRoute: typeof AppAgentConversationIdRoute
+  AppAgentChatsRoute: typeof AppAgentChatsRoute
   AppAgentIndexRoute: typeof AppAgentIndexRoute
 }
 
@@ -478,6 +498,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppApprovalsRoute: AppApprovalsRoute,
   AppIndexRoute: AppIndexRoute,
   AppAgentConversationIdRoute: AppAgentConversationIdRoute,
+  AppAgentChatsRoute: AppAgentChatsRoute,
   AppAgentIndexRoute: AppAgentIndexRoute,
 }
 

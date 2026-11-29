@@ -24,6 +24,42 @@ const extra = {
 		<path d="M20.6 14.6C19.5 15.06 18.29 15.32 17.02 15.32C11.9 15.32 7.75 11.17 7.75 6.05C7.75 4.92 7.95 3.84 8.32 2.84C4.66 4.11 2 7.6 2 11.7C2 16.94 6.25 21.18 11.48 21.18C15.79 21.18 19.43 18.31 20.6 14.6Z" />
 	),
 	dot: <circle cx="12" cy="12" r="4" />,
+	// the Pika sign-in door, with the arrow turned to lead out
+	"sign-out": (
+		<path d="M18.19 9c.99.74 1.88 1.6 2.65 2.56.11.13.16.29.16.44M18.19 15c.99-.74 1.88-1.6 2.65-2.56.11-.13.16-.29.16-.44M21 12H9M13 4.53A6 6 0 0 0 9 3a6 6 0 0 0-6 6v6a6 6 0 0 0 6 6c1.54 0 2.94-.58 4-1.53" />
+	),
+	// drawn to the Pika rules: the side rail, to widen or narrow it
+	sidebar: (
+		<>
+			<rect x="3" y="4" width="18" height="16" rx="3" />
+			<path d="M9 4v16" />
+		</>
+	),
+	// the agent: the Orbit mark with a sharp, upright five-point star where the gold square sits
+	agent: (
+		<>
+			{/* heavier than the set's lines, as the logo's ring is */}
+			{/* always the agent's sea, so the mark reads the same in every place it shows */}
+			<path
+				d="M11.07 16.95A6.75 6.75 0 1 1 16.95 11.07"
+				strokeWidth={3}
+				stroke="var(--sea)"
+			/>
+			<path
+				d="M18.00 13.00L19.26 16.26L22.76 16.45L20.04 18.66L20.94 22.05L18.00 20.15L15.06 22.05L15.96 18.66L13.24 16.45L16.74 16.26Z"
+				// the brand's gold, as in the logo, whatever colour the ring takes
+				fill="var(--gold-deep)"
+				stroke="none"
+			/>
+		</>
+	),
+	// from the Oryxa Tools board: the web, for reading a page
+	globe: (
+		<>
+			<circle cx="12" cy="12" r="9" />
+			<path d="M3 12h18M12 3c2.5 2.5 3.8 5.5 3.8 9s-1.3 6.5-3.8 9c-2.5-2.5-3.8-5.5-3.8-9S9.5 5.5 12 3z" />
+		</>
+	),
 	// drawn to the Pika rules: a new conversation
 	pencil: (
 		<>

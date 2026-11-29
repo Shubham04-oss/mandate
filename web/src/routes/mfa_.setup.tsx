@@ -59,7 +59,7 @@ function MfaSetup() {
 	if (!pending) return <StartAgain />;
 
 	return (
-		<AuthLayout scene="crows-nest">
+		<AuthLayout scenes="sign-in">
 			<AuthForm
 				label="Set up two-step sign-in"
 				onSubmit={(data) => {

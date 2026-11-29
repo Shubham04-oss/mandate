@@ -1,0 +1,21 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { nextDoodle, Thinking } from "./thinking.tsx";
+
+describe("your agent at work", () => {
+	it("shows a doodle and says what it's doing, as one live status", () => {
+		const html = renderToStaticMarkup(
+			createElement(Thinking, { label: "Reading a web page" }),
+		);
+		expect(html).toMatch(/^<output/);
+		expect(html).toContain('class="doodle"');
+		expect(html).toContain('<span class="shimmer">Reading a web page</span>');
+	});
+
+	it("cycles through every doodle and comes back to the first", () => {
+		const seen = [0];
+		for (let i = nextDoodle(0); i !== 0; i = nextDoodle(i)) seen.push(i);
+		expect(seen).toEqual([0, 1, 2, 3, 4]);
+	});
+});

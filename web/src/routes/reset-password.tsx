@@ -60,7 +60,7 @@ function ResetPassword() {
 	};
 
 	return (
-		<AuthLayout scene="deck">
+		<AuthLayout scenes="sign-in">
 			<AuthForm label="Choose a new password" onSubmit={save}>
 				<StatusIcon icon="lock" />
 				<Title>Choose a new password</Title>

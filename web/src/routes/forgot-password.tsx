@@ -28,7 +28,7 @@ function ForgotPassword() {
 	const { busy, error, act } = useSignIn();
 
 	return (
-		<AuthLayout scene="deck">
+		<AuthLayout scenes="sign-in">
 			<AuthForm
 				label="Reset your password"
 				onSubmit={(data) => {
