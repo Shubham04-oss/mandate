@@ -151,6 +151,13 @@ logs go to CloudWatch only, as before.
 - **One bad address can't hold up the rest:** an email SES rejects for good (`BadRequestException`,
   `MessageRejected`) keeps its claim and is not retried, and the other deciders still get theirs;
   only errors that can pass (throttling, outages) retry, since the queue is ordered per organization.
+- **Auth and invitation emails** (`core/src/email/auth.rs`): sent from WorkOS's own events, which
+  carry only the object's id. The code, reset token or invitation token is fetched from WorkOS when
+  the email is sent and exists only in that email: never stored, logged, traced, or put in a Mandate
+  event. Reset and invitation links point into the app (`/reset-password`, `/invite`), never to
+  WorkOS. An expired code, a withdrawn invitation and a suppressed address are skipped. The first run
+  reads only the last 2 minutes of events, so turning email on never mails old codes or invitations.
+  Claims (`auth_email_sends`) and the cursor hold WorkOS event ids only.
 
 ## Dev network (infra/envs/dev)
 
