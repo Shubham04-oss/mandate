@@ -25,7 +25,7 @@ use workos::user_management::ListUsersParams;
 const KEYS_TTL_SECS: i64 = 600;
 const FORCED_REFRESH_COOLDOWN_SECS: i64 = 60;
 const MAX_TOKEN_LEN: usize = 8192;
-const EVENTS: [&str; 10] = [
+const EVENTS: [&str; 11] = [
     "dsync.user.created",
     "dsync.user.updated",
     "dsync.user.deleted",
@@ -37,6 +37,8 @@ const EVENTS: [&str; 10] = [
     // Orgs without directory sync: removals made in WorkOS itself.
     "organization_membership.updated",
     "organization_membership.deleted",
+    // A user deleted outright: WorkOS does not promise a membership event for each of their orgs.
+    "user.deleted",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -469,6 +471,12 @@ fn display_name(s: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.chars().take(MAX_NAME_CHARS).collect())
 }
 
+/// A WorkOS (AuthKit) user; `user.deleted` carries no org.
+#[derive(Deserialize)]
+struct WorkosUser {
+    id: String,
+}
+
 /// A WorkOS organization membership: a user's place in an org, with or without directory sync.
 #[derive(Deserialize)]
 struct OrgMembership {
@@ -506,6 +514,8 @@ enum Change {
     RemoveMember(MemberId),
     /// Whoever in the tenant signs in as this WorkOS user, resolved where it is removed.
     RemoveWorkosUser(String),
+    /// Whoever signs in as this WorkOS user, in every tenant: the user is deleted in WorkOS.
+    RemoveWorkosUserEverywhere(String),
     Team {
         id: TeamId,
         group: String,
@@ -710,6 +720,15 @@ async fn prepare(
             };
             return Ok(Some((tenant, change)));
         }
+        "user.deleted" => {
+            let u: WorkosUser = serde_json::from_value(data).map_err(shape)?;
+            let user = workos_id(&u.id).ok_or_else(|| permanent(None, "invalid workos user id"))?;
+            // No staleness check: a deleted WorkOS user never comes back, and ids are not reused.
+            return Ok(Some((
+                None,
+                Change::RemoveWorkosUserEverywhere(user.to_owned()),
+            )));
+        }
         _ => return Ok(None),
     };
     let tenant = match store.tenant_for_org(&org).await? {
@@ -807,14 +826,44 @@ async fn set_name(
     Ok(())
 }
 
+/// Removes the WorkOS user from each tenant linking them, one transaction per tenant; a
+/// tenant without them is a no-op. False if another runner already passed this event.
+async fn remove_everywhere(store: &Store, e: &EventSchema, user: &str) -> Result<bool, StoreError> {
+    let mut tx = store.begin_untenanted().await?;
+    let tenants: Vec<String> = sqlx::query_scalar("select id from tenants order by id")
+        .fetch_all(&mut *tx)
+        .await?;
+    drop(tx);
+    // ponytail: one query per tenant per deleted user (members are behind tenant RLS); a
+    // security-definer lookup by WorkOS user would be narrower if tenants grow.
+    for t in tenants {
+        let mut tx = store.begin(&TenantId::parse(&t)?).await?;
+        if store::cursor_passed(&mut tx, &e.id).await? {
+            return Ok(false);
+        }
+        if let Some(id) = store::member_for_workos_user(&mut tx, user).await? {
+            remove_member(&mut tx, &id, Actor::System).await?;
+            tx.commit().await?;
+            tracing::info!(id = %e.id, tenant = %t, member = %id, "deleted workos user removed");
+        }
+    }
+    Ok(true)
+}
+
 /// One event, one transaction: the change and the cursor commit together or not at all.
-/// False if another runner already passed this event. Without a tenant only the cursor moves.
+/// False if another runner already passed this event. Without a tenant only the cursor moves;
+/// a user deleted everywhere is removed tenant by tenant first, and a replay finds no one.
 async fn apply(
     store: &Store,
     e: &EventSchema,
     tenant: Option<&TenantId>,
     change: Change,
 ) -> Result<bool, StoreError> {
+    if let Change::RemoveWorkosUserEverywhere(user) = &change
+        && !remove_everywhere(store, e, user).await?
+    {
+        return Ok(false);
+    }
     let mut tx = match tenant {
         Some(t) => store.begin(t).await?,
         None => store.begin_untenanted().await?,
@@ -863,6 +912,8 @@ async fn apply(
             set_name(&mut tx, Named::Team, id.as_str(), name.as_deref()).await?;
         }
         Change::RemoveTeam(id) => store::delete_team(&mut tx, &id).await?,
+        // Removed tenant by tenant before this transaction.
+        Change::RemoveWorkosUserEverywhere(_) => {}
         Change::Join {
             team,
             group,

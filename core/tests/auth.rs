@@ -3947,11 +3947,11 @@ async fn member_removed_in_workos_loses_everything_at_the_next_check() {
     }
 }
 
-/// WorkOS not knowing the user at all (a 404, as a wrong environment's key gives) signs them out
-/// but removes nothing: only a membership WorkOS lists as gone or inactive does.
+/// ORY-96: WorkOS knowing the org but not the user means the user was deleted outright: they
+/// are removed (fail closed), as a gone membership is.
 #[tokio::test]
 #[ignore]
-async fn unknown_user_at_the_check_is_signed_out_not_removed() {
+async fn deleted_user_at_the_check_is_removed() {
     let h = Harness::new().await;
     let u = h.user("member");
     let cookie = signed_in(&h, &u).await;
@@ -3960,6 +3960,40 @@ async fn unknown_user_at_the_check_is_signed_out_not_removed() {
     let r = h.get("/v1/me", Some(&cookie)).await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
     let tenant = tenant_of(&u.memberships[0].org);
+    let admin = common::admin_pool().await;
+    let n: i64 = sqlx::query_scalar("select count(*) from members where tenant_id = $1")
+        .bind(tenant.as_str())
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+    let removed: Vec<sqlx::types::Json<Value>> = sqlx::query_scalar(
+        "select data from outbox where tenant_id = $1 and type = 'member.removed.v1'",
+    )
+    .bind(tenant.as_str())
+    .fetch_all(&admin)
+    .await
+    .unwrap();
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].0["member"], u.id.as_str());
+    assert_eq!(removed[0].0["actor"], json!({ "kind": "system" }));
+}
+
+/// WorkOS knowing neither the user nor the org (as a wrong environment's key gives) signs them
+/// out but removes nothing: that is no answer about this person.
+#[tokio::test]
+#[ignore]
+async fn unknown_user_and_org_at_the_check_is_signed_out_not_removed() {
+    let h = Harness::new().await;
+    let u = h.user("member");
+    let cookie = signed_in(&h, &u).await;
+    let org = u.memberships[0].org.clone();
+    h.fake.users.lock().unwrap().retain(|x| x.id != u.id);
+    h.fake.orgs.lock().unwrap().retain(|o| o.id != org);
+    age_check(&cookie, Duration::minutes(6), Duration::minutes(6)).await;
+    let r = h.get("/v1/me", Some(&cookie)).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let tenant = tenant_of(&org);
     let admin = common::admin_pool().await;
     let n: i64 = sqlx::query_scalar("select count(*) from members where tenant_id = $1")
         .bind(tenant.as_str())

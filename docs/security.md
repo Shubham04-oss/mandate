@@ -78,6 +78,11 @@
   their linked channel accounts are unlinked, and `member.removed.v1` is published. A turn token
   for a removed member is neither renewed nor re-minted, and the gate refuses its next tool call. Removal needs WorkOS's current answer for that user in that
   org: an old event for someone active again, or an outage, removes no one.
+- A user deleted outright in WorkOS (`user.deleted` in the sync, ORY-96) leaves every tenant
+  that links them, one removal transaction per tenant; a replay finds no one to remove. WorkOS
+  never brings a deleted user id back, so this event is not re-checked. At the session re-check,
+  WorkOS not knowing the user removes them only while it still knows the org; not knowing either
+  (as a wrong environment's key gives) signs out and removes no one.
 - Grants a member gave others stay after they leave (`granted_by` still names them), so teammates
   don't lose access without warning.
 - A deleted team loses its members and grants; its bots are disabled, with their grants and unspent
