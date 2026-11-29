@@ -64,6 +64,44 @@ id_type!(AgentId, false);
 id_type!(SpaceId, false);
 id_type!(ToolId, true);
 
+/// A WorkOS invitation id (`invitation_01HXYZ...`): ascii letters, digits and `_`, 1 to 64.
+/// Its own type because WorkOS ids carry uppercase, which the ids above refuse.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
+pub struct InvitationId(String);
+
+impl InvitationId {
+    pub fn parse(s: &str) -> Result<Self, IdError> {
+        if s.is_empty() || s.len() > 64 {
+            return Err(IdError::Length(s.len()));
+        }
+        match s
+            .chars()
+            .find(|c| !(c.is_ascii_alphanumeric() || *c == '_'))
+        {
+            Some(c) => Err(IdError::Char(c)),
+            None => Ok(Self(s.to_owned())),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for InvitationId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for InvitationId {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Self::parse(&s).map_err(serde::de::Error::custom)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,6 +114,20 @@ mod tests {
         }
         assert!(ToolId::parse("web.read_page").is_ok());
         assert!(AgentId::parse("web.read_page").is_err());
+    }
+
+    #[test]
+    fn invitation_ids_are_workos_shaped() {
+        let id = InvitationId::parse("invitation_01HXYZ9ABC").unwrap();
+        assert_eq!(id.as_str(), "invitation_01HXYZ9ABC");
+        assert_eq!(id.to_string(), "invitation_01HXYZ9ABC");
+        assert_eq!(serde_json::to_value(&id).unwrap(), "invitation_01HXYZ9ABC");
+        for bad in ["", "inv-1", "inv 1", "inv/1", "inv.1", "é", &"x".repeat(65)] {
+            assert!(InvitationId::parse(bad).is_err(), "{bad:?}");
+        }
+        assert!(InvitationId::parse(&"x".repeat(64)).is_ok());
+        assert!(serde_json::from_str::<InvitationId>("\"invitation_1\"").is_ok());
+        assert!(serde_json::from_str::<InvitationId>("\"../x\"").is_err());
     }
 
     #[test]

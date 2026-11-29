@@ -8,6 +8,7 @@ pub mod browser;
 pub mod conversations;
 pub mod debug;
 pub mod grants;
+pub mod invites;
 pub mod memory;
 pub mod org;
 pub mod ratelimit;
@@ -226,7 +227,8 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .merge(activity::routes())
         .merge(agents::routes())
         .merge(grants::routes())
-        .merge(org::routes());
+        .merge(org::routes())
+        .merge(invites::routes());
     with_routes(routes, state)
 }
 

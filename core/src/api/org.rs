@@ -224,7 +224,7 @@ async fn member_row(tx: &mut Tx, member: &MemberId) -> Result<Option<MemberRow>,
 }
 
 /// The user's role in WorkOS, if their membership in `org` is active.
-async fn active_role(
+pub(crate) async fn active_role(
     auth: &dyn AuthProvider,
     user: &str,
     org: &str,
