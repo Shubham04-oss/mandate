@@ -242,7 +242,8 @@ async fn open_splits_read_hosts_from_one_external_host_and_returns_the_host_only
     assert!(calls[3].ends_with(" shop.example.com"), "{calls:?}");
     // Neither the AgentCore session id nor a live view URL reaches the agent.
     assert!(out.get("live_view_url").is_none());
-    assert!(!out.to_string().contains("be-"));
+    // the backend's id is a JSON string starting "be-"; a bare "be-" can occur inside any uuid
+    assert!(!out.to_string().contains("\"be-"));
 }
 
 #[tokio::test]
