@@ -339,7 +339,14 @@ async fn serve() -> Result<()> {
         conv.clone(),
         &std::env::var("MANDATE_WEB_ORIGIN").unwrap_or_default(),
     );
-    consumers.push(mandate::events::consumer("member-request-notify", notify));
+    // ponytail: on the bus it needs its own queue, which infra may not have yet (ORY-101); until
+    // then member-request notices are skipped rather than the core refusing to start.
+    let notify_queue = mandate::events::run::queue_var("member-request-notify");
+    if env("MANDATE_EVENT_BUS").is_err() || env(&notify_queue).is_ok() {
+        consumers.push(mandate::events::consumer("member-request-notify", notify));
+    } else {
+        tracing::warn!("{notify_queue} not set: member-request notices are off");
+    }
     let mut events = mandate::events::start(&store, &aws, consumers).await?;
     events.extend(fire);
     events.extend(email_tasks.into_iter().flatten());
