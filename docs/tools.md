@@ -358,7 +358,7 @@ Where the build differs from, or settles, the sections above:
 
 ### 4.1 Rules
 
-The tables are in section 6 (`0031_schedules.sql`).
+The tables are in section 6 (`0032_schedules.sql`).
 
 - A schedule belongs to one agent and runs in **the place it was created**: a web conversation's
   schedule runs on the web (a new web conversation per run, owned by the creator, with the
@@ -589,7 +589,7 @@ the conversation that asked.
 ### 5.1 The table and its states
 
 `pending_items` (generic) with one detail table per kind: `member_requests` and `tool_tasks`
-(section 6, migration `0032_pending.sql`).
+(section 6, migration `0033_pending.sql`).
 
 ```
                  delegate (member_request only)
@@ -753,11 +753,11 @@ Where the build differs from, or settles, the sections above:
 
 Next migrations: **0030** (T1), **0031** (T2), **0032** (T3). 0026 to 0028 are the channel work and
 **0029 is reserved for Twilio** (stream E). Every new tenant table has forced RLS with the
-`tenant_isolation` policy, as `0026_channels.sql` does. No route table is needed: the fire queue's
+`tenant_isolation` policy, as `0028_channels.sql` does. No route table is needed: the fire queue's
 message names its tenant, and the core opens that tenant's transaction.
 
 ```sql
--- 0030_agentcore_tools.sql (T1)
+-- 0031_agentcore_tools.sql (T1)
 -- A browser session that outlives one call (docs/tools.md 3.2). AgentCore holds the browser.
 create table browser_sessions (
   tenant_id text not null,
@@ -818,7 +818,7 @@ create index memory_records_writer on memory_records (tenant_id, written_by, cre
 ```
 
 ```sql
--- 0031_schedules.sql (T2)
+-- 0032_schedules.sql (T2)
 create table schedules (
   tenant_id text not null,
   id uuid not null,
@@ -874,7 +874,7 @@ alter table audit add column run uuid;
 ```
 
 ```sql
--- 0032_pending.sql (T3)
+-- 0033_pending.sql (T3)
 create table pending_items (
   tenant_id text not null,
   id uuid not null,
@@ -1356,14 +1356,14 @@ owner's change lands. **Ship order is the owner's: T1's tools first, then T2, th
 also the order of their migrations. The first commits of T2 (shared types, settings, Cedar schema
 and policies, Cargo) and T3 (event types) land early and small so all streams compile against
 them. One dependency runs the other way: T1 builds `web.session.handoff` (and `release` completing
-its task) last, once T3's `0032_pending.sql` and `pending::create` have landed; the rest of T1 does
+its task) last, once T3's `0033_pending.sql` and `pending::create` have landed; the rest of T1 does
 not wait.
 
 | Stream | Owns | May touch | Exposes | Consumes |
 | --- | --- | --- | --- | --- |
-| **T1** AgentCore: browser sessions, memory, `web.search`, injection screen | `core/src/tools/{agentcore,browser,session,memory,search}.rs`; `core/src/guard.rs`; `core/src/api/{memory,browser}.rs`; `core/migrations/0030_agentcore_tools.sql`; `core/tests/tools_*.rs`; the "Agent tools" section of `docs/security.md` | `core/src/main.rs`, `api/mod.rs` (registrations); `core/sql/app_role.sql` (its block); `core/src/identity.rs` (close a removed member's sessions) | the tools of 2.2 it owns; `memory::audience`; `guard::screen_input`; `tool_task.*` publishing | T2's `Tool::grant`, settings; T3's pending tables and `Pending` result helper |
-| **T2** schedules, `agent` principal, run modes | `core/src/assertion.rs`, `gate.rs`, `policy.rs`, `store.rs`, `mcp.rs`, `tools/mod.rs`, `tools/schedule.rs`; `core/src/schedules/**`; `core/src/api/schedules.rs`; `core/src/settings.rs` and `docs/settings.md`; `policies/*`, `core/tests/proofs.rs`, `docs/policy-proofs.md`; `core/src/channels/registry.rs`; `core/migrations/0031_schedules.sql`; `core/Cargo.toml`, `Cargo.lock` (adds `aws-sdk-scheduler` and a cron crate for all streams in its first commit); `core/src/main.rs`, `lib.rs`, `api/mod.rs`; `core/sql/app_role.sql` | `core/src/identity.rs` (remove a removed creator's schedules); `core/src/api/debug.rs` (new `Assertion` fields) | `Principal`, `run` on `Assertion`; `GrantRule`, `Standing`, `RunMode`; every agent-tools setting of settings.md in its first commit; the Cedar context; `channels::registry::bind_started` (core-opened threads) | T3's `Conversations::open_internal`; A's `EveClient::start` |
-| **T3** pending items, `ask_member`, wakes, events | `core/src/pending/**`; `core/src/tools/{ask_member,pending}.rs`; `core/src/api/requests.rs`; `core/src/api/conversations.rs` (`Resume` extended, `open_internal`, wake delivery); `core/src/events/{mod,posthog,email}.rs`, `schema/events/v1.json`, `docs/events.md`; `core/migrations/0032_pending.sql`; the member-request email template in `emails/` | `core/src/channels/mod.rs` (an additive `Deliver::notice` with a default that refuses, so stream E's `twilio.rs` compiles unchanged) and `channels/slack.rs` (its Slack impl); `core/src/identity.rs` (cancel a removed member's items); `main.rs` (registrations) | every event type of 8.2 in its first commit; `pending::create` and the `Pending` result helper; `pending::task_status`; `Conversations::open_internal` | T1's `audience`, `screen_input`; T2's `Tool::grant`, settings |
+| **T1** AgentCore: browser sessions, memory, `web.search`, injection screen | `core/src/tools/{agentcore,browser,session,memory,search}.rs`; `core/src/guard.rs`; `core/src/api/{memory,browser}.rs`; `core/migrations/0031_agentcore_tools.sql`; `core/tests/tools_*.rs`; the "Agent tools" section of `docs/security.md` | `core/src/main.rs`, `api/mod.rs` (registrations); `core/sql/app_role.sql` (its block); `core/src/identity.rs` (close a removed member's sessions) | the tools of 2.2 it owns; `memory::audience`; `guard::screen_input`; `tool_task.*` publishing | T2's `Tool::grant`, settings; T3's pending tables and `Pending` result helper |
+| **T2** schedules, `agent` principal, run modes | `core/src/assertion.rs`, `gate.rs`, `policy.rs`, `store.rs`, `mcp.rs`, `tools/mod.rs`, `tools/schedule.rs`; `core/src/schedules/**`; `core/src/api/schedules.rs`; `core/src/settings.rs` and `docs/settings.md`; `policies/*`, `core/tests/proofs.rs`, `docs/policy-proofs.md`; `core/src/channels/registry.rs`; `core/migrations/0032_schedules.sql`; `core/Cargo.toml`, `Cargo.lock` (adds `aws-sdk-scheduler` and a cron crate for all streams in its first commit); `core/src/main.rs`, `lib.rs`, `api/mod.rs`; `core/sql/app_role.sql` | `core/src/identity.rs` (remove a removed creator's schedules); `core/src/api/debug.rs` (new `Assertion` fields) | `Principal`, `run` on `Assertion`; `GrantRule`, `Standing`, `RunMode`; every agent-tools setting of settings.md in its first commit; the Cedar context; `channels::registry::bind_started` (core-opened threads) | T3's `Conversations::open_internal`; A's `EveClient::start` |
+| **T3** pending items, `ask_member`, wakes, events | `core/src/pending/**`; `core/src/tools/{ask_member,pending}.rs`; `core/src/api/requests.rs`; `core/src/api/conversations.rs` (`Resume` extended, `open_internal`, wake delivery); `core/src/events/{mod,posthog,email}.rs`, `schema/events/v1.json`, `docs/events.md`; `core/migrations/0033_pending.sql`; the member-request email template in `emails/` | `core/src/channels/mod.rs` (an additive `Deliver::notice` with a default that refuses, so stream E's `twilio.rs` compiles unchanged) and `channels/slack.rs` (its Slack impl); `core/src/identity.rs` (cancel a removed member's items); `main.rs` (registrations) | every event type of 8.2 in its first commit; `pending::create` and the `Pending` result helper; `pending::task_status`; `Conversations::open_internal` | T1's `audience`, `screen_input`; T2's `Tool::grant`, settings |
 | **T4** eve | `agents/**` except `agents/agent/channels/whatsapp.ts` and the eve version bump | — | section 14 | T2's assertion shape |
 | **T5** infra | `infra/**`; `docs/deploy.md` (memory, search, scheduler setup) | — | section 10's env, IAM and resources; section 9's consumers, queues and alarms exactly; `memory_enabled`, `web_search_enabled`, `schedules_enabled` | — |
 

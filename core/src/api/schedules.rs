@@ -60,7 +60,7 @@ async fn list(State(api): State<Arc<ApiState>>, session: Session) -> Result<Json
                and tm.team_id = g.owner_team and tm.member_id = $2)))) \
          order by s.created_at desc, s.id"
     )))
-    .bind(session.is_admin)
+    .bind(session.is_admin())
     .bind(session.member.as_str())
     .fetch_all(&mut *tx)
     .await
@@ -83,7 +83,7 @@ async fn visible(
     let s = schedules::load(tx, id, lock)
         .await?
         .ok_or(ApiError::not_found())?;
-    if !schedules::may_manage(tx, &session.member, session.is_admin, &s).await? {
+    if !schedules::may_manage(tx, &session.member, session.is_admin(), &s).await? {
         return Err(ApiError::not_found());
     }
     Ok(s)

@@ -1442,9 +1442,12 @@ impl mandate::email::Mailer for Mails {
 struct Acme;
 
 #[async_trait]
-impl mandate::email::OrgNames for Acme {
-    async fn name(&self, _: &str) -> Result<String, mandate::email::MailError> {
+impl mandate::email::Names for Acme {
+    async fn organization(&self, _: &str) -> Result<String, mandate::email::MailError> {
         Ok("Acme".into())
+    }
+    async fn person(&self, _: &str) -> Option<String> {
+        None
     }
 }
 
@@ -1610,6 +1613,13 @@ impl mandate::identity::UserLookup for NoUsers {
         _: &str,
     ) -> Result<Option<String>, mandate::identity::IdentityError> {
         Ok(None)
+    }
+    async fn membership_active(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<bool, mandate::identity::IdentityError> {
+        Ok(false)
     }
 }
 

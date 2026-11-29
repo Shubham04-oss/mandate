@@ -300,22 +300,26 @@ async fn renewed(s: &AppState, req: Request) -> Result<Value, ApiError> {
             "This session belongs to another conversation.",
         ));
     }
-    let open = match &principal {
-        Principal::Member(member) => sqlx::query_scalar(
-            "select exists (select 1 from conversation_turns where tenant_id = current_setting('mandate.tenant', true) \
-             and conversation = $1 and principal_kind = 'member' and member = $2 and settled_at is null)",
-        )
-        .bind(conversation)
-        .bind(member.as_str())
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(StoreError::from)?,
+    let (open, member) = match &principal {
+        Principal::Member(member) => (
+            sqlx::query_scalar(
+                "select exists (select 1 from conversation_turns where tenant_id = current_setting('mandate.tenant', true) \
+                 and conversation = $1 and principal_kind = 'member' and member = $2 and settled_at is null)",
+            )
+            .bind(conversation)
+            .bind(member.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(StoreError::from)?,
+            // Removed since the turn began: the open turn renews nothing.
+            crate::store::is_member(&mut tx, member).await?,
+        ),
         // A run's token renews only while the run may still act, in its own conversation, with
-        // its turn open (tools.md 4.3).
+        // its turn open (tools.md 4.3). A removed creator's schedules are gone, so the run is not live.
         Principal::Agent { run } => {
             let at = OffsetDateTime::now_utc();
             let live = crate::schedules::live_run(&mut tx, &who.agent, *run, at).await?;
-            live.is_ok_and(|l| l.conversation == Some(conversation))
+            let open = live.is_ok_and(|l| l.conversation == Some(conversation))
                 && sqlx::query_scalar(
                     "select exists (select 1 from conversation_turns where tenant_id = current_setting('mandate.tenant', true) \
                      and conversation = $1 and principal_kind = 'agent' and settled_at is null)",
@@ -323,11 +327,12 @@ async fn renewed(s: &AppState, req: Request) -> Result<Value, ApiError> {
                 .bind(conversation)
                 .fetch_one(&mut *tx)
                 .await
-                .map_err(StoreError::from)?
+                .map_err(StoreError::from)?;
+            (open, true)
         }
     };
     tx.commit().await.map_err(StoreError::from)?;
-    if !open {
+    if !open || !member {
         return Err(NO_TURN);
     }
     let fresh = Assertion {

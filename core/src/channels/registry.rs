@@ -273,10 +273,17 @@ impl Registry {
         // Who a new conversation belongs to: the speaker, or a live run's creator. A run that may
         // no longer act starts nothing, though its turns still settle and its session ends.
         let who = match &principal {
-            Principal::Member(m) => Who {
-                owner: Some(m.clone()),
-                run: None,
-            },
+            Principal::Member(m) => {
+                // A member removed since the token was minted (channels.md: gone counts as unlinked)
+                // gets no new turn and no new token; an end still ends.
+                if r.event.started() && !crate::store::is_member(&mut tx, m).await? {
+                    return Err(Refusal::Forbidden);
+                }
+                Who {
+                    owner: Some(m.clone()),
+                    run: None,
+                }
+            }
             Principal::Agent { run } => {
                 let at = OffsetDateTime::now_utc();
                 let live = crate::schedules::live_run(&mut tx, &a.agent, *run, at).await?;

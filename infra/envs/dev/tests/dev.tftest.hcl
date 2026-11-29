@@ -774,6 +774,7 @@ run "each_consumer_has_a_fifo_queue_with_a_dead_letter_queue" {
     condition = toset(jsondecode(awscc_eventsv2_subscriber.consumer["posthog"].filter_configuration.filters[0].pattern)["aws:DetailType"]) == toset([
       "approval.requested.v1", "approval.decided.v1", "conversation.started.v1", "conversation.finished.v1",
       "grant.created.v1", "grant.revoked.v1", "member.created.v1", "member.updated.v1", "member.removed.v1",
+      "member.role_changed.v1",
       "organization.created.v1", "member.signed_up.v1", "member.signed_in.v1", "organization.chosen.v1",
       "setting.changed.v1", "email.sent.v1", "email.bounced.v1", "email.complained.v1",
       "channel.installed.v1", "channel.updated.v1", "channel.removed.v1", "channel_identity.linked.v1",
@@ -1365,6 +1366,10 @@ run "the_core_sends_only_as_the_domain_through_its_configuration_set" {
       && aws_sesv2_configuration_set.main[0].sending_options[0].sending_enabled
     )
     error_message = "the configuration set requires TLS, tracks reputation and sends"
+  }
+  assert {
+    condition     = aws_sesv2_configuration_set.main[0].vdm_options[0].dashboard_options[0].engagement_metrics == "DISABLED"
+    error_message = "no open or click tracking on our email, whatever the account's VDM setting"
   }
   assert {
     condition = jsondecode(aws_iam_role_policy.core_email[0].policy).Statement == [

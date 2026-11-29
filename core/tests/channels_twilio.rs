@@ -420,16 +420,30 @@ async fn a_linked_phone_is_forwarded_once_with_a_resignature_eve_verifies() {
         format!("whatsapp:whatsapp:{}:whatsapp:{NUMBER}", e.ann)
     );
     drop(tx);
-    // SMS goes to eve's SMS route.
-    let sid2 = msg_sid();
+}
+
+/// SMS is halted (PR 56 review finding 4: Twilio's `From` can be spoofed): a validly signed SMS
+/// from a linked phone is not found and reaches no one, and eve cannot send one.
+#[tokio::test]
+#[ignore]
+async fn a_validly_signed_sms_is_refused_and_eve_cannot_send_one() {
+    let e = env().await;
+    let sid = msg_sid();
     let sms = [
         ("From", e.ann.as_str()),
         ("To", NUMBER),
         ("Body", "by text"),
-        ("MessageSid", sid2.as_str()),
+        ("MessageSid", sid.as_str()),
     ];
-    assert_eq!(webhook(&e, &sms, Some(AUTH_TOKEN)).await.0, StatusCode::OK);
-    assert_eq!(e.forwarded()[1].path, "/eve/v1/sms/messages");
+    assert_eq!(
+        webhook(&e, &sms, Some(AUTH_TOKEN)).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert!(e.forwarded().is_empty());
+    let out = [("To", e.ann.as_str()), ("From", NUMBER), ("Body", "hello")];
+    let (status, _, _) = proxy(&e, "POST", &messages(), Some(PROXY_KEY), eve_peer(), &out).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(e.api.posts().is_empty());
 }
 
 #[tokio::test]
@@ -635,17 +649,11 @@ async fn the_proxy_refuses_wrong_keys_other_endpoints_and_unbound_phones() {
             proxy(&e, "POST", &messages(), Some(PROXY_KEY), eve_peer(), &bad).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}");
     }
-    // Bob linked his phone but has no live thread; a stranger has no link at all; Ann's SMS
-    // thread was never opened.
+    // Bob linked his phone but has no live thread; a stranger has no link at all.
     let to_bob = format!("whatsapp:{}", e.bob);
     let stranger = format!("whatsapp:{}", new_phone());
-    for to in [to_bob.as_str(), stranger.as_str(), e.ann.as_str()] {
-        let from = if to.starts_with("whatsapp:") {
-            from.as_str()
-        } else {
-            NUMBER
-        };
-        let f = [("To", to), ("From", from), ("Body", "hello")];
+    for to in [to_bob.as_str(), stranger.as_str()] {
+        let f = [("To", to), ("From", from.as_str()), ("Body", "hello")];
         let (status, _, body) =
             proxy(&e, "POST", &messages(), Some(PROXY_KEY), eve_peer(), &f).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{to}");
@@ -801,7 +809,7 @@ fn wrong(code: &str) -> String {
 async fn a_phone_code_is_stored_hashed_single_use_and_expires() {
     let e = env().await;
     let phone = new_phone();
-    let (pending, code) = start_link(&e, "bob", "sms", &phone).await;
+    let (pending, code) = start_link(&e, "bob", "whatsapp", &phone).await;
     let mut tx = e.s.begin(&e.t).await.unwrap();
     let (stored, external): (Vec<u8>, String) =
         sqlx::query_as("select secret_hash, external_id from channel_links where id = $1::uuid")
@@ -815,7 +823,7 @@ async fn a_phone_code_is_stored_hashed_single_use_and_expires() {
     assert!(!String::from_utf8_lossy(&stored).contains(&code));
     // The right code links the phone and publishes the link in that transaction.
     assert_eq!(
-        verify(&e, "bob", "sms", &pending, &code).await.0,
+        verify(&e, "bob", "whatsapp", &pending, &code).await.0,
         StatusCode::NO_CONTENT
     );
     let linked: Vec<Value> = outbox(&e.s, &e.t)
@@ -825,12 +833,12 @@ async fn a_phone_code_is_stored_hashed_single_use_and_expires() {
         .map(|(_, d)| d)
         .collect();
     assert!(
-        linked.contains(&json!({ "member": "bob", "kind": "sms" })),
+        linked.contains(&json!({ "member": "bob", "kind": "whatsapp" })),
         "{linked:?}"
     );
     // Single use.
     assert_eq!(
-        verify(&e, "bob", "sms", &pending, &code).await.0,
+        verify(&e, "bob", "whatsapp", &pending, &code).await.0,
         StatusCode::BAD_REQUEST
     );
     // An expired code is refused.
@@ -850,9 +858,10 @@ async fn a_phone_code_is_stored_hashed_single_use_and_expires() {
         verify(&e, "bob", "whatsapp", &pending, &code).await.0,
         StatusCode::BAD_REQUEST
     );
+    // SMS is halted: its link routes are not found.
     assert_eq!(
         verify(&e, "ann", "sms", &pending, &code).await.0,
-        StatusCode::BAD_REQUEST
+        StatusCode::NOT_FOUND
     );
     assert_eq!(
         verify(&e, "ann", "whatsapp", &pending, &code).await.0,
@@ -864,23 +873,23 @@ async fn a_phone_code_is_stored_hashed_single_use_and_expires() {
 #[ignore]
 async fn five_wrong_tries_spend_a_code_and_sends_are_rate_limited() {
     let e = env().await;
-    let (pending, code) = start_link(&e, "bob", "sms", &new_phone()).await;
+    let (pending, code) = start_link(&e, "bob", "whatsapp", &new_phone()).await;
     for _ in 0..5 {
-        let (status, v) = verify(&e, "bob", "sms", &pending, &wrong(&code)).await;
+        let (status, v) = verify(&e, "bob", "whatsapp", &pending, &wrong(&code)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(v["error"]["code"], "wrong_code");
     }
     // Spent: the right code no longer works.
     assert_eq!(
-        verify(&e, "bob", "sms", &pending, &code).await.0,
+        verify(&e, "bob", "whatsapp", &pending, &code).await.0,
         StatusCode::BAD_REQUEST
     );
     // Two sends a minute per member; the third waits.
-    start_link(&e, "bob", "sms", &new_phone()).await;
+    start_link(&e, "bob", "whatsapp", &new_phone()).await;
     let (status, v) = call(
         &e,
         "POST",
-        "/v1/channels/sms/link",
+        "/v1/channels/whatsapp/link",
         "bob",
         Some(json!({ "phone": new_phone() })),
     )
@@ -889,12 +898,12 @@ async fn five_wrong_tries_spend_a_code_and_sends_are_rate_limited() {
     // And two a minute per phone, whoever asks.
     add_member(&e.s, &e.t, "dee", "Dee", false).await;
     let phone = new_phone();
-    start_link(&e, "ann", "sms", &phone).await;
-    start_link(&e, "ann", "sms", &phone).await;
+    start_link(&e, "ann", "whatsapp", &phone).await;
+    start_link(&e, "ann", "whatsapp", &phone).await;
     let (status, _) = call(
         &e,
         "POST",
-        "/v1/channels/sms/link",
+        "/v1/channels/whatsapp/link",
         "dee",
         Some(json!({ "phone": phone })),
     )
@@ -908,7 +917,7 @@ async fn refused_start(e: &Env, who: &str, phone: &str, code: &str) {
     let (status, v) = call(
         e,
         "POST",
-        "/v1/channels/sms/link",
+        "/v1/channels/whatsapp/link",
         who,
         Some(json!({ "phone": phone })),
     )
@@ -924,10 +933,10 @@ async fn a_phone_gets_at_most_its_daily_codes_whoever_asks() {
     let e = env().await;
     let phone = new_phone();
     set_day(&format!("phone-codes:{phone}"), PHONE_CODES_PER_DAY - 1).await;
-    start_link(&e, "bob", "sms", &phone).await;
+    start_link(&e, "bob", "whatsapp", &phone).await;
     refused_start(&e, "ann", &phone, "daily_limit").await;
     // Another phone is not held back.
-    start_link(&e, "ann", "sms", &new_phone()).await;
+    start_link(&e, "ann", "whatsapp", &new_phone()).await;
 }
 
 #[tokio::test]
@@ -939,7 +948,7 @@ async fn an_org_and_the_twilio_account_stop_sending_codes_at_their_daily_caps() 
         ORG_CODES_PER_DAY - 1,
     )
     .await;
-    start_link(&e, "bob", "sms", &new_phone()).await;
+    start_link(&e, "bob", "whatsapp", &new_phone()).await;
     refused_start(&e, "ann", &new_phone(), "daily_limit").await;
     // The account's cap covers every org; a fresh fake account, built at runtime.
     let sid = format!("AC{}", Uuid::new_v4().simple());
@@ -951,7 +960,7 @@ async fn an_org_and_the_twilio_account_stop_sending_codes_at_their_daily_caps() 
         ACCOUNT_CODES_PER_DAY - 1,
     )
     .await;
-    start_link(&e, "bob", "sms", &new_phone()).await;
+    start_link(&e, "bob", "whatsapp", &new_phone()).await;
     refused_start(&e, "ann", &new_phone(), "daily_limit").await;
 }
 
@@ -964,9 +973,9 @@ async fn wrong_codes_lock_a_phone_until_the_day_ends() {
     let phone = new_phone();
     assert_eq!(PHONE_FAILS_PER_DAY, 10);
     for _ in 0..2 {
-        let (pending, code) = start_link(&e, "ann", "sms", &phone).await;
+        let (pending, code) = start_link(&e, "ann", "whatsapp", &phone).await;
         for _ in 0..5 {
-            let (status, _) = verify(&e, "ann", "sms", &pending, &wrong(&code)).await;
+            let (status, _) = verify(&e, "ann", "whatsapp", &pending, &wrong(&code)).await;
             assert_eq!(status, StatusCode::BAD_REQUEST);
         }
     }
@@ -974,12 +983,14 @@ async fn wrong_codes_lock_a_phone_until_the_day_ends() {
     // Once locked, even a pending code's right answer is refused.
     let phone = new_phone();
     set_day(&format!("phone-fails:{phone}"), PHONE_FAILS_PER_DAY - 1).await;
-    let (pending, code) = start_link(&e, "bob", "sms", &phone).await;
+    let (pending, code) = start_link(&e, "bob", "whatsapp", &phone).await;
     assert_eq!(
-        verify(&e, "bob", "sms", &pending, &wrong(&code)).await.0,
+        verify(&e, "bob", "whatsapp", &pending, &wrong(&code))
+            .await
+            .0,
         StatusCode::BAD_REQUEST
     );
-    let (status, v) = verify(&e, "bob", "sms", &pending, &code).await;
+    let (status, v) = verify(&e, "bob", "whatsapp", &pending, &code).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{v}");
     assert_eq!(v["error"]["code"], "phone_locked");
     refused_start(&e, "dee", &phone, "phone_locked").await;
@@ -1011,7 +1022,7 @@ async fn a_phone_links_to_one_member_and_taken_shows_only_after_the_code() {
         let (status, _) = call(
             &e,
             "POST",
-            "/v1/channels/sms/link",
+            "/v1/channels/whatsapp/link",
             "ann",
             Some(json!({ "phone": bad })),
         )
@@ -1028,7 +1039,7 @@ async fn a_phone_links_to_one_member_and_taken_shows_only_after_the_code() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let mut tx = e.s.begin(&e.t).await.unwrap();
-    sqlx::query("update channel_installations set disabled_at = now() where kind = 'sms'")
+    sqlx::query("update channel_installations set disabled_at = now() where kind = 'whatsapp'")
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -1036,7 +1047,7 @@ async fn a_phone_links_to_one_member_and_taken_shows_only_after_the_code() {
     let (status, v) = call(
         &e,
         "POST",
-        "/v1/channels/sms/link",
+        "/v1/channels/whatsapp/link",
         "ann",
         Some(json!({ "phone": new_phone() })),
     )
@@ -1134,7 +1145,7 @@ fn deliver(t: &Arc<Twilio>, kind: ChannelKind) -> Arc<dyn mandate::channels::Del
 }
 
 #[tokio::test]
-async fn whatsapp_cards_carry_tokens_only_as_quick_replies_and_sms_cards_link_to_the_web() {
+async fn whatsapp_cards_carry_tokens_only_as_quick_replies_and_no_sms_cards_go_out() {
     let api = Arc::new(FakeTwilio::default());
     let t = Twilio::new(
         config(Some("HX0123456789abcdef0123456789abcdef")),
@@ -1165,22 +1176,8 @@ async fn whatsapp_cards_carry_tokens_only_as_quick_replies_and_sms_cards_link_to
     assert_eq!(vars["4"], "d1.yes");
     assert_eq!(vars["5"], "d1.no");
     assert!(vars["3"].as_str().unwrap().contains("web.submit_form"));
-    // SMS has no buttons: text and the web link, never a token.
-    let sms = deliver(&t, ChannelKind::Sms);
-    sms.post(
-        &installation(ChannelKind::Sms),
-        &direct(ChannelKind::Sms, "+15552223333"),
-        &card(CardState::Pending, false),
-    )
-    .await
-    .unwrap();
-    let (_, f) = api.posts()[1].clone();
-    assert_eq!(field(&f, "To"), Some("+15552223333"));
-    assert_eq!(field(&f, "From"), Some(NUMBER));
-    let body = field(&f, "Body").unwrap();
-    assert!(body.starts_with("Ana asked Ops for an OK."));
-    assert!(body.contains("https://app.example/approvals/1"));
-    assert!(!body.contains("d1."));
+    // SMS is halted (PR 56 review finding 4): no SMS cards go out.
+    assert!(t.delivers().iter().all(|d| d.kind() != ChannelKind::Sms));
     // A thread card goes to the thread's phone; another kind's address is refused.
     let thread = Destination::Thread {
         thread: mandate::channels::ThreadKey::parse(
@@ -1197,13 +1194,8 @@ async fn whatsapp_cards_carry_tokens_only_as_quick_replies_and_sms_cards_link_to
     .await
     .unwrap();
     assert_eq!(
-        field(&api.posts()[2].1, "To"),
+        field(&api.posts()[1].1, "To"),
         Some("whatsapp:+15552223333")
-    );
-    assert!(
-        sms.post(&installation(ChannelKind::Sms), &thread, &pending)
-            .await
-            .is_err()
     );
     assert!(
         wa.post(
@@ -1224,7 +1216,7 @@ async fn whatsapp_cards_carry_tokens_only_as_quick_replies_and_sms_cards_link_to
         )
         .await
         .unwrap();
-    let f = api.posts()[3].1.clone();
+    let f = api.posts()[2].1.clone();
     assert!(field(&f, "ContentSid").is_none());
     assert!(!field(&f, "Body").unwrap().contains("d1."));
 }

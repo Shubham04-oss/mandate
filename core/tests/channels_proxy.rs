@@ -498,6 +498,41 @@ async fn a_stream_is_guarded_whole_and_sends_nothing_after_it_is_withheld() {
     assert_eq!(withheld_audits(&e).await.len(), 1);
 }
 
+/// eve can neither edit nor delete a card the core posted (`channel_messages.external_ref`), nor
+/// send a button the core would take as its own.
+#[tokio::test]
+#[ignore]
+async fn eve_cannot_edit_or_delete_the_cores_cards_or_send_its_buttons() {
+    let e = env().await;
+    let mut tx = e.s.begin(&e.t).await.unwrap();
+    sqlx::query(
+        "insert into channel_messages (tenant_id, id, installation, cause, external_ref) \
+         select tenant_id, $1, installation, $2, 'C1:9.9' from channel_spaces where id = 'sp-1'",
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let card = json!({ "channel": "C1", "ts": "9.9", "text": "approved" });
+    for method in ["chat.update", "chat.delete"] {
+        let v = api(&e, method, card.clone()).await;
+        assert_eq!(error(&v), Some("mandate_not_allowed"), "{method}");
+    }
+    let button = json!({ "channel": "C1", "text": "ok?", "blocks": [{ "type": "actions",
+        "elements": [{ "type": "button", "action_id": "mandate:decide", "value": "d1.x.y",
+          "text": { "type": "plain_text", "text": "Approve" } }] }] });
+    assert_eq!(
+        error(&api(&e, "chat.postMessage", button).await),
+        Some("mandate_invalid")
+    );
+    assert!(e.slack.calls().is_empty());
+    // eve's own messages it may still delete.
+    let v = api(&e, "chat.delete", json!({ "channel": "C1", "ts": "5.5" })).await;
+    assert_eq!(v["ok"], true, "{v}");
+}
+
 #[tokio::test]
 #[ignore]
 async fn edits_are_guarded_each_pass_and_a_newer_edit_supersedes_a_waiting_one() {

@@ -1159,6 +1159,9 @@ impl UserLookup for NoUsers {
     async fn verified_email(&self, _: &str) -> Result<Option<String>, IdentityError> {
         Ok(None)
     }
+    async fn membership_active(&self, _: &str, _: &str) -> Result<bool, IdentityError> {
+        Ok(false)
+    }
 }
 
 /// A recorded `dsync.user.*` event's shape (trimmed); ids sort in the order they are made, as the cursor needs.

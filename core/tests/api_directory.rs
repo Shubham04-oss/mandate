@@ -33,6 +33,9 @@ impl UserLookup for Nobody {
     async fn verified_email(&self, _: &str) -> Result<Option<String>, IdentityError> {
         Ok(None)
     }
+    async fn membership_active(&self, _: &str, _: &str) -> Result<bool, IdentityError> {
+        Ok(false)
+    }
 }
 
 /// Sync tests share the singleton cursor, so they take turns, each from a fresh cursor.

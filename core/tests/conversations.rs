@@ -1242,6 +1242,42 @@ fn answers(h: &Harness) -> Vec<Seen> {
         .collect()
 }
 
+/// Another participant reads the thread, not the approval: `/v1/approvals` shows it only to its
+/// requester and deciders, so the log does too (no tool, args, names or emails).
+#[tokio::test]
+#[ignore]
+async fn a_participant_who_may_not_see_the_approval_reads_no_approval_wait() {
+    let h = harness().await;
+    let t = tenant();
+    let (id, _) = asked(&h, &t).await;
+    let conv = Uuid::parse_str(&id).unwrap();
+    took_part(&t, conv, "bob").await;
+    // A later event, so bob's stream shows what follows the hidden wait.
+    sqlx::query(
+        "insert into conversation_events (tenant_id, conversation, seq, kind, data) \
+         values ($1, $2, 4, 'message', '{\"role\": \"assistant\", \"text\": \"later\"}')",
+    )
+    .bind(t.as_str())
+    .bind(conv)
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+    let got = read_sse(&h.app(&t, "bob").await, &id, None, 3).await;
+    assert_eq!(got.iter().map(|e| e.id).collect::<Vec<_>>(), vec![1, 2, 4]);
+    let text = serde_json::to_string(&got.iter().map(|e| &e.data).collect::<Vec<_>>()).unwrap();
+    assert!(
+        !text.contains("ann@example.com") && !text.contains("forms.test"),
+        "{text}"
+    );
+    // The requester still reads the whole approval.
+    let got = read_sse(&h.app(&t, "ann").await, &id, None, 3).await;
+    assert_eq!(got[2].data["approval"]["args"], form_args());
+    assert_eq!(
+        got[2].data["approval"]["requested_by"]["email"],
+        "ann@example.com"
+    );
+}
+
 #[tokio::test]
 #[ignore]
 async fn ask_emits_approval_wait_with_the_approval() {
@@ -2266,7 +2302,7 @@ fn debug_app(h: &Harness, who: &Who, enabled: bool, eve: bool) -> Who {
 }
 
 async fn make_admin(t: &TenantId, member: &str) {
-    sqlx::query("update members set is_admin = true where tenant_id = $1 and id = $2")
+    sqlx::query("update members set role = 'admin' where tenant_id = $1 and id = $2")
         .bind(t.as_str())
         .bind(member)
         .execute(&common::admin_pool().await)
@@ -3036,6 +3072,41 @@ async fn post_private(
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
+}
+
+/// A member removed mid-turn (a WorkOS membership gone, no directory sync) gets no new turn token:
+/// neither a renewal nor a new turn's, though the turn is still open.
+#[tokio::test]
+#[ignore]
+async fn a_removed_member_gets_no_renewed_or_new_turn_token() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    start(&h, &t, "hello").await;
+    let started = h.fake.seen()[0].bearer.clone().unwrap();
+    let app = mandate::mcp::router(h.conv.app.clone()).merge(registry_routes(h.conv.clone()));
+    let report = |turn: &str| json!({ "event": "turn.started", "session_id": "wrun_FAKE01", "channel": "http", "turn_id": turn });
+    let (status, body) = post_private(
+        &app,
+        "/private/v1/sessions/report",
+        &started,
+        report("turn_1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let held = body["assertion"].as_str().unwrap().to_owned();
+    let mut tx = h.store.begin(&t).await.unwrap();
+    let ann = MemberId::parse("ann").unwrap();
+    mandate::identity::remove_member(&mut tx, &ann, mandate::events::Actor::System)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let renew = json!({ "session_id": "wrun_FAKE01" });
+    let (status, _) = post_private(&app, "/private/v1/assertions/renew", &held, renew).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) =
+        post_private(&app, "/private/v1/sessions/report", &held, report("turn_2")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 /// Channels off (docs/channels.md 13, ORY-89): eve still reports a web turn to the registry and

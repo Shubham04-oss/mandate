@@ -54,6 +54,7 @@ const templates: Record<string, Template> = {
       email: "raya@acme.com",
       requester: "Priya Shah",
       agent: "Raya's agent",
+      agentInline: "Raya's agent",
       organization: "Acme",
       url: "https://app.oryxa.in/approvals",
       expiresIn: "1 hour",
@@ -97,7 +98,7 @@ async function plainText(el: React.ReactElement) {
 }
 
 const preview = process.argv.includes("--preview");
-// The pictures live in the web app (web/public/email), which serves them at app.oryxa.in/email.
+// The logo images live in the web app (web/public/email), which serves them at app.oryxa.in/email.
 const assets = preview
   ? "../../web/public/email"
   : (process.env.EMAIL_ASSETS ?? "https://app.oryxa.in/email");

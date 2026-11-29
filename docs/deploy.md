@@ -390,12 +390,18 @@ ECS replaces it if the collector exits.
 event queue and its dead-letter queue, the `mandate-dev` configuration set (TLS required), a rule on
 the default EventBridge bus that forwards SES bounces and complaints for that set to the
 `mandate-dev-email-feedback` queue (only that rule may write to it), and the core's permission to
-`ses:SendEmail` as `oryxa.in` through that set only. Today it sends one email: "approval waiting",
-to everyone who may decide a new approval.
+`ses:SendEmail` as `oryxa.in` through that set only. It sends "approval waiting" to everyone who
+may decide a new approval, and, since WorkOS's own emails are switched off, every auth and
+invitation email: sign-in codes, email verification codes, password reset links and invitations.
+The core reads those from WorkOS's events (`magic_auth.created`, `email_verification.created`,
+`password_reset.created`, `invitation.created`, `invitation.resent`) every 2 seconds, fetches each
+code, link or invitation by id when it sends, and claims each in `auth_email_sends` so none goes out
+twice. With email off, nobody receives these, so keep WorkOS's emails on in its dashboard until
+`email_enabled` is on and each one has been checked live.
 
 Before you turn it on: the `oryxa.in` identity must be verified in SES ap-south-1 with DKIM and the
 `mail.oryxa.in` MAIL FROM (done outside tofu), the account out of the SES sandbox, and the email
-pictures served at `https://app.oryxa.in/email/` (the web app's deploy). SES charges about $0.10 per
+logo served at `https://app.oryxa.in/email/` (the web app's deploy). SES charges about $0.10 per
 1,000 emails.
 
 ```sh
@@ -525,7 +531,7 @@ tofu apply dev.tfplan
 gh workflow run deploy.yml --ref main            # rolls the core and eve onto the new env and secrets
 ```
 
-**4. WhatsApp and SMS (Twilio).** In the Twilio console: buy one number for the
+**4. WhatsApp and SMS (Twilio).** SMS is halted for now (channels.md 1): only WhatsApp is live. In the Twilio console: buy one number for the
 environment (shared by every org), register it as a WhatsApp sender (needs the Meta business
 verification Twilio walks you through), and create an approval card template in the Content Template
 Builder (quick-reply buttons *Approve* and *Deny*) and submit it for WhatsApp approval. The core

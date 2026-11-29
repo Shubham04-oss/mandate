@@ -10,6 +10,7 @@ locals {
     "posthog" = [
       "approval.requested.v1", "approval.decided.v1", "conversation.started.v1", "conversation.finished.v1",
       "grant.created.v1", "grant.revoked.v1", "member.created.v1", "member.updated.v1", "member.removed.v1",
+      "member.role_changed.v1",
       "organization.created.v1", "member.signed_up.v1", "member.signed_in.v1", "organization.chosen.v1",
       "setting.changed.v1", "email.sent.v1", "email.bounced.v1", "email.complained.v1",
       "channel.installed.v1", "channel.updated.v1", "channel.removed.v1", "channel_identity.linked.v1",

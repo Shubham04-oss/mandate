@@ -111,8 +111,6 @@ pub enum ConversationError {
     Db(#[from] sqlx::Error),
     #[error(transparent)]
     Eve(#[from] EveError),
-    #[error("the approval could not be shown")]
-    View,
 }
 
 /// A plain lock: no one holds it across an await, and a panic elsewhere does not poison the count.
@@ -125,7 +123,7 @@ type StreamKey = (TenantId, MemberId);
 
 pub struct Conversations {
     pub app: Arc<AppState>,
-    /// The web API's state: an `approval_wait` carries the inbox's own view of the approval.
+    /// The web API's state.
     pub api: Arc<ApiState>,
     pub eve: EveClient,
     pub guard: Arc<dyn Guard>,
@@ -575,7 +573,7 @@ impl Conversations {
         for ((f, p), who) in facts.iter().zip(prepared).zip(&whos) {
             // Accountable: the speaker, or the run's creator.
             let speaker = speakers.of(f).unwrap_or(&c.member);
-            apply(&mut tx, &self.api, id, (who, speaker), f, p, &mut answers).await?;
+            apply(&mut tx, id, (who, speaker), f, p, &mut answers).await?;
             if f.kind == "delivery.consumed" && c.space.is_some() {
                 // A channel conversation's member messages never pass `send`: log them here.
                 if let Some(text) = consumed_text(&f.data) {
@@ -717,7 +715,6 @@ enum Prepared {
 
 async fn apply(
     tx: &mut Tx,
-    api: &ApiState,
     id: Uuid,
     // The relay's assertion and its speaker, whom `who` names as a member principal.
     (who, speaker): (&Assertion, &MemberId),
@@ -773,18 +770,9 @@ async fn apply(
                 Some((Decision::Ask, tool, args)) => {
                     let approval = ask(tx, (who, speaker), &tool, &args).await?;
                     link(tx, approval, id, interaction).await?;
-                    // The owner is who reads this conversation, so `can_decide` is theirs.
-                    let viewer = Session {
-                        tenant: who.tenant.clone(),
-                        member: speaker.clone(),
-                        is_admin: false,
-                    };
-                    let view =
-                        approvals::view_one(tx, api, &viewer, approval, OffsetDateTime::now_utc())
-                            .await
-                            .map_err(|_| ConversationError::View)?
-                            .ok_or(ConversationError::View)?;
-                    push(tx, id, "approval_wait", json!({ "approval": view })).await?;
+                    // Only the id: each reader gets the inbox's view of it, if they may see it.
+                    let ev = json!({ "approval": { "id": approval.to_string() } });
+                    push(tx, id, "approval_wait", ev).await?;
                 }
                 // The core lets it run unattended; its MCP gate decides again when eve calls.
                 Some((Decision::Run, ..)) => {
@@ -2104,11 +2092,13 @@ async fn events(
             if t.polls % SESSION_RECHECK_POLLS == 0 && !t.signed_in().await {
                 return None;
             }
-            match read_events(&t.s.app.store, &t.session.tenant, t.id, t.after).await {
-                Ok(rows) if !rows.is_empty() => t.buf.extend(rows),
+            match read_events(&t.api, &t.session, t.id, t.after).await {
+                Ok((rows, _)) if !rows.is_empty() => t.buf.extend(rows),
+                // Read past events this viewer may not see, so the next poll starts after them.
+                Ok((_, Some(last))) => t.after = last,
                 Ok(_) => tokio::time::sleep(t.s.poll).await,
                 Err(e) => {
-                    tracing::warn!(error = %e, "reading conversation events failed");
+                    tracing::warn!(error = ?e, "reading conversation events failed");
                     return None;
                 }
             }
@@ -2118,13 +2108,15 @@ async fn events(
 }
 
 // ponytail: each open stream polls Postgres every `poll`; LISTEN/NOTIFY when that costs too much.
+/// The events after `after` this viewer may read, and the last seq looked at. An `approval_wait`
+/// is rendered for the viewer by the approvals inbox's rule, and left out if they may not see it.
 async fn read_events(
-    store: &store::Store,
-    tenant: &TenantId,
+    api: &ApiState,
+    viewer: &Session,
     id: Uuid,
     after: i64,
-) -> Result<Vec<(i64, String, Value)>, StoreError> {
-    let mut tx = store.begin(tenant).await?;
+) -> Result<(Vec<(i64, String, Value)>, Option<i64>), ApiError> {
+    let mut tx = api.store.begin(&viewer.tenant).await?;
     let rows: Vec<(i64, String, sqlx::types::Json<Value>)> = sqlx::query_as(
         "select seq, kind, data from conversation_events \
          where tenant_id = current_setting('mandate.tenant', true) and conversation = $1 and seq > $2 \
@@ -2133,8 +2125,27 @@ async fn read_events(
     .bind(id)
     .bind(after)
     .fetch_all(&mut *tx)
-    .await?;
-    Ok(rows.into_iter().map(|(s, k, d)| (s, k, d.0)).collect())
+    .await
+    .map_err(StoreError::from)?;
+    let last = rows.last().map(|r| r.0);
+    let now = OffsetDateTime::now_utc();
+    let mut out = Vec::with_capacity(rows.len());
+    for (seq, kind, data) in rows {
+        let mut data = data.0;
+        if kind == "approval_wait" {
+            let approval = data["approval"]["id"]
+                .as_str()
+                .and_then(|a| Uuid::parse_str(a).ok());
+            let view = match approval {
+                Some(a) => approvals::view_one(&mut tx, api, viewer, a, now).await?,
+                None => None,
+            };
+            let Some(view) = view else { continue };
+            data = json!({ "approval": view });
+        }
+        out.push((seq, kind, data));
+    }
+    Ok((out, last))
 }
 
 /// `/v1/conversations…`, for `api::with_routes`: its session, CSRF, CORS, body and time limits

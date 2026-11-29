@@ -328,8 +328,7 @@ async fn serve() -> Result<()> {
             sc.fire_queue,
         )));
     }
-    let (email, feedback) = email(&store, &aws, workos_client)?.unzip();
-    let feedback = feedback.flatten();
+    let (email, email_tasks) = email(&store, &aws, workos_client)?.unzip();
     if let Some(e) = &email {
         consumers.push(mandate::events::consumer("email", e.clone()));
     }
@@ -343,7 +342,7 @@ async fn serve() -> Result<()> {
     consumers.push(mandate::events::consumer("member-request-notify", notify));
     let mut events = mandate::events::start(&store, &aws, consumers).await?;
     events.extend(fire);
-    events.extend(feedback);
+    events.extend(email_tasks.into_iter().flatten());
     events.push(mandate::api::approvals::spawn_expiry_sweep(store.clone()));
     events.push(mandate::pending::sweep::spawn_sweep(store.clone()));
     events.push(session::spawn_sweep(
@@ -501,43 +500,57 @@ fn posthog_client() -> Result<Option<Posthog>> {
     Ok(Some(Posthog::new(&host, key)?))
 }
 
-/// Email through SES and its bounce and complaint feedback; off unless
-/// `MANDATE_EMAIL_CONFIGURATION_SET` is set, and then it needs its templates, WorkOS (for
-/// organization names) and the web origin (for links).
-#[allow(clippy::type_complexity)]
+type Tasks = Vec<tokio::task::JoinHandle<()>>;
+
+/// Email through SES: the event subscriber, the auth and invitation emails from WorkOS's events,
+/// and bounce and complaint feedback; off unless `MANDATE_EMAIL_CONFIGURATION_SET` is set, and
+/// then it needs its templates, WorkOS (for codes and names) and the web origin (for links).
 fn email(
     store: &Store,
     aws: &aws_config::SdkConfig,
     workos: Option<workos::Client>,
-) -> Result<Option<(Arc<Email>, Option<tokio::task::JoinHandle<()>>)>> {
-    use mandate::email::{Ses, WorkosOrgs, feedback, templates::Templates};
+) -> Result<Option<(Arc<Email>, Tasks)>> {
+    use mandate::email::auth::{AuthMail, WorkosAuth};
+    use mandate::email::{Ses, WorkosNames, feedback, templates::Templates};
     use mandate::events::email::TEMPLATES;
     let Ok(configuration_set) = env("MANDATE_EMAIL_CONFIGURATION_SET") else {
         tracing::info!("MANDATE_EMAIL_CONFIGURATION_SET not set: no email is sent");
         return Ok(None);
     };
     let dir = std::env::var("MANDATE_EMAIL_TEMPLATES").unwrap_or_else(|_| "/app/emails".into());
-    let templates = Templates::load(Path::new(&dir), TEMPLATES)?;
+    let required = [TEMPLATES, mandate::email::auth::TEMPLATES].concat();
+    let templates = Arc::new(Templates::load(Path::new(&dir), &required)?);
     let workos = workos.ok_or("email needs WORKOS_API_KEY and WORKOS_CLIENT_ID")?;
+    let web_origin = env("MANDATE_WEB_ORIGIN")?;
+    let ses: Arc<Ses> = Arc::new(Ses::new(aws, configuration_set));
+    let names = Arc::new(WorkosNames(workos.clone()));
     let handler = Arc::new(Email::new(
         store.clone(),
-        Arc::new(templates),
-        Arc::new(Ses::new(aws, configuration_set)),
-        Arc::new(WorkosOrgs(workos)),
-        &env("MANDATE_WEB_ORIGIN")?,
+        templates.clone(),
+        ses.clone(),
+        names.clone(),
+        &web_origin,
     ));
-    let feedback = match env("MANDATE_EMAIL_FEEDBACK_QUEUE") {
-        Ok(queue) => Some(tokio::spawn(feedback::run(
+    let auth = AuthMail::new(
+        store.clone(),
+        templates,
+        ses,
+        names,
+        Arc::new(WorkosAuth(workos)),
+        &web_origin,
+    );
+    let mut tasks = vec![tokio::spawn(auth.run())];
+    match env("MANDATE_EMAIL_FEEDBACK_QUEUE") {
+        Ok(queue) => tasks.push(tokio::spawn(feedback::run(
             store.clone(),
             aws_sdk_sqs::Client::new(aws),
             queue,
         ))),
         Err(_) => {
-            tracing::warn!("MANDATE_EMAIL_FEEDBACK_QUEUE not set: bounces are not suppressed");
-            None
+            tracing::warn!("MANDATE_EMAIL_FEEDBACK_QUEUE not set: bounces are not suppressed")
         }
-    };
-    Ok(Some((handler, feedback)))
+    }
+    Ok(Some((handler, tasks)))
 }
 
 /// What the channels need from the environment (docs/channels.md 13); off unless

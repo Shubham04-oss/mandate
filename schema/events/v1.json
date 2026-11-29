@@ -646,6 +646,39 @@
       ]
     },
     {
+      "description": "The member's org role changed (in WorkOS, followed here, or through Mandate).",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "member.role_changed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "member": {
+              "type": "string"
+            },
+            "role": {
+              "$ref": "#/$defs/Role"
+            },
+            "actor": {
+              "$ref": "#/$defs/Actor"
+            }
+          },
+          "required": [
+            "member",
+            "role",
+            "actor"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
       "type": "object",
       "properties": {
         "type": {
@@ -1453,6 +1486,15 @@
       "enum": [
         "guard_blocked",
         "guard_error"
+      ]
+    },
+    "Role": {
+      "description": "A member's org role, as the WorkOS role slug names it.",
+      "type": "string",
+      "enum": [
+        "owner",
+        "admin",
+        "member"
       ]
     },
     "SignInMethod": {

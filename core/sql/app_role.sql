@@ -56,6 +56,11 @@ grant select, insert, delete on email_sends to :"role";
 grant update (sent_at) on email_sends to :"role";
 -- Suppressions are only ever added; an address comes off the list by hand.
 grant select, insert on email_suppressions to :"role";
+-- Auth and invitation emails (RLS-free, ids only): the cursor moves forward; a claim is
+-- released (deleted) only when SES refused the send for now.
+grant select, insert, update on auth_email_cursor to :"role";
+grant select, insert, delete on auth_email_sends to :"role";
+grant update (sent_at) on auth_email_sends to :"role";
 
 -- Conversations (RLS forced). The core moves only a conversation's state, eve session and cursor;
 -- relayed events, approval links and calls are append-only.

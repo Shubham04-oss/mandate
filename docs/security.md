@@ -52,6 +52,25 @@
 - If WorkOS can't be reached, the stored membership is used for up to 1 hour after the last good
   check, then requests answer 503 until WorkOS answers again. So stale admin rights last at most 1 hour.
 - The org picker comes before sign-in finishes, so it shows no tenant data (no people or agent counts).
+- In Mandate, roles change through `PATCH /v1/org/members/{id}/role`, decided on WorkOS's current
+  roles (the caller's and the target's), not the stored ones: an owner sets any role, an admin moves
+  people between member and admin only, a member can't. Through Mandate the last WorkOS owner can't
+  stop being owner (role changes are serialized per org to keep that true); WorkOS's dashboard can
+  still do it. WorkOS changes first and is the source of truth; a member who never signed in has no
+  WorkOS user, so their role can't be changed until they do.
+
+## Removal
+
+- A member leaves one way, whatever noticed it (a directory event, a WorkOS membership event in the
+  60-second sync, or the session re-check), in one transaction: grants to them and to their personal agent, their unspent
+  approvals (asked for or given), their team rows and sessions go, their personal agent is disabled,
+  their linked channel accounts are unlinked, and `member.removed.v1` is published. A turn token
+  for a removed member is neither renewed nor re-minted, and the gate refuses its next tool call. Removal needs WorkOS's current answer for that user in that
+  org: an old event for someone active again, or an outage, removes no one.
+- Grants a member gave others stay after they leave (`granted_by` still names them), so teammates
+  don't lose access without warning.
+- A deleted team loses its members and grants; its bots are disabled, with their grants and unspent
+  approvals gone.
 
 ## Browser egress
 
@@ -132,6 +151,13 @@ logs go to CloudWatch only, as before.
 - **One bad address can't hold up the rest:** an email SES rejects for good (`BadRequestException`,
   `MessageRejected`) keeps its claim and is not retried, and the other deciders still get theirs;
   only errors that can pass (throttling, outages) retry, since the queue is ordered per organization.
+- **Auth and invitation emails** (`core/src/email/auth.rs`): sent from WorkOS's own events, which
+  carry only the object's id. The code, reset token or invitation token is fetched from WorkOS when
+  the email is sent and exists only in that email: never stored, logged, traced, or put in a Mandate
+  event. Reset and invitation links point into the app (`/reset-password`, `/invite`), never to
+  WorkOS. An expired code, a withdrawn invitation and a suppressed address are skipped. The first run
+  reads only the last 2 minutes of events, so turning email on never mails old codes or invitations.
+  Claims (`auth_email_sends`) and the cursor hold WorkOS event ids only.
 
 ## Dev network (infra/envs/dev)
 
@@ -173,6 +199,8 @@ The core is in front of every channel and behind it ([channels.md](channels.md) 
   turn, so a compromised eve can post guarded text into any channel with a live thread). Every call
   is re-checked: a non-loopback peer, a live installation, an allowlisted method, and a channel that
   heard from a person in the last 24 hours. Impersonation fields are stripped and unfurls are off.
+  eve can't send a control whose `action_id` starts `mandate:` (anywhere in a message), and can't
+  edit or delete a card the core posted (`channel_messages.external_ref`).
 - **Guarded on the way out.** Every person-visible string of an outgoing message (unknown block
   types are refused, not passed) passes the output guard; a stream or an edited message is guarded
   whole, at most once a second. A block or a guard error withholds it (fail closed): the guard's
@@ -185,6 +213,8 @@ The core is in front of every channel and behind it ([channels.md](channels.md) 
   Slack's upload URLs and file URLs reach eve only as proxy URLs; the proxy fetches only this team's
   files from `files.slack.com`, resolves Slack's hosts to public addresses only and follows no
   redirect.
+- **SMS is halted** until the sender-identity decision (Twilio's `From` can be spoofed): an SMS
+  webhook is refused even when validly signed, and eve can send none ([channels.md](channels.md) 1).
 - **Phones (Twilio).** Twilio's signature (HMAC-SHA1 over the public URL and the sorted form,
   constant time) is checked before anything else; a replay is caught by its `MessageSid`. eve gets
   a re-signature made with a separate key, never Twilio's token, and sends only `To`, `From` (the

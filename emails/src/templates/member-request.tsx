@@ -1,4 +1,4 @@
-import { Action, Ember, GlassNote, Layout, Ledger } from "../layout.tsx";
+import { Action, Ember, Layout, Ledger, Note } from "../layout.tsx";
 
 export const subject = "{{requester}} asked you something";
 
@@ -16,10 +16,9 @@ export default function MemberRequest(p: {
       assets={p.assets}
       title={`${p.requester} asked you something`}
       preview={`${p.requester} asked you something through ${p.agent}.`}
-      scene="moon-dawn-v2"
       headline={`${p.requester} asked you something.`}
       sub={`${p.requester} asked you through ${p.agent}. You decide whether to answer, decline, or let your own agent draft a reply for you to approve.`}
-      chip={
+      label={
         <>
           <Ember />
           Needs you
@@ -27,7 +26,7 @@ export default function MemberRequest(p: {
       }
       // Generic on purpose: the question shows only after sign-in (lock screens, previews).
       feature={
-        <GlassNote label={`${p.requester} is asking`} value="A question" expiresIn={p.expiresIn} />
+        <Note label={`${p.requester} is asking`} value="A question" expiresIn={p.expiresIn} />
       }
       caption={{
         title: "Why you're getting this",

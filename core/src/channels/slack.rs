@@ -602,6 +602,11 @@ fn collect(v: &Value, out: &mut String) -> Result<(), ChannelError> {
         }
         Value::Array(a) => a.iter().try_for_each(|x| collect(x, out))?,
         Value::Object(m) => {
+            // Only the core's own cards carry its buttons: eve can't dress one up.
+            let ours = m.get("action_id").and_then(Value::as_str);
+            if ours.is_some_and(|a| a.starts_with("mandate:")) {
+                return Err(ChannelError::Refused);
+            }
             if let Some(t) = m.get("type") {
                 let known = t.as_str().is_some_and(|t| KNOWN_TYPES.contains(&t));
                 if !known {
@@ -1396,6 +1401,27 @@ mod tests {
                 .unwrap(),
             ""
         );
+    }
+
+    #[test]
+    fn eve_cannot_send_a_mandate_button_anywhere_in_a_message() {
+        let a = adapter();
+        let button = |id: &str| {
+            json!({ "type": "button", "action_id": id, "value": "d1.x.y",
+            "text": { "type": "plain_text", "text": "Approve" } })
+        };
+        for id in ["mandate:decide", "mandate:decide:1", "mandate:other"] {
+            let top = json!({ "blocks": [{ "type": "actions", "elements": [button(id)] }] });
+            assert!(a.visible_text("chat.postMessage", &top).is_err(), "{id}");
+            // Nested in a legacy attachment's blocks, and on an edit.
+            let nested = json!({ "attachments": [{ "blocks": [{ "type": "section",
+                "text": { "type": "mrkdwn", "text": "hi" }, "accessory": button(id) }] }] });
+            assert!(a.visible_text("chat.postMessage", &nested).is_err(), "{id}");
+            assert!(a.visible_text("chat.update", &top).is_err(), "{id}");
+        }
+        let own =
+            json!({ "blocks": [{ "type": "actions", "elements": [button("eve_input:abc")] }] });
+        assert!(a.visible_text("chat.postMessage", &own).is_ok());
     }
 
     #[test]

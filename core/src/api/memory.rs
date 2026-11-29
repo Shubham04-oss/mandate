@@ -39,7 +39,7 @@ async fn list(
     let audience = match (q.scope.as_str(), q.space) {
         ("member", None) => Audience::Member(session.member.clone()),
         ("space", Some(space)) => {
-            if !session.is_admin {
+            if !session.is_admin() {
                 return Err(ApiError::forbidden());
             }
             Audience::Space(SpaceId::parse(&space).map_err(|_| ApiError::invalid_input())?)
@@ -80,7 +80,7 @@ async fn forget(
 ) -> Result<StatusCode, ApiError> {
     let id = Uuid::parse_str(&raw).map_err(|_| ApiError::not_found())?;
     match memory
-        .forget_on_web(&session.tenant, id, &session.member, session.is_admin)
+        .forget_on_web(&session.tenant, id, &session.member, session.is_admin())
         .await?
     {
         Forget::Done => Ok(StatusCode::NO_CONTENT),
