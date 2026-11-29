@@ -27,6 +27,23 @@ export const clock: Pref<Clock> = {
 	store: (v) => v,
 };
 
+/** The left rail shows its labels. */
+export const sidebarExpanded: Pref<boolean> = {
+	key: "mandate.sidebar",
+	parse: (v) => v === "1",
+	store: (v) => (v ? "1" : "0"),
+};
+
+/** Which view the panel on Home's planet card shows. */
+export const homeViews = ["agents", "feed", "conversations", "access"] as const;
+export type HomeView = (typeof homeViews)[number];
+
+export const homeView: Pref<HomeView> = {
+	key: "mandate.home-view",
+	parse: (v) => homeViews.find((view) => view === v) ?? "agents",
+	store: (v) => v,
+};
+
 export const desktopNotifications: Pref<boolean> = {
 	key: "mandate.notify",
 	parse: (v) => v === "1",

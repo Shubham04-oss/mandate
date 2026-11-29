@@ -30,7 +30,7 @@ function ChooseOrganization() {
 	if (!pending || !orgs?.length) return <StartAgain />;
 
 	return (
-		<AuthLayout scene="harbour">
+		<AuthLayout scenes="sign-in">
 			<AuthForm label="Choose an organization">
 				<Title>Choose an organization</Title>
 				<Lead>You belong to more than one.</Lead>

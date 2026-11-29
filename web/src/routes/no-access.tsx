@@ -24,7 +24,7 @@ export const Route = createFileRoute("/no-access")({
 function NoAccess() {
 	const [email] = useState(() => readFlow().email);
 	return (
-		<AuthLayout scene="gate">
+		<AuthLayout scenes="sign-in">
 			<AuthStatus label="No access yet" alert>
 				<StatusIcon icon="cross-circle" tone="danger" />
 				<Title>No access yet</Title>

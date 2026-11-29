@@ -36,7 +36,7 @@ function VerifyEmail() {
 	if (!pending) return <StartAgain />;
 
 	return (
-		<AuthLayout scene="bottles">
+		<AuthLayout scenes="sign-up">
 			<AuthForm
 				label="Verify your email"
 				onSubmit={(data) =>

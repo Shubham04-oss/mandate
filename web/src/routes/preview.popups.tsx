@@ -1,7 +1,8 @@
 import { createFileRoute, notFound } from "@tanstack/react-router";
 import { useState } from "react";
 import { toast } from "sonner";
-import { sceneUrl, Wordmark } from "#/components/auth/auth-layout.tsx";
+import { sceneUrl } from "#/components/auth/auth-layout.tsx";
+import { Wordmark } from "#/components/brand/logo.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import {
 	AlertDialog,
@@ -165,7 +166,7 @@ function WelcomeDialog() {
 			</DialogTrigger>
 			<DialogContent scene className="w-[480px]">
 				<DialogScene
-					src={sceneUrl("crows-nest")}
+					src={sceneUrl("galaxy-tilted")}
 					variant="hero"
 					position="center 55%"
 				>
@@ -235,7 +236,7 @@ function InviteDialog() {
 				Invite
 			</DialogTrigger>
 			<DialogContent scene>
-				<DialogScene src={sceneUrl("harbour")} />
+				<DialogScene src={sceneUrl("cluster-violet")} />
 				<DialogBody>
 					<DialogIcon>
 						<Icon name="user" />
@@ -354,7 +355,7 @@ function RemoveDialog() {
 function AgentToast() {
 	return (
 		<SceneToast
-			scene={sceneUrl("bottles")}
+			scene={sceneUrl("nebula-ring")}
 			avatar={sample.agent.avatar}
 			title="Your agent finished a task"
 			description="4 sources read · 1 needs your approval"
@@ -370,7 +371,7 @@ function AgentToast() {
 function ApprovalToast() {
 	return (
 		<SceneToast
-			scene={sceneUrl("harbour")}
+			scene={sceneUrl("cluster-violet")}
 			avatar={sample.org.inviter.avatar}
 			title="Raya approved your request"
 			description="Q3 revenue figures · the answer is ready"
@@ -393,7 +394,7 @@ function TeamHoverCard() {
 					aria-hidden="true"
 					className="scene scene-fade-b scene-dim h-[72px]"
 					style={{
-						backgroundImage: `url(${sceneUrl("harbour")})`,
+						backgroundImage: `url(${sceneUrl("cluster-violet")})`,
 						backgroundPosition: "center 60%",
 					}}
 				/>
@@ -440,8 +441,8 @@ function NothingWaiting() {
 		<Empty className="h-[300px] w-[420px] flex-none justify-end gap-2 bg-sea-deep pb-[34px]">
 			<i
 				aria-hidden="true"
-				className="absolute inset-0 bg-[length:180px_auto] bg-[position:center_16px] bg-no-repeat opacity-[0.42]"
-				style={{ backgroundImage: "url(/scenes/ship-lines.webp)" }}
+				className="absolute inset-0 bg-cover bg-center opacity-[0.55]"
+				style={{ backgroundImage: "url(/scenes/eclipse-corona-2048.webp)" }}
 			/>
 			<EmptyHeader className="relative">
 				<EmptyTitle className="text-white">Nothing waiting for you</EmptyTitle>

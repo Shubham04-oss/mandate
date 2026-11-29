@@ -33,7 +33,7 @@ function Sso() {
 	});
 
 	return (
-		<AuthLayout scene="harbour">
+		<AuthLayout scenes="sign-in">
 			<AuthForm
 				label="Sign in with single sign-on"
 				onSubmit={(data) =>
