@@ -3,7 +3,7 @@ use mandate::assertion::Assertion;
 use mandate::ids::{AgentId, MemberId, TenantId, ToolId};
 use mandate::policy::Effect;
 use mandate::tools::browser::{BrowserBackend, Page, ReadPage, SubmitForm};
-use mandate::tools::{Catalog, Tool, ToolError};
+use mandate::tools::{Catalog, GrantRule, Tool, ToolError};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -38,10 +38,11 @@ impl BrowserBackend for Fake {
 fn who() -> Assertion {
     Assertion {
         tenant: TenantId::parse("t1").unwrap(),
-        member: MemberId::parse("m1").unwrap(),
+        member: Some(MemberId::parse("m1").unwrap()),
         agent: AgentId::parse("a1").unwrap(),
         space: None,
         principal: None,
+        run: None,
         conversation: None,
         thread: None,
         body: None,
@@ -213,6 +214,19 @@ fn catalog_looks_up_tools_and_schemas_are_objects() {
     assert_eq!(t.input_schema()["additionalProperties"], false);
     assert_eq!(cat.ids().len(), 2);
     assert!(cat.get(&ToolId::parse("web.nope").unwrap()).is_none());
+}
+
+#[test]
+fn todays_tools_need_their_own_grant_and_key_no_side_effect() {
+    let b: Arc<dyn BrowserBackend> = Arc::new(Fake(String::new()));
+    let tools: [Arc<dyn Tool>; 2] = [
+        Arc::new(ReadPage::new(b.clone(), vec![])),
+        Arc::new(SubmitForm::new(b)),
+    ];
+    for t in tools {
+        assert_eq!(t.grant(), GrantRule::Own, "{}", t.id());
+        assert!(!t.idempotent(), "{}", t.id());
+    }
 }
 
 /// The AgentCore backend for live tests, or None when MANDATE_BROWSER_ID or credentials are absent.

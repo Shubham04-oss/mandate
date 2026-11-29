@@ -17,7 +17,7 @@ export const Route = createFileRoute("/email-verified")({
 
 function EmailVerified() {
 	return (
-		<AuthLayout scene="bay">
+		<AuthLayout scenes="sign-up">
 			<AuthStatus label="Email verified">
 				<StatusIcon icon="check-circle" tone="ok" />
 				<Title>Email verified</Title>

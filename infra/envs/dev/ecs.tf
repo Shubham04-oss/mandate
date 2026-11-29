@@ -105,6 +105,22 @@ locals {
     MANDATE_WHATSAPP_FROM          = var.whatsapp_from
     MANDATE_EVE_TWILIO_WEBHOOK_URL = local.eve_twilio_webhook_url
   } : {}
+  # The core's agent tools (docs/tools.md 10): memory, web search and schedules, each with its switch.
+  # eve gets nothing new: it calls these only through the core's MCP tools.
+  core_tools_environment = merge(var.memory_enabled ? {
+    MANDATE_MEMORY_ID          = aws_bedrockagentcore_memory.main[0].id
+    MANDATE_QUEUE_MEMORY_PURGE = aws_sqs_queue.consumer["memory-purge"].url
+    } : {}, var.web_search_enabled ? {
+    MANDATE_WEB_SEARCH_REGION = local.web_search_region
+    } : {}, var.schedules_enabled ? {
+    MANDATE_SCHEDULE_GROUP      = aws_scheduler_schedule_group.main[0].name
+    MANDATE_SCHEDULE_TARGET_ARN = aws_sqs_queue.schedule_fire[0].arn
+    MANDATE_SCHEDULE_ROLE_ARN   = aws_iam_role.scheduler[0].arn
+    MANDATE_SCHEDULE_DLQ_ARN    = aws_sqs_queue.schedule_deliver_dead_letter[0].arn
+    MANDATE_SCHEDULE_FIRE_QUEUE = aws_sqs_queue.schedule_fire[0].url
+    MANDATE_QUEUE_SCHEDULE_SYNC = aws_sqs_queue.consumer["schedule-sync"].url
+    MANDATE_QUEUE_SCHEDULE_RUN  = aws_sqs_queue.consumer["schedule-run"].url
+  } : {})
   core_environment = merge({
     RDS_CA_PEM         = local.rds_ca_pem
     AWS_REGION         = var.region
@@ -117,15 +133,18 @@ locals {
     MANDATE_EVE_URL     = "http://eve.${local.internal}:3000"
     MANDATE_EVENT_BUS   = awscc_eventsv2_event_bus.main.event_bus_arn
     # One MANDATE_QUEUE_<NAME> per consumer (lane F's consumer kit).
-    MANDATE_QUEUE_AGENT_RESUME = aws_sqs_queue.consumer["agent-resume"].url
-    MANDATE_QUEUE_POSTHOG      = aws_sqs_queue.consumer["posthog"].url
-    MANDATE_BROWSER_ID         = aws_bedrockagentcore_browser.main.browser_id
-    MANDATE_GUARDRAIL_ID       = aws_bedrock_guardrail.main.guardrail_id
-    MANDATE_GUARDRAIL_VERSION  = aws_bedrock_guardrail_version.main.version
+    MANDATE_QUEUE_AGENT_RESUME          = aws_sqs_queue.consumer["agent-resume"].url
+    MANDATE_QUEUE_POSTHOG               = aws_sqs_queue.consumer["posthog"].url
+    MANDATE_QUEUE_MEMBER_REQUEST_NOTIFY = aws_sqs_queue.consumer["member-request-notify"].url
+    MANDATE_BROWSER_ID                  = aws_bedrockagentcore_browser.main.browser_id
+    MANDATE_GUARDRAIL_ID                = aws_bedrock_guardrail.main.guardrail_id
+    MANDATE_GUARDRAIL_VERSION           = aws_bedrock_guardrail_version.main.version
+    MANDATE_SCREEN_GUARDRAIL_ID         = aws_bedrock_guardrail.screen.guardrail_id
+    MANDATE_SCREEN_GUARDRAIL_VERSION    = aws_bedrock_guardrail_version.screen.version
     }, local.otel_environment, var.telemetry_enabled ? {
     OTEL_SERVICE_NAME = "mandate-core"
     POSTHOG_HOST      = local.posthog_host
-  } : {}, local.debug_environment, local.email_environment, local.core_channels_environment)
+  } : {}, local.debug_environment, local.email_environment, local.core_channels_environment, local.core_tools_environment)
   eve_environment = merge({
     RDS_CA_PEM           = local.rds_ca_pem
     PORT                 = "3000"

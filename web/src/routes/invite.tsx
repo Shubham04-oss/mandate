@@ -63,7 +63,7 @@ function Invite() {
 	if (!token) return <StartAgain />;
 	if (!invitation) {
 		return (
-			<AuthLayout scene="harbour">
+			<AuthLayout scenes="sign-up">
 				<AuthForm label="Invitation">
 					<Title>This invitation isn't available</Title>
 					<Lead>
@@ -79,7 +79,7 @@ function Invite() {
 
 	const email = invitation.email;
 	return (
-		<AuthLayout scene="harbour">
+		<AuthLayout scenes="sign-up">
 			<AuthForm
 				label="Join your team"
 				onSubmit={(data) =>

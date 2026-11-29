@@ -166,6 +166,29 @@ resource "aws_bedrock_guardrail_version" "main" {
   description   = "deployed"
 }
 
+# The injection screen (docs/tools.md 3.5): prompt attacks only, on text the core is about to keep
+# or pass on (memory writes, member requests and answers). Always here, since ask_member has no
+# switch and a guardrail costs nothing until it is called.
+resource "aws_bedrock_guardrail" "screen" {
+  name                      = "${local.name}-screen"
+  description               = "Prompt-attack screen for memory writes and member requests"
+  blocked_input_messaging   = "This text was withheld by the injection screen."
+  blocked_outputs_messaging = "This text was withheld by the injection screen."
+
+  content_policy_config {
+    filters_config {
+      type            = "PROMPT_ATTACK"
+      input_strength  = "HIGH"
+      output_strength = "NONE"
+    }
+  }
+}
+
+resource "aws_bedrock_guardrail_version" "screen" {
+  guardrail_arn = aws_bedrock_guardrail.screen.guardrail_arn
+  description   = "deployed"
+}
+
 resource "aws_iam_role_policy" "core_tools" {
   name = "tools"
   role = aws_iam_role.core_task.name
@@ -173,15 +196,39 @@ resource "aws_iam_role_policy" "core_tools" {
     Version = "2012-10-17"
     Statement = [
       {
-        Effect   = "Allow"
-        Action   = ["bedrock-agentcore:StartBrowserSession", "bedrock-agentcore:StopBrowserSession", "bedrock-agentcore:ConnectBrowserAutomationStream"]
+        # Sessions that outlive a call: reconnect, hand control to a person, and their live view.
+        Effect = "Allow"
+        Action = [
+          "bedrock-agentcore:StartBrowserSession", "bedrock-agentcore:StopBrowserSession", "bedrock-agentcore:ConnectBrowserAutomationStream",
+          "bedrock-agentcore:GetBrowserSession", "bedrock-agentcore:UpdateBrowserStream", "bedrock-agentcore:ConnectBrowserLiveViewStream",
+        ]
         Resource = aws_bedrockagentcore_browser.main.browser_arn
       },
       {
         Effect   = "Allow"
         Action   = "bedrock:ApplyGuardrail"
-        Resource = aws_bedrock_guardrail.main.guardrail_arn
+        Resource = [aws_bedrock_guardrail.main.guardrail_arn, aws_bedrock_guardrail.screen.guardrail_arn]
       },
     ]
+  })
+}
+
+# web.search (docs/tools.md 3.4): AgentCore Web Search exists only in us-east-1, so query text
+# leaves India. The one AWS-owned tool, in that region only.
+locals {
+  web_search_region = "us-east-1"
+}
+
+resource "aws_iam_role_policy" "core_web_search" {
+  count = var.web_search_enabled ? 1 : 0
+  name  = "web-search"
+  role  = aws_iam_role.core_task.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "bedrock-agentcore:InvokeWebSearch"
+      Resource = "arn:aws:bedrock-agentcore:${local.web_search_region}:aws:tool/web-search.v1"
+    }]
   })
 }

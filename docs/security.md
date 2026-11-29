@@ -225,6 +225,85 @@ The core is in front of every channel and behind it ([channels.md](channels.md) 
   assertion, an event, a span or a log; spaces are `sp-` ids. A member who leaves the org is unlinked
   in the removal's transaction.
 
+## Agent tools (ORY-89)
+
+Browser sessions, memory, web search and the injection screen ([tools.md](tools.md) 3). The core
+mediates every call; eve holds no AWS credentials and calls none of these.
+
+- **A browser session is its opener's.** A session outlives one call (30 minutes at most) but is
+  driven only by the speaker who opened it, through the same agent, in the same conversation; any
+  other caller is told it does not exist. One call drives it at a time (the row is locked), and only
+  on the hosts fixed at open: the read allowlist for a read, else that one host. Every page load,
+  redirect hop and frame to another host is blocked before it is sent, a popup fails the call, and a
+  `navigate` action off those hosts is refused before the browser is touched.
+- **Acting asks, and the approval is for that session.** `web.session.act` is External, so a person
+  approves the exact actions; the session id is in the approval's binding, so it cannot be spent on
+  another session.
+- **Person in control.** Only the opener takes over (automation off) and gives control back; while
+  they drive, every agent call but close is refused. Takeover and release are audited. The live
+  view URL is a bearer credential: it goes only to the opener or a decider of a pending approval
+  naming the session, lives 300 seconds, is sent `no-store`, and never reaches eve, a tool result,
+  an event, a span or a log. The AgentCore session id never leaves the core either.
+- **Sessions end.** The sweep closes sessions past their TTL, idle 10 minutes, or whose
+  conversation finished, and stops them at AgentCore; a member's removal closes theirs in the
+  removal transaction. A call that is cancelled drops its CDP connection without stopping the
+  session; AgentCore's own TTL is the backstop for anything the core misses.
+- **Memory is scoped by the core, never by eve.** Namespaces are built from the assertion's ids
+  only (`/mandate/t/<tenant>/m/<member>/`, `/s/<space>/`). A web conversation or a DM is its
+  member's audience; a shared space is the space's. Every record carries visibility tags fixed at
+  write, and recall returns only records with a live index row in this tenant whose tags the
+  audience satisfies and whose namespace is the audience's own: a planted, removed or foreign
+  record is dropped. A guest never writes or forgets member memory, and space memory is written only
+  in a shared space with `memory.spaces` on.
+- **Memory writes are screened, fail closed.** Every saved text passes the injection screen (the
+  `PROMPT_ATTACK` guardrail, source `INPUT`) and the output guard (credentials, personal data); a
+  block, an error or a timeout writes nothing. Recalled memory reaches eve only as a tool result,
+  marked as information.
+- **Forgetting asks and is immediate.** `memory.forget` is a Delete, so it always asks, even under a
+  standing grant. Recall stops at the commit that publishes `memory.removed.v1`; `memory-purge`
+  then deletes the record from AgentCore, and a removed member's records with it.
+- **Search leaves India, guarded.** A `web.search` query passes the output guard before it is sent
+  (a block sends nothing), and every result says that queries are processed outside India. Results
+  are untrusted data; the core fetches none of their URLs. Queries and results never reach an event,
+  a span or a log; 30 searches a minute per organization.
+- **Events in the transaction.** A save and a forget publish their event in the transaction that
+  changes the index, or neither happens. Events carry ids only: never memory text, queries, URLs or
+  AgentCore ids.
+- **A scheduled run acts only while its run may.** An `agent`-principal token is accepted at the
+  gate, the registry and renewal only for a started, unsettled run under two hours old, of that
+  agent, naming the run's own conversation (or, for a Slack report, the thread the core opened for
+  it), whose schedule is active, with `tools.schedules` on and the creator still able to use the
+  agent; all read in the call's transaction, so a removal, pause or leave applies on the next call.
+  Its calls are audited to the creator (`principal_kind = 'agent'`, `run`).
+- **Run modes only narrow.** The effective mode is the strictest of the schedule's, the agent's and
+  the org's; `read_only` refuses everything but reads, `writes_ask` asks every non-read, and External
+  and Delete never run unattended (Cedar proofs 4 to 6). Nobody raises a schedule's mode.
+- **A run's approval is spent only by that run.** It is requested by the creator, recorded with the
+  run and bound to `agent:<run>`, so neither the creator's own turn nor another run can spend it; on
+  a team bot the creator cannot approve it.
+- **The fire queue is only a hint.** A firing starts a run only for an active schedule of that
+  tenant at the message's generation, at a time its cron or `at` produces, under an hour old; a
+  repeat is a no-op (the run's unique key). Creating a schedule asks a decider by default and binds
+  title, prompt, timing, mode and conversation.
+- **A member request needs the asked member's consent** (T3, [tools.md](tools.md) 5). `ask_member`
+  only records a question; nothing of the asked member's is read or sent until they answer on the
+  web, where they are signed in, or approve the exact text their own operator drafted
+  (`member_request.answer` is External, so it always asks them, and runs only in the conversation
+  the core opened for that request). Another tenant's member, a removed one, oneself, a guest
+  speaker, a scheduled run, a member who turned requests off, a third hop, a repeat and an eleventh
+  ask in an hour are refused before anything is stored.
+- **Questions and answers are screened, fail closed.** Both pass the injection screen and the
+  output guard before they are stored; a block or an error stores nothing. A card's preview and the
+  email name only who asked; the question shows on the asked member's own DM card and on the web.
+- **Answers go to the asker.** An answer reaches the asker alone unless the asked member chose the
+  thread; in a shared space the wake carries no `asker` answer text, and `pending.get` withholds it
+  the same way. Only the asker reads or cancels their items; anyone else's is absent. A wake is
+  information, keyed by the event so it runs once, and only for an item still in the state its event
+  names; a cancelled item and a finished conversation wake nothing.
+- **Removal ends pending work in its transaction.** A member's removal cancels every request they
+  asked or were asked and every handoff they started, each with its event, at the commit that
+  removes them; a late answer, decline or release is refused.
+
 ## What a compromise of each part can do
 
 - **eve:** stall or confuse conversations; request tools the core will refuse; post guarded text

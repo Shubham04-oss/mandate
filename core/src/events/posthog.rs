@@ -1,7 +1,10 @@
 //! Sends the core's product events to PostHog (EU), so usage is counted where it happens rather
 //! than in the browser. Ids and enums only: every property below is built field by field, never
 //! by copying `data`, so a new field can't reach PostHog without being added here.
-use super::{Actor, Decision, Envelope, Event, Handler, HandlerError, Source};
+use super::{
+    Actor, AnswerVia, Audience, Decision, Envelope, Event, Handler, HandlerError, MemoryScope,
+    ScheduleState, Source, TaskKind, TaskOutcome,
+};
 use crate::store::Tx;
 use async_trait::async_trait;
 use serde_json::{Map, Value, json};
@@ -244,6 +247,7 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             setting,
             space,
             kind,
+            agent,
         } => {
             props.insert("setting".into(), setting.as_str().into());
             if let Some(space) = space {
@@ -252,7 +256,143 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             if let Some(kind) = kind {
                 props.insert("channel".into(), kind.as_str().into());
             }
+            if let Some(agent) = agent {
+                props.insert("agent_id".into(), agent.as_str().into());
+            }
             ("settings_changed", Some(by.as_str()))
+        }
+        Event::MemoryWritten {
+            record,
+            scope,
+            agent,
+            member,
+            space,
+        } => {
+            props.insert("record_id".into(), id(record));
+            let scope = match scope {
+                MemoryScope::Member => "member",
+                MemoryScope::Space => "space",
+            };
+            props.insert("scope".into(), scope.into());
+            props.insert("agent_id".into(), agent.as_str().into());
+            if let Some(space) = space {
+                props.insert("space_id".into(), space.as_str().into());
+            }
+            ("memory_written", member.as_ref().map(|m| m.as_str()))
+        }
+        Event::MemoryRemoved { record, actor } => {
+            props.insert("record_id".into(), id(record));
+            ("memory_removed", actor_member(actor, &mut props))
+        }
+        Event::ScheduleCreated {
+            schedule,
+            agent,
+            by,
+            run_mode,
+            target,
+        } => {
+            props.insert("schedule_id".into(), id(schedule));
+            props.insert("agent_id".into(), agent.as_str().into());
+            props.insert("run_mode".into(), run_mode.as_str().into());
+            props.insert("channel".into(), target.as_str().into());
+            ("schedule_created", Some(by.as_str()))
+        }
+        Event::ScheduleUpdated {
+            schedule,
+            by,
+            state,
+            run_mode,
+        } => {
+            props.insert("schedule_id".into(), id(schedule));
+            if let Some(state) = state {
+                let state = match state {
+                    ScheduleState::Active => "active",
+                    ScheduleState::Paused => "paused",
+                };
+                props.insert("state".into(), state.into());
+            }
+            if let Some(mode) = run_mode {
+                props.insert("run_mode".into(), mode.as_str().into());
+            }
+            ("schedule_updated", Some(by.as_str()))
+        }
+        Event::ScheduleRemoved { schedule, actor } => {
+            props.insert("schedule_id".into(), id(schedule));
+            ("schedule_removed", actor_member(actor, &mut props))
+        }
+        Event::ScheduleFired { schedule, run } => {
+            props.insert("schedule_id".into(), id(schedule));
+            props.insert("run_id".into(), id(run));
+            ("schedule_fired", None)
+        }
+        Event::MemberRequestCreated {
+            request,
+            agent,
+            from,
+            to,
+            hop,
+        } => {
+            props.insert("request_id".into(), id(request));
+            props.insert("agent_id".into(), agent.as_str().into());
+            props.insert("to_member_id".into(), to.as_str().into());
+            props.insert("hop".into(), (*hop).into());
+            ("member_request_created", Some(from.as_str()))
+        }
+        Event::MemberRequestDelegated { request, by }
+        | Event::MemberRequestDeclined { request, by } => {
+            props.insert("request_id".into(), id(request));
+            let name = match event {
+                Event::MemberRequestDelegated { .. } => "member_request_delegated",
+                _ => "member_request_declined",
+            };
+            (name, Some(by.as_str()))
+        }
+        Event::MemberRequestAnswered {
+            request,
+            by,
+            via,
+            audience,
+        } => {
+            props.insert("request_id".into(), id(request));
+            let via = match via {
+                AnswerVia::Direct => "direct",
+                AnswerVia::Operator => "operator",
+            };
+            props.insert("answered_via".into(), via.into());
+            let audience = match audience {
+                Audience::Asker => "asker",
+                Audience::Thread => "thread",
+            };
+            props.insert("audience".into(), audience.into());
+            ("member_request_answered", Some(by.as_str()))
+        }
+        Event::MemberRequestExpired { request } => {
+            props.insert("request_id".into(), id(request));
+            ("member_request_expired", None)
+        }
+        Event::MemberRequestCancelled { request, actor } => {
+            props.insert("request_id".into(), id(request));
+            ("member_request_cancelled", actor_member(actor, &mut props))
+        }
+        Event::ToolTaskCreated { task, kind, agent } => {
+            props.insert("task_id".into(), id(task));
+            let kind = match kind {
+                TaskKind::BrowserHandoff => "browser_handoff",
+            };
+            props.insert("task_kind".into(), kind.into());
+            props.insert("agent_id".into(), agent.as_str().into());
+            ("tool_task_created", None)
+        }
+        Event::ToolTaskCompleted { task, outcome } => {
+            props.insert("task_id".into(), id(task));
+            let outcome = match outcome {
+                TaskOutcome::Done => "done",
+                TaskOutcome::Cancelled => "cancelled",
+                TaskOutcome::Expired => "expired",
+                TaskOutcome::Failed => "failed",
+            };
+            props.insert("outcome".into(), outcome.into());
+            ("tool_task_completed", None)
         }
     };
     props.insert(
@@ -363,6 +503,8 @@ pub(crate) mod tests {
                                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
                     }
                     Value::Bool(_) | Value::Object(_) => true,
+                    // The one number: a member request's hop count.
+                    Value::Number(n) => k == "hop" && n.as_u64().is_some_and(|h| h <= 2),
                     _ => false,
                 };
                 assert!(ok, "{} {k}: {v}", event.event_type());
@@ -427,6 +569,7 @@ pub(crate) mod tests {
                     setting: Setting::TwoStep,
                     space: None,
                     kind: None,
+                    agent: None,
                 },
                 "settings_changed",
                 ("setting", Some("two_step")),
@@ -464,6 +607,38 @@ pub(crate) mod tests {
         let c = capture(&env(&decided), &decided);
         assert_eq!(c["properties"]["channel"], "slack");
         assert_eq!(c["distinct_id"], "m1");
+    }
+
+    #[test]
+    fn agent_tools_events_are_their_actors_and_a_run_or_expiry_no_ones() {
+        let m = crate::ids::MemberId::parse("m1").unwrap();
+        let answered = Event::MemberRequestAnswered {
+            request: Uuid::nil(),
+            by: m.clone(),
+            via: AnswerVia::Direct,
+            audience: Audience::Asker,
+        };
+        let c = capture(&env(&answered), &answered);
+        assert_eq!(c["event"], "member_request_answered");
+        assert_eq!(c["distinct_id"], "m1");
+        assert_eq!(c["properties"]["answered_via"], "direct");
+        assert_eq!(c["properties"]["audience"], "asker");
+
+        let fired = Event::ScheduleFired {
+            schedule: Uuid::nil(),
+            run: Uuid::nil(),
+        };
+        let c = capture(&env(&fired), &fired);
+        assert_eq!(c["event"], "schedule_fired");
+        assert_eq!(c["distinct_id"], "organization:acme");
+
+        let removed = Event::MemoryRemoved {
+            record: Uuid::nil(),
+            actor: Actor::Member(m),
+        };
+        let c = capture(&env(&removed), &removed);
+        assert_eq!(c["distinct_id"], "m1");
+        assert_eq!(c["properties"]["actor_kind"], "member");
     }
 
     /// A fake PostHog answering `status`; returns its `/batch/` URL and the bodies it got.

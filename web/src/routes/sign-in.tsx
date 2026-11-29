@@ -13,6 +13,7 @@ import {
 } from "#/components/auth/auth-layout.tsx";
 import { GoogleButton, PasswordInput } from "#/components/auth/parts.tsx";
 import { field, useSignIn } from "#/components/auth/use-sign-in.ts";
+import { AgentMark } from "#/components/icons/agent-mark.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Field, FieldLabel, FieldSeparator } from "#/components/ui/field.tsx";
 import { Input } from "#/components/ui/input.tsx";
@@ -57,10 +58,10 @@ function SignIn() {
 
 	return (
 		<AuthLayout
-			scene="bay"
+			scenes="sign-in"
 			sceneCard={
 				<SceneCard
-					avatar="/favicon.svg"
+					mark={<AgentMark size={30} />}
 					title="Your agent"
 					line="Asks you before it changes anything"
 				/>

@@ -92,6 +92,8 @@ AWS    v                                              v
 The core sits in front of every channel and behind it: eve runs the channels, but every inbound
 message reaches eve through the core, and every outbound call leaves through it. The contract for
 channels, multiplayer and channel-neutral approvals is [channels.md](channels.md).
+The contract for agent tools (browser sessions, memory, web search, schedules, `ask_member` and
+other pending work) is [tools.md](tools.md).
 
 Three artifacts: the `mandate` Rust binary, the eve image, the web Worker.
 

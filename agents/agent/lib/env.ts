@@ -13,6 +13,8 @@ const FORBIDDEN = [
   "SLACK_SIGNING_SECRET",
   "TWILIO_AUTH_TOKEN",
   "MANDATE_TWILIO_AUTH_TOKEN",
+  // Test-only direct model key (lib/model.ts testModel): a deployed eve refuses to start with it.
+  "MANDATE_TEST_ANTHROPIC_API_KEY",
 ];
 // WhatsApp and SMS: all of these or none (Twilio stays off until the environment wires it).
 const TWILIO = [

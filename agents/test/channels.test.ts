@@ -4,7 +4,7 @@ import type { RouteHandlerArgs } from "eve/channels";
 import type { EveMessageContext } from "eve/channels/eve";
 import { mandateOnMessage, mandateRouteAuth } from "../agent/channels/eve.ts";
 import { bodyHash } from "../agent/lib/assertion.ts";
-import { ann, CONVERSATION, core, NOW, PEM, signed, THREAD, turn } from "./tokens.ts";
+import { ann, CONVERSATION, core, NOW, PEM, RUN, runTurn, signed, THREAD, turn } from "./tokens.ts";
 
 process.env.MANDATE_ASSERTION_PUBLIC_KEY = PEM;
 const { SESSIONS_ROUTE, startSession } = await import("../agent/channels/mandate.ts");
@@ -21,6 +21,26 @@ test("eve's HTTP channel accepts turn and answer tokens and nothing else", () =>
   const answer = mandateRouteAuth(bearer(turn({ purpose: "answer" })), core.publicKey, NOW);
   assert.equal(answer?.attributes.purpose, "answer");
   for (const t of [turn({ purpose: "forward" }), turn({ expires_at: NOW })]) {
+    assert.equal(mandateRouteAuth(bearer(t), core.publicKey, NOW), null);
+  }
+});
+
+test("eve's HTTP channel accepts a web run's turn token, as that run and never as a member", () => {
+  const auth = mandateRouteAuth(bearer(runTurn()), core.publicKey, NOW);
+  assert.equal(auth?.principalId, `acme:agent:ann-op:${RUN}`);
+  // eve's user-scoped mandate connection needs a user principal, a run's too.
+  assert.equal(auth?.principalType, "user");
+  assert.equal(auth?.attributes.principal, "agent");
+  assert.equal(auth?.attributes.run, RUN);
+  assert.equal(auth?.attributes.member, undefined);
+  for (const t of [
+    runTurn({ conversation: undefined }), // a web run always names its conversation
+    runTurn({ run: undefined }),
+    runTurn({ member: "ann" }),
+    runTurn({ purpose: "forward" }),
+    runTurn({ expires_at: NOW }),
+    turn({ run: RUN }), // a member token never carries a run
+  ]) {
     assert.equal(mandateRouteAuth(bearer(t), core.publicKey, NOW), null);
   }
 });
@@ -98,4 +118,49 @@ test("a web target creates the conversation's session with the core's history", 
   assert.equal(seen.address, CONVERSATION);
   assert.equal(seen.options?.auth.attributes.member, "ann");
   assert.equal(seen.options?.auth.attributes.purpose, "forward");
+});
+
+// A Slack run's forward token: the agent principal, its run, the bound thread, no member.
+const asRun = { principal: "agent", run: RUN, member: undefined, conversation: undefined };
+
+test("a scheduled run starts a new Slack thread as that run, never as a member", async () => {
+  const seen: {
+    address?: Record<string, unknown>;
+    message?: string;
+    options?: { auth: { principalId: string; attributes: Record<string, unknown> } };
+  } = {};
+  const args = {
+    to: (_channel: unknown, address: typeof seen.address) => ({
+      send: async (message: string, options: typeof seen.options) => {
+        Object.assign(seen, { address, message, options });
+        return { sessionId: "wrun_run" };
+      },
+    }),
+  } as unknown as Pick<RouteHandlerArgs, "from" | "to">;
+  const body = {
+    target: { kind: "slack", teamId: "T1", channelId: "C1" },
+    message: 'Scheduled run "Digest" (read_only). Task: summarise',
+    history: [],
+    idempotencyKey: `run:${RUN}`,
+  };
+  const res = await startSession(sessionsRequest(body, asRun), args);
+  assert.equal(res.status, 202);
+  assert.deepEqual(seen.address, { channelId: "C1", installationTeamId: "T1" });
+  assert.equal(seen.options?.auth.principalId, `acme:agent:ann-op:${RUN}`);
+  assert.equal(seen.options?.auth.attributes.principal, "agent");
+  assert.equal(seen.options?.auth.attributes.run, RUN);
+  assert.equal(seen.options?.auth.attributes.member, undefined);
+});
+
+test("a run's forward token without its run or thread, or with a member, is refused", async () => {
+  const slack = { ...web, target: { kind: "slack", teamId: "T1", channelId: "C1" }, message: "x" };
+  for (const over of [
+    { ...asRun, run: undefined },
+    { ...asRun, thread: undefined },
+    { ...asRun, member: "ann" },
+    { ...asRun, purpose: "turn" },
+  ]) {
+    const res = await startSession(sessionsRequest(slack, over), noCalls);
+    assert.equal(res.status, 401, JSON.stringify(over));
+  }
 });

@@ -7,5 +7,9 @@ entity Tool { effect: String };
 action invoke, invoke_unattended appliesTo {
     principal: Agent,
     resource: Tool,
-    context: { granted: Bool, standing: Bool, approved: Bool, guest: Bool }
+    // scheduled: an agent-principal run; run_mode: its effective mode ("read_write" otherwise).
+    context: {
+        granted: Bool, standing: Bool, approved: Bool, guest: Bool,
+        scheduled: Bool, run_mode: String
+    }
 };

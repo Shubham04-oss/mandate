@@ -651,6 +651,87 @@ async fn settings_refuse_unknown_names_and_values_and_members_changing_org_setti
 
 #[tokio::test]
 #[ignore]
+async fn agent_settings_are_admins_only_and_the_run_mode_is_a_ceiling() {
+    use mandate::policy::RunMode;
+    let e = env().await;
+    team_agent(&e.s, &e.t, "tbot", "ops", &["ann", "bob"]).await;
+    let mode = "/v1/settings/agent/schedules.run_mode";
+    let org = "/v1/settings/org/schedules.run_mode";
+    let put = |id: &str, v: &str| Some(json!({ "id": id, "value": v }));
+    let ceiling = || async {
+        let mut tx = e.s.begin(&e.t).await.unwrap();
+        let agent = mandate::ids::AgentId::parse("tbot").unwrap();
+        mandate::settings::run_mode_ceiling(&mut tx, &agent)
+            .await
+            .unwrap()
+    };
+    // Only an admin, and only for an agent of this org.
+    assert_eq!(
+        call(&e, "PUT", mode, "bob", put("tbot", "read_only"))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&e, "PUT", mode, "ann", put("nobot", "read_only"))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(&e, "PUT", mode, "ann", put("tbot", "everything"))
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(ceiling().await, RunMode::WritesAsk);
+    // An agent value never widens the org's (or the default)...
+    let ok = StatusCode::NO_CONTENT;
+    assert_eq!(
+        call(&e, "PUT", mode, "ann", put("tbot", "read_write"))
+            .await
+            .0,
+        ok
+    );
+    assert_eq!(ceiling().await, RunMode::WritesAsk);
+    let wide = Some(json!({ "value": "read_write" }));
+    assert_eq!(call(&e, "PUT", org, "ann", wide).await.0, ok);
+    assert_eq!(ceiling().await, RunMode::ReadWrite);
+    // ...and narrows it.
+    assert_eq!(
+        call(&e, "PUT", mode, "ann", put("tbot", "read_only"))
+            .await
+            .0,
+        ok
+    );
+    assert_eq!(ceiling().await, RunMode::ReadOnly);
+    let (status, _, v) = call(&e, "GET", "/v1/settings?scope=agent&id=tbot", "bob", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let items = v["settings"].as_array().unwrap();
+    let names: Vec<_> = items.iter().map(|i| i["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["schedules.creation", "schedules.run_mode"]);
+    assert_eq!(
+        (items[1]["value"].as_str(), items[1]["source"].as_str()),
+        (Some("read_only"), Some("agent"))
+    );
+    assert_eq!(items[0]["value"], "ask");
+    let changed = events_of(&outbox(&e.s, &e.t).await, "setting.changed.v1");
+    assert_eq!(
+        changed[0],
+        json!({ "by": "ann", "setting": "schedule_run_mode", "agent": "tbot" })
+    );
+    assert_eq!(changed.len(), 3);
+    // The on/off agent-tools settings are on until an admin turns them off.
+    let mut tx = e.s.begin(&e.t).await.unwrap();
+    let at = mandate::settings::At::default();
+    let search = mandate::settings::switch(&mut tx, mandate::settings::Name::ToolsWebSearch, &at)
+        .await
+        .unwrap();
+    assert_eq!(search, mandate::settings::Switch::On);
+}
+
+#[tokio::test]
+#[ignore]
 async fn a_space_setting_overrides_the_orgs_for_that_space_only() {
     let e = env().await;
     let inst = install(&e.s, &e.t, &team(), None).await;

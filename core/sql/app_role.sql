@@ -86,3 +86,21 @@ grant update (value, updated_by, updated_at) on settings to :"role";
 -- Turns are appended and settled.
 grant select, insert on conversation_turns to :"role";
 grant update (settled_at) on conversation_turns to :"role";
+-- Agent tools, T1 (docs/tools.md 3.2, 3.3). Browser sessions are bookkeeping that mirrors
+-- AgentCore; a memory record's index row is only ever marked removed.
+grant select, insert on browser_sessions, memory_records to :"role";
+grant update (state, last_used_at, closed_at, closed_reason, stopped_at) on browser_sessions to :"role";
+grant update (removed_at, removed_by) on memory_records to :"role";
+-- Agent tools, T2 (docs/tools.md 4, 6). A schedule is removed by state, never deleted; a run's row
+-- records its outcome, conversation and end. conversations.schedule_run, approvals.run and
+-- audit.principal_kind/run are set on insert only.
+grant select, insert on schedules, schedule_runs to :"role";
+grant update (state, run_mode, generation, updated_at, removed_at) on schedules to :"role";
+grant update (outcome, conversation, finished_at) on schedule_runs to :"role";
+-- Agent tools, T3 (docs/tools.md 5). Pending items move only their state and bookkeeping times; a
+-- member request gains its answer or its drafting conversation once. conversations.origin_request
+-- and channel_messages.request are set on insert only.
+grant select, insert on pending_items, member_requests, tool_tasks to :"role";
+grant update (state, settled_at, resumed_at) on pending_items to :"role";
+grant update (answer, answer_audience, answered_by, answered_via, delegated_conversation)
+  on member_requests to :"role";

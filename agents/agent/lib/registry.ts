@@ -36,5 +36,5 @@ export async function report(
   const bearer = started ? speaker.token : (held?.token ?? speaker.token);
   if (!bearer) throw new Error("no assertion to report this session with");
   const answer = await postCore(`${deps.base}/private/v1/sessions/report`, bearer, r, deps.fetch);
-  return started ? grantFrom(answer, deps.key, speaker.identity?.member) : null;
+  return started ? grantFrom(answer, deps.key, speaker.identity) : null;
 }

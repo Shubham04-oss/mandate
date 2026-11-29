@@ -29,6 +29,9 @@ export const Route = createRootRoute({
 			},
 			// the app mark from the Oryxa Website Language logos
 			{ rel: "icon", type: "image/svg+xml", href: "/favicon.svg" },
+			// for browsers without SVG icons, and home screens (iOS rounds the square tile itself)
+			{ rel: "icon", href: "/favicon.ico", sizes: "48x48" },
+			{ rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
 		],
 		// Runs before the first paint, so the page never flashes the other theme.
 		scripts: [{ children: themeScript }, { children: motionScript }],

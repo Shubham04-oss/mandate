@@ -20,3 +20,20 @@ export const ann = { tenant: "acme", member: "ann", agent: "ann-op", expires_at:
 export function turn(over: object = {}, key?: KeyObject): string {
   return signed({ ...ann, purpose: "turn", ...over }, key);
 }
+
+export const RUN = "8d1e0c4e-1111-4222-8333-944455556666";
+export const OTHER_RUN = "8d1e0c4e-2222-4222-8333-944455556666";
+
+/** A scheduled run of ann-op: the `agent` principal names its run and no member. */
+export const annRun = {
+  tenant: "acme",
+  principal: "agent",
+  agent: "ann-op",
+  run: RUN,
+  expires_at: NOW + 300,
+};
+
+/** A web run's turn token, naming the conversation the core opened for it. */
+export function runTurn(over: object = {}, key?: KeyObject): string {
+  return signed({ ...annRun, conversation: CONVERSATION, purpose: "turn", ...over }, key);
+}

@@ -32,7 +32,7 @@ function MfaChallenge() {
 	if (!pending) return <StartAgain />;
 
 	return (
-		<AuthLayout scene="crows-nest">
+		<AuthLayout scenes="sign-in">
 			<AuthForm
 				label="Enter your authenticator code"
 				onSubmit={(data) =>

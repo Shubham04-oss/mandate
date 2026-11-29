@@ -7,10 +7,12 @@ export type Purpose = "turn" | "forward" | "answer";
 
 export interface Assertion {
   tenant: string;
-  /** `member` is set for a member principal and absent for an agent principal. */
+  /** A member principal names its `member`; an agent principal (a scheduled run) names its `run`. */
   principal: "member" | "agent";
   member?: string;
   agent: string;
+  /** The `schedule_runs` id; agent principals only. */
+  run?: string;
   space?: string;
   conversation?: string;
   thread?: string;
@@ -87,15 +89,17 @@ function optional(v: unknown, re: RegExp): v is string | undefined {
 }
 
 function parse(r: Record<string, unknown>): Assertion | null {
-  const { tenant, member, agent, space, conversation, thread, body, expires_at } = r;
+  const { tenant, member, agent, run, space, conversation, thread, body, expires_at } = r;
   const principal = r.principal ?? "member";
   const purpose = r.purpose ?? "turn";
   if (typeof tenant !== "string" || !ID.test(tenant)) return null;
   if (typeof agent !== "string" || !ID.test(agent)) return null;
-  // A member principal names its member; an agent principal names none.
+  // A member principal names its member and no run; an agent principal its run and no member.
   if (principal === "member") {
-    if (typeof member !== "string" || !ID.test(member)) return null;
-  } else if (principal !== "agent" || member !== undefined) return null;
+    if (typeof member !== "string" || !ID.test(member) || run !== undefined) return null;
+  } else if (principal === "agent") {
+    if (member !== undefined || typeof run !== "string" || !UUID.test(run)) return null;
+  } else return null;
   if (typeof purpose !== "string" || !PURPOSES.includes(purpose)) return null;
   if (!optional(space, ID) || !optional(conversation, UUID) || !optional(thread, UUID)) return null;
   if (!optional(body, SHA256_B64URL)) return null;
@@ -105,6 +109,7 @@ function parse(r: Record<string, unknown>): Assertion | null {
     principal,
     ...(member !== undefined && { member }),
     agent,
+    ...(run !== undefined && { run }),
     ...(space !== undefined && { space }),
     ...(conversation !== undefined && { conversation }),
     ...(thread !== undefined && { thread }),

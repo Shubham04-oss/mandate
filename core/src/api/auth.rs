@@ -1053,6 +1053,7 @@ async fn mfa_enable(
             setting: events::Setting::TwoStep,
             space: None,
             kind: None,
+            agent: None,
         },
     )
     .await?;
@@ -1649,6 +1650,7 @@ async fn sign_in(
             setting: events::Setting::TwoStep,
             space: None,
             kind: None,
+            agent: None,
         };
         events::publish(&mut tx, e).await?;
     }

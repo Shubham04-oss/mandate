@@ -19,18 +19,32 @@ use uuid::Uuid;
 
 /// The templates the subscriber sends and the placeholders it fills in each; the core refuses
 /// to start if a built template needs anything else.
-pub const TEMPLATES: &[(&str, &[&str])] = &[(
-    "approval-requested",
-    &[
-        "email",
-        "requester",
-        "agent",
-        "agent_inline",
-        "organization",
-        "url",
-        "expires_in",
-    ],
-)];
+pub const TEMPLATES: &[(&str, &[&str])] = &[
+    (
+        "approval-requested",
+        &[
+            "email",
+            "requester",
+            "agent",
+            "agent_inline",
+            "organization",
+            "url",
+            "expires_in",
+        ],
+    ),
+    // Who asked and the link only: the question shows after sign-in, as an approval's call does.
+    (
+        "member-request",
+        &[
+            "email",
+            "requester",
+            "agent",
+            "organization",
+            "url",
+            "expires_in",
+        ],
+    ),
+];
 
 pub struct Email {
     store: Store,
@@ -79,6 +93,25 @@ impl Handler for Email {
     }
 }
 
+/// The subscriber shared with `member-request-notify`, which sends its email through it.
+#[async_trait]
+impl Handler for Arc<Email> {
+    async fn handle(&self, tx: &mut Tx, env: &Envelope) -> Result<(), HandlerError> {
+        self.as_ref().handle(tx, env).await
+    }
+}
+
+/// What a member-request email needs: the asked member and their address, who asked, through
+/// which agent, its expiry and the organization.
+type RequestRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    OffsetDateTime,
+    String,
+);
+
 type NamesRow = (
     OffsetDateTime,
     Option<String>,
@@ -113,6 +146,89 @@ fn agent_names(name: Option<String>, kind: &str, team: Option<String>) -> (Strin
 }
 
 impl Email {
+    /// `member_request.created.v1` (for `member-request-notify`): tells the asked member, when
+    /// `email` is in their `approvals.channels`, who asked and where to answer; never the question.
+    pub async fn member_request(
+        &self,
+        tx: &mut Tx,
+        env: &Envelope,
+        request: Uuid,
+    ) -> Result<(), HandlerError> {
+        let now = OffsetDateTime::now_utc();
+        let row: Option<RequestRow> = sqlx::query_as(
+            "select r.target, m.email, req.name, g.name, p.expires_at, t.workos_org_id \
+             from pending_items p \
+             join member_requests r on r.tenant_id = p.tenant_id and r.id = p.id \
+             join members m on m.tenant_id = p.tenant_id and m.id = r.target \
+             join tenants t on t.id = p.tenant_id \
+             left join members req on req.tenant_id = p.tenant_id and req.id = p.requested_by \
+             left join agents g on g.tenant_id = p.tenant_id and g.id = p.agent \
+             where p.tenant_id = current_setting('mandate.tenant', true) and p.id = $1 \
+             and p.state in ('waiting', 'working') and p.expires_at > $2",
+        )
+        .bind(request)
+        .bind(now)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(StoreError::from)?;
+        // Settled, gone, or nobody to write to: nothing to say.
+        let Some((target, Some(email), requester, agent, expires_at, workos_org)) = row else {
+            return Ok(());
+        };
+        let target = crate::ids::MemberId::parse(&target).map_err(StoreError::from)?;
+        let channels = crate::channels::notify::approval_channels(tx, &target).await?;
+        if channels.is_some_and(|c| !c.contains(&crate::settings::ApprovalChannel::Email)) {
+            return Ok(());
+        }
+        let suppressed: bool = sqlx::query_scalar(
+            "select exists (select 1 from email_suppressions where address_hash = $1)",
+        )
+        .bind(address_hash(&email))
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(StoreError::from)?;
+        if suppressed {
+            return Ok(());
+        }
+        let organization = self.names.organization(&workos_org).await.map_err(retry)?;
+        let named = |n: Option<String>, otherwise: &str| {
+            n.filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| otherwise.to_owned())
+        };
+        let requester = named(requester, "A teammate");
+        let agent = named(agent, "their agent");
+        let url = format!("{}/requests/{request}", self.web_origin);
+        let expires = expires_in(expires_at - now);
+        let template = self
+            .templates
+            .get("member-request")
+            .ok_or_else(|| retry("member-request template not loaded"))?;
+        let filled = template
+            .fill(&[
+                ("email", &email),
+                ("requester", &requester),
+                ("agent", &agent),
+                ("organization", &organization),
+                ("url", &url),
+                ("expires_in", &expires),
+            ])
+            .map_err(retry)?;
+        let mail = Mail {
+            to: email,
+            subject: filled.subject,
+            html: filled.html,
+            text: filled.text,
+            tags: vec![
+                ("tenant", env.tenant.as_str().to_owned()),
+                ("member", target.as_str().to_owned()),
+                ("event", env.id.to_string()),
+                ("template", EmailTemplate::MemberRequest.as_str().to_owned()),
+            ],
+        };
+        self.send_once(env, &target, EmailTemplate::MemberRequest, &mail)
+            .await
+    }
+
     async fn approval_requested(
         &self,
         tx: &mut Tx,

@@ -818,6 +818,13 @@
                   "type": "null"
                 }
               ]
+            },
+            "agent": {
+              "description": "The agent an agent-scoped setting was changed for.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -915,6 +922,493 @@
           "required": [
             "member",
             "template"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "The core wrote a screened memory record; `member` or `space` is whose it is.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "memory.written.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "record": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "scope": {
+              "$ref": "#/$defs/MemoryScope"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "member": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "space": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "record",
+            "scope",
+            "agent"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "A memory record was forgotten; recall stopped at commit, `memory-purge` deletes it.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "memory.removed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "record": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "actor": {
+              "$ref": "#/$defs/Actor"
+            }
+          },
+          "required": [
+            "record",
+            "actor"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "A schedule was created (after its approval, if one was asked).",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "schedule.created.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "schedule": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "by": {
+              "type": "string"
+            },
+            "run_mode": {
+              "$ref": "#/$defs/RunMode"
+            },
+            "target": {
+              "$ref": "#/$defs/ChannelKind"
+            }
+          },
+          "required": [
+            "schedule",
+            "agent",
+            "by",
+            "run_mode",
+            "target"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "Paused, resumed or its mode lowered; absent fields did not change.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "schedule.updated.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "schedule": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "by": {
+              "type": "string"
+            },
+            "state": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScheduleState"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "run_mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RunMode"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "schedule",
+            "by"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "schedule.removed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "schedule": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "actor": {
+              "$ref": "#/$defs/Actor"
+            }
+          },
+          "required": [
+            "schedule",
+            "actor"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "A firing started run `run` of the schedule.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "schedule.fired.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "schedule": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "run": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "schedule",
+            "run"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "`ask_member`: `from` asked `to` through `agent`; `hop` counts delegated asks (0 to 2).",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "member_request.created.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "request": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            },
+            "hop": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            }
+          },
+          "required": [
+            "request",
+            "agent",
+            "from",
+            "to",
+            "hop"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "The asked member handed the request to their operator to draft.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "member_request.delegated.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "request": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "by": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "request",
+            "by"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "member_request.answered.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "request": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "by": {
+              "type": "string"
+            },
+            "via": {
+              "$ref": "#/$defs/AnswerVia"
+            },
+            "audience": {
+              "$ref": "#/$defs/Audience"
+            }
+          },
+          "required": [
+            "request",
+            "by",
+            "via",
+            "audience"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "member_request.declined.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "request": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "by": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "request",
+            "by"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "The pending sweep found it unanswered past its expiry.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "member_request.expired.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "request": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "request"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "The asker cancelled it, or a member was removed.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "member_request.cancelled.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "request": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "actor": {
+              "$ref": "#/$defs/Actor"
+            }
+          },
+          "required": [
+            "request",
+            "actor"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "tool_task.created.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "task": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "kind": {
+              "$ref": "#/$defs/TaskKind"
+            },
+            "agent": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "task",
+            "kind",
+            "agent"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "tool_task.completed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "task": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "outcome": {
+              "$ref": "#/$defs/TaskOutcome"
+            }
+          },
+          "required": [
+            "task",
+            "outcome"
           ]
         }
       },
@@ -1044,6 +1538,46 @@
           "description": "`approvals.thread_cards`, for the org or one `space`.",
           "type": "string",
           "const": "thread_approval_cards"
+        },
+        {
+          "description": "`tools.web_search`.",
+          "type": "string",
+          "const": "web_search"
+        },
+        {
+          "description": "`tools.memory`.",
+          "type": "string",
+          "const": "memory"
+        },
+        {
+          "description": "`memory.spaces`, for the org or one `space`.",
+          "type": "string",
+          "const": "space_memory"
+        },
+        {
+          "description": "`tools.ask_member`.",
+          "type": "string",
+          "const": "ask_member"
+        },
+        {
+          "description": "The member's `ask_member.accept`.",
+          "type": "string",
+          "const": "ask_member_accept"
+        },
+        {
+          "description": "`tools.schedules`.",
+          "type": "string",
+          "const": "schedules"
+        },
+        {
+          "description": "`schedules.creation`, for the org or one `agent`.",
+          "type": "string",
+          "const": "schedule_creation"
+        },
+        {
+          "description": "`schedules.run_mode`, for the org or one `agent`.",
+          "type": "string",
+          "const": "schedule_run_mode"
         }
       ]
     },
@@ -1051,7 +1585,66 @@
       "description": "Which email went out; never its content or address.",
       "type": "string",
       "enum": [
-        "approval_requested"
+        "approval_requested",
+        "member_request"
+      ]
+    },
+    "MemoryScope": {
+      "description": "Whose memory a record is (docs/tools.md 3.3).",
+      "type": "string",
+      "enum": [
+        "member",
+        "space"
+      ]
+    },
+    "RunMode": {
+      "description": "How far a scheduled run may act (docs/tools.md 4.5), strictest first: `min` is the strictest.",
+      "type": "string",
+      "enum": [
+        "read_only",
+        "writes_ask",
+        "read_write"
+      ]
+    },
+    "ScheduleState": {
+      "description": "A schedule's state after a change; removal is its own event.",
+      "type": "string",
+      "enum": [
+        "active",
+        "paused"
+      ]
+    },
+    "AnswerVia": {
+      "description": "How a member request was answered: by the asked member, or drafted by their operator.",
+      "type": "string",
+      "enum": [
+        "direct",
+        "operator"
+      ]
+    },
+    "Audience": {
+      "description": "Who an answer may be shown to: the asker alone, or the thread it was asked in.",
+      "type": "string",
+      "enum": [
+        "asker",
+        "thread"
+      ]
+    },
+    "TaskKind": {
+      "description": "What a tool task waits for.",
+      "type": "string",
+      "enum": [
+        "browser_handoff"
+      ]
+    },
+    "TaskOutcome": {
+      "description": "How a tool task ended.",
+      "type": "string",
+      "enum": [
+        "done",
+        "cancelled",
+        "expired",
+        "failed"
       ]
     }
   }

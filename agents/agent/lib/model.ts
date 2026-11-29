@@ -1,6 +1,17 @@
 // The model eve talks to: Cloudflare AI Gateway's OpenAI-compatible endpoint, all of it from env.
+import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { isSpanContextValid, trace } from "@opentelemetry/api";
+
+/** Test-only (docs/e2e.md): Anthropic directly when the test key is set, else null for the gateway. */
+export function testModel(env: NodeJS.ProcessEnv, fetchFn?: typeof fetch) {
+  const apiKey = env.MANDATE_TEST_ANTHROPIC_API_KEY;
+  if (!apiKey) return null;
+  // Explicit base URL: a container's own ANTHROPIC_BASE_URL must never receive this key.
+  return createAnthropic({ apiKey, baseURL: "https://api.anthropic.com/v1", fetch: fetchFn })(
+    env.MANDATE_TEST_ANTHROPIC_MODEL ?? "claude-sonnet-5-5",
+  );
+}
 
 /** `model` through the gateway at `url` (its `/compat` base), authenticated with a gateway token. */
 export function gatewayModel(url: string, token: string, model: string, fetchFn?: typeof fetch) {

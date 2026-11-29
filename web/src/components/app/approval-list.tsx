@@ -1,122 +1,277 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
-import { Decide } from "#/components/agent/decide.tsx";
+import { useEffect, useReducer, useState } from "react";
+import { ApprovalDetails, Decide } from "#/components/agent/decide.tsx";
+import { PersonAvatar } from "#/components/auth/parts.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { agentName, describeApproval } from "#/lib/activity.ts";
 import type { Approval } from "#/lib/api/index.ts";
+import {
+	type ApprovalTab,
+	choiceLines,
+	effectLine,
+	inTab,
+	outcome,
+	timeLeft,
+} from "#/lib/approvals.ts";
 import { clock, formatTime, formatWhen, usePref } from "#/lib/preferences.ts";
 
-/** Everything waiting: what the person can decide, and their own requests waiting on someone else. */
+const tabs: { id: ApprovalTab; label: string }[] = [
+	{ id: "waiting", label: "Waiting" },
+	{ id: "decided", label: "Decided" },
+	{ id: "mine", label: "Sent by you" },
+];
+
+/**
+ * Approvals as list and detail, after the Oryxa board: what's there on the left, and the chosen
+ * ask on the right in full, with who asked, what it would do, and what each choice leads to.
+ */
 export function ApprovalList({
 	approvals,
+	decided = [],
 	me,
 }: {
+	/** Everything waiting: what the person can decide, and their own asks waiting on someone. */
 	approvals: Approval[];
+	/** Asks already decided, or null when they couldn't be loaded. */
+	decided?: Approval[] | null;
 	/** The signed-in person's id: only the asker can open the conversation (the core 404s others). */
 	me: string;
 }) {
-	const heading = useRef<HTMLHeadingElement>(null);
-	const cards = useRef(new Map<string, HTMLLIElement>());
-	// Where the decided card was, until the reloaded list has dropped it.
-	const [gone, setGone] = useState<{ id: string; at: number } | null>(null);
+	const [tab, setTab] = useState<ApprovalTab>("waiting");
+	const [chosen, setChosen] = useState<string | null>(null);
+	// Where the decided ask was, so the next one in its place is shown once it leaves the list.
+	const [at, setAt] = useState(0);
 	const [said, setSaid] = useState("");
-
-	// A decided card leaves the list; focus goes to the one that took its place, or the heading.
+	// "N min left" counts down with the clock, not only when something reloads
+	const [, tick] = useReducer((n: number) => n + 1, 0);
 	useEffect(() => {
-		if (!gone || approvals.some((a) => a.id === gone.id)) return;
-		const next = approvals[Math.min(gone.at, approvals.length - 1)];
-		(next ? cards.current.get(next.id) : heading.current)?.focus();
-		setGone(null);
-	}, [approvals, gone]);
+		const t = setInterval(tick, 30_000);
+		return () => clearInterval(t);
+	}, []);
+	const list = inTab(tab, approvals, decided ?? [], me);
+	const shown =
+		list.find((a) => a.id === chosen) ??
+		list[Math.min(at, list.length - 1)] ??
+		null;
+	const waitingCount = approvals.filter((a) => a.can_decide).length;
 
 	return (
-		<div className="flex flex-1 flex-col items-center px-4 pt-10 pb-10">
-			<div className="flex w-full max-w-[620px] flex-col gap-3">
-				<h2
-					id="approvals-h"
-					ref={heading}
-					tabIndex={-1}
-					className="eyebrow outline-none"
-				>
-					Waiting for an OK
+		<div className="flex flex-1 flex-col gap-4 p-3 sm:p-5 lg:flex-row lg:items-start">
+			<section
+				aria-labelledby="approvals-h"
+				className="flex w-full flex-none flex-col gap-3 lg:sticky lg:top-5 lg:w-[340px]"
+			>
+				<h2 id="approvals-h" className="sr-only">
+					Approvals
 				</h2>
-				{/* outlives the card it came from, so the decision is still announced */}
+				<div
+					role="tablist"
+					aria-label="Which asks"
+					className="flex gap-0.5 self-start rounded-full bg-[color-mix(in_srgb,var(--text)_6%,transparent)] p-[3px] shadow-[inset_0_0_0_1px_var(--border-quiet)]"
+				>
+					{tabs.map((t) => (
+						<button
+							key={t.id}
+							type="button"
+							role="tab"
+							aria-selected={t.id === tab}
+							onClick={() => {
+								setTab(t.id);
+								setChosen(null);
+								setAt(0);
+							}}
+							className={`flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 px-3.5 font-medium text-[12px] transition-[background-color,color] duration-200 ${t.id === tab ? "bg-raised text-foreground shadow-raised" : "bg-transparent text-muted-foreground hover:text-foreground"}`}
+						>
+							{t.label}
+							{t.id === "waiting" && waitingCount ? (
+								<span className="grid h-4 min-w-4 place-items-center rounded-full bg-gold-deep px-1 font-bold text-[#111111] text-[9.5px]">
+									{waitingCount}
+								</span>
+							) : null}
+						</button>
+					))}
+				</div>
+				{/* outlives the ask it came from, so the decision is still announced */}
 				<output className="sr-only">{said}</output>
-				{approvals.length === 0 ? (
-					<p className="m-0 py-10 text-center text-[13px] text-muted-foreground">
-						Nothing is waiting for an OK.
+				{tab === "decided" && decided === null ? (
+					<p className="m-0 px-3 py-6 text-[13px] text-muted-foreground">
+						Decided asks couldn't be loaded. Try again in a moment.
+					</p>
+				) : list.length === 0 ? (
+					<p className="m-0 px-3 py-6 text-[13px] text-muted-foreground">
+						{tab === "waiting"
+							? "Nothing is waiting for an OK."
+							: tab === "decided"
+								? "Nothing has been decided yet."
+								: "You haven't asked for anything."}
 					</p>
 				) : (
-					<ul
-						aria-labelledby="approvals-h"
-						className="m-0 flex list-none flex-col gap-3 p-0"
-					>
-						{approvals.map((a, at) => (
-							<ApprovalCard
-								key={a.id}
-								approval={a}
-								mine={a.requested_by.id === me}
-								cardRef={(el) => {
-									if (el) cards.current.set(a.id, el);
-									else cards.current.delete(a.id);
-								}}
-								onDecided={(outcome) => {
-									setSaid(outcome);
-									setGone({ id: a.id, at });
-								}}
-							/>
+					<ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+						{list.map((a, i) => (
+							<li key={a.id}>
+								<AskRow
+									approval={a}
+									on={a.id === shown?.id}
+									onPick={() => {
+										setChosen(a.id);
+										setAt(i);
+									}}
+								/>
+							</li>
 						))}
 					</ul>
 				)}
-			</div>
+			</section>
+			{shown ? (
+				<AskDetail
+					key={shown.id}
+					approval={shown}
+					mine={shown.requested_by.id === me}
+					onDecided={(text) => {
+						setSaid(text);
+						setChosen(null);
+					}}
+				/>
+			) : null}
 		</div>
 	);
 }
 
-function ApprovalCard({
+/** One ask in the list: what it wants, who asked through which agent, and its time or ending. */
+function AskRow({
+	approval,
+	on,
+	onPick,
+}: {
+	approval: Approval;
+	on: boolean;
+	onPick: () => void;
+}) {
+	const pending = approval.state === "pending";
+	return (
+		<button
+			type="button"
+			aria-current={on ? "true" : undefined}
+			onClick={onPick}
+			// chosen as the sidebar and Settings mark theirs: a raised row
+			className={`flex w-full cursor-pointer items-center gap-3 rounded-row border-0 px-3 py-2.5 text-left transition-colors duration-150 ${on ? "bg-raised shadow-raised" : "bg-transparent hover:bg-hover"}`}
+		>
+			<StatusMark
+				mark={
+					pending
+						? approval.can_decide
+							? "needs-you"
+							: "working"
+						: approval.state === "denied" || approval.state === "expired"
+							? "failed"
+							: "done"
+				}
+				size={15}
+				className="flex-none"
+			/>
+			<span className="flex min-w-0 flex-1 flex-col">
+				<span
+					className={`truncate text-[13px] ${on ? "font-semibold text-foreground" : "text-soft-foreground"}`}
+				>
+					{describeApproval(approval)}
+				</span>
+				<span className="truncate text-[11.5px] text-muted-foreground">
+					{approval.requested_by.name} · {agentName(approval.agent)}
+				</span>
+			</span>
+			<span className="flex-none text-[11.5px] text-muted-foreground tabular-nums">
+				{pending
+					? timeLeft(approval.expires_at)
+					: approval.state === "denied"
+						? "Denied"
+						: approval.state === "expired"
+							? "Expired"
+							: "Approved"}
+			</span>
+		</button>
+	);
+}
+
+/** The chosen ask in full: who asked, what it would do, its details, and the choice. */
+function AskDetail({
 	approval,
 	mine,
-	cardRef,
 	onDecided,
 }: {
 	approval: Approval;
 	mine: boolean;
-	cardRef: (el: HTMLLIElement | null) => void;
 	onDecided: (outcome: string) => void;
 }) {
 	const timeFormat = usePref(clock);
+	const pending = approval.state === "pending";
+	const choices = choiceLines(approval);
+	const heading = "m-0 font-semibold text-[12px] text-muted-foreground";
 	return (
-		<li
-			ref={cardRef}
-			tabIndex={-1}
+		<article
 			aria-label={describeApproval(approval)}
-			className="rim flex flex-col gap-3.5 rounded-window bg-raised p-[18px]"
+			className="rim flex min-w-0 flex-1 flex-col gap-6 rounded-window bg-raised p-5 sm:p-7"
 		>
-			<div className="grid grid-cols-[20px_minmax(0,1fr)] gap-x-3">
-				<span className="mt-px grid size-5 place-items-center">
-					<StatusMark mark="needs-you" size={15} />
-				</span>
-				<div className="flex min-w-0 flex-col gap-0.5">
-					<span className="font-semibold text-[13.5px]">
-						{describeApproval(approval)}
+			<header className="flex flex-col gap-4">
+				<div className="flex items-center gap-3">
+					<PersonAvatar person={approval.requested_by} className="size-9" />
+					<div className="flex min-w-0 flex-1 flex-col">
+						<span className="truncate font-semibold text-[13.5px]">
+							{approval.requested_by.name}
+						</span>
+						<span className="truncate text-[12px] text-muted-foreground">
+							Asked through {agentName(approval.agent)} ·{" "}
+							{formatWhen(approval.requested_at, timeFormat)}
+						</span>
+					</div>
+					<span
+						className={`flex-none rounded-full px-2.5 py-1 font-medium text-[11.5px] ${pending ? "bg-gold-soft text-foreground" : "bg-hover text-soft-foreground"}`}
+					>
+						{pending
+							? `${timeLeft(approval.expires_at)} · until ${formatTime(approval.expires_at, timeFormat)}`
+							: outcome(approval)}
 					</span>
-					<span className="text-[12px] text-muted-foreground">
-						{agentName(approval.agent)} · asked by {approval.requested_by.name}{" "}
-						· {formatWhen(approval.requested_at, timeFormat)} · waits until{" "}
-						{formatTime(approval.expires_at, timeFormat)}
-					</span>
-					{mine && approval.conversation && (
-						<Link
-							to="/agent/$conversationId"
-							params={{ conversationId: approval.conversation }}
-							className="w-fit text-[12px] underline underline-offset-2"
-						>
-							Open the conversation
-						</Link>
-					)}
 				</div>
-			</div>
-			<Decide approval={approval} onDecided={onDecided} />
-		</li>
+				<h3 className="m-0 font-semibold text-[20px] tracking-[-0.01em]">
+					{describeApproval(approval)}
+				</h3>
+				{mine && approval.conversation ? (
+					<Link
+						to="/agent/$conversationId"
+						params={{ conversationId: approval.conversation }}
+						className="w-fit text-[12.5px] text-soft-foreground underline underline-offset-2 hover:text-foreground"
+					>
+						Open the conversation
+					</Link>
+				) : null}
+			</header>
+
+			<section className="flex flex-col gap-1.5">
+				<h4 className={heading}>What it would do</h4>
+				<p className="m-0 text-[13.5px] leading-normal">
+					{effectLine(approval)}
+				</p>
+			</section>
+
+			{pending && approval.can_decide ? (
+				<section className="flex flex-col gap-2">
+					<h4 className={heading}>What each choice does</h4>
+					<dl className="m-0 grid grid-cols-[72px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[13px] leading-normal">
+						<dt className="font-semibold">Approve</dt>
+						<dd className="m-0 text-soft-foreground">{choices.approve}</dd>
+						<dt className="font-semibold">Deny</dt>
+						<dd className="m-0 text-soft-foreground">{choices.deny}</dd>
+					</dl>
+				</section>
+			) : null}
+
+			<section className="flex flex-col gap-3 border-border border-t pt-5">
+				<h4 className={heading}>Details</h4>
+				{pending ? (
+					<Decide approval={approval} onDecided={onDecided} />
+				) : (
+					<ApprovalDetails approval={approval} />
+				)}
+			</section>
+		</article>
 	);
 }

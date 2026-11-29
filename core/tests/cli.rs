@@ -99,7 +99,11 @@ fn dev_assert_prints_only_a_valid_token() {
     let pk = SigningKey::from_bytes(&[7; 32]).verifying_key();
     let a = verify(token, &pk, 0).unwrap();
     assert_eq!(
-        (a.tenant.as_str(), a.member.as_str(), a.agent.as_str()),
+        (
+            a.tenant.as_str(),
+            a.speaker().unwrap().as_str(),
+            a.agent.as_str()
+        ),
         ("acme", "m1", "a1")
     );
     assert_eq!(a.space.unwrap().as_str(), "s1");

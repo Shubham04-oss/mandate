@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { test } from "node:test";
 import { bodyHash, readAssertion, verifyAssertion } from "../agent/lib/assertion.ts";
-import { CONVERSATION, THREAD } from "./tokens.ts";
+import { CONVERSATION, RUN, THREAD } from "./tokens.ts";
 
 // Keys are generated per run: no key material lives in the repo.
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -35,9 +35,14 @@ test("the channel fields parse", () => {
   };
   assert.deepEqual(verifyAssertion(token(fwd), publicKey, 0), { ...fwd, principal: "member" });
   const { member: _, ...agent } = good;
-  assert.equal(
-    verifyAssertion(token({ ...agent, principal: "agent" }), publicKey, 0)?.principal,
-    "agent",
+  assert.deepEqual(
+    verifyAssertion(token({ ...agent, principal: "agent", run: RUN }), publicKey, 0),
+    {
+      ...agent,
+      principal: "agent",
+      run: RUN,
+      purpose: "turn",
+    },
   );
 });
 
@@ -72,9 +77,15 @@ test("invalid fields inside a valid signature are refused", () => {
     { ...good, expires_at: "1000" },
     { ...good, purpose: "admin" },
     { ...good, principal: "root" },
-    // A member principal names a member; an agent principal names none.
+    // A member principal names a member and no run; an agent principal its run and no member.
     noMember,
     { ...good, principal: "agent" },
+    { ...good, principal: "agent", run: RUN },
+    { ...noMember, principal: "agent" },
+    { ...noMember, principal: "agent", run: "not-a-uuid" },
+    { ...noMember, principal: "agent", run: 7 },
+    { ...good, run: RUN },
+    { ...good, principal: "member", run: RUN },
     { ...good, conversation: "not-a-uuid" },
     { ...good, thread: "x" },
     { ...good, body: "short" },

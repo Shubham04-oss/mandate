@@ -1,6 +1,13 @@
 import { getRouteApi } from "@tanstack/react-router";
-import { type FormEvent, useCallback, useEffect, useState } from "react";
-import { Icon } from "#/components/icons/icon.tsx";
+import {
+	type FormEvent,
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
+import { Icon, type IconName } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { SettingsHeader } from "#/components/settings/parts.tsx";
 import {
@@ -35,6 +42,7 @@ import {
 import {
 	type Choice,
 	catalog,
+	comingApps,
 	type Directory,
 	expiresAt,
 	expiryChoices,
@@ -42,6 +50,7 @@ import {
 	grantChoices,
 	grantsAccess,
 	kindLabel,
+	logoUrl,
 	principalKey,
 	principalName,
 	searchChoices,
@@ -87,6 +96,8 @@ export function ToolsSection() {
 	const { me } = appRoute.useLoaderData();
 	const [data, setData] = useState<Loaded | null>(null);
 	const [error, setError] = useState<unknown>(null);
+	const [chosen, setChosen] = useState<Tool>(catalog[0]);
+	const [picked, setPicked] = useState(false);
 
 	const refresh = useCallback(async () => {
 		try {
@@ -132,21 +143,168 @@ export function ToolsSection() {
 				</div>
 			) : (
 				<>
-					{catalog.map((tool) => (
-						<ToolCard
-							key={tool.id}
-							tool={tool}
-							grants={forTool(data.grants, tool.id)}
-							data={data}
-							onChanged={refresh}
-						/>
-					))}
+					<Catalog
+						grants={data.grants}
+						chosen={chosen.id}
+						onChoose={(tool) => {
+							setPicked(true);
+							setChosen(tool);
+						}}
+						panel={
+							<ToolCard
+								key={chosen.id}
+								// choosing a card brings who may use it into view
+								scrollOnMount={picked}
+								tool={chosen}
+								grants={forTool(data.grants, chosen.id)}
+								data={data}
+								onChanged={refresh}
+							/>
+						}
+					/>
 					<p className="m-0 text-[12px] text-muted-foreground leading-normal">
 						A grant lasts 90 days at most; allow it again when it ends. Removing
 						one stops it at once.
 					</p>
 				</>
 			)}
+		</div>
+	);
+}
+
+/**
+ * One of our own tools as the Oryxa icon tile: its icon at half the tile, on the agent's blue when
+ * it only reads, on faint gold when it changes something.
+ */
+function ToolTile({ tool }: { tool: Tool }) {
+	return (
+		<span
+			aria-hidden="true"
+			className={`grid size-10 flex-none place-items-center rounded-[12px] ${tool.tone === "read" ? "bg-sky-soft text-sea" : "bg-gold-soft text-foreground"}`}
+		>
+			<Icon name={tool.icon} size={20} strokeWidth={1.9} />
+		</span>
+	);
+}
+
+/** An app's logo from Composio's CDN on a light tile, or the tool's own icon if it won't load. */
+function AppLogo({ slug, fallback }: { slug: string; fallback: IconName }) {
+	const [failed, setFailed] = useState(false);
+	return (
+		<span className="grid size-10 flex-none place-items-center overflow-hidden rounded-[12px] bg-white shadow-[inset_0_0_0_1px_rgb(0_0_0/0.06)]">
+			{failed ? (
+				<Icon
+					name={fallback}
+					size={20}
+					strokeWidth={1.8}
+					className="text-[#111111]"
+				/>
+			) : (
+				<img
+					src={logoUrl(slug)}
+					alt=""
+					width={26}
+					height={26}
+					loading="lazy"
+					// the CDN needn't learn which page asked
+					referrerPolicy="no-referrer"
+					onError={() => setFailed(true)}
+					className="size-[26px] object-contain"
+				/>
+			)}
+		</span>
+	);
+}
+
+/**
+ * Every app as a card: the tools ready now, the chosen one's grants right under them, then the
+ * apps still coming, which can't be chosen yet.
+ */
+function Catalog({
+	grants,
+	chosen,
+	onChoose,
+	panel,
+}: {
+	grants: Grant[];
+	chosen: string;
+	onChoose: (tool: Tool) => void;
+	/** Who may use the chosen tool, shown right under the tools ready now. */
+	panel: ReactNode;
+}) {
+	const card =
+		"flex min-h-[104px] flex-col gap-3 rounded-[18px] bg-raised p-3.5 text-left";
+	const grid =
+		"m-0 grid list-none grid-cols-1 gap-3 p-0 sm:grid-cols-2 lg:grid-cols-3";
+	const label = "m-0 font-semibold text-[12.5px] text-soft-foreground";
+	return (
+		<div className="flex flex-col gap-6">
+			<section aria-labelledby="ready-h" className="flex flex-col gap-2.5">
+				<h4 id="ready-h" className={label}>
+					Ready now
+				</h4>
+				<ul className={grid}>
+					{catalog.map((tool) => {
+						const live = forTool(grants, tool.id).filter(
+							(g) => g.state === "active",
+						).length;
+						const on = tool.id === chosen;
+						return (
+							<li key={tool.id}>
+								<button
+									type="button"
+									aria-pressed={on}
+									onClick={() => onChoose(tool)}
+									className={`${card} w-full cursor-pointer border-0 transition-[box-shadow,background-color] duration-150 ${on ? "shadow-[inset_0_0_0_1.5px_var(--text)]" : "shadow-[inset_0_0_0_1px_var(--border-quiet)] hover:bg-hover"}`}
+								>
+									<span className="flex items-center gap-3">
+										<ToolTile tool={tool} />
+										<span className="flex min-w-0 flex-col">
+											<span className="truncate font-semibold text-[13.5px]">
+												{tool.title}
+											</span>
+											<span className="text-[11.5px] text-muted-foreground">
+												{tool.tone === "read"
+													? "Reads as you"
+													: "Always asks first"}
+											</span>
+										</span>
+									</span>
+									<span className="flex items-center gap-1.5 text-[12px] text-soft-foreground">
+										<StatusMark mark={live ? "done" : "idle"} size={13} />
+										{live ? `${live} allowed` : "No one yet"}
+									</span>
+								</button>
+							</li>
+						);
+					})}
+				</ul>
+			</section>
+			{panel}
+			<section aria-labelledby="coming-h" className="flex flex-col gap-2.5">
+				<h4 id="coming-h" className={label}>
+					Coming soon
+				</h4>
+				<ul className={grid}>
+					{comingApps.map((app) => (
+						<li key={app.logo}>
+							<div className="flex items-center rounded-[18px] bg-raised p-3.5 opacity-80 shadow-[inset_0_0_0_1px_var(--border-quiet)]">
+								<span className="flex items-center gap-3">
+									<AppLogo slug={app.logo} fallback="link" />
+									<span className="flex min-w-0 flex-col">
+										<span className="truncate font-semibold text-[13.5px] text-soft-foreground">
+											{app.name}
+										</span>
+										<span className="truncate text-[11.5px] text-muted-foreground">
+											{app.about}
+										</span>
+									</span>
+								</span>
+							</div>
+						</li>
+					))}
+				</ul>
+			</section>
 		</div>
 	);
 }
@@ -174,12 +332,20 @@ function ToolCard({
 	grants,
 	data,
 	onChanged,
+	scrollOnMount = false,
 }: {
 	tool: Tool;
 	grants: Grant[];
 	data: Loaded;
 	onChanged: () => Promise<void>;
+	scrollOnMount?: boolean;
 }) {
+	const box = useRef<HTMLElement>(null);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: only when this tool's card first shows
+	useEffect(() => {
+		if (scrollOnMount)
+			box.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+	}, []);
 	// Opens with nobody chosen, or with whoever's grant ended.
 	const [allowing, setAllowing] = useState<{
 		prefill?: GrantPrincipal;
@@ -205,17 +371,12 @@ function ToolCard({
 
 	return (
 		<section
+			ref={box}
 			aria-labelledby={headingId}
 			className="rim overflow-hidden rounded-window bg-raised"
 		>
 			<div className="flex flex-wrap items-center gap-3 p-4">
-				<span className="grid size-6 flex-none place-items-center text-sea">
-					<Icon
-						name={tool.id === "web.read_page" ? "link" : "laptop"}
-						size={20}
-						strokeWidth={1.8}
-					/>
-				</span>
+				<ToolTile tool={tool} />
 				<div className="flex min-w-[200px] flex-1 flex-col gap-0.5">
 					<h4 id={headingId} className="m-0 font-semibold text-[14px]">
 						{tool.title}
