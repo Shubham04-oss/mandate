@@ -1,0 +1,175 @@
+import { Link } from "@tanstack/react-router";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { Decide } from "#/components/agent/decide.tsx";
+import { PersonAvatar } from "#/components/auth/parts.tsx";
+import { Icon, type IconName } from "#/components/icons/icon.tsx";
+import { StatusMark } from "#/components/icons/status-mark.tsx";
+import { AvatarGroup } from "#/components/ui/avatar.tsx";
+import { agentName, describeApproval } from "#/lib/activity.ts";
+import type { Approval } from "#/lib/api/index.ts";
+import { clock, formatTime, usePref } from "#/lib/preferences.ts";
+
+/** How many asks the panel shows at once; the rest are a link away. */
+export const PANEL_ASKS = 3;
+
+/**
+ * The header's actions, on its right: things that need the person (approvals now; notifications
+ * and quick tools later). Each one is there only while it has something to say.
+ */
+export function HeaderActions({ children }: { children: ReactNode }) {
+	return <div className="flex items-center gap-1">{children}</div>;
+}
+
+/**
+ * One action: an icon in the header, with a count. It opens a panel in the header's own colour,
+ * so the person can act there and carry on; Escape or a click elsewhere folds it back.
+ */
+export function HeaderAction({
+	label,
+	icon,
+	count,
+	children,
+}: {
+	/** What the icon says to screen readers and in its tooltip, e.g. "3 need you". */
+	label: string;
+	icon: IconName;
+	count: number;
+	children: ReactNode;
+}) {
+	const [open, setOpen] = useState(false);
+	const box = useRef<HTMLDivElement>(null);
+	const trigger = useRef<HTMLButtonElement>(null);
+	const panelId = useId();
+
+	useEffect(() => {
+		if (!open) return;
+		const away = (e: PointerEvent) => {
+			if (!box.current?.contains(e.target as Node)) setOpen(false);
+		};
+		const onEscape = (e: KeyboardEvent) => {
+			if (e.key !== "Escape") return;
+			setOpen(false);
+			trigger.current?.focus();
+		};
+		document.addEventListener("pointerdown", away);
+		document.addEventListener("keydown", onEscape);
+		return () => {
+			document.removeEventListener("pointerdown", away);
+			document.removeEventListener("keydown", onEscape);
+		};
+	}, [open]);
+
+	return (
+		<div ref={box} className="relative">
+			<button
+				ref={trigger}
+				type="button"
+				aria-label={label}
+				title={label}
+				aria-expanded={open}
+				aria-controls={panelId}
+				onClick={() => setOpen((o) => !o)}
+				className={`relative grid size-8 cursor-pointer place-items-center rounded-full border-0 text-muted-foreground transition-colors duration-150 hover:bg-hover hover:text-foreground ${open ? "bg-active text-foreground" : "bg-transparent"}`}
+			>
+				<Icon name={icon} size={18} strokeWidth={1.8} />
+				<span
+					aria-hidden="true"
+					// orange is the colour of "needs you"; ink on it reads at 7:1
+					className="absolute -top-0.5 -right-0.5 grid h-[15px] min-w-[15px] place-items-center rounded-full bg-gold-deep px-[3px] font-bold text-[#111111] text-[9px]"
+				>
+					{count}
+				</span>
+			</button>
+			{/* grows from the icon: rows 0fr to 1fr reach the panel's own height without measuring it */}
+			<div
+				className={`absolute top-[calc(100%+8px)] right-0 z-30 grid w-[380px] max-w-[calc(100vw-1.5rem)] origin-top-right rounded-[20px] bg-background rim-glass transition-[grid-template-rows,opacity,scale] duration-200 ease-out ${open ? "grid-rows-[1fr] opacity-100" : "pointer-events-none scale-95 grid-rows-[0fr] opacity-0"}`}
+			>
+				<section
+					id={panelId}
+					aria-label={label}
+					inert={!open}
+					className="min-h-0 overflow-hidden"
+				>
+					<div className="flex max-h-[min(520px,70dvh)] flex-col overflow-y-auto px-4 pt-3 pb-3.5">
+						{children}
+					</div>
+				</section>
+			</div>
+		</div>
+	);
+}
+
+/** The asks this person can decide, decided right from the header. */
+export function ApprovalsAction({ waiting }: { waiting: Approval[] }) {
+	const timeFormat = usePref(clock);
+	const list = useRef<HTMLUListElement>(null);
+	const decided = useRef(false);
+	const [said, setSaid] = useState("");
+	// Once the decided ask leaves, focus goes to the next one rather than to the top of the page.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: it must run when the list changes
+	useEffect(() => {
+		if (!decided.current) return;
+		decided.current = false;
+		list.current?.querySelector("button")?.focus();
+	}, [waiting]);
+	if (waiting.length === 0) return null;
+	const askers = [
+		...new Map(
+			waiting.map((a) => [a.requested_by.id, a.requested_by]),
+		).values(),
+	].slice(0, 3);
+	const shown = waiting.slice(0, PANEL_ASKS);
+	return (
+		<HeaderAction
+			label={`${waiting.length} need you`}
+			icon="shield-check"
+			count={waiting.length}
+		>
+			<div className="flex items-center gap-2 pb-3 font-semibold text-[12.5px]">
+				<StatusMark mark="needs-you" size={14} />
+				<span className="flex-1">{waiting.length} need you</span>
+				<AvatarGroup className="-space-x-1.5 *:data-[slot=avatar]:ring-background">
+					{askers.map((person) => (
+						<PersonAvatar key={person.id} person={person} className="size-5" />
+					))}
+				</AvatarGroup>
+			</div>
+			{/* outlives the ask it came from, so the decision is still announced */}
+			<output className="sr-only">{said}</output>
+			<ul ref={list} className="m-0 flex list-none flex-col p-0">
+				{shown.map((a) => (
+					<li
+						key={a.id}
+						className="flex flex-col gap-3 border-border border-t py-3.5"
+					>
+						<div className="flex flex-col gap-0.5">
+							<span className="font-semibold text-[13px]">
+								{describeApproval(a)}
+							</span>
+							<span className="text-[11.5px] text-muted-foreground">
+								{agentName(a.agent)} · asked by {a.requested_by.name} · waits
+								until {formatTime(a.expires_at, timeFormat)}
+							</span>
+						</div>
+						<Decide
+							approval={a}
+							onDecided={(outcome) => {
+								setSaid(outcome);
+								decided.current = true;
+							}}
+						/>
+					</li>
+				))}
+			</ul>
+			<Link
+				to="/approvals"
+				className="flex items-center gap-1 border-border border-t pt-3 text-[12px] text-muted-foreground no-underline hover:text-foreground"
+			>
+				{waiting.length > PANEL_ASKS
+					? `${waiting.length - PANEL_ASKS} more in Approvals`
+					: "Open Approvals"}
+				<Icon name="chevron-right" size={13} />
+			</Link>
+		</HeaderAction>
+	);
+}

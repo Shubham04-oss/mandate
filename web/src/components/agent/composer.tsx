@@ -55,7 +55,8 @@ export function Composer({
 		<form
 			aria-label={label}
 			onSubmit={submit}
-			className="flex items-end gap-2.5 rounded-[20px] bg-raised py-2.5 pr-2.5 pl-[18px] shadow-[inset_0_0_0_1px_var(--border-quiet),0_10px_30px_var(--shade-66)]"
+			// a flat pill: one hairline, no drop shadow; the line darkens while you write
+			className="flex min-h-14 items-end gap-2 rounded-[28px] bg-raised py-[7px] pr-[7px] pl-5 shadow-[inset_0_0_0_1px_var(--field)] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--text)]"
 		>
 			<Textarea
 				aria-label={label}
@@ -70,14 +71,14 @@ export function Composer({
 						if (!stops) void send();
 					}
 				}}
-				className="max-h-48 min-h-0 flex-1 resize-none rounded-none border-0 bg-transparent px-0 py-1.5 text-[14.5px] leading-normal shadow-none focus-visible:ring-0 md:text-[14.5px] dark:bg-transparent"
+				className="max-h-48 min-h-0 flex-1 resize-none rounded-none border-0 bg-transparent px-0 py-2.5 text-[14.5px] leading-normal shadow-none focus-visible:ring-0 md:text-[14.5px] dark:bg-transparent"
 			/>
 			<Button
 				type="submit"
 				size="icon"
 				aria-label={stops ? "Stop" : "Send"}
 				disabled={!stops && (!text.trim() || sending)}
-				className="size-[34px] flex-none rounded-full"
+				className="size-[42px] flex-none rounded-full"
 			>
 				{stops ? (
 					<span

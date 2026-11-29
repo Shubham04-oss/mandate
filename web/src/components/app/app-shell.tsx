@@ -8,15 +8,18 @@ import {
 } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { toast } from "sonner";
+import {
+	ApprovalsAction,
+	HeaderActions,
+} from "#/components/app/header-actions.tsx";
 import { useLiveRefresh } from "#/components/app/live-refresh.ts";
 import { PersonAvatar } from "#/components/auth/parts.tsx";
+import { OrbitMark, Wordmark } from "#/components/brand/logo.tsx";
 import { Icon, type IconName } from "#/components/icons/icon.tsx";
-import { StatusMark } from "#/components/icons/status-mark.tsx";
 import {
 	SettingsDialog,
 	type SettingsSection,
 } from "#/components/settings/settings-dialog.tsx";
-import { AvatarGroup } from "#/components/ui/avatar.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import {
 	DropdownMenu,
@@ -38,8 +41,8 @@ import {
 	TooltipProvider,
 	TooltipTrigger,
 } from "#/components/ui/tooltip.tsx";
-import { describeApproval } from "#/lib/activity.ts";
 import { type Approval, api, type Me, type Person } from "#/lib/api/index.ts";
+import { sidebarExpanded, usePref, writePref } from "#/lib/preferences.ts";
 import { shortcutLabel, useShortcut } from "#/lib/shortcuts.ts";
 import { signOut } from "#/lib/sign-out.ts";
 import {
@@ -80,36 +83,65 @@ const places = (waiting: number): Place[] => [
 		to: "/approvals",
 		count: waiting,
 	},
-	{ label: "Your agent", icon: "bot", to: "/agent" },
+	{ label: "Your agent", icon: "agent", to: "/agent" },
 	{ label: "Activity", icon: "activity", to: "/activity" },
 ];
 
 /** Requests the person can decide now. Their own requests are listed too but aren't theirs to decide. */
 const decidable = (pending: Approval[]) => pending.filter((a) => a.can_decide);
 
-function RailButton({ item }: { item: RailItem }) {
+/** Fades a label in as the rail widens; collapsed, it sits clipped and invisible past the icon. */
+const railLabel = (expanded: boolean) =>
+	`min-w-0 truncate transition-opacity duration-200 ${expanded ? "opacity-100" : "opacity-0"}`;
+
+function RailButton({ item, expanded }: { item: RailItem; expanded: boolean }) {
 	const label = item.count
 		? `${item.label}, ${item.count} waiting`
 		: item.label;
 	const content = (
 		<>
-			<Icon name={item.icon} size={18} strokeWidth={1.8} />
+			<Icon
+				name={item.icon}
+				size={18}
+				strokeWidth={1.8}
+				className="flex-none"
+			/>
+			<span
+				aria-hidden="true"
+				className={`flex-1 text-left ${railLabel(expanded)}`}
+			>
+				{item.label}
+			</span>
 			{item.count ? (
 				<span
 					aria-hidden="true"
-					// orange is the colour of "needs you"; ink on it reads at 7:1
-					className="absolute top-[3px] right-[3px] grid h-[15px] min-w-[15px] place-items-center rounded-full bg-gold-deep px-[3px] font-bold text-[#111111] text-[9px]"
+					// gold is the colour of "needs you": a soft gold chip open, a solid dot when narrow
+					className={
+						expanded
+							? "grid h-[18px] min-w-[18px] flex-none place-items-center rounded-full bg-gold-soft px-[5px] font-semibold text-[10.5px] text-foreground tabular-nums shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--gold-deep)_45%,transparent)]"
+							: "absolute top-[3px] right-[3px] grid h-[15px] min-w-[15px] place-items-center rounded-full bg-gold-deep px-[3px] font-bold text-[#111111] text-[9px]"
+					}
 				>
 					{item.count}
+				</span>
+			) : item.shortcut && expanded ? (
+				<span
+					aria-hidden="true"
+					className="flex-none text-[11.5px] text-muted-foreground"
+				>
+					{item.shortcut}
 				</span>
 			) : null}
 		</>
 	);
+	// The icon keeps the same spot in both widths, so nothing jumps as the rail opens.
+	// The current place is marked as Settings marks its section: a raised row, its words in bold.
 	const look =
-		"relative size-10 rounded-item text-muted-foreground hover:bg-hover hover:text-foreground data-[status=active]:bg-active data-[status=active]:text-foreground";
+		"relative h-9 w-full justify-start gap-2.5 overflow-hidden rounded-row px-[11px] font-normal text-[13px] text-soft-foreground transition-[background-color,box-shadow,color] duration-150 [&>svg]:text-muted-foreground [&>svg]:transition-colors hover:bg-hover hover:text-foreground hover:[&>svg]:text-foreground data-[status=active]:bg-raised data-[status=active]:font-semibold data-[status=active]:text-foreground data-[status=active]:shadow-raised data-[status=active]:hover:bg-raised data-[status=active]:[&>svg]:text-foreground";
 
 	return (
-		<Tooltip>
+		// open, the label says it all
+		<Tooltip disabled={expanded}>
 			<TooltipTrigger
 				render={
 					item.to ? (
@@ -150,36 +182,6 @@ function RailButton({ item }: { item: RailItem }) {
 	);
 }
 
-/** "3 need you", hanging from the canvas's top edge on every page. Gone when nothing waits. */
-function NeedsTab({ waiting }: { waiting: Approval[] }) {
-	if (waiting.length === 0) return null;
-	const askers = [
-		...new Map(
-			waiting.map((a) => [a.requested_by.id, a.requested_by]),
-		).values(),
-	].slice(0, 3);
-	return (
-		<Link
-			to="/approvals"
-			title={waiting.map(describeApproval).join("\n")}
-			className="tab-cut group absolute top-0 right-7 z-10 inline-flex h-10 items-center gap-2 border-0 pr-3.5 pl-2.5 font-semibold text-[12px] text-foreground no-underline data-[status=active]:[&>svg:last-child]:hidden"
-		>
-			<AvatarGroup className="-space-x-1.5 *:data-[slot=avatar]:ring-background">
-				{askers.map((person) => (
-					<PersonAvatar key={person.id} person={person} className="size-5" />
-				))}
-			</AvatarGroup>
-			<StatusMark mark="needs-you" size={14} />
-			{waiting.length} need you
-			<Icon
-				name="chevron-right"
-				size={14}
-				className="text-muted-foreground transition-[transform,color] duration-150 group-hover:translate-x-0.5 group-hover:text-foreground"
-			/>
-		</Link>
-	);
-}
-
 /** Signs out on the core, then leaves the app; if that fails, says so and stays. */
 function useSignOut() {
 	const navigate = useNavigate();
@@ -210,10 +212,15 @@ function AccountItems({
 				Settings
 			</DropdownMenuItem>
 			<ThemeItem />
-			<DropdownMenuItem onClick={signOut}>
-				<PersonAvatar person={person} className="size-5" />
-				<span className="flex-1">{person.name}</span>
-				<span className="text-[12px] text-muted-foreground">Sign out</span>
+			<DropdownMenuSeparator />
+			{/* the one way out, so it reads apart from the rest */}
+			<DropdownMenuItem
+				variant="destructive"
+				onClick={signOut}
+				aria-label={`Sign out ${person.name}`}
+			>
+				<Icon name="sign-out" strokeWidth={1.8} />
+				Sign out
 			</DropdownMenuItem>
 		</DropdownMenuGroup>
 	);
@@ -320,7 +327,15 @@ function HeaderMenu({
 }
 
 /** The person's picture at the foot of the rail, opening their account menu. */
-function RailAccount({ me, onSettings }: { me: Me; onSettings: () => void }) {
+function RailAccount({
+	me,
+	expanded,
+	onSettings,
+}: {
+	me: Me;
+	expanded: boolean;
+	onSettings: () => void;
+}) {
 	return (
 		<DropdownMenu>
 			<DropdownMenuTrigger
@@ -328,11 +343,14 @@ function RailAccount({ me, onSettings }: { me: Me; onSettings: () => void }) {
 					<button
 						type="button"
 						aria-label={`${me.person.name}, account`}
-						className="mt-1.5 cursor-pointer rounded-full border-0 bg-transparent p-0"
+						className="mt-1 flex h-10 w-full cursor-pointer items-center gap-2.5 overflow-hidden rounded-item border-0 bg-transparent py-0 pr-[11px] pl-[5px] text-[13px] text-foreground hover:bg-hover"
 					/>
 				}
 			>
-				<PersonAvatar person={me.person} className="size-[30px]" />
+				<PersonAvatar person={me.person} className="size-[30px] flex-none" />
+				<span aria-hidden="true" className={`text-left ${railLabel(expanded)}`}>
+					{me.person.name}
+				</span>
 			</DropdownMenuTrigger>
 			<DropdownMenuContent
 				side="right"
@@ -349,7 +367,7 @@ function RailAccount({ me, onSettings }: { me: Me; onSettings: () => void }) {
 	);
 }
 
-// The app frame: a collapsed rail and a header on the surround colour, the canvas below them.
+// The app frame: a rail (narrow, or widened with labels) and a header on the surround colour, the canvas below them.
 // The header is as tall as the rail is wide, so the frame reads evenly on both sides.
 export function AppShell({ children }: { children: ReactNode }) {
 	const { me, pending } = appRoute.useLoaderData();
@@ -374,26 +392,69 @@ export function AppShell({ children }: { children: ReactNode }) {
 	const setSettings = (open: boolean) =>
 		showSettings(open ? "appearance" : undefined);
 	useShortcut(",", () => setSettings(true));
+	const expanded = usePref(sidebarExpanded);
+	const toggleSidebar = () => writePref(sidebarExpanded, !expanded);
+	useShortcut("b", toggleSidebar);
 
 	return (
 		<TooltipProvider>
 			<div className="flex min-h-dvh bg-background text-foreground">
 				<nav
 					aria-label="Main"
-					className="hidden w-12 flex-none flex-col items-center gap-1.5 pt-2.5 pb-3 split:flex"
+					className={`hidden flex-none flex-col gap-1 overflow-hidden px-1 pt-1 pb-3 transition-[width] duration-200 ease-out split:flex ${expanded ? "w-56" : "w-12"}`}
 				>
-					<span
-						aria-hidden="true"
-						title={me.org.name}
-						className="mb-2.5 grid size-7 place-items-center rounded-sm bg-selected font-bold text-[12px]"
+					{/* the logo on the header's line: the wordmark open, the mark alone when narrow */}
+					<Link
+						to="/"
+						aria-label="oryxa, Home"
+						className="flex h-10 flex-none items-center rounded-row px-[11px] text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
 					>
-						{me.org.name[0]}
-					</span>
+						{expanded ? (
+							<Wordmark className="text-[19px]" />
+						) : (
+							<OrbitMark size={18} className="flex-none" />
+						)}
+					</Link>
+					{/* whose workspace this is, set apart from the places by a hairline */}
+					<div className="mt-1.5 flex h-10 flex-none items-center gap-2.5 px-[7px]">
+						<span
+							aria-hidden="true"
+							title={me.org.name}
+							className="grid size-[26px] flex-none place-items-center rounded-[8px] bg-selected font-semibold text-[11.5px] shadow-[inset_0_0_0_1px_var(--border-quiet)]"
+						>
+							{me.org.name[0]}
+						</span>
+						<span
+							aria-hidden="true"
+							className={`font-medium text-[13px] text-soft-foreground ${railLabel(expanded)}`}
+						>
+							{me.org.name}
+						</span>
+					</div>
+					<div
+						aria-hidden="true"
+						className="mx-[11px] my-2 h-px flex-none bg-[var(--border-quiet)]"
+					/>
 					{items.map((item) => (
-						<RailButton key={item.label} item={item} />
+						<RailButton key={item.label} item={item} expanded={expanded} />
 					))}
 					<span className="flex-1" />
+					{/* the tools for the app itself, apart from the places */}
+					<div
+						aria-hidden="true"
+						className="mx-[11px] my-2 h-px flex-none bg-[var(--border-quiet)]"
+					/>
 					<RailButton
+						expanded={expanded}
+						item={{
+							label: expanded ? "Collapse sidebar" : "Expand sidebar",
+							icon: "sidebar",
+							onClick: toggleSidebar,
+							shortcut: shortcutLabel("b"),
+						}}
+					/>
+					<RailButton
+						expanded={expanded}
 						item={{
 							label: "Settings",
 							icon: "settings",
@@ -401,7 +462,11 @@ export function AppShell({ children }: { children: ReactNode }) {
 							shortcut: shortcutLabel(","),
 						}}
 					/>
-					<RailAccount me={me} onSettings={() => setSettings(true)} />
+					<RailAccount
+						me={me}
+						expanded={expanded}
+						onSettings={() => setSettings(true)}
+					/>
 				</nav>
 
 				<div className="flex min-w-0 flex-1 flex-col">
@@ -414,13 +479,17 @@ export function AppShell({ children }: { children: ReactNode }) {
 							/>
 						</div>
 						<h1 className="m-0 font-semibold text-[15px]">{title}</h1>
-						<PersonAvatar
-							person={me.person}
-							className="absolute top-2.5 right-3 size-7 split:hidden"
-						/>
+						<div className="absolute top-2 right-3 flex items-center gap-2">
+							<HeaderActions>
+								<ApprovalsAction waiting={waiting} />
+							</HeaderActions>
+							<PersonAvatar
+								person={me.person}
+								className="size-7 split:hidden"
+							/>
+						</div>
 					</header>
 					<main className="relative mx-2 flex min-w-0 flex-1 flex-col rounded-t-[17px] bg-canvas shadow-[inset_0_0_0_1px_var(--canvas-edge)] split:ml-0">
-						<NeedsTab waiting={waiting} />
 						{children}
 					</main>
 				</div>

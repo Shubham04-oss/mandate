@@ -1,6 +1,7 @@
 import type {
 	Approval,
 	ApprovalState,
+	Conversation,
 	ConversationEvent,
 	ConversationState,
 	ToolStatus,
@@ -184,5 +185,79 @@ export function stepLabel(step: Pick<Step, "tool" | "status">): string {
 	}
 }
 
+/** What your agent is doing right now: its latest open step, or thinking between steps. */
+export function thinkingLabel(steps: Pick<Step, "tool" | "status">[]): string {
+	const step =
+		steps[
+			lastIndex(
+				steps,
+				(s) => s.status === "requested" || s.status === "running",
+			)
+		];
+	return step ? stepLabel(step) : "Thinking";
+}
+
+/**
+ * Whether a chat line is new rather than replayed: decided the first time the line is seen, from
+ * whether the stream's replay had settled by then, and kept after that.
+ */
+export function seenLive(
+	seen: Map<string, boolean>,
+	key: string,
+	settled: boolean,
+): boolean {
+	if (!seen.has(key)) seen.set(key, settled);
+	return seen.get(key) ?? false;
+}
+
 /** The core's notice when its output guard holds a message back (core/src/guard.rs). */
 export const WITHHELD = "This message was withheld by the output guard.";
+
+/** Your chats in groups by when they last moved: today, yesterday, then earlier; newest first. */
+export function chatGroups(
+	chats: Conversation[],
+	now = new Date(),
+): { label: "Today" | "Yesterday" | "Earlier"; chats: Conversation[] }[] {
+	const today = new Date(now).setHours(0, 0, 0, 0);
+	const yesterday = today - 86_400_000;
+	const sorted = [...chats].sort((a, b) =>
+		b.updated_at.localeCompare(a.updated_at),
+	);
+	const at = (c: Conversation) => Date.parse(c.updated_at);
+	return [
+		{ label: "Today" as const, chats: sorted.filter((c) => at(c) >= today) },
+		{
+			label: "Yesterday" as const,
+			chats: sorted.filter((c) => at(c) >= yesterday && at(c) < today),
+		},
+		{
+			label: "Earlier" as const,
+			chats: sorted.filter((c) => at(c) < yesterday),
+		},
+	].filter((g) => g.chats.length > 0);
+}
+
+/** One stretch of the chat: a line, or the steps your agent took between two lines. */
+export type Moment =
+	| { kind: "line"; key: string; line: Line }
+	| { kind: "steps"; key: string; steps: Step[] };
+
+/**
+ * Lines and steps in the order they happened, steps run together into one stretch so they read
+ * as one beat under the words they belong to. Both are keyed by their event's place in the log.
+ */
+export function timeline(view: Pick<View, "lines" | "steps">): Moment[] {
+	const all = [
+		...view.lines.map((line) => ({ at: Number(line.key), line })),
+		...view.steps.map((step) => ({ at: Number(step.key), step })),
+	].sort((a, b) => a.at - b.at);
+	const out: Moment[] = [];
+	for (const item of all) {
+		const last = out.at(-1);
+		if ("line" in item)
+			out.push({ kind: "line", key: item.line.key, line: item.line });
+		else if (last?.kind === "steps") last.steps.push(item.step);
+		else out.push({ kind: "steps", key: item.step.key, steps: [item.step] });
+	}
+	return out;
+}

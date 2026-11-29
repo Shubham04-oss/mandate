@@ -33,7 +33,7 @@ function SignInCode() {
 
 	if (!email) {
 		return (
-			<AuthLayout scene="bottles">
+			<AuthLayout scenes="sign-in">
 				<AuthForm label="Sign in with a code">
 					<Title>Start from sign-in</Title>
 					<Lead>
@@ -48,7 +48,7 @@ function SignInCode() {
 	}
 
 	return (
-		<AuthLayout scene="bottles">
+		<AuthLayout scenes="sign-in">
 			<AuthForm
 				label="Sign in with a code"
 				onSubmit={(data) =>

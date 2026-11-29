@@ -20,6 +20,20 @@ function details(args: Record<string, unknown>): [string, string][] {
 	return rows.sort(([a], [b]) => (a === "Page" ? -1 : b === "Page" ? 1 : 0));
 }
 
+/** An ask's arguments as a two-column list: the page first, then the rest as the core sent them. */
+export function ApprovalDetails({ approval }: { approval: Approval }) {
+	return (
+		<dl className="m-0 grid grid-cols-[76px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[12.5px] leading-normal">
+			{details(approval.args).map(([k, v]) => (
+				<div key={k} className="contents">
+					<dt className="text-muted-foreground">{k}</dt>
+					<dd className="m-0 [overflow-wrap:anywhere]">{v}</dd>
+				</div>
+			))}
+		</dl>
+	);
+}
+
 /** What a waiting approval would do, and Approve / Deny for someone who can decide it. */
 export function Decide({
 	approval,
@@ -62,14 +76,7 @@ export function Decide({
 
 	return (
 		<>
-			<dl className="m-0 grid grid-cols-[76px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[12.5px] leading-normal">
-				{details(approval.args).map(([k, v]) => (
-					<div key={k} className="contents">
-						<dt className="text-muted-foreground">{k}</dt>
-						<dd className="m-0 [overflow-wrap:anywhere]">{v}</dd>
-					</div>
-				))}
-			</dl>
+			<ApprovalDetails approval={approval} />
 			{outcome ? (
 				<output
 					ref={said}

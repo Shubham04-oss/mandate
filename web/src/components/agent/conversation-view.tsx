@@ -1,12 +1,14 @@
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ActivityPanel } from "#/components/agent/activity-panel.tsx";
-import { AgentText } from "#/components/agent/agent-text.tsx";
+import { StreamedText } from "#/components/agent/agent-text.tsx";
+import { ChatSteps } from "#/components/agent/chat-steps.tsx";
 import { Composer } from "#/components/agent/composer.tsx";
 import { StateMark } from "#/components/agent/marks.tsx";
+import { Thinking } from "#/components/agent/thinking.tsx";
 import { useStartConversation } from "#/components/agent/use-start-conversation.ts";
+import { AgentMark } from "#/components/icons/agent-mark.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import {
@@ -29,14 +31,18 @@ import {
 	currentAsks,
 	emptyView,
 	type Line,
+	seenLive,
 	shownState,
+	thinkingLabel,
+	timeline,
 	WITHHELD,
 } from "#/lib/conversation.ts";
 import { type Listening, listen } from "#/lib/conversation-stream.ts";
 
 /**
- * A conversation with your agent: the words on the left, what your agent did on the right.
- * Everything shown comes from the core's event stream.
+ * A conversation with your agent: the words, and what your agent did between them, in one column;
+ * an ask for your OK is decided right where it comes up. Everything shown comes from the core's
+ * event stream.
  */
 export function ConversationView({
 	conversation,
@@ -82,10 +88,32 @@ export function ConversationView({
 	}, [view]);
 
 	const end = useRef<HTMLDivElement>(null);
-	const count = view.lines.length;
+	const count = view.lines.length + view.steps.length;
 	useEffect(() => {
 		if (count) end.current?.scrollIntoView({ block: "end" });
 	}, [count]);
+	// As a reply writes itself out, keep the end in view, unless you've scrolled up to read.
+	const keepEnd = useCallback(() => {
+		const el = end.current;
+		if (el && el.getBoundingClientRect().top < window.innerHeight + 160)
+			el.scrollIntoView({ block: "end" });
+	}, []);
+
+	// A fresh stream replays the whole chat in one quick burst. Once it goes quiet, whatever
+	// arrives next is new, and a new reply writes itself out; replayed ones show whole.
+	const settled = useRef(false);
+	const live = useRef(new Map<string, boolean>());
+	const heard = view.lines.length + view.steps.length > 0;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: each new event restarts the quiet
+	useEffect(() => {
+		// a slow stream must not settle before its replay starts, or the whole history would type out
+		if (settled.current || !heard) return;
+		const t = setTimeout(() => {
+			settled.current = true;
+		}, 400);
+		return () => clearTimeout(t);
+	}, [view]);
+	const isLive = (key: string) => seenLive(live.current, key, settled.current);
 
 	const start = useStartConversation();
 	const firstAsk =
@@ -117,28 +145,33 @@ export function ConversationView({
 	};
 
 	return (
-		<div className="flex min-h-0 flex-1 flex-wrap gap-2 p-2">
+		<div className="flex min-h-0 flex-1 p-2">
 			<section
 				aria-label={conversation.title}
-				className="flex min-w-0 flex-[999_1_520px] flex-col px-3 sm:px-7"
+				className="flex min-w-0 flex-1 flex-col px-3 sm:px-7"
 			>
 				<Switcher current={conversation} conversations={conversations} />
 				<div className="flex-1 pt-8 pb-7 sm:pt-10">
 					<div className="mx-auto flex max-w-[620px] flex-col gap-[22px]">
-						{view.lines.map((line) => (
-							<LineView key={line.key} line={line} failed={failed} />
-						))}
+						{timeline(view).map((m) =>
+							m.kind === "line" ? (
+								<LineView
+									key={m.key}
+									line={m.line}
+									failed={failed}
+									live={isLive(m.key)}
+									onGrow={keepEnd}
+								/>
+							) : (
+								<ChatSteps
+									key={m.key}
+									steps={m.steps}
+									working={state === "working"}
+								/>
+							),
+						)}
 						{state === "working" ? (
-							<p className="m-0 flex items-center gap-2.5 text-[13px] text-muted-foreground">
-								<StatusMark mark="working" />
-								Your agent is working
-							</p>
-						) : null}
-						{state === "waiting" ? (
-							<p className="m-0 flex items-center gap-2.5 text-[13px] text-muted-foreground">
-								<StatusMark mark="needs-you" />
-								Waiting for your OK
-							</p>
+							<Thinking label={thinkingLabel(view.steps)} />
 						) : null}
 						{state === "expired" ? (
 							<p className="m-0 text-[13px] text-muted-foreground leading-normal">
@@ -184,15 +217,26 @@ export function ConversationView({
 					</div>
 				</div>
 			</section>
-			<ActivityPanel steps={view.steps} />
 		</div>
 	);
 }
 
-function LineView({ line, failed }: { line: Line; failed: boolean }) {
+function LineView({
+	line,
+	failed,
+	live,
+	onGrow,
+}: {
+	line: Line;
+	failed: boolean;
+	/** A reply that just arrived, rather than one replayed from before. */
+	live: boolean;
+	onGrow: () => void;
+}) {
 	if (line.kind === "you")
 		return (
-			<p className="m-0 max-w-[76%] self-end whitespace-pre-wrap rounded-[18px] bg-hover px-[15px] py-2.5 text-[14px] leading-[1.6]">
+			// your words sit in a pill; your agent's stay on the page
+			<p className="m-0 max-w-[76%] self-end whitespace-pre-wrap rounded-[22px] bg-selected px-4 py-2.5 text-[14px] leading-[1.6] shadow-[inset_0_0_0_1px_var(--border-quiet)]">
 				{line.text}
 			</p>
 		);
@@ -217,7 +261,7 @@ function LineView({ line, failed }: { line: Line; failed: boolean }) {
 				</AlertDescription>
 			</div>
 		);
-	return <AgentText text={line.text} />;
+	return <StreamedText text={line.text} live={live} onGrow={onGrow} />;
 }
 
 /** The conversation's title opens the others; the pencil starts a new one. */
@@ -239,6 +283,7 @@ function Switcher({
 						/>
 					}
 				>
+					<AgentMark size={24} />
 					<span className="truncate">{current.title}</span>
 					<Icon
 						name="chevron-right"

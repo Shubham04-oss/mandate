@@ -16,16 +16,100 @@ import {
 export const catalog = [
 	{
 		id: "web.read_page",
+		// the Oryxa Tools board's tiles: reading is the agent's own blue; a change is gold
+		icon: "globe",
+		tone: "read",
 		title: "Read a web page",
 		about:
 			"Opens a page and reads it. Pages on your allowed sites open straight away; any other page asks first.",
 	},
 	{
 		id: "web.submit_form",
+		icon: "pencil",
+		tone: "change",
 		title: "Submit a form",
 		about: "Fills in and sends a form on a site. It always asks first.",
 	},
 ] as const;
+
+/**
+ * Apps the Tools page shows as coming: the core has no tools for them yet, so nobody can be
+ * allowed them. Named by their slug on Composio's logo CDN.
+ */
+export const comingApps = [
+	{ logo: "slack", name: "Slack", about: "Read and reply in channels" },
+	{ logo: "gmail", name: "Gmail", about: "Read, draft and send email" },
+	{
+		logo: "googlecalendar",
+		name: "Google Calendar",
+		about: "See and book time",
+	},
+	{ logo: "googledrive", name: "Google Drive", about: "Find and read files" },
+	{ logo: "notion", name: "Notion", about: "Read and update pages" },
+	{ logo: "github", name: "GitHub", about: "Issues and pull requests" },
+	{ logo: "linear", name: "Linear", about: "Issues and projects" },
+	{ logo: "jira", name: "Jira", about: "Issues and boards" },
+	{ logo: "hubspot", name: "HubSpot", about: "Contacts and deals" },
+	{
+		logo: "salesforce",
+		name: "Salesforce",
+		about: "Accounts and opportunities",
+	},
+] as const;
+
+/** An app's logo on Composio's public CDN; unknown slugs get its grey placeholder. */
+export const logoUrl = (slug: string) =>
+	`https://logos.composio.dev/api/${encodeURIComponent(slug)}`;
+
+/** What a tool is called on Home's agents card. */
+export const toolTitle = (tool: string): string =>
+	catalog.find((t) => t.id === tool)?.title ?? tool;
+
+/**
+ * The live grants that name this agent itself, soonest to end first. Only shown, never decided on:
+ * grants to its owner or team may reach it too, and the core alone resolves them.
+ */
+export function agentGrants(agentId: string, grants: Grant[]): Grant[] {
+	return grants
+		.filter(
+			(g) =>
+				g.state === "active" &&
+				g.principal.kind === "agent" &&
+				g.principal.id === agentId,
+		)
+		.sort((a, b) => a.expires_at.localeCompare(b.expires_at));
+}
+
+/** One grant as a line in Home's Access view. */
+export type AccessRow = {
+	id: string;
+	kind: "approved" | "expired";
+	title: string;
+	detail: string;
+};
+
+/** Every grant as a line: live ones soonest to end first, then the latest to have ended. */
+export function accessRows(
+	grants: Grant[],
+	names: Directory,
+	day: (iso: string) => string,
+): AccessRow[] {
+	const live = grants
+		.filter((g) => g.state === "active")
+		.sort((a, b) => a.expires_at.localeCompare(b.expires_at));
+	const ended = grants
+		.filter((g) => g.state !== "active")
+		.sort((a, b) => b.expires_at.localeCompare(a.expires_at));
+	return [...live, ...ended].map((g) => ({
+		id: g.id,
+		kind: g.state === "active" ? "approved" : "expired",
+		title: `${principalName(g.principal, names)} · ${toolTitle(g.tool)}`,
+		detail:
+			g.state === "active"
+				? `Until ${day(g.expires_at)} · allowed by ${g.granted_by.name}`
+				: `Ended ${day(g.expires_at)}`,
+	}));
+}
 
 export const MAX_DAYS = 90;
 export const expiryChoices = [1, 7, 30, 90] as const;

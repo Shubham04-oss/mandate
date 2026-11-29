@@ -42,7 +42,7 @@ function RequiredMethod() {
 	const email = flow.email;
 	const none = !methods.some((m) => offered.includes(m));
 	return (
-		<AuthLayout scene="harbour">
+		<AuthLayout scenes="sign-in">
 			<AuthForm label="Sign in another way">
 				<StatusIcon icon="shield-check" />
 				<Title>Sign in another way</Title>

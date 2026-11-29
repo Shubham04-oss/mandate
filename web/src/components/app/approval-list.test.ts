@@ -55,7 +55,8 @@ describe("the approvals page", () => {
 		const out = html([approval()]);
 		expect(out).toContain("Submit a form on help.acme.com");
 		expect(out).toContain("Support bot");
-		expect(out).toContain("asked by Priya Shah");
+		expect(out).toContain("Priya Shah");
+		expect(out).toContain("Asked through");
 		expect(out).toContain("Approve");
 		expect(out).toContain("Deny");
 	});
@@ -91,5 +92,25 @@ describe("the approvals page", () => {
 		);
 		expect(failed).toContain("The core is down.");
 		expect(failed).toContain("Try again");
+	});
+});
+
+describe("approvals as list and detail", () => {
+	it("lists every ask and shows the first in full, with what each choice does", () => {
+		const out = html([
+			approval(),
+			approval({ id: "apv_2", tool: "web.read_page", effect: "read" }),
+		]);
+		expect(out).toContain('role="tablist"');
+		expect(out.match(/<li/g)?.length).toBe(2);
+		expect(out).toContain("What it would do");
+		expect(out).toContain("What each choice does");
+		expect(out).toContain("Support bot goes ahead once");
+	});
+
+	it("leaves out the choices on an ask you can't decide", () => {
+		expect(html([approval({ can_decide: false })])).not.toContain(
+			"What each choice does",
+		);
 	});
 });

@@ -51,7 +51,7 @@ function SignUp() {
 		undefined;
 
 	return (
-		<AuthLayout scene="crows-nest">
+		<AuthLayout scenes="sign-up">
 			<AuthForm
 				label="Create an account"
 				onSubmit={(data) => {
