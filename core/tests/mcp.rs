@@ -551,6 +551,12 @@ async fn open_turn(t: &TenantId) -> Uuid {
     seed(t, &[]).await;
     let id = Uuid::new_v4();
     let pool = admin_pool().await;
+    // Renewal needs ann to still be a member.
+    sqlx::query("insert into members (tenant_id, id, name) values ($1, 'ann', 'Ann')")
+        .bind(t.as_str())
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query(
         "insert into conversations (tenant_id, id, member, agent, eve_session, title, state, channel) \
          values ($1, $2, 'ann', 'bot', 'sess_1', 't', 'working', 'slack')",
