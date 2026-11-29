@@ -13,6 +13,11 @@ confirmed live is in section 17, the spike list.
 
 - Members choose their channels (Slack, WhatsApp, SMS, later Teams, Telegram, Discord). One person
   moves between them: ask in Slack, approve on WhatsApp, see it all on the web.
+- **SMS is halted** (owner's call, PR 56 review finding 4): Twilio's `From` on an SMS can be spoofed,
+  so it can't yet name a linked member. The code stays; the core keeps SMS off at one switch
+  (`KINDS` in `core/src/channels/twilio.rs`): an SMS webhook is 404 even when validly signed, eve
+  can't send one through the proxy, no SMS cards go out, and SMS links are 404. Link codes still go
+  out by SMS text for WhatsApp links. Turn it back on once the sender-identity decision is made.
 - **eve runs the channels** with its own adapters: threads, cards, streaming, multiplayer turn
   identity. Slack first, then Twilio for WhatsApp and SMS (not the Chat SDK bridge).
 - **The core is in front of every channel (gateway, in)** and **behind every channel (proxy, out)**.

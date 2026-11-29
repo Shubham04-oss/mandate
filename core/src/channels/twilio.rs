@@ -128,6 +128,12 @@ fn sid(s: &str, prefixes: &[&str]) -> bool {
         && s[2..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// The Twilio kinds that are on: the gateway's adapters, the cards' delivers, phone links and the
+/// proxy's sends all follow this list.
+// ponytail: SMS halted until the sender-identity decision (Twilio From can be spoofed); see PR 56
+// review finding 4. Add `ChannelKind::Sms` back here to turn it on.
+const KINDS: &[ChannelKind] = &[ChannelKind::Whatsapp];
+
 /// The kind and phone of a Twilio address (`whatsapp:+1...` or `+1...`).
 fn parse_address(s: &str) -> Option<(ChannelKind, ExternalId)> {
     match s.strip_prefix(WHATSAPP) {
@@ -407,9 +413,9 @@ impl Twilio {
     /// reaches it; without it media URLs are removed instead of pointed at the proxy.
     pub fn adapters(&self, private_base: Option<&str>) -> Vec<Arc<dyn Adapter>> {
         let media_base = private_base.map(|b| format!("{}{PROXY_PREFIX}", b.trim_end_matches('/')));
-        [ChannelKind::Whatsapp, ChannelKind::Sms]
-            .into_iter()
-            .map(|kind| {
+        KINDS
+            .iter()
+            .map(|&kind| {
                 Arc::new(TwilioAdapter {
                     kind,
                     auth_token: self.auth_token.clone(),
@@ -422,9 +428,9 @@ impl Twilio {
 
     /// The approval cards' `Deliver`s, one per kind.
     pub fn delivers(&self) -> Vec<Arc<dyn Deliver>> {
-        [ChannelKind::Whatsapp, ChannelKind::Sms]
-            .into_iter()
-            .map(|kind| {
+        KINDS
+            .iter()
+            .map(|&kind| {
                 Arc::new(TwilioDeliver {
                     kind,
                     config: self.config.clone(),
@@ -1005,7 +1011,7 @@ impl TwilioProxy {
         let (Some(to), Some(text)) = (to, text) else {
             return bad();
         };
-        let Some((kind, phone)) = parse_address(&to) else {
+        let Some((kind, phone)) = parse_address(&to).filter(|(k, _)| KINDS.contains(k)) else {
             return bad();
         };
         let sender = self.twilio.config.sender(kind);
@@ -1226,6 +1232,7 @@ fn phone_kind(kind: &str) -> Result<ChannelKind, ApiError> {
         "sms" => Ok(ChannelKind::Sms),
         _ => Err(ApiError::not_found()),
     }
+    .and_then(|k| KINDS.contains(&k).then_some(k).ok_or(ApiError::not_found()))
 }
 
 /// The stored form of a code: bound to its pending link and phone, never kept in the clear.

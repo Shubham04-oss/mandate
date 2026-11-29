@@ -525,7 +525,7 @@ tofu apply dev.tfplan
 gh workflow run deploy.yml --ref main            # rolls the core and eve onto the new env and secrets
 ```
 
-**4. WhatsApp and SMS (Twilio).** In the Twilio console: buy one number for the
+**4. WhatsApp and SMS (Twilio).** SMS is halted for now (channels.md 1): only WhatsApp is live. In the Twilio console: buy one number for the
 environment (shared by every org), register it as a WhatsApp sender (needs the Meta business
 verification Twilio walks you through), and create an approval card template in the Content Template
 Builder (quick-reply buttons *Approve* and *Deny*) and submit it for WhatsApp approval. The core

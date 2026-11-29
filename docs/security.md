@@ -206,6 +206,8 @@ The core is in front of every channel and behind it ([channels.md](channels.md) 
   Slack's upload URLs and file URLs reach eve only as proxy URLs; the proxy fetches only this team's
   files from `files.slack.com`, resolves Slack's hosts to public addresses only and follows no
   redirect.
+- **SMS is halted** until the sender-identity decision (Twilio's `From` can be spoofed): an SMS
+  webhook is refused even when validly signed, and eve can send none ([channels.md](channels.md) 1).
 - **Phones (Twilio).** Twilio's signature (HMAC-SHA1 over the public URL and the sorted form,
   constant time) is checked before anything else; a replay is caught by its `MessageSid`. eve gets
   a re-signature made with a separate key, never Twilio's token, and sends only `To`, `From` (the
