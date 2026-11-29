@@ -92,6 +92,11 @@ fn token(t: &TenantId, expires_at: i64) -> String {
         member: MemberId::parse("ann").unwrap(),
         agent: AgentId::parse("bot").unwrap(),
         space: None,
+        principal: None,
+        conversation: None,
+        thread: None,
+        body: None,
+        purpose: None,
         expires_at,
     };
     assertion::sign(&a, &key())
@@ -207,6 +212,11 @@ async fn missing_or_bad_assertion_is_401() {
             member: MemberId::parse("ann").unwrap(),
             agent: AgentId::parse("bot").unwrap(),
             space: None,
+            principal: None,
+            conversation: None,
+            thread: None,
+            body: None,
+            purpose: None,
             expires_at: i64::MAX,
         },
         &SigningKey::from_bytes(&[8; 32]),
@@ -250,22 +260,29 @@ async fn list_shows_only_granted_tools() {
     let t = tenant();
     seed(&t, &["web.read_page"]).await;
     let backend = Arc::new(Recorder::default());
-    let app = app(s, backend.clone());
+    let app = app(s.clone(), backend.clone());
 
     let (status, body) = rpc(&app, Some(&live_token(&t)), "tools/list", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let tools = body["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 1, "{body}");
     assert_eq!(tools[0]["name"], "web.read_page");
-    // Listed without args, so classified External: granted but not standing asks.
+    // Listed without args, so classified External: granted but not standing asks. The decision
+    // is in `_meta` only; the description stays the tool's own.
+    assert_eq!(tools[0]["_meta"]["mandate/decision"], "ask", "{body}");
     assert!(
-        tools[0]["description"]
+        !tools[0]["description"]
             .as_str()
             .unwrap()
-            .ends_with(" (asks for approval)"),
+            .contains("approval"),
         "{body}"
     );
+    assert_eq!(tools[0]["annotations"]["readOnlyHint"], false, "{body}");
+    assert_eq!(tools[0]["annotations"]["openWorldHint"], true, "{body}");
     assert_eq!(tools[0]["inputSchema"]["required"], json!(["url"]));
+    // Depends on the caller's grants: private and never fresh in a cache.
+    assert_eq!(body["result"]["cacheScope"], "private", "{body}");
+    assert_eq!(body["result"]["ttlMs"], 0, "{body}");
 
     // The gate uses this call's effect: a read-allowlisted URL is Read and runs.
     let out = call(
@@ -279,17 +296,100 @@ async fn list_shows_only_granted_tools() {
     assert_eq!(out["result"]["structuredContent"]["title"], "read");
     assert_eq!(backend.0.load(Ordering::SeqCst), 1);
 
-    // Not granted: an MCP error carrying the reason, and the backend is untouched.
+    // Not granted: a tool result marked as an error, carrying the reason, still audited, and the
+    // backend is untouched.
+    let before = audit_count(&s, &t).await;
     let args = json!({ "url": "https://example.com", "fields": {} });
     let out = call(&app, &t, "web.submit_form", args).await;
+    assert!(out["error"].is_null(), "{out}");
+    assert_eq!(out["result"]["isError"], true, "{out}");
     assert!(
-        out["error"]["message"]
+        out["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
             .contains("no_grant"),
         "{out}"
     );
+    assert_eq!(audit_count(&s, &t).await, before + 1);
     assert_eq!(backend.0.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_listing_is_ordered_and_tags_each_decision() {
+    let s = app_store().await;
+    let t = tenant();
+    seed(&t, &["web.read_page", "web.submit_form"]).await;
+    let app = app(s, Arc::new(Recorder::default()));
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        let (status, body) = rpc(&app, Some(&live_token(&t)), "tools/list", json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let tools = body["result"]["tools"].as_array().unwrap().clone();
+        let names: Vec<_> = tools.iter().map(|t| t["name"].clone()).collect();
+        assert_eq!(
+            names,
+            json!(["web.read_page", "web.submit_form"])
+                .as_array()
+                .unwrap()
+                .clone()
+        );
+        for tool in &tools {
+            assert!(
+                matches!(
+                    tool["_meta"]["mandate/decision"].as_str(),
+                    Some("run" | "ask")
+                ),
+                "{tool}"
+            );
+        }
+        seen.push(body["result"].clone());
+    }
+    // The same answer every time.
+    assert!(seen.windows(2).all(|w| w[0] == w[1]));
+}
+
+/// Only `turn` tokens reach `/mcp`: `forward` and `answer` tokens are 401 before any tool work.
+#[tokio::test]
+async fn mcp_refuses_forward_and_answer_tokens() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_secs(1))
+        .connect_lazy("postgres://x:y@127.0.0.1:1/none")
+        .unwrap();
+    let backend = Arc::new(Recorder::default());
+    let app = app(Store::from_pool(pool), backend.clone());
+    let t = tenant();
+    let base = Assertion {
+        tenant: t.clone(),
+        member: MemberId::parse("ann").unwrap(),
+        agent: AgentId::parse("bot").unwrap(),
+        space: None,
+        principal: None,
+        conversation: Some(Uuid::new_v4()),
+        thread: None,
+        body: None,
+        purpose: None,
+        expires_at: OffsetDateTime::now_utc().unix_timestamp() + 300,
+    };
+    let forward = Assertion {
+        purpose: Some(assertion::Purpose::Forward),
+        thread: Some(Uuid::new_v4()),
+        body: Some(assertion::BodyHash::of(b"{}")),
+        ..base.clone()
+    };
+    let answer = Assertion {
+        purpose: Some(assertion::Purpose::Answer),
+        ..base.clone()
+    };
+    for a in [forward, answer] {
+        let tok = assertion::sign(&a, &key());
+        for method in ["tools/list", "tools/call"] {
+            let (status, _) =
+                rpc(&app, Some(&tok), method, json!({ "name": "web.read_page" })).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {:?}", a.purpose);
+        }
+    }
+    assert_eq!(backend.0.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -442,4 +542,216 @@ async fn nul_in_args_is_invalid() {
     assert_eq!(backend.0.load(Ordering::SeqCst), 0);
     // No gate call: nothing audited.
     assert_eq!(audit_count(&s, &t).await, 0);
+}
+
+// ---- renewal (docs/channels.md, section 6.3) ----
+
+/// ann's open turn in a live conversation on eve session `sess_1`; returns the conversation.
+async fn open_turn(t: &TenantId) -> Uuid {
+    seed(t, &[]).await;
+    let id = Uuid::new_v4();
+    let pool = admin_pool().await;
+    // Renewal needs ann to still be a member.
+    sqlx::query("insert into members (tenant_id, id, name) values ($1, 'ann', 'Ann')")
+        .bind(t.as_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "insert into conversations (tenant_id, id, member, agent, eve_session, title, state, channel) \
+         values ($1, $2, 'ann', 'bot', 'sess_1', 't', 'working', 'slack')",
+    )
+    .bind(t.as_str())
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into conversation_turns (tenant_id, conversation, turn_id, principal_kind, member) \
+         values ($1, $2, 'turn_1', 'member', 'ann')",
+    )
+    .bind(t.as_str())
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    id
+}
+
+fn turn_token(t: &TenantId, member: &str, conversation: Option<Uuid>, expires_at: i64) -> String {
+    let a = Assertion {
+        tenant: t.clone(),
+        member: MemberId::parse(member).unwrap(),
+        agent: AgentId::parse("bot").unwrap(),
+        space: Some(mandate::ids::SpaceId::parse("sp-1").unwrap()),
+        principal: None,
+        conversation,
+        thread: None,
+        body: None,
+        purpose: None,
+        expires_at,
+    };
+    assertion::sign(&a, &key())
+}
+
+async fn renew(
+    app: &axum::Router,
+    bearer: &str,
+    session: &str,
+    peer: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut req = Request::post("/private/v1/assertions/renew")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {bearer}"))
+        .body(Body::from(json!({ "session_id": session }).to_string()))
+        .unwrap();
+    if let Some(p) = peer {
+        req.extensions_mut().insert(axum::extract::ConnectInfo(
+            p.parse::<std::net::SocketAddr>().unwrap(),
+        ));
+    }
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+const EVE: Option<&str> = Some("10.0.3.7:41000");
+
+#[tokio::test]
+#[ignore]
+async fn renewal_gives_a_fresh_turn_token_for_an_open_turn_even_past_expiry() {
+    let s = app_store().await;
+    let t = tenant();
+    let conv = open_turn(&t).await;
+    let app = app(s, Arc::new(Recorder::default()));
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    // Expired an hour ago (a turn that waited on an approval), within the 2 h grace.
+    let old = turn_token(&t, "ann", Some(conv), now - 3600);
+    let (status, body) = renew(&app, &old, "sess_1", EVE).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let fresh = assertion::verify(
+        body["assertion"].as_str().unwrap(),
+        &key().verifying_key(),
+        now,
+    )
+    .unwrap();
+    assert_eq!(fresh.purpose(), assertion::Purpose::Turn);
+    assert_eq!(fresh.member.as_str(), "ann");
+    assert_eq!(fresh.conversation, Some(conv));
+    assert_eq!(fresh.space.as_ref().map(|s| s.as_str()), Some("sp-1"));
+    assert_eq!(body["expires_at"], fresh.expires_at);
+    assert!(fresh.expires_at > now);
+    // The fresh token works on `/mcp`; the old one does not.
+    let (status, _) = rpc(
+        &app,
+        Some(body["assertion"].as_str().unwrap()),
+        "tools/list",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = rpc(&app, Some(&old), "tools/list", json!({})).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+#[ignore]
+async fn renewal_is_refused_beyond_its_turn() {
+    let s = app_store().await;
+    let t = tenant();
+    let conv = open_turn(&t).await;
+    let app = app(s, Arc::new(Recorder::default()));
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let live = turn_token(&t, "ann", Some(conv), now + 60);
+    let grace = mandate::assertion::RENEW_GRACE;
+
+    // Past the grace, or for the wrong purpose: 401.
+    let stale = turn_token(&t, "ann", Some(conv), now - grace - 1);
+    assert_eq!(
+        renew(&app, &stale, "sess_1", EVE).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let base = assertion::verify(&live, &key().verifying_key(), now).unwrap();
+    let forward = Assertion {
+        purpose: Some(assertion::Purpose::Forward),
+        thread: Some(Uuid::new_v4()),
+        body: Some(assertion::BodyHash::of(b"{}")),
+        ..base.clone()
+    };
+    let answer = Assertion {
+        purpose: Some(assertion::Purpose::Answer),
+        ..base.clone()
+    };
+    for a in [forward, answer] {
+        let tok = assertion::sign(&a, &key());
+        assert_eq!(
+            renew(&app, &tok, "sess_1", EVE).await.0,
+            StatusCode::UNAUTHORIZED,
+            "{:?}",
+            a.purpose
+        );
+    }
+    // Through the tunnel (a loopback peer), or with no known peer: refused before anything else.
+    for peer in [Some("127.0.0.1:5000"), None] {
+        assert_eq!(
+            renew(&app, &live, "sess_1", peer).await.0,
+            StatusCode::FORBIDDEN,
+            "{peer:?}"
+        );
+    }
+    // Another eve session: 409.
+    assert_eq!(
+        renew(&app, &live, "sess_other", EVE).await.0,
+        StatusCode::CONFLICT
+    );
+    // Another member, with no open turn of their own: 403.
+    let bob = turn_token(&t, "bob", Some(conv), now + 60);
+    assert_eq!(
+        renew(&app, &bob, "sess_1", EVE).await.0,
+        StatusCode::FORBIDDEN
+    );
+    // A token bound to no conversation, or to an unknown one: 403.
+    let none = turn_token(&t, "ann", None, now + 60);
+    assert_eq!(
+        renew(&app, &none, "sess_1", EVE).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let unknown = turn_token(&t, "ann", Some(Uuid::new_v4()), now + 60);
+    assert_eq!(
+        renew(&app, &unknown, "sess_1", EVE).await.0,
+        StatusCode::FORBIDDEN
+    );
+    // Still fine here...
+    assert_eq!(renew(&app, &live, "sess_1", EVE).await.0, StatusCode::OK);
+    // ...until the turn settles,
+    let pool = admin_pool().await;
+    sqlx::query("update conversation_turns set settled_at = now() where tenant_id = $1")
+        .bind(t.as_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        renew(&app, &live, "sess_1", EVE).await.0,
+        StatusCode::FORBIDDEN
+    );
+    // or the conversation finishes.
+    sqlx::query("update conversation_turns set settled_at = null where tenant_id = $1")
+        .bind(t.as_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(renew(&app, &live, "sess_1", EVE).await.0, StatusCode::OK);
+    sqlx::query("update conversations set finished_at = now() where tenant_id = $1")
+        .bind(t.as_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        renew(&app, &live, "sess_1", EVE).await.0,
+        StatusCode::FORBIDDEN
+    );
 }

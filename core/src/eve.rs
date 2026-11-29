@@ -1,6 +1,6 @@
 //! The core's client for eve's private session API. eve is untrusted: every answer is parsed
 //! into checked types, and nothing it says decides access.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fmt;
 use std::time::Duration;
@@ -55,6 +55,44 @@ impl fmt::Display for EveSessionId {
     }
 }
 
+/// Where `POST /mandate/v1/sessions` starts a session (docs/channels.md 6.4). No `Debug`: it
+/// holds provider ids.
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum StartTarget {
+    Web,
+    Slack {
+        #[serde(rename = "teamId")]
+        team_id: String,
+        #[serde(rename = "channelId")]
+        channel_id: String,
+        #[serde(rename = "threadTs", skip_serializing_if = "Option::is_none")]
+        thread_ts: Option<String>,
+    },
+    Whatsapp {
+        #[serde(rename = "phoneNumber")]
+        phone_number: String,
+    },
+    Sms {
+        #[serde(rename = "phoneNumber")]
+        phone_number: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+/// One entry of the history a started session carries, from the core's own guarded record.
+#[derive(Clone, Serialize)]
+pub struct HistoryEntry {
+    pub role: Role,
+    pub text: String,
+}
+
 /// One event of a stored stream line.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Fact {
@@ -62,6 +100,9 @@ pub struct Fact {
     pub kind: String,
     #[serde(default)]
     pub data: Value,
+    /// The turn, run or call it belongs to (`turnId` on every event of a turn).
+    #[serde(default)]
+    pub scope: Value,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -141,7 +182,7 @@ impl EveClient {
         res.json().await.map_err(|_| EveError::Malformed)
     }
 
-    // eve 1.3.0, docs/channels/eve.mdx "Start and continue a session": a create without a message
+    // eve 1.5.0, docs/channels/eve.mdx "Start and continue a session": a create without a message
     // starts no turn and, with an operationId, is made once per caller; a follow-up's idempotencyKey
     // makes a repeat return the first receipt without running the input again.
 
@@ -186,6 +227,26 @@ impl EveClient {
         let path = format!("/eve/v1/session/{session}");
         let body = json!({ "answers": [{ "interactionId": interaction, "optionId": option }] });
         self.post(assertion, &path, body).await.map(drop)
+    }
+
+    /// Starts a session on a channel (a handoff, later schedules) with a `forward` token naming
+    /// its thread; a repeat with the same `key` starts it once. eve answers the session id when
+    /// it has one.
+    #[tracing::instrument(name = "eve.start", skip_all)]
+    pub async fn start(
+        &self,
+        assertion: &str,
+        target: &StartTarget,
+        message: Option<&str>,
+        history: &[HistoryEntry],
+        key: &str,
+    ) -> Result<Option<EveSessionId>, EveError> {
+        let mut body = json!({ "target": target, "history": history, "idempotencyKey": key });
+        if let Some(m) = message {
+            body["message"] = json!(m);
+        }
+        let v = self.post(assertion, "/mandate/v1/sessions", body).await?;
+        v["sessionId"].as_str().map(EveSessionId::parse).transpose()
     }
 
     #[tracing::instrument(name = "eve.cancel", skip_all)]

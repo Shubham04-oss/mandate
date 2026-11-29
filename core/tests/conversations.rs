@@ -14,7 +14,7 @@ use futures::StreamExt;
 use http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use mandate::api::approvals::{Decision, decide_approval};
-use mandate::api::conversations::{Conversations, Resume, routes};
+use mandate::api::conversations::{Conversations, Resume, registry_routes, routes};
 use mandate::api::{self, ApiState};
 use mandate::assertion::{self, Assertion};
 use mandate::eve::{EveClient, EveSessionId, Record};
@@ -658,7 +658,13 @@ async fn start(h: &Harness, t: &TenantId, message: &str) -> String {
 }
 
 fn assertion_of(seen: &Seen) -> Assertion {
-    assertion::verify(seen.bearer.as_deref().unwrap(), &key().verifying_key(), 0).unwrap()
+    assertion::verify_with_grace(
+        seen.bearer.as_deref().unwrap(),
+        &key().verifying_key(),
+        0,
+        0,
+    )
+    .unwrap()
 }
 
 #[tokio::test]
@@ -1231,6 +1237,42 @@ fn answers(h: &Harness) -> Vec<Seen> {
         .collect()
 }
 
+/// Another participant reads the thread, not the approval: `/v1/approvals` shows it only to its
+/// requester and deciders, so the log does too (no tool, args, names or emails).
+#[tokio::test]
+#[ignore]
+async fn a_participant_who_may_not_see_the_approval_reads_no_approval_wait() {
+    let h = harness().await;
+    let t = tenant();
+    let (id, _) = asked(&h, &t).await;
+    let conv = Uuid::parse_str(&id).unwrap();
+    took_part(&t, conv, "bob").await;
+    // A later event, so bob's stream shows what follows the hidden wait.
+    sqlx::query(
+        "insert into conversation_events (tenant_id, conversation, seq, kind, data) \
+         values ($1, $2, 4, 'message', '{\"role\": \"assistant\", \"text\": \"later\"}')",
+    )
+    .bind(t.as_str())
+    .bind(conv)
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+    let got = read_sse(&h.app(&t, "bob").await, &id, None, 3).await;
+    assert_eq!(got.iter().map(|e| e.id).collect::<Vec<_>>(), vec![1, 2, 4]);
+    let text = serde_json::to_string(&got.iter().map(|e| &e.data).collect::<Vec<_>>()).unwrap();
+    assert!(
+        !text.contains("ann@example.com") && !text.contains("forms.test"),
+        "{text}"
+    );
+    // The requester still reads the whole approval.
+    let got = read_sse(&h.app(&t, "ann").await, &id, None, 3).await;
+    assert_eq!(got[2].data["approval"]["args"], form_args());
+    assert_eq!(
+        got[2].data["approval"]["requested_by"]["email"],
+        "ann@example.com"
+    );
+}
+
 #[tokio::test]
 #[ignore]
 async fn ask_emits_approval_wait_with_the_approval() {
@@ -1347,6 +1389,7 @@ async fn decide(h: &Harness, t: &TenantId, approval: Uuid, d: Decision) {
         &MemberId::parse("ann").unwrap(),
         d,
         OffsetDateTime::now_utc(),
+        mandate::channels::ChannelKind::Web,
     )
     .await
     .unwrap();
@@ -1367,7 +1410,8 @@ async fn deliver_from(h: &Harness, t: &TenantId, source: Source) -> Vec<Outcome>
     let resume = consumer("agent-resume", Resume(h.conv.clone()));
     let mut tx = h.store.begin(t).await.unwrap();
     let rows: Vec<(Uuid, String, Value, OffsetDateTime)> = sqlx::query_as(
-        "select id, type, data, created_at from outbox where type = 'approval.decided.v1' order by seq",
+        "select id, type, data, created_at from outbox \
+         where type in ('approval.decided.v1', 'approval.expired.v1') order by seq",
     )
     .fetch_all(&mut *tx)
     .await
@@ -1628,22 +1672,30 @@ async fn a_relay_that_dies_can_be_restarted() {
 
 #[tokio::test]
 #[ignore]
-async fn a_reused_approval_resumes_every_waiting_conversation() {
+async fn an_approval_is_bound_to_the_conversation_that_asked() {
     let h = harness().await;
     let t = tenant();
     let (first, approval) = asked(&h, &t).await;
-    // A second conversation asks for the very same call: the store hands back the same approval.
+    // A second conversation asks for the very same call: it gets its own approval, because an
+    // approval is bound to its conversation (docs/channels.md, section 8).
     let second = start(&h, &t, "file my expense").await;
     wait_state(&h, &t, &second, "waiting").await;
     let got = read_sse(&h.app(&t, "ann").await, &second, None, 3).await;
-    assert_eq!(got[2].data["approval"]["id"], approval.to_string());
+    assert_ne!(got[2].data["approval"]["id"], approval.to_string());
     decide(&h, &t, approval, Decision::Approved).await;
     assert_eq!(deliver(&h, &t).await, vec![Outcome::Handled]);
-    // Both waiting turns were answered.
-    assert_eq!(answers(&h).len(), 2);
-    for id in [&first, &second] {
-        assert_eq!(h.state(&t, id).await, "working");
-    }
+    // Only the asking conversation's turn was answered, with an answer token naming the requester.
+    let a = answers(&h);
+    assert_eq!(a.len(), 1);
+    let token = assertion_of(&a[0]);
+    assert_eq!(token.purpose(), assertion::Purpose::Answer);
+    assert_eq!(token.member.as_str(), "ann");
+    assert_eq!(
+        token.conversation.map(|c| c.to_string()),
+        Some(first.clone())
+    );
+    assert_eq!(h.state(&t, &first).await, "working");
+    assert_eq!(h.state(&t, &second).await, "waiting");
 }
 
 #[tokio::test]
@@ -1787,11 +1839,22 @@ async fn app_role_cannot_rewrite_who_a_conversation_belongs_to() {
 
 // ---- second review ----
 
-/// Two conversations waiting on one approval (eve's prompt `int_1` in each).
+/// Two conversations waiting on one approval (eve's prompt `int_1` in each): the second's prompt
+/// is linked to the first's approval, as a link table row from before bindings can be.
 async fn two_waiting(h: &Harness, t: &TenantId) -> (String, String, Uuid) {
     let (first, approval) = asked(h, t).await;
     let second = start(h, t, "file my expense").await;
     wait_state(h, t, &second, "waiting").await;
+    sqlx::query(
+        "insert into conversation_approvals (tenant_id, approval, conversation, interaction) \
+         values ($1, $2, $3::uuid, 'int_1')",
+    )
+    .bind(t.as_str())
+    .bind(approval)
+    .bind(&second)
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
     (first, second, approval)
 }
 
@@ -2338,4 +2401,682 @@ async fn a_forced_eve_error_calls_eves_debug_route_as_the_admin() {
         (a.tenant, a.member.as_str(), a.agent.as_str()),
         (t, "ann", "debug")
     );
+}
+
+// ---- channels (docs/channels.md, section 6.2) ----
+
+/// A Slack conversation ann started with `ann-op`, in which bob also spoke.
+async fn slack_conversation(t: &TenantId) -> Uuid {
+    seed(t).await;
+    let id = Uuid::new_v4();
+    let pool = common::admin_pool().await;
+    sqlx::query(
+        "insert into conversations (tenant_id, id, member, agent, eve_session, title, state, channel, space) \
+         values ($1, $2, 'ann', 'ann-op', 'sess_slack', 'in slack', 'idle', 'slack', 'sp-1')",
+    )
+    .bind(t.as_str())
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into conversation_turns (tenant_id, conversation, turn_id, principal_kind, member) \
+         values ($1, $2, 'turn_a', 'member', 'ann'), ($1, $2, 'turn_b', 'member', 'bob')",
+    )
+    .bind(t.as_str())
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    id
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_conversation_on_another_channel_takes_no_web_message() {
+    let h = harness().await;
+    let t = tenant();
+    let id = slack_conversation(&t).await;
+    let (status, body) = call(
+        &h.app(&t, "ann").await,
+        "POST",
+        &format!("/v1/conversations/{id}/messages"),
+        Some(json!({ "message": "hi from the web" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "other_channel");
+    // Nothing reached eve.
+    assert!(h.fake.seen().is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_web_can_stop_a_turn_running_on_another_channel() {
+    let h = harness().await;
+    let t = tenant();
+    let id = slack_conversation(&t).await;
+    sqlx::query("update conversations set state = 'working' where id = $1")
+        .bind(id)
+        .execute(&common::admin_pool().await)
+        .await
+        .unwrap();
+    let (status, body) = call(
+        &h.app(&t, "ann").await,
+        "POST",
+        &format!("/v1/conversations/{id}/cancel"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let cancel = h
+        .fake
+        .seen()
+        .into_iter()
+        .find(|s| s.path.ends_with("/cancel"))
+        .expect("eve was asked to cancel");
+    assert_eq!(cancel.path, "/eve/v1/session/sess_slack/cancel");
+}
+
+/// A web conversation of ann's with these member turns `(turn, member, minutes ago, settled)`;
+/// relays `facts` as one line and returns who the approval it asked for names.
+async fn requester_of_a_line(turns: &[(&str, &str, i32, bool)], facts: Value) -> Option<String> {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    grant(&t, "web.submit_form").await;
+    let pool = common::admin_pool().await;
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "insert into conversations (tenant_id, id, member, agent, eve_session, title, state) \
+         values ($1, $2, 'ann', 'ann-op', 'wrun_FAKE01', 't', 'working')",
+    )
+    .bind(t.as_str())
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (turn, member, ago, settled) in turns {
+        sqlx::query(
+            "insert into conversation_turns (tenant_id, conversation, turn_id, principal_kind, member, \
+             started_at, settled_at) values ($1, $2, $3, 'member', $4, now() - make_interval(mins => $5), \
+             case when $6 then now() end)",
+        )
+        .bind(t.as_str())
+        .bind(id)
+        .bind(turn)
+        .bind(member)
+        .bind(ago)
+        .bind(settled)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    h.fake.push(fact_line(facts));
+    h.conv.kick(&t, id);
+    wait_state(&h, &t, &id.to_string(), "waiting").await;
+    let mut tx = h.store.begin(&t).await.unwrap();
+    sqlx::query_scalar("select requested_by from approvals")
+        .fetch_optional(&mut *tx)
+        .await
+        .unwrap()
+}
+
+/// eve's approval prompt for `call_1`, each fact scoped to `turn` when given.
+fn prompt_line(turn: Option<&str>) -> Value {
+    let scope = match turn {
+        Some(t) => json!({ "turnId": t }),
+        None => json!({}),
+    };
+    json!([
+        { "type": "call.requested", "scope": scope, "data": {
+            "callId": "call_1", "owner": { "runId": "run_0" },
+            "capability": { "kind": "tool", "name": "mandate__web.submit_form" }, "input": form_args() } },
+        { "type": "interaction.opened", "scope": scope, "data": {
+            "interactionId": "int_1", "subject": { "callId": "call_1" },
+            "request": { "kind": "approval", "prompt": "Approve?" } } },
+        { "type": "turn.paused", "scope": scope, "data": { "awaiting": [{ "interactionId": "int_1" }] } }
+    ])
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_line_is_credited_to_its_own_turns_speaker() {
+    // Ann's turn asked; Bob's newer turn is open too. The line names Ann's turn.
+    let by = requester_of_a_line(
+        &[("turn_0", "ann", 2, false), ("turn_1", "bob", 1, false)],
+        prompt_line(Some("turn_0")),
+    )
+    .await;
+    assert_eq!(by.as_deref(), Some("ann"));
+    // A line naming no turn goes to the newest turn, not to an older one eve never settled.
+    let by = requester_of_a_line(
+        &[("turn_0", "bob", 2, false), ("turn_1", "ann", 1, true)],
+        prompt_line(None),
+    )
+    .await;
+    assert_eq!(by.as_deref(), Some("ann"));
+}
+
+#[tokio::test]
+#[ignore]
+async fn everyone_who_took_part_sees_the_conversation_with_its_channel() {
+    let h = harness().await;
+    let t = tenant();
+    let id = slack_conversation(&t).await;
+    for who in ["ann", "bob"] {
+        let app = h.app(&t, who).await;
+        let (status, body) = call(&app, "GET", "/v1/conversations", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{who}: {body}");
+        assert_eq!(items[0]["id"], id.to_string());
+        assert_eq!(items[0]["channel"], "slack");
+        let (status, _) = call(&app, "GET", &format!("/v1/conversations/{id}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{who}");
+    }
+    // Someone who took no part sees nothing of it.
+    sqlx::query("insert into members (tenant_id, id, name) values ($1, 'cy', 'Cy')")
+        .bind(t.as_str())
+        .execute(&common::admin_pool().await)
+        .await
+        .unwrap();
+    let app = h.app(&t, "cy").await;
+    let (_, body) = call(&app, "GET", "/v1/conversations", None).await;
+    assert_eq!(body["items"], json!([]));
+    let (status, _) = call(&app, "GET", &format!("/v1/conversations/{id}"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_approval_that_expires_undecided_answers_eve_deny() {
+    let h = harness().await;
+    let t = tenant();
+    let (_, approval) = asked(&h, &t).await;
+    sqlx::query("update approvals set expires_at = now() - interval '1 minute' where id = $1")
+        .bind(approval)
+        .execute(&common::admin_pool().await)
+        .await
+        .unwrap();
+    let mut tx = h.store.begin(&t).await.unwrap();
+    let swept = mandate::api::approvals::expire(&mut tx, OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(swept, vec![approval]);
+    assert_eq!(deliver(&h, &t).await, vec![Outcome::Handled]);
+    let sent = answers(&h);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].body,
+        json!({ "answers": [{ "interactionId": "int_1", "optionId": "deny" }] })
+    );
+    // Answered with an `answer` token for the requester, never a turn token.
+    let a = assertion_of(&sent[0]);
+    assert_eq!(a.purpose(), assertion::Purpose::Answer);
+    assert_eq!(a.member.as_str(), "ann");
+    // A redelivery answers nobody again.
+    assert_eq!(deliver(&h, &t).await, vec![Outcome::Skipped]);
+    assert_eq!(answers(&h).len(), 1);
+}
+
+/// A Slack conversation of ann's operator in a shared space, with its stored, guarded log: the
+/// given messages, then a tool row and an approval wait. Seeded as the superuser, as the registry
+/// and relay would have written it.
+async fn slack_source(t: &TenantId, messages: &[(&str, &str)]) -> Uuid {
+    let pool = common::admin_pool().await;
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "insert into conversations (tenant_id, id, member, agent, eve_session, title, state, channel, space) \
+         values ($1, $2, 'ann', 'ann-op', 'wrun_SLACK1', '', 'idle', 'slack', 'sp-0123456789abcdef0123456789abcdef')",
+    )
+    .bind(t.as_str())
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut log: Vec<(&str, Value)> = messages
+        .iter()
+        .map(|(role, text)| ("message", json!({ "role": role, "text": text })))
+        .collect();
+    log.push((
+        "tool",
+        json!({ "name": "browser.submit_form", "status": "completed" }),
+    ));
+    log.push((
+        "approval_wait",
+        json!({ "approval": { "id": "a-planted", "tool": "browser.submit_form" } }),
+    ));
+    for (seq, (kind, data)) in log.into_iter().enumerate() {
+        sqlx::query(
+            "insert into conversation_events (tenant_id, conversation, seq, kind, data) \
+             values ($1, $2, $3, $4, $5)",
+        )
+        .bind(t.as_str())
+        .bind(id)
+        .bind(seq as i64 + 1)
+        .bind(kind)
+        .bind(sqlx::types::Json(data))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    id
+}
+
+/// `member` took a turn in conversation `id`.
+async fn took_part(t: &TenantId, id: Uuid, member: &str) {
+    sqlx::query(
+        "insert into conversation_turns (tenant_id, conversation, turn_id, principal_kind, member) \
+         values ($1, $2, $3, 'member', $4)",
+    )
+    .bind(t.as_str())
+    .bind(id)
+    .bind(format!("turn_{member}"))
+    .bind(member)
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+}
+
+async fn conversation_count(h: &Harness, t: &TenantId) -> i64 {
+    let mut tx = h.store.begin(t).await.unwrap();
+    sqlx::query_scalar("select count(*) from conversations")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap()
+}
+
+async fn continue_on(
+    h: &Harness,
+    t: &TenantId,
+    member: &str,
+    id: Uuid,
+    body: Value,
+) -> (StatusCode, Value) {
+    call(
+        &h.app(t, member).await,
+        "POST",
+        &format!("/v1/conversations/{id}/continue"),
+        Some(body),
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore]
+async fn continue_on_the_web_opens_a_linked_conversation_with_a_guarded_note() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let source = slack_source(
+        &t,
+        &[
+            ("user", "Book the Friday flight"),
+            ("assistant", "Booked: seat 12A"),
+        ],
+    )
+    .await;
+    let (status, body) = continue_on(&h, &t, "ann", source, json!({ "channel": "web" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["conversation"].as_str().unwrap().to_owned();
+    assert_ne!(id, source.to_string());
+
+    // A web conversation of ann's, linked to the source, and the web can say so.
+    let (status, one) = call(
+        &h.app(&t, "ann").await,
+        "GET",
+        &format!("/v1/conversations/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(one["channel"], "web");
+    assert_eq!(one["title"], "Continued from Slack");
+    assert_eq!(
+        one["continued_from"],
+        json!({ "id": source.to_string(), "channel": "slack" })
+    );
+    let mut tx = h.store.begin(&t).await.unwrap();
+    let row: (String, String, Option<Uuid>) =
+        sqlx::query_as("select member, agent, handoff_from from conversations where id = $1::uuid")
+            .bind(&id)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    drop(tx);
+    assert_eq!(row, ("ann".into(), "ann-op".into(), Some(source)));
+
+    // Opened through the web path: a session, then the note as its first message.
+    let seen = h.fake.seen();
+    assert_eq!(seen[0].path, "/eve/v1/session");
+    assert_eq!(seen[0].body, json!({ "operationId": id }));
+    let a = assertion_of(&seen[0]);
+    assert_eq!((a.member.as_str(), a.agent.as_str()), ("ann", "ann-op"));
+    assert_eq!(a.conversation, Some(Uuid::parse_str(&id).unwrap()));
+    assert_eq!(a.space, None);
+    assert_eq!(seen[1].body["idempotencyKey"], format!("{id}:1"));
+    let note = seen[1].body["message"].as_str().unwrap().to_owned();
+    assert!(note.contains(&source.to_string()), "{note}");
+    assert!(note.contains("Slack"), "{note}");
+    assert!(
+        note.ends_with("Member: Book the Friday flight\nAgent: Booked: seat 12A"),
+        "{note}"
+    );
+    // Messages only: no tool, approval or anything else of the source's log.
+    assert!(
+        !note.contains("browser.submit_form") && !note.contains("a-planted"),
+        "{note}"
+    );
+    // The summary passed the guard as a whole.
+    assert!(
+        h.guard
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s == "Member: Book the Friday flight\nAgent: Booked: seat 12A")
+    );
+
+    // Its event in the same transaction: the channel and the link, nothing else.
+    assert_eq!(
+        outbox(&h.store, &t).await,
+        vec![(
+            "conversation.started.v1".to_owned(),
+            json!({ "conversation": id, "channel": "web", "handoff_from": source.to_string() })
+        )]
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn continue_withholds_a_summary_the_guard_blocks() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let source = slack_source(
+        &t,
+        &[("user", "my key is SECRET-123"), ("assistant", "Noted")],
+    )
+    .await;
+    let (status, body) = continue_on(&h, &t, "ann", source, json!({ "channel": "web" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let note = h.fake.seen()[1].body["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(note.contains(&source.to_string()), "{note}");
+    assert!(
+        !note.contains("SECRET") && !note.contains("Noted"),
+        "{note}"
+    );
+    // The new conversation's log never holds the withheld text either.
+    let mut tx = h.store.begin(&t).await.unwrap();
+    let n: i64 = sqlx::query_scalar(
+        "select count(*) from conversation_events where conversation = $1::uuid \
+         and data::text like '%SECRET%'",
+    )
+    .bind(body["conversation"].as_str().unwrap())
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(n, 0);
+}
+
+#[tokio::test]
+#[ignore]
+async fn only_the_owner_or_a_space_participant_may_continue() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    sqlx::query(
+        "insert into agents (tenant_id, id, kind, owner_member, name) values ($1, 'bob-op', 'personal', 'bob', 'Bob')",
+    )
+    .bind(t.as_str())
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+    let web = json!({ "channel": "web" });
+    let source = slack_source(&t, &[("user", "hi")]).await;
+
+    // Another member of the tenant who never spoke there: 404, nothing opened.
+    let (status, _) = continue_on(&h, &t, "bob", source, web.clone()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // The same member id in another tenant: 404.
+    let other = tenant();
+    seed(&other).await;
+    let (status, _) = continue_on(&h, &other, "ann", source, web.clone()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // Signed out: 401.
+    let (status, _) = call(
+        &h.anon(),
+        "POST",
+        &format!("/v1/conversations/{source}/continue"),
+        Some(web.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(h.fake.seen().is_empty());
+    assert_eq!(conversation_count(&h, &t).await, 1);
+    assert!(outbox(&h.store, &t).await.is_empty());
+    assert!(outbox(&h.store, &other).await.is_empty());
+
+    // A participant in the channel space may, with their own operator.
+    took_part(&t, source, "bob").await;
+    let (status, body) = continue_on(&h, &t, "bob", source, web.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let a = assertion_of(&h.fake.seen()[0]);
+    assert_eq!((a.member.as_str(), a.agent.as_str()), ("bob", "bob-op"));
+
+    // A web conversation has no space: only its owner may continue it.
+    let mine = Uuid::parse_str(&start(&h, &t, "hello").await).unwrap();
+    took_part(&t, mine, "bob").await;
+    let (status, _) = continue_on(&h, &t, "bob", mine, web.clone()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = continue_on(&h, &t, "ann", mine, web).await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+#[ignore]
+async fn continue_on_a_channel_is_a_clear_409_for_now() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let source = slack_source(&t, &[("user", "hi")]).await;
+    for channel in ["slack", "whatsapp", "sms"] {
+        let (status, body) =
+            continue_on(&h, &t, "ann", source, json!({ "channel": channel })).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{channel}");
+        assert_eq!(body["error"]["code"], "handoff_unavailable");
+    }
+    // An unknown channel, an extra field or no channel is invalid input.
+    for b in [
+        json!({ "channel": "teams" }),
+        json!({ "channel": "web", "x": 1 }),
+        json!({}),
+    ] {
+        let (status, _) = continue_on(&h, &t, "ann", source, b).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    assert!(h.fake.seen().is_empty());
+    assert_eq!(conversation_count(&h, &t).await, 1);
+    assert!(outbox(&h.store, &t).await.is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_failed_publish_opens_no_continued_conversation() {
+    // Migrated first, so the outbox exists for the trigger.
+    let h = harness().await;
+    let pool = common::admin_pool().await;
+    let mut c = pool.acquire().await.unwrap();
+    // The lock the channel tests take around their outbox triggers.
+    sqlx::query("select pg_advisory_lock(4243)")
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "create or replace function test_fail_handoff() returns trigger language plpgsql as $$ \
+         begin if new.tenant_id like 'thoff-%' and new.type = 'conversation.started.v1' \
+         then raise exception 'publish failed (test)'; end if; return new; end $$; \
+         drop trigger if exists test_fail_handoff on outbox; \
+         create trigger test_fail_handoff before insert on outbox \
+         for each row execute function test_fail_handoff();",
+    )
+    .execute(&mut *c)
+    .await
+    .unwrap();
+    sqlx::query("select pg_advisory_unlock(4243)")
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    let t = TenantId::parse(&format!(
+        "thoff-{}",
+        &Uuid::new_v4().simple().to_string()[..12]
+    ))
+    .unwrap();
+    seed(&t).await;
+    let source = slack_source(&t, &[("user", "hi")]).await;
+    let (status, _) = continue_on(&h, &t, "ann", source, json!({ "channel": "web" })).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    // The row and its first message rolled back with the event; eve was never called.
+    assert_eq!(conversation_count(&h, &t).await, 1);
+    let mut tx = h.store.begin(&t).await.unwrap();
+    let logged: i64 =
+        sqlx::query_scalar("select count(*) from conversation_events where conversation <> $1")
+            .bind(source)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(logged, 0);
+    assert!(h.fake.seen().is_empty());
+}
+
+/// One JSON POST to a private route from eve's address (never loopback, which is the tunnel).
+async fn post_private(
+    app: &axum::Router,
+    path: &str,
+    bearer: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let mut req = Request::post(path)
+        .header("authorization", format!("Bearer {bearer}"))
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let eve: std::net::SocketAddr = "10.0.3.7:41000".parse().unwrap();
+    req.extensions_mut().insert(axum::extract::ConnectInfo(eve));
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// A member removed mid-turn (a WorkOS membership gone, no directory sync) gets no new turn token:
+/// neither a renewal nor a new turn's, though the turn is still open.
+#[tokio::test]
+#[ignore]
+async fn a_removed_member_gets_no_renewed_or_new_turn_token() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    start(&h, &t, "hello").await;
+    let started = h.fake.seen()[0].bearer.clone().unwrap();
+    let app = mandate::mcp::router(h.conv.app.clone()).merge(registry_routes(h.conv.clone()));
+    let report = |turn: &str| json!({ "event": "turn.started", "session_id": "wrun_FAKE01", "channel": "http", "turn_id": turn });
+    let (status, body) = post_private(
+        &app,
+        "/private/v1/sessions/report",
+        &started,
+        report("turn_1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let held = body["assertion"].as_str().unwrap().to_owned();
+    let mut tx = h.store.begin(&t).await.unwrap();
+    let ann = MemberId::parse("ann").unwrap();
+    mandate::identity::remove_member(&mut tx, &ann, mandate::events::Actor::System)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let renew = json!({ "session_id": "wrun_FAKE01" });
+    let (status, _) = post_private(&app, "/private/v1/assertions/renew", &held, renew).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) =
+        post_private(&app, "/private/v1/sessions/report", &held, report("turn_2")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+/// Channels off (docs/channels.md 13, ORY-89): eve still reports a web turn to the registry and
+/// renews its token past expiry, so an approval decided after five minutes still runs.
+#[tokio::test]
+#[ignore]
+async fn without_channels_eve_reports_its_turn_and_renews_its_token() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let id = start(&h, &t, "hello").await;
+    let started = h.fake.seen()[0].bearer.clone().unwrap();
+    // The core's routes as `serve` mounts them with conversations on and channels off.
+    let app = mandate::mcp::router(h.conv.app.clone()).merge(registry_routes(h.conv.clone()));
+    let report = |event: &str| json!({ "event": event, "session_id": "wrun_FAKE01", "channel": "http", "turn_id": "turn_1" });
+    let (status, body) = post_private(
+        &app,
+        "/private/v1/sessions/report",
+        &started,
+        report("turn.started"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["conversation"], id);
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let held = assertion::verify(
+        body["assertion"].as_str().unwrap(),
+        &key().verifying_key(),
+        now,
+    )
+    .unwrap();
+    // An hour later (a turn waiting on an approval) the held token has expired: renewed in grace.
+    let expired = assertion::sign(
+        &Assertion {
+            expires_at: now - 3600,
+            ..held
+        },
+        &key(),
+    );
+    let renew = json!({ "session_id": "wrun_FAKE01" });
+    let (status, body) = post_private(
+        &app,
+        "/private/v1/assertions/renew",
+        &expired,
+        renew.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let fresh = assertion::verify(
+        body["assertion"].as_str().unwrap(),
+        &key().verifying_key(),
+        now,
+    )
+    .unwrap();
+    assert_eq!(fresh.purpose(), assertion::Purpose::Turn);
+    assert_eq!(fresh.member.as_str(), "ann");
+    assert_eq!(fresh.conversation.map(|c| c.to_string()), Some(id));
+    // Once the turn settles there is nothing left to renew.
+    let fresh_token = body["assertion"].as_str().unwrap();
+    let (status, _) = post_private(
+        &app,
+        "/private/v1/sessions/report",
+        fresh_token,
+        report("turn.settled"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = post_private(&app, "/private/v1/assertions/renew", &expired, renew).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }

@@ -14,6 +14,8 @@ when { resource.effect != "external" && resource.effect != "delete" };
 "#;
 const NOTHING_WITHOUT_GRANT: &str =
     "permit (principal, action, resource) when { context.granted };";
+const GUEST_NEVER_UNATTENDED: &str =
+    "permit (principal, action, resource) when { !context.guest };";
 
 fn policies_dir() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../policies"))
@@ -134,6 +136,33 @@ async fn removing_the_forbid_breaks_proof_one() {
     .await;
     assert!(!cex.is_empty(), "proof 1 held without the forbid");
     eprintln!("expected counterexample:\n{}", cex.join("\n"));
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_guest_speaker_never_runs_unattended() {
+    if cvc5_missing() {
+        return;
+    }
+    let cex = counterexamples(&platform(), GUEST_NEVER_UNATTENDED, &["invoke_unattended"]).await;
+    assert!(cex.is_empty(), "counterexample:\n{}", cex.join("\n"));
+}
+
+// Without the guest forbid alone, proof 3 must find a counterexample: that one policy carries it.
+#[tokio::test]
+#[ignore]
+async fn removing_the_guest_forbid_breaks_proof_three() {
+    if cvc5_missing() {
+        return;
+    }
+    let all = platform();
+    let rest = all
+        .policies()
+        .filter(|p| p.annotation("id") != Some("guest_never_unattended"));
+    let rest = PolicySet::from_policies(rest.cloned()).unwrap();
+    assert_eq!(rest.num_of_policies() + 1, all.num_of_policies());
+    let cex = counterexamples(&rest, GUEST_NEVER_UNATTENDED, &["invoke_unattended"]).await;
+    assert!(!cex.is_empty(), "proof 3 held without the guest forbid");
 }
 
 // A renamed or misspelled action must fail the proof, not pass it vacuously. Needs no solver.
