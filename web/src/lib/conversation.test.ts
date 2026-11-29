@@ -9,7 +9,6 @@ import {
 	shownState,
 	stepLabel,
 	thinkingLabel,
-	timeline,
 	turnGoing,
 } from "./conversation.ts";
 
@@ -195,31 +194,6 @@ describe("your chats by day", () => {
 		expect(
 			chatGroups([chat("x", local(27, 1))], now).map((g) => g.label),
 		).toEqual(["Today"]);
-	});
-});
-
-describe("the chat's timeline", () => {
-	it("puts steps between the words they came between, run together", () => {
-		const view = fold([
-			{ id: 1, kind: "message", role: "user", text: "Sum up this page" },
-			{ id: 2, kind: "tool", name: "web.read_page", status: "requested" },
-			{ id: 3, kind: "tool", name: "web.read_page", status: "completed" },
-			{ id: 4, kind: "tool", name: "web.submit_form", status: "requested" },
-			{ id: 5, kind: "message", role: "assistant", text: "Done." },
-		]);
-		expect(
-			timeline(view).map((m) =>
-				m.kind === "line" ? m.line.text : m.steps.map((s) => s.tool),
-			),
-		).toEqual([
-			"Sum up this page",
-			["web.read_page", "web.submit_form"],
-			"Done.",
-		]);
-	});
-
-	it("is empty for an empty chat", () => {
-		expect(timeline(emptyView)).toEqual([]);
 	});
 });
 

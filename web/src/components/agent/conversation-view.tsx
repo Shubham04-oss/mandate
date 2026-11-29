@@ -1,13 +1,23 @@
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
 import { StreamedText } from "#/components/agent/agent-text.tsx";
-import { ChatSteps } from "#/components/agent/chat-steps.tsx";
 import { Composer } from "#/components/agent/composer.tsx";
 import { StateMark } from "#/components/agent/marks.tsx";
 import { Thinking } from "#/components/agent/thinking.tsx";
 import { useStartConversation } from "#/components/agent/use-start-conversation.ts";
+import {
+	Confirmation,
+	decidedNote,
+} from "#/components/ai-elements/confirmation.tsx";
+import {
+	Conversation as ChatScroll,
+	ConversationContent,
+	ConversationScrollButton,
+} from "#/components/ai-elements/conversation.tsx";
+import { Message, MessageContent } from "#/components/ai-elements/message.tsx";
+import { isOpenPart, Tool } from "#/components/ai-elements/tool.tsx";
 import { AgentMark } from "#/components/icons/agent-mark.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
@@ -25,19 +35,26 @@ import {
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu.tsx";
 import { lengthBucket, track } from "#/lib/analytics.ts";
-import { ApiError, api, type Conversation } from "#/lib/api/index.ts";
+import {
+	ApiError,
+	type Approval,
+	api,
+	type Conversation,
+} from "#/lib/api/index.ts";
+import {
+	approvalsById,
+	type ChatPart,
+	toMessages,
+} from "#/lib/chat-messages.ts";
 import {
 	applyEvent,
 	approvalState,
 	currentAsks,
 	emptyView,
-	type Line,
 	seenLive,
 	shownState,
 	thinkingLabel,
-	timeline,
 	turnGoing,
-	WITHHELD,
 } from "#/lib/conversation.ts";
 import { type Listening, listen } from "#/lib/conversation-stream.ts";
 
@@ -89,18 +106,6 @@ export function ConversationView({
 		return () => clearTimeout(t);
 	}, [view]);
 
-	const end = useRef<HTMLDivElement>(null);
-	const count = view.lines.length + view.steps.length;
-	useEffect(() => {
-		if (count) end.current?.scrollIntoView({ block: "end" });
-	}, [count]);
-	// As a reply writes itself out, keep the end in view, unless you've scrolled up to read.
-	const keepEnd = useCallback(() => {
-		const el = end.current;
-		if (el && el.getBoundingClientRect().top < window.innerHeight + 160)
-			el.scrollIntoView({ block: "end" });
-	}, []);
-
 	// A fresh stream replays the whole chat in one quick burst. Once it goes quiet, whatever
 	// arrives next is new, and a new reply writes itself out; replayed ones show whole.
 	const settled = useRef(false);
@@ -116,6 +121,9 @@ export function ConversationView({
 		return () => clearTimeout(t);
 	}, [view]);
 	const isLive = (key: string) => seenLive(live.current, key, settled.current);
+	// the core's log in the AI SDK's shape, which the chat's elements render
+	const messages = toMessages(view);
+	const approvals = approvalsById(view.steps);
 
 	const start = useStartConversation();
 	const firstAsk =
@@ -152,28 +160,33 @@ export function ConversationView({
 		<div className="flex min-h-0 flex-1 p-2">
 			<section
 				aria-label={conversation.title}
-				className="flex min-w-0 flex-1 flex-col px-3 sm:px-7"
+				className="flex min-h-0 min-w-0 flex-1 flex-col"
 			>
-				<Switcher current={conversation} conversations={conversations} />
-				<div className="flex-1 pt-8 pb-7 sm:pt-10">
-					<div className="mx-auto flex max-w-[620px] flex-col gap-[22px]">
-						{timeline(view).map((m) =>
-							m.kind === "line" ? (
-								<LineView
-									key={m.key}
-									line={m.line}
-									failed={failed}
-									live={isLive(m.key)}
-									onGrow={keepEnd}
-								/>
-							) : (
-								<ChatSteps
-									key={m.key}
-									steps={m.steps}
-									working={turnGoing(state)}
-								/>
-							),
-						)}
+				<div className="flex-none px-3 sm:px-7">
+					<Switcher current={conversation} conversations={conversations} />
+				</div>
+				{/* only the messages scroll; the switcher and the composer stay put */}
+				<ChatScroll>
+					<ConversationContent className="mx-auto max-w-[620px] px-3 pt-8 pb-7 sm:box-content sm:px-7 sm:pt-10">
+						{messages.map((m) => (
+							<Message
+								key={m.id}
+								from={m.role === "user" ? "user" : "assistant"}
+							>
+								{m.parts.map((part, i) => (
+									<MessagePart
+										// biome-ignore lint/suspicious/noArrayIndexKey: parts only append, so a part's place never changes
+										key={`${m.id}:${i}`}
+										part={part}
+										from={m.role}
+										failed={failed}
+										live={isLive(`${m.id}:${i}`)}
+										going={turnGoing(state)}
+										approvals={approvals}
+									/>
+								))}
+							</Message>
+						))}
 						{state === "working" ? (
 							<Thinking label={thinkingLabel(view.steps)} />
 						) : null}
@@ -192,10 +205,10 @@ export function ConversationView({
 								</AlertDescription>
 							</output>
 						) : null}
-						<div ref={end} />
-					</div>
-				</div>
-				<div className="sticky bottom-0 bg-linear-to-t from-60% from-canvas to-transparent pt-6 pb-3.5">
+					</ConversationContent>
+					<ConversationScrollButton />
+				</ChatScroll>
+				<div className="relative -mt-6 flex-none bg-linear-to-t from-60% from-canvas to-transparent px-3 pt-6 pb-3.5 sm:px-7">
 					<div className="mx-auto max-w-[620px]">
 						{failed ? (
 							<div className="rim-lift flex flex-wrap items-center gap-3 rounded-window bg-raised py-3 pr-3 pl-[18px]">
@@ -225,26 +238,31 @@ export function ConversationView({
 	);
 }
 
-function LineView({
-	line,
+/** One part of a message: words, something your agent did, an ask for your OK, or a failure. */
+function MessagePart({
+	part,
+	from,
 	failed,
 	live,
-	onGrow,
+	going,
+	approvals,
 }: {
-	line: Line;
+	part: ChatPart;
+	from: "user" | "assistant" | "system";
 	failed: boolean;
 	/** A reply that just arrived, rather than one replayed from before. */
 	live: boolean;
-	onGrow: () => void;
+	/** The turn is still going, so its open step is said by the thinking line instead. */
+	going: boolean;
+	approvals: Map<string, Approval>;
 }) {
-	if (line.kind === "you")
-		return (
-			// your words sit in a pill; your agent's stay on the page
-			<p className="m-0 max-w-[76%] self-end whitespace-pre-wrap rounded-[22px] bg-selected px-4 py-2.5 text-[14px] leading-[1.6] shadow-[inset_0_0_0_1px_var(--border-quiet)]">
-				{line.text}
-			</p>
+	if (part.type === "text")
+		return from === "user" ? (
+			<MessageContent from="user">{part.text}</MessageContent>
+		) : (
+			<StreamedText text={part.text} live={live} />
 		);
-	if (line.kind === "error")
+	if (part.type === "data-error")
 		return (
 			<Alert variant="destructive">
 				<StatusMark mark="error" size={18} />
@@ -253,10 +271,10 @@ function LineView({
 						? "Your agent couldn't start on this."
 						: "Your agent couldn't finish."}
 				</AlertTitle>
-				<AlertDescription>{line.text}</AlertDescription>
+				<AlertDescription>{part.data.text}</AlertDescription>
 			</Alert>
 		);
-	if (line.text === WITHHELD)
+	if (part.type === "data-withheld")
 		return (
 			<div className={alertVariants()}>
 				<StatusMark mark="info" size={18} className="text-muted-foreground" />
@@ -265,7 +283,19 @@ function LineView({
 				</AlertDescription>
 			</div>
 		);
-	return <StreamedText text={line.text} live={live} onGrow={onGrow} />;
+	if (part.type !== "dynamic-tool") return null;
+	const approval = part.approval ? approvals.get(part.approval.id) : undefined;
+	if (approval && part.state === "approval-requested")
+		return <Confirmation part={part} approval={approval} />;
+	// a step under way is said by the thinking line; one left open when the turn ended still shows
+	if (going && isOpenPart(part)) return null;
+	return (
+		<Tool
+			part={part}
+			unfinished={!going}
+			note={approval ? decidedNote(part) : undefined}
+		/>
+	);
 }
 
 /** The conversation's title opens the others; the pencil starts a new one. */

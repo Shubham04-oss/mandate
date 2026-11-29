@@ -537,7 +537,17 @@ function resume(approval: Approval) {
 	push(id, {
 		kind: "message",
 		role: "assistant",
-		text: "The new refund policy gives 30 days for a full refund on yearly plans, and 14 days on monthly ones.",
+		// Markdown, as real replies are, so the chat's renderer has something to set
+		text: [
+			"The new refund policy gives **30 days** for a full refund on yearly plans, and **14 days** on monthly ones.",
+			"## What changed",
+			"- **Yearly plans:** up from 14 days to 30.\n- **Monthly plans:** unchanged at 14 days.\n- **Add-ons:** refunded only with the plan they belong to.",
+			"## How to ask",
+			"1. Open *Billing* in the account.\n2. Choose **Request a refund** and pick the invoice.\n3. Refunds land in 5 to 7 working days.",
+			"| Plan | Window | Partial refunds |\n| --- | --- | --- |\n| Yearly | 30 days | Pro rata after 30 days |\n| Monthly | 14 days | None |",
+			"> Refunds for annual plans bought before 1 November follow the old 14-day rule.",
+			"The page is at https://acme.com/legal/refunds, and support's address is `refunds@acme.com`.",
+		].join("\n\n"),
 	});
 	push(id, { kind: "done" });
 	const c = conversations.get(id);
