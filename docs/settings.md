@@ -17,7 +17,7 @@ Every setting Mandate has, in one place. The settings UI is built from this page
 - **Defaults are the safe choice** when a setting could widen what is seen or done.
 - **Scopes:** org (the tenant), agent, space (a channel place, see channels.md §4), member.
 
-Storage (stream A, migration `0026_channels.sql`):
+Storage (stream A, migration `0027_channels.sql`):
 
 ```sql
 -- Settings someone changed; a missing row means the default.

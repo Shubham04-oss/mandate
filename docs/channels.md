@@ -518,13 +518,13 @@ linked member proves who clicked. All three are required.
 
 ## 9. Database
 
-Next migrations: `0026_channels.sql` and `0027_conversation_registry.sql` (stream A),
-`0028_channel_approvals.sql` (stream B), `0029` reserved for stream E. Every tenant table has forced
+Next migrations: `0027_channels.sql` and `0028_conversation_registry.sql` (stream A),
+`0029_channel_approvals.sql` (stream B), stream E from `0030` (renumbered after main took `0026`). Every tenant table has forced
 row-level security, as in `0015_conversations.sql`. The two route tables are RLS-free for the same
 reason `tenants` is: a provider request must find its tenant before any tenant is known.
 
 ```sql
--- 0026_channels.sql
+-- 0027_channels.sql
 -- An org's channel (docs/channels.md). Slack: one install of Mandate's app per workspace.
 create table channel_installations (
   tenant_id text not null,
@@ -677,7 +677,7 @@ end $$;
 ```
 
 ```sql
--- 0027_conversation_registry.sql
+-- 0028_conversation_registry.sql
 -- Every eve session on any channel is a conversation; rows before this are web ones.
 alter table conversations add column channel text not null default 'web'
   check (channel in ('web', 'slack', 'whatsapp', 'sms'));
@@ -710,7 +710,7 @@ create policy tenant_isolation on conversation_turns
 ```
 
 ```sql
--- 0028_channel_approvals.sql
+-- 0029_channel_approvals.sql
 -- An approval is spent only by the exact call it was asked for (docs/channels.md, section 8).
 alter table approvals add column binding bytea;
 create index approvals_binding on approvals (tenant_id, binding) where used_at is null;
@@ -1351,8 +1351,8 @@ events, assertion fields) go first and small, so the others compile against them
 
 | Stream | Owns | May touch | Exposes | Consumes |
 | --- | --- | --- | --- | --- |
-| **A** core channels: gateway, proxy, registry, Slack, identity, credentials | `core/src/channels/{mod,gateway,proxy,registry,identity,credentials,slack}.rs`; `core/migrations/0026_channels.sql`, `0027_conversation_registry.sql`; `core/sql/app_role.sql`; `core/src/eve.rs`; `core/src/settings.rs`; `core/src/lib.rs`; `core/src/main.rs`; `core/Cargo.toml` and `Cargo.lock` (adds `hmac`, `sha1`, `aws-sdk-secretsmanager`, `subtle`, `serde_urlencoded` in its first commit, for all streams); `core/tests/channels_*.rs`; the "Channels" section of `docs/security.md`; `docs/settings.md` after this commit | `core/src/identity.rs` (unlink a removed member's identities in the removal transaction) | section 11 types and traits; `SlackDeliver`; routes of 6.1–6.3 except renewal; `EveClient::start` | B's `CoreActions` impl, `ApprovalNotify` and `CardUpdate` (to register); `Conversations::kick`; `guard::screen`; `assertion::sign` |
-| **B** approvals, principal and space, renewal, approval subscribers, MCP listing | `core/src/assertion.rs`, `gate.rs`, `policy.rs`, `mcp.rs`, `store.rs`, `tools/mod.rs` (`Catalog` order); `core/src/api/approvals.rs`, `api/conversations.rs`; `core/src/channels/{decision,notify}.rs`; `policies/*`; `core/migrations/0028_channel_approvals.sql`; `core/src/events/{mod,posthog,email}.rs`, `schema/events/v1.json`, `docs/events.md`; the expiry sweep; tests for these | `core/src/main.rs` (register its consumers and `Decisions`); `core/src/api/debug.rs`, `identity.rs` (new `Assertion` fields at their construction sites) | `Decisions: CoreActions`; `ApprovalNotify`, `CardUpdate`; every event type of 10.2 (variants, samples, schema, catalog rows) in its first commit; `Assertion` fields and `verify_with_grace`; renewal route; `decide_approval(.., via)` | A's `Deliver`, `Card`; `conversation_turns`, `channel_messages` |
+| **A** core channels: gateway, proxy, registry, Slack, identity, credentials | `core/src/channels/{mod,gateway,proxy,registry,identity,credentials,slack}.rs`; `core/migrations/0027_channels.sql`, `0028_conversation_registry.sql`; `core/sql/app_role.sql`; `core/src/eve.rs`; `core/src/settings.rs`; `core/src/lib.rs`; `core/src/main.rs`; `core/Cargo.toml` and `Cargo.lock` (adds `hmac`, `sha1`, `aws-sdk-secretsmanager`, `subtle`, `serde_urlencoded` in its first commit, for all streams); `core/tests/channels_*.rs`; the "Channels" section of `docs/security.md`; `docs/settings.md` after this commit | `core/src/identity.rs` (unlink a removed member's identities in the removal transaction) | section 11 types and traits; `SlackDeliver`; routes of 6.1–6.3 except renewal; `EveClient::start` | B's `CoreActions` impl, `ApprovalNotify` and `CardUpdate` (to register); `Conversations::kick`; `guard::screen`; `assertion::sign` |
+| **B** approvals, principal and space, renewal, approval subscribers, MCP listing | `core/src/assertion.rs`, `gate.rs`, `policy.rs`, `mcp.rs`, `store.rs`, `tools/mod.rs` (`Catalog` order); `core/src/api/approvals.rs`, `api/conversations.rs`; `core/src/channels/{decision,notify}.rs`; `policies/*`; `core/migrations/0029_channel_approvals.sql`; `core/src/events/{mod,posthog,email}.rs`, `schema/events/v1.json`, `docs/events.md`; the expiry sweep; tests for these | `core/src/main.rs` (register its consumers and `Decisions`); `core/src/api/debug.rs`, `identity.rs` (new `Assertion` fields at their construction sites) | `Decisions: CoreActions`; `ApprovalNotify`, `CardUpdate`; every event type of 10.2 (variants, samples, schema, catalog rows) in its first commit; `Assertion` fields and `verify_with_grace`; renewal route; `decide_approval(.., via)` | A's `Deliver`, `Card`; `conversation_turns`, `channel_messages` |
 | **C** eve wiring | `agents/**` except `agents/agent/channels/whatsapp.ts` and the eve version bump (`package.json`, lockfile: the upgrade work owns those; C rebases on it) | — | `lib/forward.ts` (`verifyForward`, `wrapChannel`, `withProxyKey`) | core routes of 6.3 and 6.4's contract |
 | **D** infra | `infra/**`; `docs/deploy.md` (Slack app and Twilio setup, secrets) | — | env vars and secrets of section 13; the consumers, queues, receive limits and alarms of 10.3 exactly; IAM; `channels_enabled` | — |
 | **E** Twilio (after A) | `core/src/channels/twilio.rs`; `agents/agent/channels/whatsapp.ts`; `core/migrations/0029_*.sql` (reserved, only if needed); their tests | `core/src/main.rs` (one registration line); `agents/agent/lib/env.ts` (its variables) | `TwilioAdapter`, `TwilioDeliver`; `/v1/channels/twilio/messages`; Twilio proxy routes | A's `Adapter`, `Deliver`, gateway and proxy; C's `wrapChannel` |

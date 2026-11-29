@@ -343,10 +343,10 @@ async fn a_removed_member_is_unlinked_in_the_removals_transaction() {
     let account = format!("{}:U1", team());
     link(&e.s, &e.t, "bob", &account).await;
     let bob = MemberId::parse("bob").unwrap();
-    // What directory sync's removal does (core/src/identity.rs, Change::RemoveMember).
+    // The one removal path: directory sync, a WorkOS membership gone without directory sync, or
+    // the session re-check (core/src/identity.rs, `remove_member`).
     let mut tx = e.s.begin(&e.t).await.unwrap();
-    mandate::store::remove_member(&mut tx, &bob).await.unwrap();
-    identity::unlink_all(&mut tx, &bob, Actor::Directory)
+    mandate::identity::remove_member(&mut tx, &bob, Actor::System)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -368,11 +368,8 @@ async fn a_removed_member_is_unlinked_in_the_removals_transaction() {
     let unlinked = events_of(&outbox(&e.s, &e.t).await, "channel_identity.unlinked.v1");
     assert_eq!(
         unlinked,
-        vec![json!({ "member": "bob", "kind": "slack", "actor": { "kind": "directory" } })]
+        vec![json!({ "member": "bob", "kind": "slack", "actor": { "kind": "system" } })]
     );
-    // The removal path in directory sync calls it.
-    let src = include_str!("../src/identity.rs");
-    assert!(src.contains("channels::identity::unlink_all(&mut tx, &id, Actor::Directory)"));
 }
 
 #[tokio::test]

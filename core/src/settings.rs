@@ -391,7 +391,7 @@ async fn target(
 ) -> Result<(String, Option<SpaceId>, Option<ChannelKind>), ApiError> {
     let write = name.is_some();
     match scope {
-        Scope::Org | Scope::Space if write && !s.is_admin => Err(ApiError::forbidden()),
+        Scope::Org | Scope::Space if write && !s.is_admin() => Err(ApiError::forbidden()),
         Scope::Org => match (name.is_some_and(Name::per_kind), id) {
             (true, Some(k)) => {
                 let kind = PER_KIND

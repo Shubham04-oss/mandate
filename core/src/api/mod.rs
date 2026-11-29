@@ -195,7 +195,13 @@ fn cors(web_origin: &str) -> CorsLayer {
     CorsLayer::new()
         .allow_origin(origin)
         .allow_credentials(true)
-        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+        ])
         // EventSource reconnects send Last-Event-ID; the web reads Retry-After on a 429; trace
         // context lets a browser trace link to ours (`telemetry::http_span` never joins it).
         .allow_headers([

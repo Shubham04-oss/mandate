@@ -52,6 +52,24 @@
 - If WorkOS can't be reached, the stored membership is used for up to 1 hour after the last good
   check, then requests answer 503 until WorkOS answers again. So stale admin rights last at most 1 hour.
 - The org picker comes before sign-in finishes, so it shows no tenant data (no people or agent counts).
+- In Mandate, roles change through `PATCH /v1/org/members/{id}/role`, decided on WorkOS's current
+  roles (the caller's and the target's), not the stored ones: an owner sets any role, an admin moves
+  people between member and admin only, a member can't. Through Mandate the last WorkOS owner can't
+  stop being owner (role changes are serialized per org to keep that true); WorkOS's dashboard can
+  still do it. WorkOS changes first and is the source of truth; a member who never signed in has no
+  WorkOS user, so their role can't be changed until they do.
+
+## Removal
+
+- A member leaves one way, whatever noticed it (a directory event, a WorkOS membership event in the
+  60-second sync, or the session re-check), in one transaction: grants to them and to their personal agent, their unspent
+  approvals (asked for or given), their team rows and sessions go, their personal agent is disabled,
+  and `member.removed.v1` is published. Removal needs WorkOS's current answer for that user in that
+  org: an old event for someone active again, or an outage, removes no one.
+- Grants a member gave others stay after they leave (`granted_by` still names them), so teammates
+  don't lose access without warning.
+- A deleted team loses its members and grants; its bots are disabled, with their grants and unspent
+  approvals gone.
 
 ## Browser egress
 

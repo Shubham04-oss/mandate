@@ -339,7 +339,7 @@ pub fn web_routes(app: Arc<SlackApp>) -> Router<Arc<ApiState>> {
 }
 
 fn admin(s: &Session) -> Result<(), ApiError> {
-    if s.is_admin {
+    if s.is_admin() {
         Ok(())
     } else {
         Err(ApiError::forbidden())

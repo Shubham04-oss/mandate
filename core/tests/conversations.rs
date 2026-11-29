@@ -2258,7 +2258,7 @@ fn debug_app(h: &Harness, who: &Who, enabled: bool, eve: bool) -> Who {
 }
 
 async fn make_admin(t: &TenantId, member: &str) {
-    sqlx::query("update members set is_admin = true where tenant_id = $1 and id = $2")
+    sqlx::query("update members set role = 'admin' where tenant_id = $1 and id = $2")
         .bind(t.as_str())
         .bind(member)
         .execute(&common::admin_pool().await)

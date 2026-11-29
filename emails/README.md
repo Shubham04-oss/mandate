@@ -10,8 +10,10 @@ npm run preview   # preview/ with sample values, to open in a browser
 npm test          # builds, then checks placeholders, Outlook, Gmail and plain text
 ```
 
-- **Pictures** live in `web/public/email/`, so the web app's deploy serves them at
-  `https://app.oryxa.in/email` (`EMAIL_ASSETS` overrides it); a test checks every one the emails use.
+- **The logo** (the mark at the top, the wordmark in the footer) is PNGs in `web/public/email/`,
+  so the web app's deploy serves them at `https://app.oryxa.in/email` (`EMAIL_ASSETS` overrides
+  it); a test checks every image the emails use. `node scripts/make-logo.mjs <font .ttf>` rebuilds
+  them from the design system's geometry.
 - **Filling placeholders** (names and organisations come from people):
   - `.html` and `.light.html`: HTML-escape every value, including in `href`; `{{url}}` is always a
     link the core made (`https://`).
