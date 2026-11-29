@@ -66,10 +66,21 @@ describe("activityRow", () => {
 			kind: "waiting",
 			detail: "Waiting for approval",
 		});
+		// an ask from before outcomes were recorded may have ended long ago: it must not look pending
 		expect(ask(null)).toMatchObject({
-			kind: "waiting",
+			kind: "asked",
 			detail: "Asked for approval",
 		});
+	});
+
+	it("shows the time for today and the date before that, as Activity does", () => {
+		const now = new Date(2026, 10, 27, 12, 0);
+		const at = (d: Date) =>
+			activityRow(entry({ at: d.toISOString() }), "24", now).when;
+		expect(at(new Date(2026, 10, 27, 9, 5))).toBe("09:05");
+		// an ask that expired on 25 Nov read "22:04" on Home, as if it were today
+		expect(at(new Date(2026, 10, 25, 22, 4))).not.toContain("22:04");
+		expect(at(new Date(2026, 10, 25, 22, 4))).toMatch(/25/);
 	});
 
 	it("names who approved a run that needed it", () => {

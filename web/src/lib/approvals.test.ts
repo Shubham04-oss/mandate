@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Approval } from "./api/index.ts";
 import {
+	arrowTab,
 	choiceLines,
 	effectLine,
 	inTab,
@@ -106,5 +107,19 @@ describe("what an ask would do", () => {
 			),
 		).toBe("Denied by Ada");
 		expect(outcome(ask({ state: "expired" }))).toBe("No one decided in time");
+	});
+});
+
+describe("arrowTab", () => {
+	const tabs = ["waiting", "decided", "mine"];
+
+	it("moves with the arrow keys, wrapping round", () => {
+		expect(arrowTab(tabs, "waiting", "ArrowRight")).toBe("decided");
+		expect(arrowTab(tabs, "mine", "ArrowRight")).toBe("waiting");
+		expect(arrowTab(tabs, "waiting", "ArrowLeft")).toBe("mine");
+	});
+
+	it("ignores every other key", () => {
+		expect(arrowTab(tabs, "waiting", "Enter")).toBeNull();
 	});
 });

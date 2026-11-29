@@ -7,6 +7,7 @@ import {
 	motionScript,
 	readPref,
 	reduceMotion,
+	scrollBehavior,
 	sidebarExpanded,
 	writePref,
 } from "./preferences.ts";
@@ -108,5 +109,22 @@ describe("Home's panel view", () => {
 		expect(homeView.parse("access")).toBe("access");
 		expect(homeView.parse(null)).toBe("agents");
 		expect(homeView.parse("planets")).toBe("agents");
+	});
+});
+
+describe("a scroll the page starts", () => {
+	const device = (calm: boolean, stored: Record<string, string> = {}) =>
+		vi.stubGlobal("window", {
+			matchMedia: () => ({ matches: calm }),
+			localStorage: { getItem: (k: string) => stored[k] ?? null },
+		});
+
+	it("glides, unless the person or their device asked for calm motion", () => {
+		device(false);
+		expect(scrollBehavior()).toBe("smooth");
+		device(true);
+		expect(scrollBehavior()).toBe("auto");
+		device(false, { "mandate.reduce-motion": "1" });
+		expect(scrollBehavior()).toBe("auto");
 	});
 });

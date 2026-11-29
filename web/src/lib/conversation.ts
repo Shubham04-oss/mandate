@@ -143,6 +143,10 @@ export function shownState(
 		: state;
 }
 
+/** The turn hasn't ended: it's working, or holding on an ask, so its open steps aren't cut off. */
+export const turnGoing = (state: ConversationState) =>
+	state === "working" || state === "waiting";
+
 const tools: Record<
 	string,
 	{ doing: string; done: string; denied: string; failed: string }

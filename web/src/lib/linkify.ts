@@ -32,3 +32,26 @@ export function linkify(text: string): Segment[] {
 	if (last < text.length) out.push({ kind: "text", text: text.slice(last) });
 	return out;
 }
+
+/** A run of a message, and whether the agent marked it as code with backticks. */
+export type Run = Segment & { code: boolean };
+
+// One line between single backticks; an unclosed one (a reply still writing out) stays literal.
+const CODE_PATTERN = /`([^`\n]+)`/g;
+
+/** Splits plain text into runs: `inline code` loses its backticks, and links work inside it too. */
+export function inlineRuns(text: string): Run[] {
+	const out: Run[] = [];
+	const plain = (t: string) => {
+		for (const s of linkify(t)) out.push({ ...s, code: false });
+	};
+	let last = 0;
+	for (const m of text.matchAll(CODE_PATTERN)) {
+		const start = m.index ?? 0;
+		if (start > last) plain(text.slice(last, start));
+		for (const s of linkify(m[1])) out.push({ ...s, code: true });
+		last = start + m[0].length;
+	}
+	if (last < text.length) plain(text.slice(last));
+	return out;
+}

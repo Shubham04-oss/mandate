@@ -1,5 +1,5 @@
 import type { Activity, Approval } from "#/lib/api/index.ts";
-import { type Clock, formatTime } from "#/lib/preferences.ts";
+import { type Clock, formatWhen } from "#/lib/preferences.ts";
 
 /** How a tool reads in a sentence, for what happened and for what was only tried. */
 const phrases: Record<
@@ -49,22 +49,28 @@ const asked: Record<
 	denied: { detail: "Denied", kind: "refused" },
 	expired: { detail: "Expired before anyone decided", kind: "refused" },
 	pending: { detail: "Waiting for approval", kind: "waiting" },
-	unknown: { detail: "Asked for approval", kind: "waiting" },
+	// recorded before outcomes were: it may have ended long ago, so it must not look pending
+	unknown: { detail: "Asked for approval", kind: "asked" },
 };
 
 export type ActivityRow = {
 	id: string;
-	kind: "done" | "refused" | "approved" | "waiting";
+	kind: "done" | "refused" | "approved" | "waiting" | "asked";
 	title: string;
 	detail: string;
 	when: string;
 };
 
 /** One activity entry as a row on Home's "Recent" panel, its time in the person's chosen format. */
-export function activityRow(a: Activity, clock: Clock = "system"): ActivityRow {
+export function activityRow(
+	a: Activity,
+	clock: Clock = "system",
+	now = new Date(),
+): ActivityRow {
 	const p = phrase(a.tool);
 	const name = agentName(a.agent);
-	const when = formatTime(a.at, clock);
+	// the time today, the date before that, as Activity shows it
+	const when = formatWhen(a.at, clock, now);
 	if (a.decision === "refuse") {
 		return {
 			id: a.id,

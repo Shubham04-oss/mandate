@@ -78,6 +78,18 @@ function subscribe(fn: () => void) {
 	};
 }
 
+/** True when the person or their device asked for calm motion. */
+export function calmMotion(): boolean {
+	return (
+		readPref(reduceMotion) ||
+		window.matchMedia("(prefers-reduced-motion: reduce)").matches
+	);
+}
+
+/** How a scroll the page starts moves: smoothly, unless motion should stay calm. */
+export const scrollBehavior = (): ScrollBehavior =>
+	calmMotion() ? "auto" : "smooth";
+
 /** A device setting that re-renders its readers when it changes anywhere on the page. */
 export function usePref<T extends string | boolean>(pref: Pref<T>): T {
 	return useSyncExternalStore(

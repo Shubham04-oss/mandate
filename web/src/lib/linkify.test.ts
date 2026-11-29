@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { linkify } from "./linkify.ts";
+import { inlineRuns, linkify } from "./linkify.ts";
 
 describe("linkify", () => {
 	it("keeps plain text as text", () => {
@@ -32,5 +32,45 @@ describe("linkify", () => {
 			href: "https://evil.example",
 			text: "https://evil.example",
 		});
+	});
+});
+
+describe("inlineRuns", () => {
+	it("drops the backticks around inline code, keeping a link inside it a link", () => {
+		expect(
+			inlineRuns("The request to read `https://example.com` was denied."),
+		).toEqual([
+			{ kind: "text", text: "The request to read ", code: false },
+			{
+				kind: "link",
+				href: "https://example.com",
+				text: "https://example.com",
+				code: true,
+			},
+			{ kind: "text", text: " was denied.", code: false },
+		]);
+	});
+
+	it("marks plain code as code, and links outside it as links", () => {
+		expect(inlineRuns("Run `ls -la` then see https://acme.com")).toEqual([
+			{ kind: "text", text: "Run ", code: false },
+			{ kind: "text", text: "ls -la", code: true },
+			{ kind: "text", text: " then see ", code: false },
+			{
+				kind: "link",
+				href: "https://acme.com",
+				text: "https://acme.com",
+				code: false,
+			},
+		]);
+	});
+
+	it("leaves a lone or empty backtick as written", () => {
+		expect(inlineRuns("half `written")).toEqual([
+			{ kind: "text", text: "half `written", code: false },
+		]);
+		expect(inlineRuns("a `` b")).toEqual([
+			{ kind: "text", text: "a `` b", code: false },
+		]);
 	});
 });
