@@ -3,7 +3,14 @@ import { test } from "node:test";
 import type { Assertion } from "../agent/lib/assertion.ts";
 import { identityOf, instanceKeyOf, mandateAttributes } from "../agent/lib/caller.ts";
 import { answerOnly } from "../agent/lib/connection.ts";
-import { approvalFor, coreMcpUrl, type Listing, listTools } from "../agent/lib/core.ts";
+import {
+  approvalFor,
+  CoreRefused,
+  coreMcpUrl,
+  type Listing,
+  listTools,
+} from "../agent/lib/core.ts";
+import { postCore } from "../agent/lib/state.ts";
 import { core, forger, turn } from "./tokens.ts";
 
 const ann: Assertion = {
@@ -20,6 +27,7 @@ const listing: Listing = new Map([
   ["web.submit_form", "ask"],
 ]);
 const list = async () => listing;
+const EXPIRED = "This request has expired, possibly because the approval took too long. Ask again.";
 const denied = (s: unknown) => typeof s === "object" && s !== null && "type" in s && s.type;
 
 test("an ask tool pauses for a person; a run tool is left alone", async () => {
@@ -68,6 +76,41 @@ test("a core error, no caller, another tenant or agent, or an agent principal de
     const s = await approvalFor("mandate__web.read_page", c, l);
     assert.equal(denied(s), "denied");
   }
+});
+
+test("a core that refuses the turn's token says the request expired, not that the core is down", async () => {
+  const refusing = (status: number) => async (): Promise<Listing> => {
+    throw new CoreRefused(status);
+  };
+  const down = async (): Promise<Listing> => {
+    throw new Error("connect ECONNREFUSED");
+  };
+  for (const status of [401, 403]) {
+    const s = await approvalFor("mandate__web.read_page", caller, refusing(status));
+    assert.deepEqual(s, { type: "denied", reason: EXPIRED }, String(status));
+  }
+  const s = await approvalFor("mandate__web.read_page", caller, down);
+  assert.deepEqual(s, { type: "denied", reason: "The core could not be reached." });
+});
+
+test("a 401 or 403 from the core is a refusal; other failures are not", async () => {
+  const answering = (status: number) =>
+    (async () => new Response("{}", { status })) as typeof fetch;
+  for (const status of [401, 403]) {
+    await assert.rejects(
+      listTools("http://core/mcp", "tok", undefined, answering(status)),
+      CoreRefused,
+    );
+    await assert.rejects(postCore("http://core/x", "tok", {}, answering(status)), CoreRefused);
+  }
+  await assert.rejects(
+    listTools("http://core/mcp", "tok", undefined, answering(502)),
+    (e) => !(e instanceof CoreRefused),
+  );
+  await assert.rejects(
+    postCore("http://core/x", "tok", {}, answering(502)),
+    (e) => !(e instanceof CoreRefused),
+  );
 });
 
 test("identity comes only from a token whose signature verifies, never loose attributes", () => {

@@ -3,7 +3,7 @@ import type { KeyObject } from "node:crypto";
 import { defineState } from "eve/context";
 import { type Assertion, coreKey, readAssertion } from "./assertion.ts";
 import { identityOf } from "./caller.ts";
-import { corePrivateUrl } from "./core.ts";
+import { checkCoreAnswer, corePrivateUrl } from "./core.ts";
 
 /** A `turn` token for one member's turn in this session's conversation. */
 export interface TurnGrant {
@@ -45,7 +45,7 @@ export async function postCore(
     redirect: "error",
   });
   // Status only: the core's message is not needed here and could carry request detail.
-  if (!res.ok) throw new Error(`core answered ${res.status}`);
+  checkCoreAnswer(res, "core");
   return res.json();
 }
 
