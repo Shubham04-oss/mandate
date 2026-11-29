@@ -103,14 +103,18 @@ export function HeaderAction({
 export function ApprovalsAction({ waiting }: { waiting: Approval[] }) {
 	const timeFormat = usePref(clock);
 	const list = useRef<HTMLUListElement>(null);
-	const decided = useRef(false);
+	// where the decided ask stood, so focus lands on the ask now in its place
+	const decided = useRef<number | null>(null);
 	const [said, setSaid] = useState("");
-	// Once the decided ask leaves, focus goes to the next one rather than to the top of the page.
+	// Once the decided ask leaves, focus goes to the ask in its place, never to a decision button:
+	// a second Enter must not approve an ask the person hasn't read.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: it must run when the list changes
 	useEffect(() => {
-		if (!decided.current) return;
-		decided.current = false;
-		list.current?.querySelector("button")?.focus();
+		const at = decided.current;
+		if (at === null) return;
+		decided.current = null;
+		const asks = list.current?.querySelectorAll<HTMLLIElement>(":scope > li");
+		if (asks?.length) asks[Math.min(at, asks.length - 1)].focus();
 	}, [waiting]);
 	if (waiting.length === 0) return null;
 	const askers = [
@@ -137,9 +141,10 @@ export function ApprovalsAction({ waiting }: { waiting: Approval[] }) {
 			{/* outlives the ask it came from, so the decision is still announced */}
 			<output className="sr-only">{said}</output>
 			<ul ref={list} className="m-0 flex list-none flex-col p-0">
-				{shown.map((a) => (
+				{shown.map((a, i) => (
 					<li
 						key={a.id}
+						tabIndex={-1}
 						className="flex flex-col gap-3 border-border border-t py-3.5"
 					>
 						<div className="flex flex-col gap-0.5">
@@ -155,7 +160,7 @@ export function ApprovalsAction({ waiting }: { waiting: Approval[] }) {
 							approval={a}
 							onDecided={(outcome) => {
 								setSaid(outcome);
-								decided.current = true;
+								decided.current = i;
 							}}
 						/>
 					</li>

@@ -75,6 +75,13 @@ describe("what an ask would do", () => {
 		expect(effectLine(ask({ effect: "read" }))).toContain(
 			"Priya Shah's access",
 		);
+		// a read off the allowlist can carry data out in its address: never "nothing changes"
+		expect(effectLine(ask({ effect: "read" }))).toContain(
+			"can send data to that site",
+		);
+		expect(effectLine(ask({ effect: "read" }))).not.toContain(
+			"Nothing changes",
+		);
 		expect(effectLine(ask({ effect: "external" }))).toContain(
 			"outside your organization",
 		);

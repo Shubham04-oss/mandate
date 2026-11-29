@@ -32,7 +32,8 @@ export function timeLeft(expiresAt: string, now = Date.now()): string {
 export function effectLine(a: Approval): string {
 	switch (a.effect) {
 		case "read":
-			return `Reads something with ${a.requested_by.name}'s access. Nothing changes.`;
+			// a read asks only for a site off the allowlist, and its address can carry data to that site
+			return `Opens a page outside the allowed sites with ${a.requested_by.name}'s access. The address can send data to that site, so check the page.`;
 		case "write":
 			return "Changes something on a site or in an app.";
 		case "external":
