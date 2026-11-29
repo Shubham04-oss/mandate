@@ -104,6 +104,15 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             };
             (name, actor_member(actor, &mut props))
         }
+        Event::MemberRoleChanged {
+            member,
+            role,
+            actor,
+        } => {
+            props.insert("member_id".into(), member.as_str().into());
+            props.insert("role".into(), role.as_str().into());
+            ("member_role_changed", actor_member(actor, &mut props))
+        }
         Event::OrganizationCreated { actor } => {
             ("organization_created", actor_member(actor, &mut props))
         }
