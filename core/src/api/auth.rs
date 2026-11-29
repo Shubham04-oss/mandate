@@ -3,7 +3,7 @@
 //! a WorkOS token, and WorkOS's error text never leaves this module.
 use super::session::{self, NewPending, Session};
 use super::{ApiError, ApiState, Input, ratelimit};
-use crate::events;
+use crate::events::{self, Role, SignInMethod};
 use crate::identity::slug;
 use crate::ids::{MemberId, TenantId};
 use crate::store::{self, StoreError, Tx};
@@ -204,6 +204,12 @@ pub trait AuthProvider: Send + Sync {
     async fn create_organization(&self, name: &str) -> Result<OrgRef, AuthError>;
     async fn create_membership(&self, user: &str, org: &str, role: &str) -> Result<(), AuthError>;
     async fn memberships(&self, user: &str) -> Result<Vec<Membership>, AuthError>;
+    /// The user's membership in exactly `org`, if WorkOS has one (active or not).
+    async fn membership(&self, user: &str, org: &str) -> Result<Option<Membership>, AuthError>;
+    /// Sets the user's role slug in exactly `org`; `NotFound` if they have no membership there.
+    async fn set_role(&self, user: &str, org: &str, role: Role) -> Result<(), AuthError>;
+    /// WorkOS user ids of the active `owner` memberships in `org`, every page.
+    async fn active_owners(&self, org: &str) -> Result<Vec<String>, AuthError>;
     async fn enroll_auth_factor(&self, user: &str) -> Result<TotpEnrollment, AuthError>;
     /// A new challenge on a factor; its id.
     async fn challenge_factor(&self, factor: &str) -> Result<String, AuthError>;
@@ -453,7 +459,7 @@ async fn code_verify(
         .auth
         .authenticate_with_magic_auth(b.email.as_str(), &b.code.0, None)
         .await;
-    outcome(&s, r, false).await
+    outcome(&s, r, Via::new(SignInMethod::MagicCode)).await
 }
 
 async fn password(
@@ -465,7 +471,7 @@ async fn password(
         .authenticate_with_password(b.email.as_str(), &b.password.0, None)
         .await;
     let r = guard_password(&s, b.email.as_str(), r).await?;
-    outcome(&s, r, true).await
+    outcome(&s, r, Via::new(SignInMethod::Password)).await
 }
 
 /// Whether WorkOS took the credentials: signed in, or a further step other than proving the email.
@@ -577,16 +583,63 @@ impl SignedIn {
     }
 }
 
+/// How a sign-in began and what its steps did so far; kept with each step it leaves, so the
+/// step that finishes it records them.
+#[derive(Debug, Clone, Copy)]
+struct Via {
+    method: SignInMethod,
+    chose_org: bool,
+    enabled_two_step: bool,
+}
+
+impl Via {
+    fn new(method: SignInMethod) -> Via {
+        Via {
+            method,
+            chose_org: false,
+            enabled_two_step: false,
+        }
+    }
+
+    /// A stored step's. Only password and code sign-ins leave steps (SSO's landing runs none),
+    /// and a step stored before `via` named every method was a code sign-in's.
+    fn of(data: &Value) -> Via {
+        let method = match data["via"].as_str() {
+            Some("password") => SignInMethod::Password,
+            Some("sso") => SignInMethod::Sso,
+            _ => SignInMethod::MagicCode,
+        };
+        Via {
+            method,
+            chose_org: data["chose_org"] == true,
+            enabled_two_step: data["enabled_two_step"] == true,
+        }
+    }
+
+    fn password(self) -> bool {
+        self.method == SignInMethod::Password
+    }
+
+    fn keep(self, data: &mut Value) {
+        data["via"] = json!(self.method.as_str());
+        if self.chose_org {
+            data["chose_org"] = json!(true);
+        }
+        if self.enabled_two_step {
+            data["enabled_two_step"] = json!(true);
+        }
+    }
+}
+
 /// Spec 4.2: signed in, another step, or an error.
-/// `via_password`: the sign-in began with a password (directly or through the step it left).
 async fn outcome(
     s: &ApiState,
     r: Result<Authenticated, AuthError>,
-    via_password: bool,
+    via: Via,
 ) -> Result<Response, ApiError> {
     match r {
-        Ok(a) => finish(s, a, via_password).await?.into_json(),
-        Err(AuthError::Step(step)) => next(s, step, via_password).await,
+        Ok(a) => finish(s, a, via).await?.into_json(),
+        Err(AuthError::Step(step)) => next(s, step, via).await,
         Err(e) => Err(e.into()),
     }
 }
@@ -646,16 +699,11 @@ async fn drop_pending(s: &ApiState, id: &str) -> Result<(), ApiError> {
 
 /// The outcome of finishing a step: a wrong code may be retried on the same step (the rate
 /// limit caps guesses); anything else uses the step up.
-/// Whether a stored step was left by a password sign-in.
-fn via_password(data: &Value) -> bool {
-    data["via"] == "password"
-}
-
 async fn settle(
     s: &ApiState,
     pending: &str,
     r: Result<Authenticated, AuthError>,
-    via_password: bool,
+    via: Via,
 ) -> Result<Response, ApiError> {
     if !matches!(
         r,
@@ -663,7 +711,7 @@ async fn settle(
     ) {
         drop_pending(s, pending).await?;
     }
-    outcome(s, r, via_password).await
+    outcome(s, r, via).await
 }
 
 /// WorkOS's own password rules apply too; this floor is checked first, for every email alike.
@@ -763,10 +811,10 @@ async fn verify_email(
             .auth
             .authenticate_with_email_verification(&token, &b.code.0)
             .await;
-        let via = via_password(&p.data);
+        let via = Via::of(&p.data);
         // A password sign-in's step: the password and the emailed code together are as good as
         // sign-up's own verify step. Any other step confirms nothing.
-        if via && accepted(&r) {
+        if via.password() && accepted(&r) {
             forget_sign_up_password(&s, None, email, false).await?;
         }
         return settle(&s, &b.pending.0, r, via).await;
@@ -782,17 +830,21 @@ async fn verify_email(
     create_org(&s, user, org_name).await?.into_json()
 }
 
-/// Self-serve sign-up: a new WorkOS organization and tenant with this person as its admin.
+/// Self-serve sign-up: a new WorkOS organization and tenant with this person as its owner.
 async fn create_org(s: &ApiState, user: AuthUser, org_name: &str) -> Result<SignedIn, ApiError> {
     // ponytail: a failure after the org is created leaves it without a tenant; signing up again
     // makes another. Fine for v1; a retry key would make it idempotent.
     let org = s.auth.create_organization(org_name).await?;
-    s.auth.create_membership(&user.id, &org.id, "admin").await?;
+    s.auth
+        .create_membership(&user.id, &org.id, Role::Owner.as_str())
+        .await?;
     let memberships = s.auth.memberships(&user.id).await?;
     let tenant = tenant_for(s, &org.id).await?;
     let profile = profile(&user, &org.name, &memberships, false);
     let mut tx = s.store.begin(&tenant).await?;
-    let member = insert_member(&mut tx, &user).await?.ok_or_else(no_access)?;
+    let member = insert_member(&mut tx, &user, Role::Owner)
+        .await?
+        .ok_or_else(no_access)?;
     let actor = || events::Actor::Member(member.clone());
     events::publish(
         &mut tx,
@@ -807,7 +859,16 @@ async fn create_org(s: &ApiState, user: AuthUser, org_name: &str) -> Result<Sign
         },
     )
     .await?;
-    sign_in(tx, &tenant, &member, true, &profile).await
+    let via = Via::new(SignInMethod::Password);
+    events::publish(
+        &mut tx,
+        events::Event::MemberSignedUp {
+            member: member.clone(),
+            method: via.method,
+        },
+    )
+    .await?;
+    sign_in(tx, &tenant, &member, Role::Owner, &profile, via).await
 }
 
 /// Always 202 for a step that exists; WorkOS sends the code again.
@@ -846,7 +907,7 @@ async fn mfa_verify(
     Input(b): Input<PendingCode>,
 ) -> Result<Response, ApiError> {
     let p = find_pending(&s, &b.pending.0, &["mfa"]).await?;
-    let via = via_password(&p.data);
+    let via = Via::of(&p.data);
     let (Some(token), Some(challenge), Some(factor)) = (
         p.workos_token,
         p.data["challenge"].as_str(),
@@ -887,8 +948,8 @@ async fn mfa_setup(
                 .ok_or_else(pending_expired)?
                 .to_owned();
             let tx = s.store.begin_untenanted().await?;
-            let via = via_password(&p.data);
-            (tx, user, p.workos_token, None, None, via)
+            let via = Via::of(&p.data);
+            (tx, user, p.workos_token, None, None, Some(via))
         }
         None => {
             let me = session::current(&s, &headers).await?;
@@ -900,17 +961,21 @@ async fn mfa_setup(
             .fetch_one(&mut *tx)
             .await?;
             let user = user.ok_or_else(ApiError::signed_out)?;
-            (tx, user, None, Some(me.member), Some(me.tenant), false)
+            (tx, user, None, Some(me.member), Some(me.tenant), None)
         }
     };
     let e = s.auth.enroll_auth_factor(&user).await?;
+    let mut data = json!({ "challenge": e.challenge, "member": member, "user": user });
+    if let Some(via) = via {
+        via.keep(&mut data);
+    }
     let challenge = session::create_pending(
         &mut tx,
         NewPending {
             kind: "mfa_enable",
             workos_token: token.as_deref(),
             email: None,
-            data: json!({ "challenge": e.challenge, "member": member, "user": user, "via": via.then_some("password") }),
+            data,
             tenant: tenant.as_ref(),
         },
         now,
@@ -945,7 +1010,11 @@ async fn mfa_enable(
             .auth
             .authenticate_with_totp(&token, challenge, &b.code.0)
             .await;
-        let via = via_password(&p.data);
+        // Recorded as a setting change once the sign-in it belongs to has a member.
+        let via = Via {
+            enabled_two_step: matches!(r, Ok(_) | Err(AuthError::Step(_))),
+            ..Via::of(&p.data)
+        };
         return settle(&s, &b.challenge.0, r, via).await;
     }
     let me = session::current(&s, &headers).await?;
@@ -977,6 +1046,14 @@ async fn mfa_enable(
     .bind(me.member.as_str())
     .execute(&mut *tx)
     .await?;
+    events::publish(
+        &mut tx,
+        events::Event::SettingChanged {
+            by: me.member.clone(),
+            setting: events::Setting::TwoStep,
+        },
+    )
+    .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -1007,7 +1084,11 @@ async fn choose_org(
         .auth
         .authenticate_with_organization_selection(&token, &org)
         .await;
-    settle(&s, &b.pending.0, r, via_password(&p.data)).await
+    let via = Via {
+        chose_org: true,
+        ..Via::of(&p.data)
+    };
+    settle(&s, &b.pending.0, r, via).await
 }
 
 async fn sso_start(
@@ -1078,7 +1159,7 @@ async fn sso_finish(s: &ApiState, headers: &HeaderMap, query: &str) -> Result<Si
         .await
         .map_err(|_| ApiError::forbidden())?;
     match s.auth.authenticate_with_code(&code).await {
-        Ok(a) => finish(s, a, false).await,
+        Ok(a) => finish(s, a, Via::new(SignInMethod::Sso)).await,
         Err(AuthError::Step(step)) => Err(step_error(&step)),
         Err(e) => Err(e.into()),
     }
@@ -1229,7 +1310,10 @@ async fn invite_accept(
     let inv = pending_invitation(&s, &token).await?;
     // The layer counted the token; another invitation for the same email must not mean new guesses.
     ratelimit::charge(&s, &ratelimit::email_key(&inv.email)).await?;
-    let via = b.password.is_some();
+    let via = Via::new(match b.password {
+        Some(_) => SignInMethod::Password,
+        None => SignInMethod::MagicCode,
+    });
     let r = match (b.password, b.name, b.code) {
         (Some(password), Some(name), None) => {
             match s.auth.create_user(&inv.email, &password.0, &name.0).await {
@@ -1262,7 +1346,7 @@ async fn me_route(
     let profile = session::profile(&mut tx, token)
         .await?
         .ok_or_else(ApiError::signed_out)?;
-    let me = me(&mut tx, &who.tenant, &who.member, who.is_admin, &profile).await?;
+    let me = me(&mut tx, &who.tenant, &who.member, who.role, &profile).await?;
     tx.commit().await?;
     Ok(axum::Json(me))
 }
@@ -1360,7 +1444,7 @@ async fn sso_redirect(
 }
 
 /// Stores the step (with WorkOS's token) and tells the browser what comes next.
-async fn next(s: &ApiState, step: Step, via_password: bool) -> Result<Response, ApiError> {
+async fn next(s: &ApiState, step: Step, via: Via) -> Result<Response, ApiError> {
     let mut body = json!({ "status": "next" });
     let (next, kind, token, email, data) = match step {
         Step::Mfa { token, factor } => {
@@ -1415,10 +1499,8 @@ async fn next(s: &ApiState, step: Step, via_password: bool) -> Result<Response, 
         }
     };
     let mut data = data;
-    // Kept with the step, so whatever finishes it knows a password started this sign-in.
-    if via_password {
-        data["via"] = json!("password");
-    }
+    // Kept with the step, so whatever finishes it knows whether a password started this sign-in.
+    via.keep(&mut data);
     let pending = store_pending(s, kind, Some(&token), email.as_deref(), data).await?;
     body["next"] = json!(next);
     body["pending"] = json!(pending);
@@ -1426,14 +1508,14 @@ async fn next(s: &ApiState, step: Step, via_password: bool) -> Result<Response, 
 }
 
 /// WorkOS proved the person: map the org to its tenant, the user to a member, and sign in.
-async fn finish(s: &ApiState, a: Authenticated, via_password: bool) -> Result<SignedIn, ApiError> {
+async fn finish(s: &ApiState, a: Authenticated, via: Via) -> Result<SignedIn, ApiError> {
     // First, whatever happens next: this sign-in may have just verified the email in WorkOS.
     if let Some((row_user, neutralised)) = sign_up_row(s, Some(&a.user.id), &a.user.email).await? {
         if !neutralised && row_user.as_deref() == Some(a.user.id.as_str()) {
             neutralise(s, &a.user.id).await?;
         }
         // A password never signs in while our sign-up's password is unconfirmed.
-        if via_password {
+        if via.password() {
             return Err(AuthError::InvalidCredentials.into());
         }
     }
@@ -1443,13 +1525,13 @@ async fn finish(s: &ApiState, a: Authenticated, via_password: bool) -> Result<Si
         .iter()
         .find(|m| m.active && m.org == org)
         .ok_or_else(no_access)?;
-    let is_admin = current.role == "admin";
+    let role = Role::from_workos(&current.role);
     let mfa = s.auth.has_totp(&a.user.id).await?;
     let tenant = tenant_for(s, &org).await?;
     let profile = profile(&a.user, &current.org_name, &memberships, mfa);
     let mut tx = s.store.begin(&tenant).await?;
-    let member = member_for(&mut tx, &a.user).await?;
-    sign_in(tx, &tenant, &member, is_admin, &profile).await
+    let member = member_for(&mut tx, &a.user, via.method, role).await?;
+    sign_in(tx, &tenant, &member, role, &profile, via).await
 }
 
 /// The org's tenant, created on its first sign-in (orgs without directory sync still work).
@@ -1479,8 +1561,13 @@ fn profile(user: &AuthUser, org_name: &str, memberships: &[Membership], mfa: boo
 }
 
 /// The member this WorkOS user is in the transaction's tenant: already linked, else the one
-/// directory member with their verified email, else a new member (first sign-in).
-async fn member_for(tx: &mut Tx, user: &AuthUser) -> Result<MemberId, ApiError> {
+/// directory member with their verified email, else a new member (first sign-in: a sign-up).
+async fn member_for(
+    tx: &mut Tx,
+    user: &AuthUser,
+    method: SignInMethod,
+    role: Role,
+) -> Result<MemberId, ApiError> {
     if let Some(m) = store::member_for_workos_user(tx, &user.id).await? {
         return Ok(m);
     }
@@ -1489,12 +1576,20 @@ async fn member_for(tx: &mut Tx, user: &AuthUser) -> Result<MemberId, ApiError> 
     {
         return Ok(m);
     }
-    if let Some(id) = insert_member(tx, user).await? {
+    if let Some(id) = insert_member(tx, user, role).await? {
         events::publish(
             tx,
             events::Event::MemberCreated {
                 member: id.clone(),
                 actor: events::Actor::System,
+            },
+        )
+        .await?;
+        events::publish(
+            tx,
+            events::Event::MemberSignedUp {
+                member: id.clone(),
+                method,
             },
         )
         .await?;
@@ -1507,39 +1602,58 @@ async fn member_for(tx: &mut Tx, user: &AuthUser) -> Result<MemberId, ApiError> 
 }
 
 /// A new member for this WorkOS user, its id taken from the user id; `None` if that is taken.
-async fn insert_member(tx: &mut Tx, user: &AuthUser) -> Result<Option<MemberId>, ApiError> {
+async fn insert_member(
+    tx: &mut Tx,
+    user: &AuthUser,
+    role: Role,
+) -> Result<Option<MemberId>, ApiError> {
     let id = MemberId::parse(&slug(&user.id)).map_err(|_| no_access())?;
     let created: Option<String> = sqlx::query_scalar(
-        "insert into members (tenant_id, id, workos_user_id, email) \
-         values (current_setting('mandate.tenant'), $1, $2, $3) on conflict do nothing returning id",
+        "insert into members (tenant_id, id, workos_user_id, email, role) \
+         values (current_setting('mandate.tenant'), $1, $2, $3, $4) on conflict do nothing returning id",
     )
     .bind(id.as_str())
     .bind(&user.id)
     .bind(&user.email)
+    .bind(role.as_str())
     .fetch_optional(&mut **tx)
     .await?;
     Ok(created.map(|_| id))
 }
 
-/// Admin follows the WorkOS role at every sign-in; a session, and the `Me` to show.
+/// The role follows WorkOS at every sign-in; a session, and the `Me` to show.
 async fn sign_in(
     mut tx: Tx,
     tenant: &TenantId,
     member: &MemberId,
-    is_admin: bool,
+    role: Role,
     profile: &Value,
+    via: Via,
 ) -> Result<SignedIn, ApiError> {
     store::ensure_personal_agent(&mut tx, member).await?;
-    sqlx::query(
-        "update members set is_admin = $2 where tenant_id = current_setting('mandate.tenant', true) and id = $1",
-    )
-    .bind(member.as_str())
-    .bind(is_admin)
-    .execute(&mut *tx)
-    .await?;
+    session::follow_role(&mut tx, member, role, events::Actor::System).await?;
     let token =
         session::create(&mut tx, tenant, member, profile, OffsetDateTime::now_utc()).await?;
-    let me = me(&mut tx, tenant, member, is_admin, profile).await?;
+    // The sign-in's first tenant-scoped transaction, so its earlier steps are recorded here.
+    if via.chose_org {
+        let e = events::Event::OrganizationChosen {
+            member: member.clone(),
+        };
+        events::publish(&mut tx, e).await?;
+    }
+    if via.enabled_two_step {
+        let e = events::Event::SettingChanged {
+            by: member.clone(),
+            setting: events::Setting::TwoStep,
+        };
+        events::publish(&mut tx, e).await?;
+    }
+    let e = events::Event::MemberSignedIn {
+        member: member.clone(),
+        method: via.method,
+    };
+    events::publish(&mut tx, e).await?;
+    let me = me(&mut tx, tenant, member, role, profile).await?;
     tx.commit().await?;
     Ok(SignedIn { token, me })
 }
@@ -1549,7 +1663,7 @@ pub(crate) async fn me(
     tx: &mut Tx,
     tenant: &TenantId,
     member: &MemberId,
-    is_admin: bool,
+    role: Role,
     profile: &Value,
 ) -> Result<Value, StoreError> {
     let (people, agents): (i64, i64) = sqlx::query_as(
@@ -1591,7 +1705,8 @@ pub(crate) async fn me(
         "org": org_json(tenant.as_str(), &name(&profile["org_name"]), (people, agents)),
         "orgs": orgs,
         "mfa_enabled": profile["mfa_enabled"].as_bool().unwrap_or(false),
-        "is_admin": is_admin,
+        "is_admin": role.is_admin(),
+        "role": role,
         // ponytail: team names arrive with lane C's `teams.name`; the id stands in until then.
         "teams": teams.iter().map(|t| json!({ "id": t, "name": t })).collect::<Vec<_>>(),
     }))
@@ -1774,6 +1889,7 @@ fn authenticated(r: workos::AuthenticateResponse) -> Authenticated {
 
 #[async_trait]
 impl AuthProvider for WorkosAuth {
+    #[tracing::instrument(name = "workos.authenticate_with_password", skip_all)]
     async fn authenticate_with_password(
         &self,
         email: &str,
@@ -1790,6 +1906,7 @@ impl AuthProvider for WorkosAuth {
         r.map(authenticated).map_err(classify)
     }
 
+    #[tracing::instrument(name = "workos.create_magic_auth", skip_all)]
     async fn create_magic_auth(&self, email: &str) -> Result<(), AuthError> {
         let p =
             workos::user_management::CreateMagicAuthParams::new(workos::CreateMagicCodeAndReturn {
@@ -1805,6 +1922,7 @@ impl AuthProvider for WorkosAuth {
         r.map(|_| ()).map_err(classify)
     }
 
+    #[tracing::instrument(name = "workos.authenticate_with_magic_auth", skip_all)]
     async fn authenticate_with_magic_auth(
         &self,
         email: &str,
@@ -1821,6 +1939,7 @@ impl AuthProvider for WorkosAuth {
         r.map(authenticated).map_err(classify)
     }
 
+    #[tracing::instrument(name = "workos.authenticate_with_email_verification", skip_all)]
     async fn authenticate_with_email_verification(
         &self,
         token: &str,
@@ -1835,6 +1954,7 @@ impl AuthProvider for WorkosAuth {
         r.map(authenticated).map_err(classify)
     }
 
+    #[tracing::instrument(name = "workos.authenticate_with_totp", skip_all)]
     async fn authenticate_with_totp(
         &self,
         token: &str,
@@ -1850,6 +1970,7 @@ impl AuthProvider for WorkosAuth {
         r.map(authenticated).map_err(classify)
     }
 
+    #[tracing::instrument(name = "workos.authenticate_with_organization_selection", skip_all)]
     async fn authenticate_with_organization_selection(
         &self,
         token: &str,
@@ -1865,6 +1986,7 @@ impl AuthProvider for WorkosAuth {
         r.map(authenticated).map_err(classify)
     }
 
+    #[tracing::instrument(name = "workos.authenticate_with_code", skip_all)]
     async fn authenticate_with_code(&self, code: &str) -> Result<Authenticated, AuthError> {
         let p = workos::user_management::AuthenticateWithCodeParams::new(code);
         let r = self
@@ -1875,6 +1997,7 @@ impl AuthProvider for WorkosAuth {
         r.map(authenticated).map_err(classify)
     }
 
+    #[tracing::instrument(name = "workos.sso_connection", skip_all)]
     async fn sso_connection(&self, domain: &str) -> Result<Option<String>, AuthError> {
         let p = workos::sso::ListConnectionsParams {
             domain: Some(domain.to_owned()),
@@ -1907,6 +2030,7 @@ impl AuthProvider for WorkosAuth {
             .map_err(classify)
     }
 
+    #[tracing::instrument(name = "workos.create_password_reset", skip_all)]
     async fn create_password_reset(&self, email: &str) -> Result<(), AuthError> {
         let p =
             workos::user_management::ResetPasswordParams::new(workos::CreatePasswordResetToken {
@@ -1917,6 +2041,7 @@ impl AuthProvider for WorkosAuth {
         r.map(|_| ()).map_err(classify)
     }
 
+    #[tracing::instrument(name = "workos.confirm_password_reset", skip_all)]
     async fn confirm_password_reset(
         &self,
         token: &str,
@@ -1935,6 +2060,7 @@ impl AuthProvider for WorkosAuth {
         r.map(|r| auth_user(r.user)).map_err(classify)
     }
 
+    #[tracing::instrument(name = "workos.set_password", skip_all)]
     async fn set_password(&self, user: &str, password: &str) -> Result<(), AuthError> {
         let mut body = workos::user_management::UpdateUserParamsBody::new();
         body.password = Some(workos::user_management::Password::Plaintext {
@@ -1945,6 +2071,7 @@ impl AuthProvider for WorkosAuth {
         r.map(|_| ()).map_err(classify)
     }
 
+    #[tracing::instrument(name = "workos.invitation", skip_all)]
     async fn invitation(&self, token: &str) -> Result<Invitation, AuthError> {
         let i = self
             .client
@@ -1960,11 +2087,13 @@ impl AuthProvider for WorkosAuth {
         })
     }
 
+    #[tracing::instrument(name = "workos.user", skip_all)]
     async fn user(&self, id: &str) -> Result<AuthUser, AuthError> {
         let r = self.client.user_management().get_user(id).await;
         r.map(auth_user).map_err(classify)
     }
 
+    #[tracing::instrument(name = "workos.create_user", skip_all)]
     async fn create_user(
         &self,
         email: &str,
@@ -1997,6 +2126,7 @@ impl AuthProvider for WorkosAuth {
         })
     }
 
+    #[tracing::instrument(name = "workos.send_verification_email", skip_all)]
     async fn send_verification_email(&self, user: &str) -> Result<(), AuthError> {
         let p = workos::user_management::SendVerificationEmailParams::new(
             workos::SendVerificationEmail { locale: None },
@@ -2009,6 +2139,7 @@ impl AuthProvider for WorkosAuth {
         r.map(|_| ()).map_err(classify)
     }
 
+    #[tracing::instrument(name = "workos.verify_email", skip_all)]
     async fn verify_email(&self, user: &str, code: &str) -> Result<AuthUser, AuthError> {
         let p = workos::user_management::VerifyEmailParams::new(workos::VerifyEmailAddress {
             code: code.into(),
@@ -2017,6 +2148,7 @@ impl AuthProvider for WorkosAuth {
         r.map(|r| auth_user(r.user)).map_err(classify)
     }
 
+    #[tracing::instrument(name = "workos.organization", skip_all)]
     async fn organization(&self, id: &str) -> Result<OrgRef, AuthError> {
         let o = self
             .client
@@ -2032,6 +2164,7 @@ impl AuthProvider for WorkosAuth {
 
     // `OrganizationInput` has no constructor, so its deprecated `domains` must be named.
     #[allow(deprecated)]
+    #[tracing::instrument(name = "workos.create_organization", skip_all)]
     async fn create_organization(&self, name: &str) -> Result<OrgRef, AuthError> {
         let p = workos::organizations::CreateOrganizationParams::new(workos::OrganizationInput {
             name: name.to_owned(),
@@ -2053,6 +2186,7 @@ impl AuthProvider for WorkosAuth {
         })
     }
 
+    #[tracing::instrument(name = "workos.create_membership", skip_all)]
     async fn create_membership(&self, user: &str, org: &str, role: &str) -> Result<(), AuthError> {
         let mut body =
             workos::organization_membership::CreateOrganizationMembershipParamsBody::new(user, org);
@@ -2068,6 +2202,96 @@ impl AuthProvider for WorkosAuth {
         r.map(|_| ()).map_err(classify)
     }
 
+    #[tracing::instrument(name = "workos.membership", skip_all)]
+    async fn membership(&self, user: &str, org: &str) -> Result<Option<Membership>, AuthError> {
+        let p = workos::organization_membership::ListOrganizationMembershipsParams {
+            user_id: Some(user.to_owned()),
+            organization_id: Some(org.to_owned()),
+            ..Default::default()
+        };
+        let r = self
+            .client
+            .organization_membership()
+            .list_organization_memberships(p)
+            .await
+            .map_err(classify)?;
+        let mut ms: Vec<Membership> = r
+            .data
+            .into_iter()
+            .map(|m| Membership {
+                org_name: m.organization_name.unwrap_or_default(),
+                org: m.organization_id,
+                role: m.role.slug,
+                active: matches!(m.status, workos::UserOrganizationMembershipStatus::Active),
+            })
+            .collect();
+        // One per user and org in practice; an active one wins if there were ever more.
+        ms.sort_by_key(|m| !m.active);
+        Ok(ms.into_iter().find(|m| m.org == org))
+    }
+
+    #[tracing::instrument(name = "workos.set_role", skip_all)]
+    async fn set_role(&self, user: &str, org: &str, role: Role) -> Result<(), AuthError> {
+        use workos::organization_membership as om;
+        let p = om::ListOrganizationMembershipsParams {
+            user_id: Some(user.to_owned()),
+            organization_id: Some(org.to_owned()),
+            ..Default::default()
+        };
+        let api = self.client.organization_membership();
+        let list = api
+            .list_organization_memberships(p)
+            .await
+            .map_err(classify)?;
+        let id = list
+            .data
+            .into_iter()
+            .find(|m| m.organization_id == org)
+            .map(|m| m.id)
+            .ok_or(AuthError::NotFound)?;
+        let mut body = om::UpdateOrganizationMembershipParamsBody::new();
+        body.role = Some(om::Role::Single {
+            role_slug: role.as_str().to_owned(),
+        });
+        api.update_organization_membership(&id, om::UpdateOrganizationMembershipParams::new(body))
+            .await
+            .map(|_| ())
+            .map_err(classify)
+    }
+
+    #[tracing::instrument(name = "workos.active_owners", skip_all)]
+    async fn active_owners(&self, org: &str) -> Result<Vec<String>, AuthError> {
+        use futures::TryStreamExt;
+        use workos::organization_membership::ListOrganizationMembershipsParams;
+        let p = ListOrganizationMembershipsParams {
+            organization_id: Some(org.to_owned()),
+            statuses: Some(vec![
+                workos::UserManagementOrganizationMembershipStatuses::Active,
+            ]),
+            limit: Some(100),
+            order: Some(workos::PaginationOrder::Asc),
+            ..Default::default()
+        };
+        let all: Vec<_> = self
+            .client
+            .organization_membership()
+            .list_organization_memberships_auto_paging(p)
+            .try_collect()
+            .await
+            .map_err(classify)?;
+        // Filtered again here: the answer decides whether an org keeps an owner.
+        Ok(all
+            .into_iter()
+            .filter(|m| {
+                m.organization_id == org
+                    && matches!(m.status, workos::UserOrganizationMembershipStatus::Active)
+                    && Role::from_workos(&m.role.slug) == Role::Owner
+            })
+            .map(|m| m.user_id)
+            .collect())
+    }
+
+    #[tracing::instrument(name = "workos.memberships", skip_all)]
     async fn memberships(&self, user: &str) -> Result<Vec<Membership>, AuthError> {
         let p = workos::organization_membership::ListOrganizationMembershipsParams {
             user_id: Some(user.to_owned()),
@@ -2091,6 +2315,7 @@ impl AuthProvider for WorkosAuth {
             .collect())
     }
 
+    #[tracing::instrument(name = "workos.enroll_auth_factor", skip_all)]
     async fn enroll_auth_factor(&self, user: &str) -> Result<TotpEnrollment, AuthError> {
         let p = workos::multi_factor_auth::CreateUserAuthFactorParams::new(
             workos::EnrollUserAuthenticationFactor {
@@ -2118,6 +2343,7 @@ impl AuthProvider for WorkosAuth {
         })
     }
 
+    #[tracing::instrument(name = "workos.challenge_factor", skip_all)]
     async fn challenge_factor(&self, factor: &str) -> Result<String, AuthError> {
         let p = workos::multi_factor_auth::ChallengeFactorParams::new(
             workos::ChallengeAuthenticationFactor { sms_template: None },
@@ -2130,6 +2356,7 @@ impl AuthProvider for WorkosAuth {
         r.map(|c| c.id).map_err(classify)
     }
 
+    #[tracing::instrument(name = "workos.verify_challenge", skip_all)]
     async fn verify_challenge(&self, challenge: &str, code: &str) -> Result<bool, AuthError> {
         let p = workos::multi_factor_auth::VerifyChallengeParams::new(
             workos::AuthenticationChallengesVerifyRequest { code: code.into() },
@@ -2142,6 +2369,7 @@ impl AuthProvider for WorkosAuth {
         r.map(|r| r.valid).map_err(classify)
     }
 
+    #[tracing::instrument(name = "workos.has_totp", skip_all)]
     async fn has_totp(&self, user: &str) -> Result<bool, AuthError> {
         let p = workos::multi_factor_auth::ListUserAuthFactorsParams::default();
         let r = self

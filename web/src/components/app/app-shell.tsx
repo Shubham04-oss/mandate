@@ -41,6 +41,7 @@ import {
 	TooltipProvider,
 	TooltipTrigger,
 } from "#/components/ui/tooltip.tsx";
+import { signedOut } from "#/lib/analytics.ts";
 import { type Approval, api, type Me, type Person } from "#/lib/api/index.ts";
 import { sidebarExpanded, usePref, writePref } from "#/lib/preferences.ts";
 import { shortcutLabel, useShortcut } from "#/lib/shortcuts.ts";
@@ -190,6 +191,7 @@ function useSignOut() {
 		signOut({
 			request: api.auth.signOut,
 			leave: async () => {
+				signedOut();
 				await router.invalidate();
 				await navigate({ to: "/sign-in" });
 			},

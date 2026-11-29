@@ -1,5 +1,6 @@
 -- Least-privilege grants for the role `mandate serve` connects as. Run after `mandate migrate`:
---   psql "$MANDATE_MIGRATION_DATABASE_URL" -v role=mandate_app -f core/sql/app_role.sql
+--   psql "$MANDATE_MIGRATION_DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -v role=mandate_app -f core/sql/app_role.sql
+-- In one transaction: run bare, the gap between "revoke all" and the grants fails live queries.
 -- The role must already exist, must log in, and must be neither superuser nor bypassrls (the
 -- core refuses such a role). It owns nothing: forced RLS binds it, and it cannot alter tables.
 \if :{?role}
@@ -50,6 +51,11 @@ grant select, insert on lifecycle_log to :"role";
 -- RLS-free consumer bookkeeping: the core only records; `on conflict do nothing` needs no SELECT.
 grant insert on events_inbox, events_quarantine to :"role";
 grant usage on sequence events_quarantine_id_seq to :"role";
+-- Email (RLS forced on sends): a claim is released (deleted) only when SES refused the send.
+grant select, insert, delete on email_sends to :"role";
+grant update (sent_at) on email_sends to :"role";
+-- Suppressions are only ever added; an address comes off the list by hand.
+grant select, insert on email_suppressions to :"role";
 
 -- Conversations (RLS forced). The core moves only a conversation's state, eve session and cursor;
 -- relayed events, approval links and calls are append-only.

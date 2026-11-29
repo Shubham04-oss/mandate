@@ -659,7 +659,7 @@ async fn apply(
                     let viewer = Session {
                         tenant: who.tenant.clone(),
                         member: who.member.clone(),
-                        is_admin: false,
+                        role: crate::events::Role::Member,
                     };
                     let view =
                         approvals::view_one(tx, api, &viewer, approval, OffsetDateTime::now_utc())

@@ -1,7 +1,9 @@
 pub mod api;
 pub mod assertion;
+pub mod email;
 pub mod eve;
 pub mod events;
+pub mod exceptions;
 pub mod gate;
 pub mod guard;
 pub mod identity;
@@ -9,4 +11,5 @@ pub mod ids;
 pub mod mcp;
 pub mod policy;
 pub mod store;
+pub mod telemetry;
 pub mod tools;

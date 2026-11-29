@@ -5,6 +5,7 @@ pub mod agents;
 pub mod approvals;
 pub mod auth;
 pub mod conversations;
+pub mod debug;
 pub mod grants;
 pub mod org;
 pub mod ratelimit;
@@ -42,6 +43,8 @@ pub struct ApiState {
     pub trust_cf_ip: bool,
     /// The served tools: grants name one, and an approval shows its call's effect.
     pub catalog: Catalog,
+    /// `MANDATE_DEBUG_ROUTES=1`: mounts `POST /v1/debug/error` (admins force a reported error).
+    pub debug_routes: bool,
 }
 
 /// A JSON body (an empty one reads as `{}`); a malformed one is `invalid_input`, never serde's
@@ -192,12 +195,15 @@ fn cors(web_origin: &str) -> CorsLayer {
     CorsLayer::new()
         .allow_origin(origin)
         .allow_credentials(true)
-        .allow_methods([Method::GET, Method::POST, Method::DELETE])
-        // EventSource reconnects send Last-Event-ID; the web reads Retry-After on a 429.
+        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
+        // EventSource reconnects send Last-Event-ID; the web reads Retry-After on a 429; trace
+        // context lets a browser trace link to ours (`telemetry::http_span` never joins it).
         .allow_headers([
             header::CONTENT_TYPE,
             CSRF_HEADER,
             HeaderName::from_static("last-event-id"),
+            HeaderName::from_static("traceparent"),
+            HeaderName::from_static("tracestate"),
         ])
         .expose_headers([header::RETRY_AFTER])
 }

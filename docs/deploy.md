@@ -310,6 +310,106 @@ peer, so eve cannot forge it. cloudflared starts only once the core's health che
   tunnel (new id, new token, the CNAME follows) and the secret value; then run the deploy workflow
   (step 9) so the core restarts with the new token. The API is down between the apply and the roll.
 
+## Telemetry (off until you approve it)
+
+`telemetry_enabled` (default `false`) runs one OpenTelemetry Collector (`collector` service,
+0.25 vCPU / 512 MB on Spot, about $10/month with its public IP and logs) and points the core and
+eve at it (`OTEL_EXPORTER_OTLP_ENDPOINT=http://collector.mandate-dev.internal:4318`). It is the only
+path telemetry takes to PostHog EU: it admits the core and eve only, keeps allowlisted attribute keys
+(ids, routes, codes, error types), masks emails, tokens, keys, long hex/base64, 6-digit codes and IPs,
+drops exception messages, stack traces and span status text, and forwards logs at WARN and above.
+CloudWatch still gets every log line. The config is `infra/envs/dev/collector/config.yaml.tftpl`; the
+allowlist and patterns are in `ecs.tf`, and the tests check both.
+
+Without the switch, a normal apply still creates the empty `mandate-dev/posthog-key` secret and the
+`posthog` event queue (the core's product-events consumer runs only once it has the key). To turn
+telemetry on, after you have approved the cost:
+
+```sh
+put posthog-key "$POSTHOG_PROJECT_KEY"   # the EU project's token (phc_...), not a personal key (phx_...)
+gh variable set POSTHOG_PROJECT_KEY --env dev --body "$POSTHOG_PROJECT_KEY"   # the web build's (public key)
+# dev.tfvars: telemetry_enabled = true
+tofu plan -var-file=dev.tfvars -out=dev.tfplan   # read it: collector service, role, group, rules
+tofu apply dev.tfplan
+gh workflow run deploy.yml --ref main            # rolls the core and eve onto the new env
+aws logs tail /mandate-dev/collector --follow    # no export errors
+```
+
+The `posthog` event queue allows 50 receives (about 50 minutes of a PostHog outage) before an event
+moves to its dead-letter queue. After an outage, send them back with
+`aws sqs start-message-move-task --source-arn <mandate-dev-posthog-dlq.fifo ARN>`; PostHog drops
+repeats by event uuid.
+
+The core and eve also get `POSTHOG_API_KEY` and `POSTHOG_HOST`: the core for product events and
+errors, eve for errors and model calls (`$ai_generation`; PostHog prices them from model and
+tokens). eve's ECS health probe (`/eve/v1/health`) is not traced.
+
+**Browser source maps.** The `web` deploy job uploads them to PostHog with `@posthog/cli` and
+deletes them before publishing. It needs, in the `dev` environment, the secret
+`POSTHOG_CLI_API_KEY` (a personal API key with *error tracking write* and *organization read*) and
+the variable `POSTHOG_PROJECT_ID` (`367889`); without them the deploy skips the upload and still
+deletes the maps.
+
+**Checking error tracking.** Set `debug_routes = true`, apply (`aws_ecs_task_definition.core` and
+`.eve`), and run the deploy workflow. Signed in as an admin, from the browser console on the app:
+
+```js
+fetch("https://api.oryxa.in/v1/debug/error", { method: "POST", credentials: "include",
+  headers: { "X-Mandate": "1", "Content-Type": "application/json" }, body: '{"service":"core"}' })
+// then {"service":"eve"}; and window.__mandateTestError() for the browser
+```
+
+Each shows up in PostHog's Error tracking with a `trace_id` and no message text. Set it back to
+`false` and apply when done. To turn it off, set the
+variable to `false`, apply, and run the deploy workflow again. `telemetry_sample_percent` (default
+100) keeps every error trace and that percentage of the rest; below 100 the collector must stay a
+single task. The image is from Docker Hub and pinned by digest in `ecs.tf`; to upgrade, change the tag
+comment and the digest together. The image has no shell, so the task has no container health check:
+ECS replaces it if the collector exits.
+
+## Email (off until you turn it on)
+
+`email_enabled` (default `false`) lets the core send its own email through SES Mumbai: the `email`
+event queue and its dead-letter queue, the `mandate-dev` configuration set (TLS required), a rule on
+the default EventBridge bus that forwards SES bounces and complaints for that set to the
+`mandate-dev-email-feedback` queue (only that rule may write to it), and the core's permission to
+`ses:SendEmail` as `oryxa.in` through that set only. Today it sends one email: "approval waiting",
+to everyone who may decide a new approval.
+
+Before you turn it on: the `oryxa.in` identity must be verified in SES ap-south-1 with DKIM and the
+`mail.oryxa.in` MAIL FROM (done outside tofu), the account out of the SES sandbox, and the email
+logo served at `https://app.oryxa.in/email/` (the web app's deploy). SES charges about $0.10 per
+1,000 emails.
+
+```sh
+# dev.tfvars: email_enabled = true
+tofu plan -var-file=dev.tfvars -out=dev.tfplan   # read it: configuration set, rule, queues, IAM
+tofu apply dev.tfplan
+gh workflow run deploy.yml --ref main            # rolls the core onto the new env
+aws logs tail /mandate-dev/core --follow         # "MANDATE_EMAIL_CONFIGURATION_SET not set" is gone
+```
+
+The image carries the templates (`emails/dist`, built in the core's Dockerfile) at `/app/emails`;
+the core refuses to start if a template needs a value it doesn't fill.
+
+To check it live, ask for an approval and read the email that arrives: from `oryxa.in`, DKIM and
+DMARC passing, not in spam. For a bounce, put `bounce@simulator.amazonses.com` on a test member and
+ask again: the address lands in `email_suppressions` and the outbox gets `email.bounced.v1`.
+
+**Retries and redrive.** The `email` queue allows 20 receives (about 20 minutes of an SES or WorkOS
+outage) before an event moves to `mandate-dev-email-dlq.fifo`, which alarms. Each email is claimed
+in `email_sends` before it is sent, so after an outage you can send the events back with
+`aws sqs start-message-move-task --source-arn <mandate-dev-email-dlq.fifo ARN>` without anyone
+getting the same email twice. A bounce or complaint that can't be applied moves to
+`mandate-dev-email-feedback-dlq` (also alarmed) after 5 receives; redrive it the same way.
+
+**Suppressions.** A permanent bounce or a complaint suppresses the address for every organization
+(`email_suppressions`, keyed by SHA-256 of the lowercased address). To lift one, delete its row as the
+migration role once the person confirms the address works.
+
+To turn email off, set the variable to `false`, apply, and run the deploy workflow again; events
+already queued for `email` are dropped with the queue.
+
 ## Known limits (dev)
 
 - No NAT gateway and no VPC endpoints: every task, the one-off `migrate` and `db-bootstrap`

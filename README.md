@@ -53,7 +53,7 @@ not built yet.
 1. `mandate migrate`, connected as the migration role (`MANDATE_MIGRATION_DATABASE_URL`, falling
    back to `DATABASE_URL`).
 2. Create the app role (login, not superuser, not bypassrls) and apply its grants:
-   `psql "$MANDATE_MIGRATION_DATABASE_URL" -v role=mandate_app -f core/sql/app_role.sql`.
+   `psql "$MANDATE_MIGRATION_DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -v role=mandate_app -f core/sql/app_role.sql`.
 3. `mandate serve`, connected as the app role. It refuses a role that bypasses row-level security.
 
 | Variable | Used by | What |
@@ -66,6 +66,7 @@ not built yet.
 | `MANDATE_READ_HOSTS` | serve | Comma-separated hosts a page read may reach without approval |
 | `WORKOS_API_KEY`, `WORKOS_CLIENT_ID` | serve | WorkOS; without them `/v1/assertions` answers 503 and directory sync is off |
 | `MANDATE_WEB_ORIGIN`, `MANDATE_API_ORIGIN` | serve | The web app's origin (the only one CORS and CSRF accept) and this API's public origin (for the SSO callback); with WorkOS set, they turn on the web API under `/v1` |
+| `MANDATE_DEBUG_ROUTES` | serve | `1` mounts the admin-only `POST /v1/debug/error`, which forces a test error in the core or eve to check error tracking (off by default; infra `debug_routes`) |
 | `MANDATE_TRUST_CF_IP` | serve | `1` only behind Cloudflare: sign-in rate limits key on its `CF-Connecting-IP` when the peer is loopback (the tunnel sidecar); otherwise the peer address |
 | `MANDATE_BIND` | serve | Listen address (default `127.0.0.1:8080`) |
 | `MANDATE_POLICY_DIR` | serve | Cedar policies (default `policies`) |

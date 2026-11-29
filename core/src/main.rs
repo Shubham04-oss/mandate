@@ -5,6 +5,7 @@ use mandate::api::conversations::{self, Conversations, Resume};
 use mandate::api::{self, ApiState, auth::WorkosAuth};
 use mandate::assertion::{Assertion, TTL_SECS, sign};
 use mandate::eve::EveClient;
+use mandate::events::posthog::Posthog;
 use mandate::guard::{BedrockGuard, Guard, Unconfigured};
 use mandate::identity::{Workos, sync_directory};
 use mandate::ids::{AgentId, MemberId, SpaceId, TenantId};
@@ -23,7 +24,6 @@ use std::time::Duration;
 use time::OffsetDateTime;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::MissedTickBehavior;
-use tracing_subscriber::EnvFilter;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -57,15 +57,25 @@ enum Cmd {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // Logs go to stderr so `dev-assert` stdout carries the token and nothing else.
-    tracing_subscriber::fmt()
-        .json()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .with_writer(std::io::stderr)
-        .init();
-    let result = match Cli::parse().cmd {
+    let cmd = Cli::parse().cmd;
+    let server = matches!(cmd, Cmd::Serve);
+    // Only the server exports spans and reports errors; the one-off commands just log.
+    let exceptions = match server.then(posthog_client).transpose() {
+        Ok(client) => client.flatten().map(mandate::exceptions::start),
+        Err(e) => {
+            eprintln!("mandate: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (exceptions, reports) = exceptions.unzip();
+    let telemetry = match mandate::telemetry::init(server, exceptions) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("mandate: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let result = match cmd {
         Cmd::Migrate => migrate().await,
         Cmd::Serve => serve().await,
         Cmd::Healthcheck => healthcheck().await,
@@ -76,13 +86,20 @@ async fn main() -> ExitCode {
             space,
         } => dev_assert(tenant, member, agent, space),
     };
-    match result {
+    let code = match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             tracing::error!(error = %e, "mandate failed");
             ExitCode::FAILURE
         }
+    };
+    // After the last error is logged, so a failed start is reported too.
+    if let Some(reports) = reports {
+        reports.flush().await;
     }
+    // The exporter's client blocks; flushing off the runtime's threads keeps it from panicking.
+    let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
+    code
 }
 
 fn env(name: &str) -> Result<String> {
@@ -197,6 +214,7 @@ async fn serve() -> Result<()> {
             None
         }
     };
+    let workos_client = workos.as_ref().map(|(client, _)| client.clone());
     let sync = workos
         .as_ref()
         .map(|(client, _)| tokio::spawn(sync_loop(store.clone(), client.clone())));
@@ -209,16 +227,22 @@ async fn serve() -> Result<()> {
         workos: workos.map(|(client, id)| Arc::new(Workos::new(client, id))),
     });
     let (web_api, conv) = web_api(&state, &aws)?.unzip();
-    let consumers = conv
+    let mut consumers: Vec<_> = conv
         .flatten()
         .map(|c| mandate::events::consumer("agent-resume", Resume(c)))
         .into_iter()
         .collect();
-    let events = mandate::events::start(&store, &aws, consumers).await?;
+    consumers.extend(posthog()?);
+    let (email, feedback) = email(&store, &aws, workos_client)?.unzip();
+    consumers.extend(email);
+    let mut events = mandate::events::start(&store, &aws, consumers).await?;
+    events.extend(feedback.flatten());
     let mut app = router(state).route("/healthz", axum::routing::get(|| async { "ok" }));
     if let Some(web_api) = web_api {
         app = app.merge(web_api);
     }
+    // Last, so it wraps every route and reads its matched pattern.
+    let app = app.layer(axum::middleware::from_fn(mandate::telemetry::http_span));
 
     let bind = std::env::var("MANDATE_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
     let listener = tokio::net::TcpListener::bind(&bind)
@@ -241,6 +265,71 @@ async fn serve() -> Result<()> {
     served?;
     tracing::info!("stopped");
     Ok(())
+}
+
+/// Product events to PostHog; off unless `POSTHOG_API_KEY` is set.
+fn posthog() -> Result<Option<mandate::events::Consumer>> {
+    let Some(handler) = posthog_client()? else {
+        tracing::info!("POSTHOG_API_KEY not set: product events stay in the core");
+        return Ok(None);
+    };
+    Ok(Some(mandate::events::consumer("posthog", handler)))
+}
+
+/// A PostHog client when `POSTHOG_API_KEY` is set; `POSTHOG_HOST` defaults to the EU region.
+fn posthog_client() -> Result<Option<Posthog>> {
+    let Ok(key) = env("POSTHOG_API_KEY") else {
+        return Ok(None);
+    };
+    let host = std::env::var("POSTHOG_HOST").unwrap_or_else(|_| "https://eu.i.posthog.com".into());
+    Ok(Some(Posthog::new(&host, key)?))
+}
+
+/// Email through SES and its bounce and complaint feedback; off unless
+/// `MANDATE_EMAIL_CONFIGURATION_SET` is set, and then it needs its templates, WorkOS (for
+/// organization names) and the web origin (for links).
+#[allow(clippy::type_complexity)]
+fn email(
+    store: &Store,
+    aws: &aws_config::SdkConfig,
+    workos: Option<workos::Client>,
+) -> Result<
+    Option<(
+        mandate::events::Consumer,
+        Option<tokio::task::JoinHandle<()>>,
+    )>,
+> {
+    use mandate::email::{Ses, WorkosNames, feedback, templates::Templates};
+    use mandate::events::email::{Email, TEMPLATES};
+    let Ok(configuration_set) = env("MANDATE_EMAIL_CONFIGURATION_SET") else {
+        tracing::info!("MANDATE_EMAIL_CONFIGURATION_SET not set: no email is sent");
+        return Ok(None);
+    };
+    let dir = std::env::var("MANDATE_EMAIL_TEMPLATES").unwrap_or_else(|_| "/app/emails".into());
+    let templates = Templates::load(Path::new(&dir), TEMPLATES)?;
+    let workos = workos.ok_or("email needs WORKOS_API_KEY and WORKOS_CLIENT_ID")?;
+    let handler = Email::new(
+        store.clone(),
+        Arc::new(templates),
+        Arc::new(Ses::new(aws, configuration_set)),
+        Arc::new(WorkosNames(workos)),
+        &env("MANDATE_WEB_ORIGIN")?,
+    );
+    let feedback = match env("MANDATE_EMAIL_FEEDBACK_QUEUE") {
+        Ok(queue) => Some(tokio::spawn(feedback::run(
+            store.clone(),
+            aws_sdk_sqs::Client::new(aws),
+            queue,
+        ))),
+        Err(_) => {
+            tracing::warn!("MANDATE_EMAIL_FEEDBACK_QUEUE not set: bounces are not suppressed");
+            None
+        }
+    };
+    Ok(Some((
+        mandate::events::consumer("email", handler),
+        feedback,
+    )))
 }
 
 /// The web app's API, and the agent conversations when eve is configured; off unless WorkOS
@@ -271,11 +360,32 @@ fn web_api(
         sso_redirect_uri: format!("{}/v1/auth/sso/callback", api_origin.trim_end_matches('/')),
         trust_cf_ip: std::env::var("MANDATE_TRUST_CF_IP").as_deref() == Ok("1"),
         catalog: state.catalog.clone(),
+        debug_routes: std::env::var("MANDATE_DEBUG_ROUTES").as_deref() == Ok("1"),
     });
     let mut web = api::router(api_state.clone());
+    let conv = agent_conversations(state, &api_state, aws)?;
+    if let Some(conv) = &conv {
+        web = web.merge(api::with_routes(
+            conversations::routes(conv.clone()),
+            api_state.clone(),
+        ));
+    }
+    web = web.merge(api::with_routes(
+        api::debug::routes(&api_state, conv.clone()),
+        api_state,
+    ));
+    Ok(Some((web, conv)))
+}
+
+/// The agent conversations; off unless `MANDATE_EVE_URL` is set.
+fn agent_conversations(
+    state: &Arc<AppState>,
+    api_state: &Arc<ApiState>,
+    aws: &aws_config::SdkConfig,
+) -> Result<Option<Arc<Conversations>>> {
     let Ok(url) = env("MANDATE_EVE_URL") else {
         tracing::warn!("MANDATE_EVE_URL not set: /v1/conversations is off");
-        return Ok(Some((web, None)));
+        return Ok(None);
     };
     let eve = EveClient::new(url::Url::parse(&url).map_err(|e| format!("MANDATE_EVE_URL: {e}"))?)?;
     let guard: Arc<dyn Guard> = match (
@@ -290,18 +400,13 @@ fn web_api(
             Arc::new(Unconfigured)
         }
     };
-    let conv = Conversations::new(
+    Ok(Some(Conversations::new(
         state.clone(),
         api_state.clone(),
         eve,
         guard,
         Duration::from_secs(1),
-    );
-    web = web.merge(api::with_routes(
-        conversations::routes(conv.clone()),
-        api_state,
-    ));
-    Ok(Some((web, Some(conv))))
+    )))
 }
 
 async fn sync_loop(store: Store, client: workos::Client) {

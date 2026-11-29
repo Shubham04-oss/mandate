@@ -2,6 +2,8 @@
 //! database holds only their SHA-256, so a leaked table cannot be replayed as cookies.
 use super::auth::AuthError;
 use super::{ApiError, ApiState, csrf_ok};
+use crate::events::{self, Actor, Event, Role};
+use crate::identity;
 use crate::ids::{MemberId, TenantId};
 use crate::store::{StoreError, Tx};
 use axum::extract::{FromRef, FromRequestParts};
@@ -29,7 +31,44 @@ const MAX_TOKEN_LEN: usize = 160;
 pub struct Session {
     pub tenant: TenantId,
     pub member: MemberId,
-    pub is_admin: bool,
+    pub role: Role,
+}
+
+impl Session {
+    pub fn is_admin(&self) -> bool {
+        self.role.is_admin()
+    }
+}
+
+/// Sets the member's role to what WorkOS says, recording `member.role_changed.v1` only when it
+/// actually changed.
+pub(crate) async fn follow_role(
+    tx: &mut Tx,
+    member: &MemberId,
+    role: Role,
+    actor: Actor,
+) -> Result<(), StoreError> {
+    let changed: Option<String> = sqlx::query_scalar(
+        "update members set role = $2 where tenant_id = current_setting('mandate.tenant', true) \
+         and id = $1 and role <> $2 returning id",
+    )
+    .bind(member.as_str())
+    .bind(role.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+    if changed.is_some() {
+        let member = member.clone();
+        events::publish(
+            tx,
+            Event::MemberRoleChanged {
+                member,
+                role,
+                actor,
+            },
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 impl<S> FromRequestParts<S> for Session
@@ -58,6 +97,7 @@ pub async fn current(s: &ApiState, headers: &HeaderMap) -> Result<Session, ApiEr
     let found = find(&mut tx, token, now).await?;
     tx.commit().await?;
     let (session, verified_at) = found.ok_or_else(ApiError::signed_out)?;
+    crate::telemetry::record_tenant(session.tenant.as_str());
     if now - verified_at <= RECHECK {
         return Ok(session);
     }
@@ -90,31 +130,28 @@ async fn recheck(
     let Some(ids) = claimed else {
         return within_grace(session, verified_at, now);
     };
-    // `Some(is_admin)` while the membership is active; a member or org WorkOS cannot be asked about is not kept.
-    let active = match ids {
-        (Some(user), Some(org)) => match s.auth.memberships(&user).await {
-            Ok(ms) => ms
-                .into_iter()
-                .find(|m| m.active && m.org == org)
-                .map(|m| m.role == "admin"),
-            Err(AuthError::NotFound) => None,
+    // `Some(role)` while the membership is active; a member or org WorkOS cannot be asked about is not kept.
+    // `removed` only on WorkOS's own answer that the membership is gone or inactive.
+    let (active, mut removed) = match ids {
+        // Asked for this org exactly: a scan of the user's first page of orgs could miss it.
+        (Some(user), Some(org)) => match s.auth.membership(&user, &org).await {
+            Ok(m) => {
+                let active = m.filter(|m| m.active).map(|m| Role::from_workos(&m.role));
+                (active, active.is_none())
+            }
+            // A 404 (also what a wrong environment's key gives) signs out but removes no one.
+            Err(AuthError::NotFound) => (None, false),
             Err(e) => {
                 tracing::warn!(error = %e, "membership re-check failed");
                 return within_grace(session, verified_at, now);
             }
         },
-        _ => None,
+        _ => (None, false),
     };
     let mut tx = s.store.begin(&session.tenant).await?;
-    sqlx::query(
-        "update members set is_admin = $2 where tenant_id = current_setting('mandate.tenant', true) and id = $1",
-    )
-    .bind(session.member.as_str())
-    .bind(active == Some(true))
-    .execute(&mut *tx)
-    .await?;
     match active {
-        Some(is_admin) => {
+        Some(role) => {
+            follow_role(&mut tx, &session.member, role, Actor::System).await?;
             sqlx::query(
                 "update sessions set verified_at = $2 \
                  where tenant_id = current_setting('mandate.tenant', true) and token_hash = $1",
@@ -123,11 +160,18 @@ async fn recheck(
             .bind(now)
             .execute(&mut *tx)
             .await?;
-            session.is_admin = is_admin;
+            session.role = role;
+        }
+        // Without directory sync this is how removal is noticed (ORY-94): everything goes, not just this session.
+        None if removed => {
+            removed = identity::remove_member(&mut tx, &session.member, Actor::System).await?;
         }
         None => delete(&mut tx, token).await?,
     }
     tx.commit().await?;
+    if removed {
+        tracing::info!(tenant = %session.tenant, member = %session.member, "member removed at membership re-check");
+    }
     match active {
         Some(_) => Ok(session),
         None => Err(ApiError::signed_out()),
@@ -275,25 +319,25 @@ async fn find(
     let Some(tenant) = token_tenant(token) else {
         return Ok(None);
     };
-    let row: Option<(String, bool, OffsetDateTime)> = sqlx::query_as(
+    let row: Option<(String, String, OffsetDateTime)> = sqlx::query_as(
         "update sessions s set last_seen_at = $2 from members m \
          where s.tenant_id = current_setting('mandate.tenant', true) and s.token_hash = $1 \
          and s.expires_at > $2 and s.last_seen_at > $3 \
          and m.tenant_id = current_setting('mandate.tenant', true) and m.id = s.member \
-         returning s.member, m.is_admin, s.verified_at",
+         returning s.member, m.role, s.verified_at",
     )
     .bind(hash(token).as_slice())
     .bind(now)
     .bind(now - IDLE)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((member, is_admin, verified_at)) = row else {
+    let Some((member, role, verified_at)) = row else {
         return Ok(None);
     };
     let session = Session {
         tenant,
         member: MemberId::parse(&member)?,
-        is_admin,
+        role: Role::from_workos(&role),
     };
     Ok(Some((session, verified_at)))
 }

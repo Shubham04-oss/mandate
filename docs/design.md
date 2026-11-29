@@ -118,8 +118,9 @@ Owns every decision and every credential path. Modes of one binary (`mandate ser
 - **Authentication: WorkOS** (official Rust SDK, `workos` crate). People sign in through AuthKit
   (headless, see below); enterprise SSO is set up by the customer's IT in WorkOS's admin portal. A WorkOS organization is a
   tenant. Directory sync (SCIM) feeds members, teams and team membership, pulled from the WorkOS
-  Events API (no inbound webhook endpoint); a user removed from the directory loses their grants and
-  pending approvals at once. The core verifies WorkOS access tokens against WorkOS's published keys,
+  Events API (no inbound webhook endpoint); a user removed from the directory, or from the
+  WorkOS organization without directory sync, loses their grants and pending approvals within a
+  minute (see `docs/security.md`, Removal). The core verifies WorkOS access tokens against WorkOS's published keys,
   then mints its own assertion: WorkOS proves the person, Mandate decides access. Slack and Teams
   users are linked to members once, through a WorkOS sign-in.
   *Owner's decision (2026-11-21):* the sign-in UI is Mandate's own, built on WorkOS's headless APIs

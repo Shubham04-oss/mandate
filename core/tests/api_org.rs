@@ -4,9 +4,12 @@ mod common;
 use api_support::*;
 use common::app_store;
 use http::StatusCode;
+use mandate::events::Role;
 use mandate::ids::{AgentId, TenantId, ToolId};
 use mandate::store::{self, AuditEntry, Store};
 use serde_json::{Value, json};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
 async fn audit(
@@ -231,7 +234,7 @@ async fn admin_sees_all_activity() {
     exec(
         &s,
         &t,
-        "update members set is_admin = false where tenant_id = $1 and id = 'ann'",
+        "update members set role = 'member' where tenant_id = $1 and id = 'ann'",
         &[],
     )
     .await;
@@ -270,8 +273,9 @@ async fn members_search_and_paging() {
     assert_eq!(ids(&v), ["ann", "bob", "cy"]);
     assert_eq!(
         v["items"][0],
-        json!({ "id": "ann", "name": "Ann Lee", "email": "ann@example.com" })
+        json!({ "id": "ann", "name": "Ann Lee", "email": "ann@example.com", "role": "admin" })
     );
+    assert_eq!(v["items"][1]["role"], json!("member"));
     // Search by name or email, case-insensitive; LIKE wildcards are literal.
     for (q, want) in [
         ("lee", vec!["ann"]),
@@ -401,4 +405,483 @@ async fn agents_list_shows_my_operator() {
     add_member(&s, &other, "bob", "Bob Other", false).await;
     let (_, v) = call(&app, "GET", "/v1/agents", Some((&other, "bob")), None).await;
     assert_eq!(v["items"], json!([]));
+}
+
+/// Owner Oli, admin Ada and member Max, each linked to WorkOS user `user_<id>` with a membership
+/// in the tenant's WorkOS org; member Neo is in the directory but never signed in (no link).
+async fn roles_org(s: &Store) -> (TenantId, String, Arc<Roles>, App) {
+    let t = tenant();
+    let org = format!("org_{t}");
+    admin_exec(
+        "insert into tenants (id, workos_org_id) values ($1, $2)",
+        &[t.as_str(), &org],
+    )
+    .await;
+    for (id, name, role) in [
+        ("oli", "Oli Owner", "owner"),
+        ("ada", "Ada Admin", "admin"),
+        ("max", "Max Member", "member"),
+        ("neo", "Neo New", "member"),
+    ] {
+        add_member(s, &t, id, name, false).await;
+        exec(
+            s,
+            &t,
+            "update members set role = $3 where tenant_id = $1 and id = $2",
+            &[id, role],
+        )
+        .await;
+    }
+    for id in ["oli", "ada", "max"] {
+        exec(
+            s,
+            &t,
+            "update members set workos_user_id = 'user_' || $2 where tenant_id = $1 and id = $2",
+            &[id],
+        )
+        .await;
+    }
+    let roles = Roles::with(&[
+        ("user_oli", &org, "owner"),
+        ("user_ada", &org, "admin"),
+        ("user_max", &org, "member"),
+    ]);
+    let app = app_with_auth(s.clone(), roles.clone());
+    (t, org, roles, app)
+}
+
+async fn set_role(
+    app: &App,
+    t: &TenantId,
+    by: &str,
+    target: &str,
+    role: &str,
+) -> (StatusCode, Value) {
+    call(
+        app,
+        "PATCH",
+        &format!("/v1/org/members/{target}/role"),
+        Some((t, by)),
+        Some(json!({ "role": role })),
+    )
+    .await
+}
+
+async fn role_of(s: &Store, t: &TenantId, id: &str) -> String {
+    let mut tx = s.begin(t).await.unwrap();
+    let r: String = sqlx::query_scalar(
+        "select role from members where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    r
+}
+
+/// The `member.role_changed.v1` events in the tenant's outbox, in order.
+async fn role_events(s: &Store, t: &TenantId) -> Vec<Value> {
+    outbox(s, t)
+        .await
+        .into_iter()
+        .filter(|(k, _)| k == "member.role_changed.v1")
+        .map(|(_, d)| d)
+        .collect()
+}
+
+#[tokio::test]
+#[ignore]
+async fn owner_sets_any_role() {
+    let s = app_store().await;
+    let (t, org, roles, app) = roles_org(&s).await;
+    let (st, v) = set_role(&app, &t, "oli", "max", "admin").await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    // The same shape as one member of `GET /v1/org/members`.
+    assert_eq!(
+        v,
+        json!({ "id": "max", "name": "Max Member", "email": "max@example.com", "role": "admin" })
+    );
+    let (st, v) = set_role(&app, &t, "oli", "max", "owner").await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["role"], json!("owner"));
+    assert_eq!(role_of(&s, &t, "max").await, "owner");
+    // WorkOS first, for exactly this user in exactly this org.
+    assert_eq!(
+        roles.calls(),
+        [
+            ("user_max".to_owned(), org.clone(), Role::Admin),
+            ("user_max".to_owned(), org.clone(), Role::Owner),
+        ]
+    );
+    // Each change names who made it.
+    assert_eq!(
+        role_events(&s, &t).await,
+        [
+            json!({ "member": "max", "role": "admin", "actor": { "kind": "member", "id": "oli" } }),
+            json!({ "member": "max", "role": "owner", "actor": { "kind": "member", "id": "oli" } }),
+        ]
+    );
+    // An owner may demote an admin, and the list shows the role.
+    let (st, _) = set_role(&app, &t, "oli", "ada", "member").await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, v) = call(&app, "GET", "/v1/org/members", Some((&t, "max")), None).await;
+    let listed: Vec<(String, String)> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["id"].as_str().unwrap().to_owned(),
+                i["role"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("ada".to_owned(), "member".to_owned()),
+            ("max".to_owned(), "owner".to_owned()),
+            ("neo".to_owned(), "member".to_owned()),
+            ("oli".to_owned(), "owner".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn admin_moves_people_between_member_and_admin_only() {
+    let s = app_store().await;
+    let (t, _, roles, app) = roles_org(&s).await;
+    let (st, v) = set_role(&app, &t, "ada", "max", "admin").await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(role_of(&s, &t, "max").await, "admin");
+    let (st, v) = set_role(&app, &t, "ada", "max", "member").await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(role_of(&s, &t, "max").await, "member");
+    assert_eq!(roles.calls().len(), 2);
+    // Not an owner's role, not granting owner (to anyone, herself included).
+    for (target, role) in [
+        ("oli", "admin"),
+        ("oli", "member"),
+        ("oli", "owner"),
+        ("max", "owner"),
+        ("ada", "owner"),
+    ] {
+        let (st, v) = set_role(&app, &t, "ada", target, role).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{target} {role}: {v}");
+        assert_eq!(v["error"]["code"], json!("forbidden"));
+    }
+    assert_eq!(role_of(&s, &t, "oli").await, "owner");
+    assert_eq!(role_of(&s, &t, "max").await, "member");
+    assert_eq!(roles.calls().len(), 2);
+    assert_eq!(role_events(&s, &t).await.len(), 2);
+}
+
+#[tokio::test]
+#[ignore]
+async fn member_may_not_set_roles() {
+    let s = app_store().await;
+    let (t, _, roles, app) = roles_org(&s).await;
+    for (target, role) in [
+        ("neo", "admin"),
+        ("max", "admin"),
+        ("max", "member"),
+        ("nobody", "admin"),
+    ] {
+        let (st, _) = set_role(&app, &t, "max", target, role).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{target} {role}");
+    }
+    // The role is read now, not from the session: demoted, Ada can no longer do it.
+    exec(
+        &s,
+        &t,
+        "update members set role = 'member' where tenant_id = $1 and id = 'ada'",
+        &[],
+    )
+    .await;
+    let (st, _) = set_role(&app, &t, "ada", "max", "admin").await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert!(roles.calls().is_empty());
+    assert!(role_events(&s, &t).await.is_empty());
+    let (st, _) = call(
+        &app,
+        "PATCH",
+        "/v1/org/members/max/role",
+        None,
+        Some(json!({ "role": "admin" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_last_owner_stays_owner() {
+    let s = app_store().await;
+    let (t, _, roles, app) = roles_org(&s).await;
+    for role in ["admin", "member"] {
+        let (st, v) = set_role(&app, &t, "oli", "oli", role).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{v}");
+        assert_eq!(v["error"]["code"], json!("conflict"));
+    }
+    assert_eq!(role_of(&s, &t, "oli").await, "owner");
+    assert!(roles.calls().is_empty());
+    // With two owners, either may be demoted; then the one left stays.
+    let (st, _) = set_role(&app, &t, "oli", "max", "owner").await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, v) = set_role(&app, &t, "max", "oli", "admin").await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(role_of(&s, &t, "oli").await, "admin");
+    let (st, _) = set_role(&app, &t, "max", "max", "member").await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(role_of(&s, &t, "max").await, "owner");
+    // A member of another tenant who happens to be an owner does not count.
+    let other = tenant();
+    add_member(&s, &other, "zed", "Zed Other", false).await;
+    exec(
+        &s,
+        &other,
+        "update members set role = 'owner' where tenant_id = $1 and id = 'zed'",
+        &[],
+    )
+    .await;
+    let (st, _) = set_role(&app, &t, "max", "max", "admin").await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(role_events(&s, &t).await.len(), 2);
+}
+
+#[tokio::test]
+#[ignore]
+async fn concurrent_demotions_keep_an_owner() {
+    use mandate::api::auth::AuthProvider;
+    let s = app_store().await;
+    let (t, org, roles, app) = roles_org(&s).await;
+    let (st, _) = set_role(&app, &t, "oli", "max", "owner").await;
+    assert_eq!(st, StatusCode::OK);
+    // Each demotes the other while WorkOS is slow: both would pass if their checks overlapped.
+    // Serialized, the loser finds the lock busy (409), itself demoted (403) or the target the
+    // last owner (409).
+    roles.delay_ms.store(300, Ordering::SeqCst);
+    let (a, b) = tokio::join!(
+        set_role(&app, &t, "oli", "max", "admin"),
+        set_role(&app, &t, "max", "oli", "admin"),
+    );
+    let ok = [a.0, b.0].iter().filter(|s| **s == StatusCode::OK).count();
+    assert_eq!(ok, 1, "{a:?} {b:?}");
+    assert!(
+        [a.0, b.0]
+            .iter()
+            .all(|s| [StatusCode::OK, StatusCode::FORBIDDEN, StatusCode::CONFLICT].contains(s)),
+        "{a:?} {b:?}"
+    );
+    let owners = [role_of(&s, &t, "oli").await, role_of(&s, &t, "max").await];
+    assert_eq!(
+        owners.iter().filter(|r| *r == "owner").count(),
+        1,
+        "{owners:?}"
+    );
+    assert_eq!(roles.active_owners(&org).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn unknown_or_other_tenant_member_is_not_found() {
+    let s = app_store().await;
+    let (t, _, roles, app) = roles_org(&s).await;
+    let other = tenant();
+    add_member(&s, &other, "zed", "Zed Other", false).await;
+    for target in ["nobody", "zed", "NOT%20AN%20ID"] {
+        for by in ["oli", "ada"] {
+            let (st, v) = set_role(&app, &t, by, target, "admin").await;
+            assert_eq!(st, StatusCode::NOT_FOUND, "{by} {target}: {v}");
+            assert_eq!(v["error"]["code"], json!("not_found"));
+        }
+    }
+    assert_eq!(role_of(&s, &other, "zed").await, "member");
+    // A body that names no valid role is refused before anything is read.
+    for body in [
+        json!({ "role": "king" }),
+        json!({ "role": "Owner" }),
+        json!({}),
+        json!({ "role": "admin", "extra": 1 }),
+    ] {
+        let (st, _) = call(
+            &app,
+            "PATCH",
+            "/v1/org/members/max/role",
+            Some((&t, "oli")),
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    }
+    assert!(roles.calls().is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_same_role_changes_nothing() {
+    let s = app_store().await;
+    let (t, _, roles, app) = roles_org(&s).await;
+    for (by, target, role) in [
+        ("oli", "max", "member"),
+        ("oli", "oli", "owner"),
+        ("ada", "ada", "admin"),
+    ] {
+        let (st, v) = set_role(&app, &t, by, target, role).await;
+        assert_eq!(st, StatusCode::OK, "{by} {target}: {v}");
+        assert_eq!(v["role"], json!(role));
+    }
+    assert!(roles.calls().is_empty());
+    assert!(role_events(&s, &t).await.is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_member_who_never_signed_in_cannot_be_changed_yet() {
+    let s = app_store().await;
+    let (t, _, roles, app) = roles_org(&s).await;
+    let (st, v) = set_role(&app, &t, "oli", "neo", "admin").await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], json!("conflict"));
+    assert_eq!(role_of(&s, &t, "neo").await, "member");
+    assert!(roles.calls().is_empty());
+    assert!(role_events(&s, &t).await.is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_workos_failure_changes_nothing() {
+    let s = app_store().await;
+    let (t, org, roles, app) = roles_org(&s).await;
+    // The update fails.
+    roles.down.store(true, Ordering::SeqCst);
+    let (st, v) = set_role(&app, &t, "oli", "max", "admin").await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(role_of(&s, &t, "max").await, "member");
+    assert!(role_events(&s, &t).await.is_empty());
+    assert_eq!(roles.calls().len(), 1);
+    // The reads fail: no update is tried.
+    roles.down.store(false, Ordering::SeqCst);
+    roles.reads_down.store(true, Ordering::SeqCst);
+    let (st, v) = set_role(&app, &t, "oli", "max", "admin").await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(roles.calls().len(), 1);
+    roles.reads_down.store(false, Ordering::SeqCst);
+    // WorkOS has no membership for them in this org (they left), or an inactive one: refused.
+    roles.set("user_max", &org, "member", false);
+    let (st, v) = set_role(&app, &t, "oli", "max", "admin").await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    roles
+        .memberships
+        .lock()
+        .unwrap()
+        .remove(&("user_max".to_owned(), org));
+    let (st, v) = set_role(&app, &t, "oli", "max", "admin").await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(role_of(&s, &t, "max").await, "member");
+    assert!(role_events(&s, &t).await.is_empty());
+    assert_eq!(roles.calls().len(), 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_owner_made_in_workos_is_treated_as_owner() {
+    let s = app_store().await;
+    let (t, org, roles, app) = roles_org(&s).await;
+    // Max was made owner in the WorkOS dashboard and has not signed in since: locally an admin.
+    exec(
+        &s,
+        &t,
+        "update members set role = 'admin' where tenant_id = $1 and id = 'max'",
+        &[],
+    )
+    .await;
+    roles.set("user_max", &org, "owner", true);
+    let (st, v) = set_role(&app, &t, "ada", "max", "member").await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(roles.role("user_max", &org).as_deref(), Some("owner"));
+    assert!(roles.calls().is_empty());
+    // An owner can, since Oli is another WorkOS owner.
+    let (st, v) = set_role(&app, &t, "oli", "max", "member").await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(roles.role("user_max", &org).as_deref(), Some("member"));
+    assert_eq!(role_of(&s, &t, "max").await, "member");
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_last_workos_owner_stays_owner_whatever_is_stored() {
+    let s = app_store().await;
+    let (t, org, roles, app) = roles_org(&s).await;
+    // Locally Oli and Max are owners; in WorkOS Max was demoted and only Oli is.
+    exec(
+        &s,
+        &t,
+        "update members set role = 'owner' where tenant_id = $1 and id = 'max'",
+        &[],
+    )
+    .await;
+    roles.set("user_max", &org, "admin", true);
+    let (st, v) = set_role(&app, &t, "oli", "oli", "admin").await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(roles.role("user_oli", &org).as_deref(), Some("owner"));
+    assert!(roles.calls().is_empty());
+    // An inactive owner membership does not count either.
+    roles.set("user_max", &org, "owner", false);
+    let (st, _) = set_role(&app, &t, "oli", "oli", "admin").await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert!(roles.calls().is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_caller_demoted_in_workos_is_refused() {
+    let s = app_store().await;
+    let (t, org, roles, app) = roles_org(&s).await;
+    // Oli is still an owner locally, within the re-check window.
+    roles.set("user_oli", &org, "member", true);
+    let (st, v) = set_role(&app, &t, "oli", "max", "owner").await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+    // Demoted to admin, the owner-only rules apply.
+    roles.set("user_oli", &org, "admin", true);
+    let (st, _) = set_role(&app, &t, "oli", "max", "owner").await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    // No active membership at all.
+    roles.set("user_oli", &org, "owner", false);
+    let (st, _) = set_role(&app, &t, "oli", "max", "admin").await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert!(roles.calls().is_empty());
+    assert_eq!(role_of(&s, &t, "max").await, "member");
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_busy_lock_answers_conflict() {
+    let s = app_store().await;
+    let (t, _, roles, app) = roles_org(&s).await;
+    // Another role change in this tenant holds the lock.
+    let pool = common::admin_pool().await;
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("select pg_advisory_xact_lock(hashtextextended('org-role:' || $1, 0))")
+        .bind(t.as_str())
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let (st, v) = set_role(&app, &t, "oli", "max", "admin").await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(
+        v["error"]["message"],
+        json!("Another role change is in progress; try again.")
+    );
+    assert!(roles.calls().is_empty());
+    // Refusals that need no lock still answer as before.
+    let (st, _) = set_role(&app, &t, "max", "neo", "admin").await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = set_role(&app, &t, "oli", "nobody", "admin").await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    held.rollback().await.unwrap();
+    let (st, _) = set_role(&app, &t, "oli", "max", "admin").await;
+    assert_eq!(st, StatusCode::OK);
 }

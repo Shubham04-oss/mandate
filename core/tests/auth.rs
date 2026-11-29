@@ -43,7 +43,7 @@ fn offline_store() -> Store {
 }
 
 async fn whoami(s: Session) -> axum::Json<Value> {
-    axum::Json(json!({ "tenant": s.tenant, "member": s.member, "is_admin": s.is_admin }))
+    axum::Json(json!({ "tenant": s.tenant, "member": s.member, "is_admin": s.is_admin() }))
 }
 
 /// The API's layers around two probes: one behind the session extractor, one open.
@@ -65,7 +65,7 @@ fn member(s: &str) -> MemberId {
 async fn add_member(store: &Store, t: &TenantId, m: &MemberId, admin: bool) {
     let mut tx = store.begin(t).await.unwrap();
     sqlx::query(
-        "insert into members (tenant_id, id, is_admin) values (current_setting('mandate.tenant'), $1, $2)",
+        "insert into members (tenant_id, id, role) values (current_setting('mandate.tenant'), $1, case when $2 then 'admin' else 'member' end)",
     )
     .bind(m.as_str())
     .bind(admin)
@@ -259,6 +259,8 @@ async fn cors_allows_event_stream_reconnects_and_exposes_retry_after() {
         .unwrap()
         .to_owned();
     assert!(allowed.contains("last-event-id"), "{allowed}");
+    assert!(allowed.contains("traceparent"), "{allowed}");
+    assert!(allowed.contains("tracestate"), "{allowed}");
 
     let r = app
         .clone()
@@ -833,6 +835,7 @@ impl AuthProvider for Fake {
         org: &str,
     ) -> Result<Authenticated, AuthError> {
         self.call(format!("select-org {org}"));
+        self.forced()?;
         let u = self.user_of(token)?;
         if !u.memberships.iter().any(|m| m.active && m.org == org) {
             return Err(AuthError::NotFound);
@@ -1022,6 +1025,46 @@ impl AuthProvider for Fake {
             .ok_or(AuthError::NotFound)
     }
 
+    async fn set_role(
+        &self,
+        user: &str,
+        org: &str,
+        role: mandate::events::Role,
+    ) -> Result<(), AuthError> {
+        self.call(format!("set-role {user} {org} {}", role.as_str()));
+        let mut found = false;
+        self.update(user, |u| {
+            for m in u.memberships.iter_mut().filter(|m| m.org == org) {
+                m.role = role.as_str().to_owned();
+                found = true;
+            }
+        });
+        if found {
+            Ok(())
+        } else {
+            Err(AuthError::NotFound)
+        }
+    }
+
+    async fn active_owners(&self, org: &str) -> Result<Vec<String>, AuthError> {
+        self.call(format!("active-owners {org}"));
+        let users = self.users.lock().unwrap();
+        Ok(users
+            .iter()
+            .filter(|u| {
+                u.memberships
+                    .iter()
+                    .any(|m| m.org == org && m.active && m.role == "owner")
+            })
+            .map(|u| u.id.clone())
+            .collect())
+    }
+
+    async fn membership(&self, user: &str, org: &str) -> Result<Option<Membership>, AuthError> {
+        let ms = self.memberships(user).await?;
+        Ok(ms.into_iter().find(|m| m.org == org))
+    }
+
     async fn enroll_auth_factor(&self, user: &str) -> Result<TotpEnrollment, AuthError> {
         self.call(format!("enroll {user}"));
         Ok(TotpEnrollment {
@@ -1154,6 +1197,7 @@ fn auth_state(store: Store, auth: Arc<dyn AuthProvider>) -> Arc<ApiState> {
         sso_redirect_uri: "http://localhost:8080/v1/auth/sso/callback".into(),
         // Each test sends its own `CF-Connecting-IP`, as Cloudflare would, so buckets stay apart.
         trust_cf_ip: true,
+        debug_routes: false,
         catalog: mandate::tools::Catalog::new(vec![]),
     })
 }
@@ -1233,7 +1277,7 @@ async fn password_sign_in_signs_in() {
         .await
         .unwrap()
         .unwrap();
-    assert!(s.is_admin);
+    assert!(s.is_admin());
     let linked = mandate::store::member_for_workos_user(&mut tx, &u.id)
         .await
         .unwrap();
@@ -1258,7 +1302,7 @@ async fn password_sign_in_signs_in() {
         .await
         .unwrap()
         .unwrap();
-    assert!(!s.is_admin, "the old session follows the role too");
+    assert!(!s.is_admin(), "the old session follows the role too");
 }
 
 #[tokio::test]
@@ -1590,7 +1634,7 @@ async fn sign_up_answers_next_verify_email() {
 
 #[tokio::test]
 #[ignore]
-async fn verify_email_creates_org_and_admin_member() {
+async fn verify_email_creates_org_and_owner_member() {
     let h = Harness::new().await;
     let email = format!("new-{}@acme.test", Uuid::new_v4().simple());
     let v = body_json(h.post("/v1/auth/sign-up", sign_up_body(&email)).await).await;
@@ -1614,20 +1658,37 @@ async fn verify_email_creates_org_and_admin_member() {
     let v = body_json(r).await;
     assert_eq!(v["status"], "signed_in", "{v}");
     assert_eq!(v["me"]["is_admin"], true);
+    assert_eq!(v["me"]["role"], "owner");
     assert_eq!(v["me"]["org"]["name"], "Acme Robotics");
     assert_eq!(
         v["me"]["org"]["summary"],
         json!({ "people": 1, "agents": 1 })
     );
-    // WorkOS: an org with that name, the person its admin.
+    // WorkOS: an org with that name, the person its owner (ORY-93 step 2).
     let user = h.fake.by_email(&email).unwrap();
     assert!(user.verified);
     let m = &user.memberships[0];
     assert_eq!(
         (m.org_name.as_str(), m.role.as_str()),
-        ("Acme Robotics", "admin")
+        ("Acme Robotics", "owner")
     );
     assert!(h.fake.called("create-org Acme Robotics"));
+    // Made owner at creation, so no role change is recorded for the creator.
+    let n: i64 = sqlx::query_scalar(
+        "select count(*) from outbox where tenant_id = $1 and type = 'member.role_changed.v1'",
+    )
+    .bind(
+        h.store
+            .tenant_for_org(&m.org)
+            .await
+            .unwrap()
+            .unwrap()
+            .as_str(),
+    )
+    .fetch_one(&common::admin_pool().await)
+    .await
+    .unwrap();
+    assert_eq!(n, 0);
     // Mandate: a tenant for that org, an admin member linked to the user, a personal operator.
     let tenant = h.store.tenant_for_org(&m.org).await.unwrap().unwrap();
     assert_eq!(v["me"]["org"]["id"], tenant.as_str());
@@ -1783,6 +1844,296 @@ async fn first_sign_in_records_member_created() {
     // The second sign-in creates nobody.
     h.post("/v1/auth/password", body).await;
     assert_eq!(lifecycle(&h.store, &tenant).await, created);
+}
+
+/// `(type, data)` of the tenant's sign-up, sign-in, org-choice and setting events, in publish order.
+async fn auth_events(store: &Store, t: &TenantId) -> Vec<(String, Value)> {
+    let mut tx = store.begin(t).await.unwrap();
+    let rows: Vec<(String, sqlx::types::Json<Value>)> = sqlx::query_as(
+        "select type, data from outbox where type in \
+         ('member.signed_up.v1', 'member.signed_in.v1', 'organization.chosen.v1', 'setting.changed.v1') \
+         order by seq",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    rows.into_iter().map(|(t, d)| (t, d.0)).collect()
+}
+
+fn signed_up(member: &str, method: &str) -> (String, Value) {
+    let data = json!({ "member": member, "method": method });
+    ("member.signed_up.v1".into(), data)
+}
+
+fn signed_in_as(member: &str, method: &str) -> (String, Value) {
+    let data = json!({ "member": member, "method": method });
+    ("member.signed_in.v1".into(), data)
+}
+
+#[tokio::test]
+#[ignore]
+async fn sign_up_records_signed_up_then_signed_in() {
+    let h = Harness::new().await;
+    let email = format!("new-{}@acme.test", Uuid::new_v4().simple());
+    let v = body_json(h.post("/v1/auth/sign-up", sign_up_body(&email)).await).await;
+    // Nothing is recorded before the email is verified: there is no tenant yet.
+    let r = h
+        .post(
+            "/v1/auth/verify-email",
+            json!({ "pending": v["pending"], "code": GOOD_CODE }),
+        )
+        .await;
+    let me = body_json(r).await["me"].clone();
+    let member = me["person"]["id"].as_str().unwrap();
+    let tenant = TenantId::parse(me["org"]["id"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        auth_events(&h.store, &tenant).await,
+        vec![
+            signed_up(member, "password"),
+            signed_in_as(member, "password")
+        ]
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn first_sign_in_signs_up_once_and_every_sign_in_is_recorded() {
+    let h = Harness::new().await;
+    let u = h.user("member");
+    let tenant = tenant_of(&u.memberships[0].org);
+    let member = signed_in_member(&h, &u).await;
+    let first = vec![
+        signed_up(&member, "password"),
+        signed_in_as(&member, "password"),
+    ];
+    assert_eq!(auth_events(&h.store, &tenant).await, first);
+    // A wrong password records nothing; the second sign-in is a sign-in only.
+    let r = h
+        .post(
+            "/v1/auth/password",
+            json!({ "email": u.email, "password": "wrong horse" }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(auth_events(&h.store, &tenant).await, first);
+    signed_in_member(&h, &u).await;
+    let mut again = first;
+    again.push(signed_in_as(&member, "password"));
+    assert_eq!(auth_events(&h.store, &tenant).await, again);
+}
+
+/// Signs `u` in by password and returns their member id.
+async fn signed_in_member(h: &Harness, u: &FakeUser) -> String {
+    let r = h
+        .post(
+            "/v1/auth/password",
+            json!({ "email": u.email, "password": u.password }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    body_json(r).await["me"]["person"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_directory_member_signing_in_does_not_sign_up() {
+    let h = Harness::new().await;
+    let u = h.user("member");
+    let org = &u.memberships[0].org;
+    let tenant = h
+        .store
+        .ensure_tenant(org, &tenant_of(org))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut tx = h.store.begin(&tenant).await.unwrap();
+    sqlx::query(
+        "insert into members (tenant_id, id, email) values (current_setting('mandate.tenant'), 'dir-ann', $1)",
+    )
+    .bind(&u.email)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(signed_in_member(&h, &u).await, "dir-ann");
+    assert_eq!(
+        auth_events(&h.store, &tenant).await,
+        vec![signed_in_as("dir-ann", "password")]
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn sign_in_records_how_the_person_proved_who_they_are() {
+    let h = Harness::new().await;
+    // A magic code.
+    let u = h.user("member");
+    let r = h
+        .post(
+            "/v1/auth/code/verify",
+            json!({ "email": u.email, "code": GOOD_CODE }),
+        )
+        .await;
+    let member = body_json(r).await["me"]["person"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        auth_events(&h.store, &tenant_of(&u.memberships[0].org)).await,
+        vec![
+            signed_up(&member, "magic_code"),
+            signed_in_as(&member, "magic_code")
+        ]
+    );
+    // SSO.
+    let u = h.user("member");
+    let state = sso_state(&h, &u, "code_sso").await;
+    let r = h
+        .app
+        .clone()
+        .oneshot(callback(
+            &format!("code=code_sso&state={state}"),
+            Some(&state),
+        ))
+        .await
+        .unwrap();
+    assert!(session_cookie(&r).is_some());
+    let tenant = tenant_of(&u.memberships[0].org);
+    let methods: Vec<Value> = auth_events(&h.store, &tenant)
+        .await
+        .into_iter()
+        .map(|(_, d)| d["method"].clone())
+        .collect();
+    assert_eq!(methods, [json!("sso"), json!("sso")]);
+    // A password started it, and a step (the emailed code) finished it: still a password sign-in.
+    let u = h.user("member");
+    h.fake.update(&u.id, |u| u.verified = false);
+    let pending = pending_for(&h, &u, "verify_email").await;
+    let r = h
+        .post(
+            "/v1/auth/verify-email",
+            json!({ "pending": pending, "code": GOOD_CODE }),
+        )
+        .await;
+    assert_eq!(body_json(r).await["status"], "signed_in");
+    let methods: Vec<Value> = auth_events(&h.store, &tenant_of(&u.memberships[0].org))
+        .await
+        .into_iter()
+        .map(|(_, d)| d["method"].clone())
+        .collect();
+    assert_eq!(methods, [json!("password"), json!("password")]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn choosing_an_org_is_recorded_in_that_org_even_after_another_step() {
+    let h = Harness::new().await;
+    let two_orgs = |h: &Harness| {
+        let u = h.user("member");
+        let beta = OrgRef {
+            id: format!("org_{}", Uuid::new_v4().simple()),
+            name: "Beta".into(),
+        };
+        h.fake.orgs.lock().unwrap().push(beta.clone());
+        h.fake.update(&u.id, |u| {
+            u.memberships.push(Membership {
+                org: beta.id.clone(),
+                org_name: "Beta".into(),
+                role: "member".into(),
+                active: true,
+            })
+        });
+        (u, tenant_of(&beta.id))
+    };
+    // A magic code, then the org: signed in at once.
+    let (u, beta) = two_orgs(&h);
+    let v = body_json(
+        h.post(
+            "/v1/auth/code/verify",
+            json!({ "email": u.email, "code": GOOD_CODE }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(v["next"], "choose_org", "{v}");
+    let r = h
+        .post(
+            "/v1/auth/choose-org",
+            json!({ "pending": v["pending"], "org": beta }),
+        )
+        .await;
+    let member = body_json(r).await["me"]["person"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let chosen = (
+        "organization.chosen.v1".to_owned(),
+        json!({ "member": member }),
+    );
+    assert_eq!(
+        auth_events(&h.store, &beta).await,
+        vec![
+            signed_up(&member, "magic_code"),
+            chosen,
+            signed_in_as(&member, "magic_code")
+        ]
+    );
+    // The org the person didn't pick has no tenant and nothing recorded.
+    assert!(
+        h.store
+            .tenant_for_org(&u.memberships[0].org)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // A password, the org, then two-step: the choice is carried to the step that signs in.
+    let (u, beta) = two_orgs(&h);
+    let pending = pending_for(&h, &u, "choose_org").await;
+    h.fake.force(AuthError::Step(Step::Mfa {
+        token: Secret(format!("pat_{}", u.id)),
+        factor: format!("factor_{}", u.id),
+    }));
+    let v = body_json(
+        h.post(
+            "/v1/auth/choose-org",
+            json!({ "pending": pending, "org": beta }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(v["next"], "mfa", "{v}");
+    assert!(auth_events(&h.store, &beta).await.is_empty());
+    // WorkOS's token now carries the chosen org.
+    let first = u.memberships[0].org.clone();
+    h.fake.update(&u.id, |u| {
+        u.memberships.retain(|m| m.org != first);
+    });
+    let r = h
+        .post(
+            "/v1/auth/mfa/verify",
+            json!({ "pending": v["pending"], "code": GOOD_CODE }),
+        )
+        .await;
+    let member = body_json(r).await["me"]["person"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let chosen = (
+        "organization.chosen.v1".to_owned(),
+        json!({ "member": member }),
+    );
+    assert_eq!(
+        auth_events(&h.store, &beta).await,
+        vec![
+            signed_up(&member, "password"),
+            chosen,
+            signed_in_as(&member, "password")
+        ]
+    );
 }
 
 /// Signs `u` in by password and returns the session cookie.
@@ -1944,7 +2295,22 @@ async fn mfa_enable_with_valid_code_signs_in() {
         .await;
     assert_eq!(r.status(), StatusCode::OK);
     assert!(session_cookie(&r).is_some());
-    assert_eq!(body_json(r).await["me"]["mfa_enabled"], true);
+    let me = body_json(r).await["me"].clone();
+    assert_eq!(me["mfa_enabled"], true);
+    // Two-step turned on during sign-in is recorded once the sign-in has a member.
+    let member = me["person"]["id"].as_str().unwrap();
+    let two_step = |m: &str| {
+        let data = json!({ "by": m, "setting": "two_step" });
+        ("setting.changed.v1".to_owned(), data)
+    };
+    assert_eq!(
+        auth_events(&h.store, &tenant_of(&u.memberships[0].org)).await,
+        vec![
+            signed_up(member, "password"),
+            two_step(member),
+            signed_in_as(member, "password")
+        ]
+    );
 
     // Signed in: 204, and `me` now says two-step is on.
     let other = h.user("member");
@@ -1991,6 +2357,17 @@ async fn mfa_enable_with_valid_code_signs_in() {
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
     assert!(h.fake.has_totp(&other.id).await.unwrap());
     let tenant = tenant_of(&other.memberships[0].org);
+    // Once, by the member: the wrong code before it recorded nothing.
+    let events = auth_events(&h.store, &tenant).await;
+    let member = events[0].1["member"].as_str().unwrap();
+    assert_eq!(events.last(), Some(&two_step(member)));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.0 == "setting.changed.v1")
+            .count(),
+        1
+    );
     let mut tx = h.store.begin(&tenant).await.unwrap();
     let profile = session::profile(&mut tx, &cookie).await.unwrap().unwrap();
     assert_eq!(profile["mfa_enabled"], true);
@@ -3328,16 +3705,73 @@ async fn demoted_admin_loses_admin_at_the_next_check() {
     assert_eq!(membership_calls(&h, &u), before + 1);
     // What org::is_admin reads changed too.
     let tenant = tenant_of(&u.memberships[0].org);
-    let admin: bool = sqlx::query_scalar("select is_admin from members where tenant_id = $1")
-        .bind(tenant.as_str())
-        .fetch_one(&common::admin_pool().await)
-        .await
-        .unwrap();
+    let admin: bool =
+        sqlx::query_scalar("select role in ('owner', 'admin') from members where tenant_id = $1")
+            .bind(tenant.as_str())
+            .fetch_one(&common::admin_pool().await)
+            .await
+            .unwrap();
     assert!(!admin);
     // One check per window: the next request does not ask again.
     let r = h.get("/v1/me", Some(&cookie)).await;
     assert_eq!(r.status(), StatusCode::OK);
     assert_eq!(membership_calls(&h, &u), before + 1);
+}
+
+/// `(role, actor kind)` of each `member.role_changed.v1` in the tenant, in order.
+async fn role_changes(t: &TenantId) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "select o.data->>'role', o.data->'actor'->>'kind' from outbox o \
+         where o.tenant_id = $1 and o.type = 'member.role_changed.v1' order by o.seq",
+    )
+    .bind(t.as_str())
+    .fetch_all(&common::admin_pool().await)
+    .await
+    .unwrap()
+}
+
+/// ORY-93 step 2: the WorkOS role (owner, admin, member) is followed at sign-in and at the
+/// re-check, and each change Mandate sees is recorded; an unknown slug counts as member.
+#[tokio::test]
+#[ignore]
+async fn role_follows_workos_and_each_change_is_recorded() {
+    let h = Harness::new().await;
+    let u = h.user("admin");
+    let cookie = signed_in(&h, &u).await;
+    let tenant = tenant_of(&u.memberships[0].org);
+    let me = |c: String| {
+        let h = &h;
+        async move { body_json(h.get("/v1/me", Some(&c)).await).await }
+    };
+    let v = me(cookie.clone()).await;
+    assert_eq!(
+        (v["role"].as_str(), v["is_admin"].as_bool()),
+        (Some("admin"), Some(true))
+    );
+    // Signing in as an admin who already was one records nothing.
+    assert_eq!(role_changes(&tenant).await, []);
+    for (slug, role, admin) in [
+        ("owner", "owner", true),
+        ("member", "member", false),
+        ("billing-viewer", "member", false),
+        ("admin", "admin", true),
+    ] {
+        h.fake
+            .update(&u.id, |u| u.memberships[0].role = slug.into());
+        age_check(&cookie, Duration::minutes(6), Duration::minutes(6)).await;
+        let v = me(cookie.clone()).await;
+        assert_eq!(v["role"], role, "{slug}");
+        assert_eq!(v["is_admin"], admin, "{slug}");
+    }
+    // An unknown slug is member, so going member -> unknown changed nothing and is not recorded.
+    assert_eq!(
+        role_changes(&tenant).await,
+        [
+            ("owner".to_owned(), "system".to_owned()),
+            ("member".into(), "system".into()),
+            ("admin".into(), "system".into()),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -3358,6 +3792,163 @@ async fn removed_or_inactive_member_is_signed_out() {
         let r = h.get("/v1/me", Some(&cookie)).await;
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
     }
+}
+
+/// ORY-94: without directory sync, the re-check is how removal is noticed, so it removes
+/// everything the member holds, not just the session.
+#[tokio::test]
+#[ignore]
+async fn member_removed_in_workos_loses_everything_at_the_next_check() {
+    let h = Harness::new().await;
+    for gone in [
+        (|u: &mut FakeUser| u.memberships.clear()) as fn(&mut FakeUser),
+        |u| u.memberships[0].active = false,
+    ] {
+        let u = h.user("member");
+        let cookie = signed_in(&h, &u).await;
+        let tenant = tenant_of(&u.memberships[0].org);
+        let ann = MemberId::parse(&u.id).unwrap();
+        let op = personal_operator(&ann);
+        let later = OffsetDateTime::now_utc() + Duration::hours(1);
+        let admin = common::admin_pool().await;
+        // Grants to her and to her agent (by anyone: it comes back on if she returns), and one
+        // she gave Bob (kept: ORY-93 decision 4).
+        for (kind, id, tool, by) in [
+            ("member", ann.as_str(), "web.read_page", "boss"),
+            ("agent", op.as_str(), "web.read_page", ann.as_str()),
+            ("agent", op.as_str(), "web.submit_form", "boss"),
+            ("member", "bob", "web.read_page", ann.as_str()),
+        ] {
+            sqlx::query("insert into grants (tenant_id, principal_kind, principal_id, tool, expires_at, granted_by) values ($1, $2, $3, $4, $5, $6)")
+                .bind(tenant.as_str()).bind(kind).bind(id).bind(tool).bind(later).bind(by)
+                .execute(&admin).await.unwrap();
+        }
+        sqlx::query("insert into teams (tenant_id, id) values ($1, 'eng')")
+            .bind(tenant.as_str())
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query(
+            "insert into team_members (tenant_id, team_id, member_id) values ($1, 'eng', $2)",
+        )
+        .bind(tenant.as_str())
+        .bind(ann.as_str())
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query("insert into approvals (tenant_id, id, agent, tool, args, args_hash, requested_by, expires_at) values ($1, $2, $3, 'web.submit_form', '{}', '\\x00', $4, $5)")
+            .bind(tenant.as_str()).bind(Uuid::new_v4()).bind(op.as_str()).bind(ann.as_str()).bind(later)
+            .execute(&admin).await.unwrap();
+
+        h.fake.update(&u.id, gone);
+        age_check(&cookie, Duration::minutes(6), Duration::minutes(6)).await;
+        let r = h.get("/v1/me", Some(&cookie)).await;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+        let count = |sql: &'static str| {
+            let admin = admin.clone();
+            let t = tenant.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(sql)
+                    .bind(t.as_str())
+                    .fetch_one(&admin)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(
+            count("select count(*) from members where tenant_id = $1").await,
+            0
+        );
+        assert_eq!(
+            count("select count(*) from team_members where tenant_id = $1").await,
+            0
+        );
+        assert_eq!(
+            count("select count(*) from approvals where tenant_id = $1").await,
+            0
+        );
+        assert_eq!(
+            count("select count(*) from sessions where tenant_id = $1").await,
+            0
+        );
+        let grants: Vec<(String, String)> =
+            sqlx::query_as("select principal_id, granted_by from grants where tenant_id = $1")
+                .bind(tenant.as_str())
+                .fetch_all(&admin)
+                .await
+                .unwrap();
+        assert_eq!(grants, [("bob".to_owned(), ann.to_string())]);
+        let disabled: (bool, Option<String>) = sqlx::query_as(
+            "select disabled, disabled_reason from agents where tenant_id = $1 and id = $2",
+        )
+        .bind(tenant.as_str())
+        .bind(op.as_str())
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert_eq!(disabled, (true, Some("owner_removed".into())));
+        let removed: Vec<sqlx::types::Json<Value>> = sqlx::query_scalar(
+            "select data from outbox where tenant_id = $1 and type = 'member.removed.v1'",
+        )
+        .bind(tenant.as_str())
+        .fetch_all(&admin)
+        .await
+        .unwrap();
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].0["member"], ann.as_str());
+        assert_eq!(removed[0].0["actor"], json!({ "kind": "system" }));
+    }
+}
+
+/// WorkOS not knowing the user at all (a 404, as a wrong environment's key gives) signs them out
+/// but removes nothing: only a membership WorkOS lists as gone or inactive does.
+#[tokio::test]
+#[ignore]
+async fn unknown_user_at_the_check_is_signed_out_not_removed() {
+    let h = Harness::new().await;
+    let u = h.user("member");
+    let cookie = signed_in(&h, &u).await;
+    h.fake.users.lock().unwrap().retain(|x| x.id != u.id);
+    age_check(&cookie, Duration::minutes(6), Duration::minutes(6)).await;
+    let r = h.get("/v1/me", Some(&cookie)).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let tenant = tenant_of(&u.memberships[0].org);
+    let admin = common::admin_pool().await;
+    let n: i64 = sqlx::query_scalar("select count(*) from members where tenant_id = $1")
+        .bind(tenant.as_str())
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+    let removed: i64 = sqlx::query_scalar(
+        "select count(*) from outbox where tenant_id = $1 and type = 'member.removed.v1'",
+    )
+    .bind(tenant.as_str())
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(removed, 0);
+}
+
+/// No answer from WorkOS is not an answer: the member is kept (only the grace rules apply).
+#[tokio::test]
+#[ignore]
+async fn workos_outage_removes_nobody() {
+    let h = Harness::new().await;
+    let u = h.user("member");
+    let cookie = signed_in(&h, &u).await;
+    *h.fake.memberships_down.lock().unwrap() = true;
+    age_check(&cookie, Duration::minutes(61), Duration::minutes(6)).await;
+    let r = h.get("/v1/me", Some(&cookie)).await;
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let tenant = tenant_of(&u.memberships[0].org);
+    let n: i64 = sqlx::query_scalar("select count(*) from members where tenant_id = $1")
+        .bind(tenant.as_str())
+        .fetch_one(&common::admin_pool().await)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
 }
 
 #[tokio::test]
