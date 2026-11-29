@@ -20,7 +20,8 @@ export type Person = {
 export type Org = {
 	id: string;
 	name: string;
-	summary: { people: number; agents: number };
+	/** Null where the core reads no counts: the sign-in picker, and orgs other than the session's. */
+	summary: { people: number; agents: number } | null;
 };
 export type TeamRef = { id: string; name: string };
 export type Team = {

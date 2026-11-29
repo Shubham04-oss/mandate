@@ -1392,3 +1392,88 @@ async fn leaving_one_org_keeps_the_member_in_another() {
     assert_eq!(lifecycle(&s, &tb).await, []);
     assert_eq!(personal_agents(&s, &tb).await, [("user_ann".into(), false)]);
 }
+
+// ---- WorkOS users deleted outright (ORY-96) ----
+
+/// Recorded shape of a WorkOS `user.deleted` event (trimmed of attributes Mandate ignores): a
+/// user, with no org.
+fn user_deleted(n: usize, user: &str) -> Value {
+    event(
+        n,
+        "user.deleted",
+        json!({
+            "object": "user", "id": user, "email": format!("{user}@example.com"),
+            "email_verified": true, "first_name": "A", "last_name": "B",
+            "created_at": "2026-11-01T00:00:00.000Z", "updated_at": "2026-11-01T00:00:00.000Z"
+        }),
+    )
+}
+
+/// ORY-96: a user deleted in WorkOS leaves every tenant they were in, each removal its own
+/// transaction; others, and tenants they were not in, are untouched. A replay changes nothing.
+#[tokio::test]
+#[ignore]
+async fn user_deleted_removes_them_from_every_tenant_once() {
+    let _turn = SYNC.lock().await;
+    let s = app_store().await;
+    let (a, b, c) = (org(), org(), org());
+    reset_cursor().await;
+    let ta = sign_in_tenant(&s, &a, &["user_ANN", "user_BOB"]).await;
+    let tb = sign_in_tenant(&s, &b, &["user_ANN"]).await;
+    let tc = sign_in_tenant(&s, &c, &["user_BOB"]).await;
+    let bob_in_c = snapshot(&s, &tc).await;
+
+    let gone = source(vec![user_deleted(1, "user_ANN")]);
+    assert_eq!(sync_directory(&s, &gone, &nobody()).await.unwrap(), 1);
+    assert_eq!(s.directory_cursor().await.unwrap(), Some(eid(1)));
+    assert_eq!(snapshot(&s, &ta).await[0], "user_bob::user_BOB");
+    assert_eq!(snapshot(&s, &tb).await[0], "");
+    assert_eq!(snapshot(&s, &tc).await, bob_in_c);
+    assert_eq!(lifecycle(&s, &ta).await, [removed("user_ann")]);
+    assert_eq!(lifecycle(&s, &tb).await, [removed("user_ann")]);
+    assert_eq!(lifecycle(&s, &tc).await, []);
+    assert_eq!(
+        personal_agents(&s, &ta).await,
+        [("user_ann".into(), true), ("user_bob".into(), false)]
+    );
+    assert_eq!(personal_agents(&s, &tb).await, [("user_ann".into(), true)]);
+
+    // The same event again (a replay), or a later one for the same user: no-ops.
+    reset_cursor().await;
+    sync_directory(&s, &gone, &nobody()).await.unwrap();
+    let again = source(vec![user_deleted(2, "user_ANN")]);
+    assert_eq!(sync_directory(&s, &again, &nobody()).await.unwrap(), 1);
+    assert_eq!(s.directory_cursor().await.unwrap(), Some(eid(2)));
+    assert_eq!(lifecycle(&s, &ta).await, [removed("user_ann")]);
+    assert_eq!(lifecycle(&s, &tb).await, [removed("user_ann")]);
+    assert_eq!(snapshot(&s, &tc).await, bob_in_c);
+}
+
+/// A `user.deleted` whose id is not a WorkOS id is dead-lettered without quoting it, and later
+/// events keep flowing.
+#[tokio::test]
+#[ignore]
+async fn malformed_user_deleted_is_dead_lettered() {
+    let _turn = SYNC.lock().await;
+    let s = app_store().await;
+    let o = org();
+    reset_cursor().await;
+    let t = sign_in_tenant(&s, &o, &["user_ANN"]).await;
+    let src = source(vec![
+        user_deleted(201, "user ANN@x"),
+        user_deleted(202, "user_ANN"),
+    ]);
+    sync_directory(&s, &src, &nobody()).await.unwrap();
+    assert_eq!(s.directory_cursor().await.unwrap(), Some(eid(202)));
+    assert_eq!(lifecycle(&s, &t).await, [removed("user_ann")]);
+    let url = std::env::var("DATABASE_URL").unwrap();
+    let mut c = PgConnection::connect(&url).await.unwrap();
+    let dead: Vec<(String, Option<String>, String)> = sqlx::query_as(
+        "select event_id, org_id, error from directory_dead_letters where event_id = any($1)",
+    )
+    .bind(vec![eid(201), eid(202)])
+    .fetch_all(&mut c)
+    .await
+    .unwrap();
+    assert_eq!(dead, [(eid(201), None, "invalid workos user id".into())]);
+}

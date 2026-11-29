@@ -10,6 +10,7 @@ import {
 	stepLabel,
 	thinkingLabel,
 	timeline,
+	turnGoing,
 } from "./conversation.ts";
 
 const approval = {
@@ -232,5 +233,14 @@ describe("telling a new reply from a replayed one", () => {
 		// arrived after it settled: new
 		expect(seenLive(seen, "9", true)).toBe(true);
 		expect(seenLive(seen, "9", false)).toBe(true);
+	});
+});
+
+describe("turnGoing", () => {
+	it("holds while an ask waits, so its open steps don't read as unfinished", () => {
+		expect(turnGoing("working")).toBe(true);
+		expect(turnGoing("waiting")).toBe(true);
+		expect(turnGoing("idle")).toBe(false);
+		expect(turnGoing("expired")).toBe(false);
 	});
 });

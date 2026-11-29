@@ -1436,8 +1436,8 @@ async fn org_selection_returns_choose_org_with_orgs() {
     assert_eq!(orgs.len(), 2);
     assert_eq!(orgs[1]["id"], tenant_of(&second.id).as_str());
     assert_eq!(orgs[1]["name"], "Beta");
-    // Beta has no tenant yet: nothing to count.
-    assert_eq!(orgs[1]["summary"]["people"], 0);
+    // Sign-in hasn't finished: no counts at all, not made-up zeros.
+    assert_eq!(orgs[1]["summary"], Value::Null);
     assert_no_workos_token(&v);
 }
 
@@ -1485,7 +1485,7 @@ async fn org_picker_reveals_no_counts() {
     assert_eq!(v["next"], "choose_org", "{v}");
     let orgs = v["orgs"].as_array().unwrap();
     assert_eq!(orgs[0]["id"], tenant.as_str());
-    assert_eq!(orgs[0]["summary"], json!({ "people": 0, "agents": 0 }));
+    assert_eq!(orgs[0]["summary"], Value::Null);
 }
 
 #[tokio::test]
@@ -2449,7 +2449,17 @@ async fn choose_org_signs_into_that_org() {
     assert_eq!(v["me"]["org"]["id"], beta_tenant.as_str());
     assert_eq!(v["me"]["org"]["name"], "Beta");
     assert_eq!(v["me"]["is_admin"], true);
-    assert_eq!(v["me"]["orgs"].as_array().unwrap().len(), 2);
+    // Counts only for the org this session is in; the other org is not read, so it has none.
+    let orgs = v["me"]["orgs"].as_array().unwrap();
+    assert_eq!(orgs.len(), 2);
+    for o in orgs {
+        if o["id"] == beta_tenant.as_str() {
+            assert_eq!(o["summary"], v["me"]["org"]["summary"], "{o}");
+            assert!(o["summary"]["people"].is_i64(), "{o}");
+        } else {
+            assert_eq!(o["summary"], Value::Null, "{o}");
+        }
+    }
     assert!(cookie.starts_with(&format!("{beta_tenant}.")));
     assert!(h.fake.called(&format!("select-org {}", beta.id)));
 }
@@ -3937,11 +3947,11 @@ async fn member_removed_in_workos_loses_everything_at_the_next_check() {
     }
 }
 
-/// WorkOS not knowing the user at all (a 404, as a wrong environment's key gives) signs them out
-/// but removes nothing: only a membership WorkOS lists as gone or inactive does.
+/// ORY-96: WorkOS knowing the org but not the user means the user was deleted outright: they
+/// are removed (fail closed), as a gone membership is.
 #[tokio::test]
 #[ignore]
-async fn unknown_user_at_the_check_is_signed_out_not_removed() {
+async fn deleted_user_at_the_check_is_removed() {
     let h = Harness::new().await;
     let u = h.user("member");
     let cookie = signed_in(&h, &u).await;
@@ -3950,6 +3960,40 @@ async fn unknown_user_at_the_check_is_signed_out_not_removed() {
     let r = h.get("/v1/me", Some(&cookie)).await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
     let tenant = tenant_of(&u.memberships[0].org);
+    let admin = common::admin_pool().await;
+    let n: i64 = sqlx::query_scalar("select count(*) from members where tenant_id = $1")
+        .bind(tenant.as_str())
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+    let removed: Vec<sqlx::types::Json<Value>> = sqlx::query_scalar(
+        "select data from outbox where tenant_id = $1 and type = 'member.removed.v1'",
+    )
+    .bind(tenant.as_str())
+    .fetch_all(&admin)
+    .await
+    .unwrap();
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].0["member"], u.id.as_str());
+    assert_eq!(removed[0].0["actor"], json!({ "kind": "system" }));
+}
+
+/// WorkOS knowing neither the user nor the org (as a wrong environment's key gives) signs them
+/// out but removes nothing: that is no answer about this person.
+#[tokio::test]
+#[ignore]
+async fn unknown_user_and_org_at_the_check_is_signed_out_not_removed() {
+    let h = Harness::new().await;
+    let u = h.user("member");
+    let cookie = signed_in(&h, &u).await;
+    let org = u.memberships[0].org.clone();
+    h.fake.users.lock().unwrap().retain(|x| x.id != u.id);
+    h.fake.orgs.lock().unwrap().retain(|o| o.id != org);
+    age_check(&cookie, Duration::minutes(6), Duration::minutes(6)).await;
+    let r = h.get("/v1/me", Some(&cookie)).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let tenant = tenant_of(&org);
     let admin = common::admin_pool().await;
     let n: i64 = sqlx::query_scalar("select count(*) from members where tenant_id = $1")
         .bind(tenant.as_str())

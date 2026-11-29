@@ -25,6 +25,7 @@ export type Row = {
 const marks: Record<string, ReactNode> = {
 	working: <StatusMark mark="working" size={18} />,
 	waiting: <StatusMark mark="needs-you" size={18} />,
+	asked: <StatusMark mark="idle" size={18} />,
 	done: <StatusMark mark="done" size={18} />,
 	approved: <StatusMark mark="done" size={18} />,
 	refused: <StatusMark mark="failed" size={18} />,

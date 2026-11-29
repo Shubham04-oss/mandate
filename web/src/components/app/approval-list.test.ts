@@ -47,6 +47,22 @@ const html = (approvals: Approval[]) =>
 	);
 
 describe("the approvals page", () => {
+	it("ties its tabs to their panel, with only the chosen tab in the tab order", () => {
+		const out = html([approval()]);
+		const panel = out.match(/role="tabpanel" id="([^"]+)"/)?.[1];
+		expect(panel).toBeTruthy();
+		expect(out.match(/role="tab"/g)).toHaveLength(3);
+		expect(out.match(new RegExp(`aria-controls="${panel}"`, "g"))).toHaveLength(
+			3,
+		);
+		expect(out).toMatch(/aria-selected="true"[^>]*tabindex="0"/);
+		expect(out.match(/tabindex="-1"/g)?.length).toBeGreaterThanOrEqual(2);
+	});
+
+	it("can focus the shown ask's heading, for after a decision", () => {
+		expect(html([approval()])).toMatch(/<h3 tabindex="-1"/);
+	});
+
 	it("says so when nothing is waiting", () => {
 		expect(html([])).toContain("Nothing is waiting for an OK.");
 	});

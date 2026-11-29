@@ -759,3 +759,78 @@ async fn renewal_is_refused_beyond_its_turn() {
         StatusCode::FORBIDDEN
     );
 }
+
+/// ORY-91: an approval decided after the turn token expired. The held token is refused on `/mcp`,
+/// renewal for the turn still waiting on the approval succeeds, and the approved call runs.
+#[tokio::test]
+#[ignore]
+async fn an_approval_decided_after_the_token_expired_runs_once_renewed() {
+    let s = app_store().await;
+    let t = tenant();
+    let conv = open_turn(&t).await;
+    let pool = admin_pool().await;
+    sqlx::query(
+        "insert into grants (tenant_id, principal_kind, principal_id, tool, standing, expires_at, granted_by) \
+         values ($1, 'agent', 'bot', 'web.submit_form', false, $2, 'admin')",
+    )
+    .bind(t.as_str())
+    .bind(OffsetDateTime::now_utc() + Duration::hours(1))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let backend = Arc::new(Recorder::default());
+    let app = app(s.clone(), backend.clone());
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let params = json!({
+        "name": "web.submit_form",
+        "arguments": { "url": "https://example.com/f", "fields": { "q": "x" } },
+    });
+
+    // Asked with a live token; the turn now pauses on the approval.
+    let asked = turn_token(&t, "ann", Some(conv), now + 300);
+    let (status, out) = rpc(&app, Some(&asked), "tools/call", params.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    assert_eq!(
+        out["result"]["structuredContent"]["status"],
+        "needs_approval"
+    );
+    let approval: Uuid = out["result"]["structuredContent"]["approval"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // Decided 11 minutes later: the same token, now expired.
+    let mut tx = s.begin(&t).await.unwrap();
+    assert!(
+        common::approve(&mut tx, approval, &MemberId::parse("ann").unwrap())
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+    let held = turn_token(&t, "ann", Some(conv), now - 360);
+    let (status, _) = rpc(&app, Some(&held), "tools/call", params.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(backend.0.load(Ordering::SeqCst), 0);
+
+    // eve renews before the call, and the approved call runs once.
+    let (status, body) = renew(&app, &held, "sess_1", EVE).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let fresh = body["assertion"].as_str().unwrap();
+    let (status, out) = rpc(&app, Some(fresh), "tools/call", params).await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    assert_eq!(out["result"]["isError"], false, "{out}");
+    assert_eq!(out["result"]["structuredContent"]["title"], "submitted");
+    assert_eq!(backend.0.load(Ordering::SeqCst), 1);
+
+    // Fail closed: a member removed while the approval waited renews nothing.
+    sqlx::query("delete from members where tenant_id = $1 and id = 'ann'")
+        .bind(t.as_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        renew(&app, &held, "sess_1", EVE).await.0,
+        StatusCode::FORBIDDEN
+    );
+}

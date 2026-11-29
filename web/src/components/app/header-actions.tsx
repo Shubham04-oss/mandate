@@ -37,6 +37,8 @@ export function HeaderAction({
 	children: ReactNode;
 }) {
 	const [open, setOpen] = useState(false);
+	// What's inside mounts on first open, so an ask counts as shown only once someone opened it.
+	const [opened, setOpened] = useState(false);
 	const box = useRef<HTMLDivElement>(null);
 	const trigger = useRef<HTMLButtonElement>(null);
 	const panelId = useId();
@@ -68,7 +70,10 @@ export function HeaderAction({
 				title={label}
 				aria-expanded={open}
 				aria-controls={panelId}
-				onClick={() => setOpen((o) => !o)}
+				onClick={() => {
+					setOpen((o) => !o);
+					setOpened(true);
+				}}
 				className={`relative grid size-8 cursor-pointer place-items-center rounded-full border-0 text-muted-foreground transition-colors duration-150 hover:bg-hover hover:text-foreground ${open ? "bg-active text-foreground" : "bg-transparent"}`}
 			>
 				<Icon name={icon} size={18} strokeWidth={1.8} />
@@ -80,9 +85,10 @@ export function HeaderAction({
 					{count}
 				</span>
 			</button>
-			{/* grows from the icon: rows 0fr to 1fr reach the panel's own height without measuring it */}
+			{/* grows from the icon: rows 0fr to 1fr reach the panel's own height without measuring it.
+			    Below the split the icon sits inset from the edge, so the panel spans the screen instead. */}
 			<div
-				className={`absolute top-[calc(100%+8px)] right-0 z-30 grid w-[380px] max-w-[calc(100vw-1.5rem)] origin-top-right rounded-[20px] bg-background rim-glass transition-[grid-template-rows,opacity,scale] duration-200 ease-out ${open ? "grid-rows-[1fr] opacity-100" : "pointer-events-none scale-95 grid-rows-[0fr] opacity-0"}`}
+				className={`fixed top-14 right-3 left-3 z-30 grid origin-top-right split:absolute split:top-[calc(100%+8px)] split:right-0 split:left-auto split:w-[380px] rounded-[20px] bg-background rim-glass transition-[grid-template-rows,opacity,scale] duration-200 ease-out ${open ? "grid-rows-[1fr] opacity-100" : "pointer-events-none scale-95 grid-rows-[0fr] opacity-0"}`}
 			>
 				<section
 					id={panelId}
@@ -91,7 +97,7 @@ export function HeaderAction({
 					className="min-h-0 overflow-hidden"
 				>
 					<div className="flex max-h-[min(520px,70dvh)] flex-col overflow-y-auto px-4 pt-3 pb-3.5">
-						{children}
+						{opened ? children : null}
 					</div>
 				</section>
 			</div>

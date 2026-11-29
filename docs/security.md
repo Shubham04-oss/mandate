@@ -51,7 +51,9 @@
   that is gone or inactive ends the session. Admin rights can lag a WorkOS change by that window.
 - If WorkOS can't be reached, the stored membership is used for up to 1 hour after the last good
   check, then requests answer 503 until WorkOS answers again. So stale admin rights last at most 1 hour.
-- The org picker comes before sign-in finishes, so it shows no tenant data (no people or agent counts).
+- The org picker comes before sign-in finishes, so it shows no tenant data: its orgs carry `summary: null`.
+  After sign-in, `/v1/me` counts people and agents only in the session's own tenant; the other orgs
+  carry `summary: null`, since reading them would cross tenants.
 - In Mandate, roles change through `PATCH /v1/org/members/{id}/role`, decided on WorkOS's current
   roles (the caller's and the target's), not the stored ones: an owner sets any role, an admin moves
   people between member and admin only, a member can't. Through Mandate the last WorkOS owner can't
@@ -76,6 +78,11 @@
   their linked channel accounts are unlinked, and `member.removed.v1` is published. A turn token
   for a removed member is neither renewed nor re-minted, and the gate refuses its next tool call. Removal needs WorkOS's current answer for that user in that
   org: an old event for someone active again, or an outage, removes no one.
+- A user deleted outright in WorkOS (`user.deleted` in the sync, ORY-96) leaves every tenant
+  that links them, one removal transaction per tenant; a replay finds no one to remove. WorkOS
+  never brings a deleted user id back, so this event is not re-checked. At the session re-check,
+  WorkOS not knowing the user removes them only while it still knows the org; not knowing either
+  (as a wrong environment's key gives) signs out and removes no one.
 - Grants a member gave others stay after they leave (`granted_by` still names them), so teammates
   don't lose access without warning.
 - A deleted team loses its members and grants; its bots are disabled, with their grants and unspent

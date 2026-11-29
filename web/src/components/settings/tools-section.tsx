@@ -55,6 +55,7 @@ import {
 	principalName,
 	searchChoices,
 } from "#/lib/grants.ts";
+import { scrollBehavior } from "#/lib/preferences.ts";
 
 const appRoute = getRouteApi("/_app");
 
@@ -344,7 +345,10 @@ function ToolCard({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: only when this tool's card first shows
 	useEffect(() => {
 		if (scrollOnMount)
-			box.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+			box.current?.scrollIntoView({
+				block: "nearest",
+				behavior: scrollBehavior(),
+			});
 	}, []);
 	// Opens with nobody chosen, or with whoever's grant ended.
 	const [allowing, setAllowing] = useState<{
