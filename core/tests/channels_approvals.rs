@@ -1021,8 +1021,8 @@ async fn the_sweep_skips_an_approval_being_decided_and_then_finds_it_decided() {
 async fn failing_publish() {
     let pool = common::admin_pool().await;
     sqlx::raw_sql(
-        // one lock for every test that adds a trigger to outbox: concurrent DDL on it fails
-        "begin; select pg_advisory_xact_lock(7331); \
+        // the grants lock of common::app_store: concurrent DDL on outbox fails one side
+        "begin; select pg_advisory_xact_lock(4242); \
          create or replace function test_fail_publish() returns trigger language plpgsql as $$ \
          begin if new.tenant_id like 'tfail-%' and new.type in ('approval.decided.v1', 'approval.expired.v1') \
          then raise exception 'publish failed (test)'; end if; return new; end $$; \

@@ -675,8 +675,8 @@ async fn a_failed_handoff_write_leaves_the_agent_driving() {
     let w = World::new().await;
     // Fails the handoff's task event for tenants named `thofail-…`.
     sqlx::raw_sql(
-        // one lock for every test that adds a trigger to outbox: concurrent DDL on it fails
-        "begin; select pg_advisory_xact_lock(7331); \
+        // the grants lock of common::app_store: concurrent DDL on outbox fails one side
+        "begin; select pg_advisory_xact_lock(4242); \
          create or replace function test_fail_handoff_publish() returns trigger language plpgsql as $$ \
          begin if new.tenant_id like 'thofail-%' and new.type = 'tool_task.created.v1' \
          then raise exception 'publish failed (test)'; end if; return new; end $$; \
@@ -715,8 +715,8 @@ async fn a_handoff_whose_commit_fails_turns_automation_back_on() {
     let w = World::new().await;
     // Fails at commit, after AgentCore was told, for tenants named `thocommit-…`.
     sqlx::raw_sql(
-        // one lock for every test that adds a trigger to outbox: concurrent DDL on it fails
-        "begin; select pg_advisory_xact_lock(7331); \
+        // the grants lock of common::app_store: concurrent DDL on outbox fails one side
+        "begin; select pg_advisory_xact_lock(4242); \
          create or replace function test_fail_handoff_commit() returns trigger language plpgsql as $$ \
          begin if new.tenant_id like 'thocommit-%' \
          then raise exception 'commit failed (test)'; end if; return new; end $$; \

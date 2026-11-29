@@ -790,8 +790,8 @@ async fn the_web_forgets_for_the_writer_or_an_admin_only() {
 /// A trigger that makes memory events fail for tenants named `tmemfail-…`.
 async fn failing_publish() {
     sqlx::raw_sql(
-        // one lock for every test that adds a trigger to outbox: concurrent DDL on it fails
-        "begin; select pg_advisory_xact_lock(7331); \
+        // the grants lock of common::app_store: concurrent DDL on outbox fails one side
+        "begin; select pg_advisory_xact_lock(4242); \
          create or replace function test_fail_memory_publish() returns trigger language plpgsql as $$ \
          begin if new.tenant_id like 'tmemfail-%' and new.type like 'memory.%' \
          then raise exception 'publish failed (test)'; end if; return new; end $$; \
