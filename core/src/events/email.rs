@@ -7,7 +7,7 @@
 //! keeps its claim and the others go on; a crash between SES and our commit leaves the claim, so
 //! that one email is not retried. Addresses reach only SES, never an event, log or span.
 use super::{EmailTemplate, Envelope, Event, Handler, HandlerError, Source, publish};
-use crate::api::approvals;
+use crate::api::approvals::{self, Decider};
 use crate::email::templates::Templates;
 use crate::email::{Mail, MailError, Mailer, Names, address_hash, expires_in};
 use crate::store::{Store, StoreError, Tx};
@@ -80,6 +80,7 @@ impl Handler for Email {
 }
 
 type NamesRow = (
+    String,
     OffsetDateTime,
     Option<String>,
     Option<String>,
@@ -88,6 +89,15 @@ type NamesRow = (
     Option<String>,
     String,
 );
+
+/// Who to email: every decider but the one who asked, who knows already and still sees it in the
+/// app. Empty when the requester is the only decider, as when they ask their own agent.
+fn recipients(deciders: Vec<Decider>, requested_by: &str) -> Vec<Decider> {
+    deciders
+        .into_iter()
+        .filter(|d| d.member.as_str() != requested_by)
+        .collect()
+}
 
 fn nonempty(s: Option<String>) -> Option<String> {
     s.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
@@ -125,7 +135,7 @@ impl Email {
             return Ok(());
         }
         let row: NamesRow = sqlx::query_as(
-            "select a.expires_at, req.name, req.workos_user_id, g.name, g.kind, team.name, \
+            "select a.requested_by, a.expires_at, req.name, req.workos_user_id, g.name, g.kind, team.name, \
              t.workos_org_id from approvals a \
              join agents g on g.tenant_id = a.tenant_id and g.id = a.agent \
              join tenants t on t.id = a.tenant_id \
@@ -137,7 +147,20 @@ impl Email {
         .fetch_one(&mut **tx)
         .await
         .map_err(StoreError::from)?;
-        let (expires_at, requester, requester_workos, agent_name, kind, team, workos_org) = row;
+        let (
+            requested_by,
+            expires_at,
+            requester,
+            requester_workos,
+            agent_name,
+            kind,
+            team,
+            workos_org,
+        ) = row;
+        let deciders = recipients(deciders, &requested_by);
+        if deciders.is_empty() {
+            return Ok(());
+        }
         let organization = self.names.organization(&workos_org).await.map_err(retry)?;
         let suppressed: Vec<Vec<u8>> = sqlx::query_scalar(
             "select address_hash from email_suppressions where address_hash = any($1)",
@@ -305,7 +328,27 @@ impl Email {
 
 #[cfg(test)]
 mod tests {
-    use super::agent_names;
+    use super::{Decider, agent_names, recipients};
+    use crate::ids::MemberId;
+
+    #[test]
+    fn the_requester_is_left_out_and_the_other_deciders_kept() {
+        let d = |m: &str| Decider {
+            member: MemberId::parse(m).unwrap(),
+            email: format!("{m}@example.com"),
+        };
+        let ids = |v: Vec<Decider>| {
+            v.into_iter()
+                .map(|d| d.member.as_str().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(recipients(vec![d("ann")], "ann").is_empty());
+        assert_eq!(
+            ids(recipients(vec![d("ann"), d("cy"), d("dee")], "cy")),
+            ["ann", "dee"]
+        );
+        assert_eq!(ids(recipients(vec![d("cy")], "bob")), ["cy"]);
+    }
 
     #[test]
     fn an_agent_reads_right_at_the_start_of_a_sentence_and_inside_one() {

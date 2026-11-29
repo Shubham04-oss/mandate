@@ -367,6 +367,31 @@ async fn names_come_from_people_and_teams_and_read_right_mid_sentence() {
 
 #[tokio::test]
 #[ignore]
+async fn the_requester_is_never_emailed_about_their_own_ask() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let r = rig(s.clone());
+    // Ann asks her own agent: she is its only decider, so no one is emailed...
+    let id = ask(&s, &t, "ann-bot", "ann", json!({ "n": 1 })).await;
+    assert_eq!(
+        r.deliver(&r.delivery(&t, id, "ann-bot")).await,
+        Outcome::Handled
+    );
+    assert!(r.mail.to().is_empty());
+    // ...yet she still may decide it in the app.
+    let now = OffsetDateTime::now_utc();
+    let mut tx = s.begin(&t).await.unwrap();
+    let may: Vec<_> = deciders(&mut tx, id, now)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|d| d.member.as_str().to_owned())
+        .collect();
+    assert_eq!(may, ["ann"]);
+}
+
+#[tokio::test]
+#[ignore]
 async fn a_redelivery_or_a_lost_commit_never_sends_twice() {
     let s = app_store().await;
     let t = org(&s).await;
