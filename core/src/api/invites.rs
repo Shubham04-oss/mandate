@@ -272,11 +272,12 @@ async fn resend(
     tracing::Span::current().record("invitation", id.as_str());
     burst(&s, &session).await?;
     let c = caller(&s, &session).await?;
-    pending(&s, &c, &id).await?;
+    let found = pending(&s, &c, &id).await?;
     hourly(&s, &session).await?;
+    // keyed by the id WorkOS returned, so a differently written path id can't reset the count
     window(
         &s,
-        &format!("invites-resend:{}:{}", session.tenant, id.as_str()),
+        &format!("invites-resend:{}:{}", session.tenant, found.id.as_str()),
         RESENDS_PER_HOUR,
     )
     .await?;
