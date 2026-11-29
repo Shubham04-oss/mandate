@@ -486,6 +486,60 @@ async fn starter_only_forwards_no_other_members_message() {
     assert_eq!(forwarded(&e).len(), 2);
 }
 
+/// ORY-100: before eve reports the thread's session, its opener (recorded when the gateway binds
+/// the thread) is the starter; a thread whose opener is unknown forwards no one.
+#[tokio::test]
+#[ignore]
+async fn starter_only_holds_before_eve_reports_and_fails_closed_without_an_opener() {
+    let e = env().await;
+    add_member(&e.s, &e.t, "cy", "Cy", false).await;
+    link(&e.s, &e.t, "cy", &format!("{}:UCY", e.team)).await;
+    assert_eq!(
+        event(&e, mention("UANN", "8.1"), "Ev8a").await,
+        StatusCode::OK
+    );
+    let pool = common::admin_pool().await;
+    let (thread, space): (Uuid, String) =
+        sqlx::query_as("select id, space from channel_threads where installation = $1")
+            .bind(e.inst)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query(
+        "insert into settings (tenant_id, scope, scope_id, name, value, updated_by) \
+         values ($1, 'space', $2, 'threads.multiplayer', '\"starter_only\"', 'ann')",
+    )
+    .bind(e.t.as_str())
+    .bind(&space)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let reply = |user: &str, ts: &str| {
+        json!({ "type": "message", "user": user, "channel": "C1", "channel_type": "channel",
+                "ts": ts, "thread_ts": "8.1", "text": "me too" })
+    };
+    // No conversation is bound yet: Cy is still not the starter.
+    assert_eq!(event(&e, reply("UCY", "8.2"), "Ev8b").await, StatusCode::OK);
+    assert_eq!(forwarded(&e).len(), 1, "Cy is not the opener");
+    assert_eq!(
+        event(&e, reply("UANN", "8.3"), "Ev8c").await,
+        StatusCode::OK
+    );
+    assert_eq!(forwarded(&e).len(), 2);
+    // A thread whose opener is unknown (bound before openers were recorded) forwards no one.
+    sqlx::query("update channel_threads set opener = null where id = $1")
+        .bind(thread)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        event(&e, reply("UANN", "8.4"), "Ev8d").await,
+        StatusCode::OK
+    );
+    assert_eq!(event(&e, reply("UCY", "8.5"), "Ev8e").await, StatusCode::OK);
+    assert_eq!(forwarded(&e).len(), 2, "no opener: nobody is forwarded");
+}
+
 fn interaction(team: &str, action: &str, value: &str) -> Vec<u8> {
     let payload = json!({
         "type": "block_actions", "team": { "id": team }, "user": { "id": "UANN" },
