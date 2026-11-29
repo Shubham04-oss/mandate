@@ -11,7 +11,7 @@ pub mod sign;
 pub use consume::{Consumer, Handler, HandlerError, consumer};
 pub use run::start;
 
-use crate::ids::{AgentId, MemberId, TenantId};
+use crate::ids::{AgentId, InvitationId, MemberId, TenantId};
 use crate::store::{StoreError, Tx};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -313,6 +313,26 @@ pub enum Event {
         member: MemberId,
         template: EmailTemplate,
     },
+    /// A WorkOS invitation to the organization was sent, for `role` on joining.
+    #[serde(rename = "invite.sent.v1")]
+    InviteSent {
+        #[schemars(with = "String")]
+        invitation: InvitationId,
+        role: Role,
+        actor: Actor,
+    },
+    #[serde(rename = "invite.resent.v1")]
+    InviteResent {
+        #[schemars(with = "String")]
+        invitation: InvitationId,
+        actor: Actor,
+    },
+    #[serde(rename = "invite.revoked.v1")]
+    InviteRevoked {
+        #[schemars(with = "String")]
+        invitation: InvitationId,
+        actor: Actor,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -340,6 +360,9 @@ impl Event {
             Event::EmailSent { .. } => "email.sent.v1",
             Event::EmailBounced { .. } => "email.bounced.v1",
             Event::EmailComplained { .. } => "email.complained.v1",
+            Event::InviteSent { .. } => "invite.sent.v1",
+            Event::InviteResent { .. } => "invite.resent.v1",
+            Event::InviteRevoked { .. } => "invite.revoked.v1",
         }
     }
 
@@ -363,7 +386,8 @@ impl Event {
 
 impl Event {
     /// The member and actor of a people-lifecycle event, which `publish` also records in
-    /// `lifecycle_log`; `None` for every other event.
+    /// `lifecycle_log`; `None` for every other event. Invites are not joins or leaves (the
+    /// invitee is no member yet): the join is logged by `member.created.v1` on acceptance.
     fn lifecycle(&self) -> Option<(Option<&MemberId>, &Actor)> {
         match self {
             Event::MemberCreated { member, actor }
@@ -496,8 +520,21 @@ pub(crate) fn samples() -> Vec<Event> {
             template: EmailTemplate::ApprovalRequested,
         },
         Event::EmailComplained {
-            member: m,
+            member: m.clone(),
             template: EmailTemplate::ApprovalRequested,
+        },
+        Event::InviteSent {
+            invitation: InvitationId::parse("invitation_01HXYZ").unwrap(),
+            role: Role::Admin,
+            actor: Actor::Member(m.clone()),
+        },
+        Event::InviteResent {
+            invitation: InvitationId::parse("invitation_01HXYZ").unwrap(),
+            actor: Actor::Member(m.clone()),
+        },
+        Event::InviteRevoked {
+            invitation: InvitationId::parse("invitation_01HXYZ").unwrap(),
+            actor: Actor::Member(m),
         },
     ]
 }
@@ -510,7 +547,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 18, "add every new variant to samples()");
+        assert_eq!(all.len(), 21, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -566,6 +603,8 @@ mod tests {
             // email.*: which template (an enum) and the event that caused the send (an id).
             "template",
             "cause",
+            // invite.*: the WorkOS invitation id.
+            "invitation",
         ];
         fn walk(v: &Value) {
             match v {

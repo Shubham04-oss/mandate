@@ -123,6 +123,8 @@ Owns every decision and every credential path. Modes of one binary (`mandate ser
   minute (see `docs/security.md`, Removal). The core verifies WorkOS access tokens against WorkOS's published keys,
   then mints its own assertion: WorkOS proves the person, Mandate decides access. Slack and Teams
   users are linked to members once, through a WorkOS sign-in.
+  Owners and admins invite people through WorkOS invitations the core sends (`/v1/org/invites`);
+  the invitation, its token and accept link stay in WorkOS.
   *Owner's decision (2026-11-21):* the sign-in UI is Mandate's own, built on WorkOS's headless APIs
   called through the core: an email magic code, and SSO through the customer's identity provider.
   No custom domain. The web app never calls WorkOS directly. *Updated by the owner (2026-11-21):*

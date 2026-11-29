@@ -60,9 +60,14 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `email.sent.v1` | `member`, `template`, `cause` | the `email` subscriber, once SES accepts an email (`cause` is the event that asked for it) | `posthog` |
 | `email.bounced.v1` | `member`, `template` | the SES feedback reader, on a permanent bounce | `posthog` |
 | `email.complained.v1` | `member`, `template` | the SES feedback reader, on a complaint | `posthog` |
+| `invite.sent.v1` | `invitation`, `role`, `actor` | `api::invites` (send), once WorkOS has the invitation | `posthog` |
+| `invite.resent.v1` | `invitation`, `actor` | `api::invites` (resend) | `posthog` |
+| `invite.revoked.v1` | `invitation`, `actor` | `api::invites` (revoke) | `posthog` |
 
 `member.*` and `organization.created.v1` are also written to `lifecycle_log` in the same
-transaction. `email.bounced.v1` and `email.complained.v1` come from outside (SES, through
+transaction. `invite.*` are not: an invitee is no member yet. The invitation email is sent from WorkOS's own
+`invitation.created` and `invitation.resent` events (ORY-60), never from `invite.*`, so an invite
+sent from the WorkOS dashboard gets one too and none gets two. `email.bounced.v1` and `email.complained.v1` come from outside (SES, through
 the feedback queue only its EventBridge rule may write to) and are published by the core after it
 suppresses the address, as rule 8 of ORY-70 asks of outside sources. Subscribers and the types they take are `local.consumers` in
 `infra/envs/dev/events.tf`; the `email` subscriber exists only while `email_enabled` is on.

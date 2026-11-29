@@ -149,6 +149,23 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             props.insert("setting".into(), setting.into());
             ("settings_changed", Some(by.as_str()))
         }
+        Event::InviteSent {
+            invitation,
+            role,
+            actor,
+        } => {
+            props.insert("invitation_id".into(), invitation.as_str().into());
+            props.insert("role".into(), role.as_str().into());
+            ("invite_sent", actor_member(actor, &mut props))
+        }
+        Event::InviteResent { invitation, actor } | Event::InviteRevoked { invitation, actor } => {
+            props.insert("invitation_id".into(), invitation.as_str().into());
+            let name = match event {
+                Event::InviteResent { .. } => "invite_resent",
+                _ => "invite_revoked",
+            };
+            (name, actor_member(actor, &mut props))
+        }
     };
     props.insert(
         "$groups".into(),
@@ -330,6 +347,44 @@ pub(crate) mod tests {
             assert_eq!(c["distinct_id"], "m1", "{name}");
             assert!(c["properties"].get("$process_person_profile").is_none());
             assert_eq!(c["properties"].get(prop).and_then(Value::as_str), value);
+        }
+    }
+
+    #[test]
+    fn invite_events_are_the_inviters_own() {
+        let m = crate::ids::MemberId::parse("m1").unwrap();
+        let inv = crate::ids::InvitationId::parse("invitation_01HX").unwrap();
+        let sent = Event::InviteSent {
+            invitation: inv.clone(),
+            role: crate::events::Role::Owner,
+            actor: Actor::Member(m.clone()),
+        };
+        let c = capture(&env(&sent), &sent);
+        assert_eq!(c["event"], "invite_sent");
+        assert_eq!(c["distinct_id"], "m1");
+        assert_eq!(c["properties"]["invitation_id"], "invitation_01HX");
+        assert_eq!(c["properties"]["role"], "owner");
+        assert_eq!(c["properties"]["actor_kind"], "member");
+        for (event, name) in [
+            (
+                Event::InviteResent {
+                    invitation: inv.clone(),
+                    actor: Actor::Member(m.clone()),
+                },
+                "invite_resent",
+            ),
+            (
+                Event::InviteRevoked {
+                    invitation: inv.clone(),
+                    actor: Actor::Member(m.clone()),
+                },
+                "invite_revoked",
+            ),
+        ] {
+            let c = capture(&env(&event), &event);
+            assert_eq!(c["event"], name);
+            assert_eq!(c["distinct_id"], "m1");
+            assert_eq!(c["properties"]["invitation_id"], "invitation_01HX");
         }
     }
 

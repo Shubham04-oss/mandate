@@ -58,6 +58,12 @@
   stop being owner (role changes are serialized per org to keep that true); WorkOS's dashboard can
   still do it. WorkOS changes first and is the source of truth; a member who never signed in has no
   WorkOS user, so their role can't be changed until they do.
+- Invites (`/v1/org/invites`) follow the same rules, on WorkOS's current role: an owner invites
+  with any role, an admin as member or admin only, a member can't; listing (it shows invitees'
+  emails), resending and revoking are for owners and admins, and only an owner resends or revokes
+  an owner invite. Another organization's invitation reads as not found. Each person sends at most
+  30 invitations (sends and resends) an hour. The invite token and accept link never leave WorkOS
+  and the invitation email path: no response, event, log or span carries them.
 
 ## Removal
 

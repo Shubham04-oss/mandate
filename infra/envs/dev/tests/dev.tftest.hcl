@@ -652,6 +652,7 @@ run "each_consumer_has_a_fifo_queue_with_a_dead_letter_queue" {
       "member.role_changed.v1",
       "organization.created.v1", "member.signed_up.v1", "member.signed_in.v1", "organization.chosen.v1",
       "setting.changed.v1", "email.sent.v1", "email.bounced.v1", "email.complained.v1",
+      "invite.sent.v1", "invite.resent.v1", "invite.revoked.v1",
     ]) && awscc_eventsv2_subscriber.consumer["posthog"].filter_configuration.filters[0].scope == "SYSTEM_METADATA"
     error_message = "posthog receives every core event type, matched on the trusted detail type"
   }
