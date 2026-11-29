@@ -8,6 +8,25 @@ const DECISION = "mandate/decision";
 
 export type Listing = Map<string, "run" | "ask">;
 
+/** A 401 or 403 from the core: it no longer accepts this turn (expired, or the member removed). */
+export class CoreRefused extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super(`core refused the turn (${status})`);
+    this.name = "CoreRefused";
+    this.status = status;
+  }
+}
+
+/** Throws on a non-2xx answer; a 401 or 403 as `CoreRefused`, so the person hears what happened. */
+export function checkCoreAnswer(res: Response, what: string): void {
+  if (res.ok) return;
+  if (res.status === 401 || res.status === 403) throw new CoreRefused(res.status);
+  throw new Error(`${what} answered ${res.status}`);
+}
+
+const EXPIRED = "This request has expired, possibly because the approval took too long. Ask again.";
+
 /** The core's MCP URL, read at call time; no fallback, so a missing setting fails loudly. */
 export function coreMcpUrl(): string {
   const url = process.env.MANDATE_CORE_MCP_URL;
@@ -39,7 +58,7 @@ export async function listTools(
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
     signal,
   });
-  if (!res.ok) throw new Error(`core tool listing answered ${res.status}`);
+  checkCoreAnswer(res, "core tool listing");
   const body = (await res.json()) as {
     result?: { tools?: { name?: unknown; _meta?: Record<string, unknown> }[] };
   };
@@ -95,7 +114,9 @@ export async function approvalFor(
   let listing: Listing;
   try {
     listing = await list();
-  } catch {
+  } catch (e) {
+    // Status only, never the core's message: it could carry request detail.
+    if (e instanceof CoreRefused) return { type: "denied", reason: EXPIRED };
     return { type: "denied", reason: "The core could not be reached." };
   }
   const decision = listing.get(toolName.slice(prefix.length));
