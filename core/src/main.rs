@@ -233,10 +233,10 @@ async fn serve() -> Result<()> {
         .into_iter()
         .collect();
     consumers.extend(posthog()?);
-    let (email, feedback) = email(&store, &aws, workos_client)?.unzip();
+    let (email, email_tasks) = email(&store, &aws, workos_client)?.unzip();
     consumers.extend(email);
     let mut events = mandate::events::start(&store, &aws, consumers).await?;
-    events.extend(feedback.flatten());
+    events.extend(email_tasks.into_iter().flatten());
     let mut app = router(state).route("/healthz", axum::routing::get(|| async { "ok" }));
     if let Some(web_api) = web_api {
         app = app.merge(web_api);
@@ -285,20 +285,15 @@ fn posthog_client() -> Result<Option<Posthog>> {
     Ok(Some(Posthog::new(&host, key)?))
 }
 
-/// Email through SES and its bounce and complaint feedback; off unless
-/// `MANDATE_EMAIL_CONFIGURATION_SET` is set, and then it needs its templates, WorkOS (for
-/// organization names) and the web origin (for links).
-#[allow(clippy::type_complexity)]
+/// Email through SES: the event subscriber, the auth and invitation emails from WorkOS's events,
+/// and bounce and complaint feedback; off unless `MANDATE_EMAIL_CONFIGURATION_SET` is set, and
+/// then it needs its templates, WorkOS (for codes and names) and the web origin (for links).
 fn email(
     store: &Store,
     aws: &aws_config::SdkConfig,
     workos: Option<workos::Client>,
-) -> Result<
-    Option<(
-        mandate::events::Consumer,
-        Option<tokio::task::JoinHandle<()>>,
-    )>,
-> {
+) -> Result<Option<(mandate::events::Consumer, Vec<tokio::task::JoinHandle<()>>)>> {
+    use mandate::email::auth::{AuthMail, WorkosAuth};
     use mandate::email::{Ses, WorkosNames, feedback, templates::Templates};
     use mandate::events::email::{Email, TEMPLATES};
     let Ok(configuration_set) = env("MANDATE_EMAIL_CONFIGURATION_SET") else {
@@ -306,30 +301,39 @@ fn email(
         return Ok(None);
     };
     let dir = std::env::var("MANDATE_EMAIL_TEMPLATES").unwrap_or_else(|_| "/app/emails".into());
-    let templates = Templates::load(Path::new(&dir), TEMPLATES)?;
+    let required = [TEMPLATES, mandate::email::auth::TEMPLATES].concat();
+    let templates = Arc::new(Templates::load(Path::new(&dir), &required)?);
     let workos = workos.ok_or("email needs WORKOS_API_KEY and WORKOS_CLIENT_ID")?;
+    let web_origin = env("MANDATE_WEB_ORIGIN")?;
+    let ses: Arc<Ses> = Arc::new(Ses::new(aws, configuration_set));
+    let names = Arc::new(WorkosNames(workos.clone()));
     let handler = Email::new(
         store.clone(),
-        Arc::new(templates),
-        Arc::new(Ses::new(aws, configuration_set)),
-        Arc::new(WorkosNames(workos)),
-        &env("MANDATE_WEB_ORIGIN")?,
+        templates.clone(),
+        ses.clone(),
+        names.clone(),
+        &web_origin,
     );
-    let feedback = match env("MANDATE_EMAIL_FEEDBACK_QUEUE") {
-        Ok(queue) => Some(tokio::spawn(feedback::run(
+    let auth = AuthMail::new(
+        store.clone(),
+        templates,
+        ses,
+        names,
+        Arc::new(WorkosAuth(workos)),
+        &web_origin,
+    );
+    let mut tasks = vec![tokio::spawn(auth.run())];
+    match env("MANDATE_EMAIL_FEEDBACK_QUEUE") {
+        Ok(queue) => tasks.push(tokio::spawn(feedback::run(
             store.clone(),
             aws_sdk_sqs::Client::new(aws),
             queue,
         ))),
         Err(_) => {
-            tracing::warn!("MANDATE_EMAIL_FEEDBACK_QUEUE not set: bounces are not suppressed");
-            None
+            tracing::warn!("MANDATE_EMAIL_FEEDBACK_QUEUE not set: bounces are not suppressed")
         }
-    };
-    Ok(Some((
-        mandate::events::consumer("email", handler),
-        feedback,
-    )))
+    }
+    Ok(Some((mandate::events::consumer("email", handler), tasks)))
 }
 
 /// The web app's API, and the agent conversations when eve is configured; off unless WorkOS

@@ -1,5 +1,6 @@
 //! Email out through SES Mumbai, and what comes back (bounces, complaints). The subscriber that
 //! decides who gets what is `events::email`; nothing here knows why an email is sent.
+pub mod auth;
 pub mod feedback;
 pub mod templates;
 

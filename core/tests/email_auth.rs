@@ -1,0 +1,455 @@
+//! Auth and invitation emails from WorkOS's events. Live: need DATABASE_URL (a superuser),
+//! `--ignored`.
+mod common;
+use async_trait::async_trait;
+use common::{admin_pool, app_store};
+use mandate::email::auth::{AuthMail, AuthSource, Body, Message, TEMPLATES, WorkosEvent};
+use mandate::email::templates::Templates;
+use mandate::email::{Mail, MailError, Mailer, Names, address_hash};
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+use time::OffsetDateTime;
+
+/// The cursor is one row for the whole database, so these tests take turns.
+static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[derive(Default)]
+struct Outbox {
+    sent: Mutex<Vec<Mail>>,
+    refuse: Mutex<usize>,
+    reject: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl Mailer for Outbox {
+    async fn send(&self, mail: &Mail) -> Result<(), MailError> {
+        if self.reject.lock().unwrap().contains(&mail.to) {
+            return Err(MailError::Rejected("MessageRejected".into()));
+        }
+        let mut refuse = self.refuse.lock().unwrap();
+        if *refuse > 0 {
+            *refuse -= 1;
+            return Err(MailError::Retryable("TooManyRequestsException".into()));
+        }
+        self.sent.lock().unwrap().push(mail.clone());
+        Ok(())
+    }
+}
+
+impl Outbox {
+    fn to(&self) -> Vec<String> {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|m| m.to.clone())
+            .collect()
+    }
+}
+
+struct Acme;
+
+#[async_trait]
+impl Names for Acme {
+    async fn organization(&self, _: &str) -> Result<String, MailError> {
+        Ok("Acme & Co".into())
+    }
+
+    async fn person(&self, workos_user: &str) -> Option<String> {
+        (workos_user == "user_eve").then(|| "Eve Ito".to_owned())
+    }
+}
+
+/// One stored object per event: (event, email, minutes until it expires, body).
+type Stored = (WorkosEvent, String, i64, fn() -> Body);
+
+/// WorkOS as the loop sees it: events after a cursor, and each event's object.
+struct Fake {
+    stored: Vec<Stored>,
+    /// Every `since` the loop asked with (only when it had no cursor).
+    since: Mutex<Vec<OffsetDateTime>>,
+}
+
+#[async_trait]
+impl AuthSource for Fake {
+    async fn events(
+        &self,
+        after: Option<&str>,
+        since: OffsetDateTime,
+    ) -> Result<Vec<WorkosEvent>, MailError> {
+        if after.is_none() {
+            self.since.lock().unwrap().push(since);
+        }
+        Ok(self
+            .stored
+            .iter()
+            .map(|(e, ..)| e.clone())
+            .filter(|e| after.is_none_or(|a| e.id.as_str() > a))
+            .collect())
+    }
+
+    async fn message(&self, event: &WorkosEvent) -> Result<Option<Message>, MailError> {
+        Ok(self
+            .stored
+            .iter()
+            .find(|(e, ..)| e == event)
+            .map(|(_, email, minutes, body)| Message {
+                email: email.clone(),
+                expires_at: OffsetDateTime::now_utc() + time::Duration::minutes(*minutes),
+                body: body(),
+            }))
+    }
+}
+
+/// A unique run prefix, so event ids from earlier runs never collide; ids sort by `n`.
+fn ev(run: &str, n: u32, kind: &str) -> WorkosEvent {
+    WorkosEvent {
+        id: format!("event_{run}_{n:03}"),
+        kind: kind.into(),
+        object: format!("obj_{run}_{n}"),
+    }
+}
+
+/// Templates with every placeholder each real one uses, in each part.
+fn templates() -> Arc<Templates> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut manifest = serde_json::Map::new();
+    for (name, placeholders) in TEMPLATES {
+        let all: Vec<String> = placeholders
+            .iter()
+            .map(|p| format!("{{{{{p}}}}}"))
+            .collect();
+        let all = all.join("|");
+        manifest.insert(
+            (*name).into(),
+            json!({"subject": format!("{name}: {all}"), "placeholders": placeholders}),
+        );
+        std::fs::write(
+            dir.path().join(format!("{name}.html")),
+            format!("<p>{all}</p>"),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join(format!("{name}.txt")), &all).unwrap();
+    }
+    std::fs::write(
+        dir.path().join("manifest.json"),
+        serde_json::Value::Object(manifest).to_string(),
+    )
+    .unwrap();
+    Arc::new(Templates::load(dir.path(), TEMPLATES).unwrap())
+}
+
+/// The real built emails (`cd emails && npm run build`) fill with what the loop provides.
+#[test]
+fn the_built_auth_templates_load_when_present() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../emails/dist");
+    if !dir.join("manifest.json").exists() {
+        eprintln!("emails/dist not built: skipped");
+        return;
+    }
+    let t = Templates::load(&dir, TEMPLATES).unwrap();
+    for (name, placeholders) in TEMPLATES {
+        let values: Vec<(&str, &str)> = placeholders.iter().map(|n| (*n, "x")).collect();
+        let filled = t.get(name).unwrap().fill(&values).unwrap();
+        assert!(
+            !filled.html.contains("{{") && !filled.text.contains("{{"),
+            "{name}"
+        );
+    }
+}
+
+struct Rig {
+    loop_: AuthMail,
+    mail: Arc<Outbox>,
+    fake: Arc<Fake>,
+}
+
+async fn rig(stored: Vec<Stored>) -> Rig {
+    let store = app_store().await;
+    // A fresh stream for each test: no cursor yet.
+    sqlx::query("delete from auth_email_cursor")
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+    let mail = Arc::new(Outbox::default());
+    let fake = Arc::new(Fake {
+        stored,
+        since: Mutex::default(),
+    });
+    let loop_ = AuthMail::new(
+        store,
+        templates(),
+        mail.clone(),
+        Arc::new(Acme),
+        fake.clone(),
+        "https://app.example.com/",
+    );
+    Rig { loop_, mail, fake }
+}
+
+async fn cursor() -> Option<String> {
+    sqlx::query_scalar("select after from auth_email_cursor")
+        .fetch_optional(&admin_pool().await)
+        .await
+        .unwrap()
+}
+
+fn run_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..12].to_owned()
+}
+
+#[tokio::test]
+#[ignore]
+async fn each_event_sends_its_email_with_ids_only_tags() {
+    let _turn = TURN.lock().await;
+    let r = run_id();
+    let rig = rig(vec![
+        (
+            ev(&r, 1, "magic_auth.created"),
+            "a@acme.com".into(),
+            10,
+            || Body::Code("123456".into()),
+        ),
+        (
+            ev(&r, 2, "email_verification.created"),
+            "b@acme.com".into(),
+            10,
+            || Body::Code("654321".into()),
+        ),
+        (
+            ev(&r, 3, "password_reset.created"),
+            "c@acme.com".into(),
+            30,
+            || Body::Reset("tok/en+1".into()),
+        ),
+        (
+            ev(&r, 4, "invitation.created"),
+            "d@acme.com".into(),
+            60 * 24 * 7,
+            || Body::Invitation {
+                token: "inv1".into(),
+                organization: Some("org_1".into()),
+                inviter: Some("user_eve".into()),
+                pending: true,
+            },
+        ),
+        (
+            ev(&r, 5, "invitation.resent"),
+            "e@acme.com".into(),
+            60,
+            || Body::Invitation {
+                token: "inv2".into(),
+                organization: Some("org_1".into()),
+                inviter: None,
+                pending: true,
+            },
+        ),
+    ])
+    .await;
+    let now = OffsetDateTime::now_utc();
+    assert_eq!(rig.loop_.run_once(now).await.unwrap(), 5);
+    let sent = rig.mail.sent.lock().unwrap().clone();
+    assert_eq!(
+        rig.mail.to(),
+        [
+            "a@acme.com",
+            "b@acme.com",
+            "c@acme.com",
+            "d@acme.com",
+            "e@acme.com"
+        ]
+    );
+    assert_eq!(sent[0].text, "a@acme.com|123456|10 minutes");
+    assert!(sent[0].subject.starts_with("sign-in-code:"));
+    assert_eq!(sent[1].text, "b@acme.com|654321|10 minutes");
+    assert!(sent[1].subject.starts_with("verify-email:"));
+    // The token is query-encoded, and the link points into the app.
+    assert_eq!(
+        sent[2].text,
+        "c@acme.com|https://app.example.com/reset-password?token=tok%2Fen%2B1|30 minutes"
+    );
+    assert_eq!(
+        sent[3].text,
+        "d@acme.com|Eve Ito|Acme & Co|https://app.example.com/invite?token=inv1|7 days"
+    );
+    assert!(sent[3].html.contains("Acme &amp; Co"));
+    // From the WorkOS dashboard: no inviter.
+    assert!(sent[4].text.starts_with("e@acme.com|A teammate|"));
+    for m in &sent {
+        let keys: Vec<&str> = m.tags.iter().map(|(k, _)| *k).collect();
+        assert_eq!(keys, ["template", "event"]);
+        for (_, v) in &m.tags {
+            for secret in ["@", "123456", "654321", "tok", "inv1", "inv2"] {
+                assert!(!v.contains(secret), "{v}");
+            }
+        }
+    }
+    assert_eq!(cursor().await, Some(format!("event_{r}_005")));
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_email_is_never_sent_twice_even_from_the_start_again() {
+    let _turn = TURN.lock().await;
+    let r = run_id();
+    let rig = rig(vec![(
+        ev(&r, 1, "magic_auth.created"),
+        "a@acme.com".into(),
+        10,
+        || Body::Code("111111".into()),
+    )])
+    .await;
+    let now = OffsetDateTime::now_utc();
+    assert_eq!(rig.loop_.run_once(now).await.unwrap(), 1);
+    // Nothing new after the cursor.
+    assert_eq!(rig.loop_.run_once(now).await.unwrap(), 0);
+    // A lost cursor replays the event, and its claim stops the second send.
+    sqlx::query("delete from auth_email_cursor")
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+    assert_eq!(rig.loop_.run_once(now).await.unwrap(), 0);
+    assert_eq!(rig.mail.to(), ["a@acme.com"]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn expired_withdrawn_and_suppressed_are_skipped_and_passed() {
+    let _turn = TURN.lock().await;
+    let r = run_id();
+    let suppressed = format!("bounced-{r}@acme.com");
+    sqlx::query(
+        "insert into email_suppressions (address_hash, reason) values ($1, 'bounce') \
+         on conflict do nothing",
+    )
+    .bind(address_hash(&suppressed))
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    let rig = rig(vec![
+        // Read too late: the code has expired.
+        (
+            ev(&r, 1, "magic_auth.created"),
+            "a@acme.com".into(),
+            -1,
+            || Body::Code("1".into()),
+        ),
+        (
+            ev(&r, 2, "invitation.created"),
+            "b@acme.com".into(),
+            60,
+            || Body::Invitation {
+                token: "t".into(),
+                organization: Some("org_1".into()),
+                inviter: None,
+                pending: false,
+            },
+        ),
+        (
+            ev(&r, 3, "password_reset.created"),
+            suppressed.clone(),
+            30,
+            || Body::Reset("t".into()),
+        ),
+        // An invitation to no organization: Mandate has no use for it.
+        (
+            ev(&r, 4, "invitation.created"),
+            "c@acme.com".into(),
+            60,
+            || Body::Invitation {
+                token: "t".into(),
+                organization: None,
+                inviter: None,
+                pending: true,
+            },
+        ),
+        (
+            ev(&r, 5, "magic_auth.created"),
+            "d@acme.com".into(),
+            10,
+            || Body::Code("2".into()),
+        ),
+    ])
+    .await;
+    assert_eq!(
+        rig.loop_.run_once(OffsetDateTime::now_utc()).await.unwrap(),
+        1
+    );
+    assert_eq!(rig.mail.to(), ["d@acme.com"]);
+    assert_eq!(cursor().await, Some(format!("event_{r}_005")));
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_throttled_send_stops_the_round_and_is_retried() {
+    let _turn = TURN.lock().await;
+    let r = run_id();
+    let rig = rig(vec![
+        (
+            ev(&r, 1, "magic_auth.created"),
+            "a@acme.com".into(),
+            10,
+            || Body::Code("1".into()),
+        ),
+        (
+            ev(&r, 2, "magic_auth.created"),
+            "b@acme.com".into(),
+            10,
+            || Body::Code("2".into()),
+        ),
+    ])
+    .await;
+    *rig.mail.refuse.lock().unwrap() = 1;
+    let now = OffsetDateTime::now_utc();
+    assert!(rig.loop_.run_once(now).await.is_err());
+    // Nothing passed: the first event stays ahead of the cursor, with its claim released.
+    assert_eq!(cursor().await, None);
+    assert_eq!(rig.loop_.run_once(now).await.unwrap(), 2);
+    assert_eq!(rig.mail.to(), ["a@acme.com", "b@acme.com"]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_rejected_address_keeps_its_claim_and_the_others_go_on() {
+    let _turn = TURN.lock().await;
+    let r = run_id();
+    let rig = rig(vec![
+        (
+            ev(&r, 1, "magic_auth.created"),
+            "bad@acme.com".into(),
+            10,
+            || Body::Code("1".into()),
+        ),
+        (
+            ev(&r, 2, "magic_auth.created"),
+            "b@acme.com".into(),
+            10,
+            || Body::Code("2".into()),
+        ),
+    ])
+    .await;
+    rig.mail.reject.lock().unwrap().push("bad@acme.com".into());
+    let now = OffsetDateTime::now_utc();
+    assert_eq!(rig.loop_.run_once(now).await.unwrap(), 1);
+    assert_eq!(rig.mail.to(), ["b@acme.com"]);
+    // Replayed from the start: the rejected one is not tried again.
+    sqlx::query("delete from auth_email_cursor")
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+    rig.mail.reject.lock().unwrap().clear();
+    assert_eq!(rig.loop_.run_once(now).await.unwrap(), 0);
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_first_run_looks_back_only_minutes() {
+    let _turn = TURN.lock().await;
+    let rig = rig(vec![]).await;
+    let now = OffsetDateTime::now_utc();
+    rig.loop_.run_once(now).await.unwrap();
+    assert_eq!(
+        *rig.fake.since.lock().unwrap(),
+        [now - time::Duration::minutes(2)]
+    );
+}
