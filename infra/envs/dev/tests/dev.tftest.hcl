@@ -703,6 +703,10 @@ run "eve_stops_before_its_replacement_starts" {
     condition     = aws_ecs_service.eve.deployment_minimum_healthy_percent == 0 && aws_ecs_service.eve.deployment_maximum_percent == 100
     error_message = "eve's Postgres world serves one eve version at a time: a deploy never overlaps two eve tasks"
   }
+  assert {
+    condition     = aws_ecs_service.eve.availability_zone_rebalancing == "DISABLED"
+    error_message = "AWS refuses a 100% maximum while AZ rebalancing is on"
+  }
 }
 
 run "spot_can_be_switched_off" {
