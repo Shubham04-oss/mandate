@@ -279,6 +279,8 @@ pub struct Roles {
     pub invite_calls: Mutex<Vec<String>>,
     /// Invitation calls fail as if WorkOS were down.
     pub invites_down: AtomicBool,
+    /// `org_invitation` skips its org check, as a careless adapter would: the route must still refuse.
+    pub ignore_invite_org: AtomicBool,
     /// `(user, org)` to `(role slug, active)`.
     pub memberships: Mutex<HashMap<(String, String), (String, bool)>>,
     /// Every `set_role` call, in order.
@@ -575,8 +577,9 @@ impl AuthProvider for Roles {
         if self.invites_down.load(Ordering::SeqCst) {
             return Err(AuthError::Upstream("fake down".into()));
         }
+        let any_org = self.ignore_invite_org.load(Ordering::SeqCst);
         self.invite(id)
-            .filter(|i| i.org.as_deref() == Some(org))
+            .filter(|i| any_org || i.org.as_deref() == Some(org))
             .ok_or(AuthError::NotFound)
     }
     async fn resend_invitation(&self, id: &InvitationId) -> Result<OrgInvite, AuthError> {

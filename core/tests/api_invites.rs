@@ -440,6 +440,14 @@ async fn another_orgs_or_a_malformed_invite_is_not_found() {
             assert_eq!(st, StatusCode::NOT_FOUND, "revoke {id}");
         }
     }
+    // The route checks the org itself, even if the WorkOS adapter forgot to.
+    roles.ignore_invite_org.store(true, Ordering::SeqCst);
+    for by in ["oli", "ada"] {
+        let (st, _) = resend(&app, &t, by, other.as_str()).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "resend by {by}");
+        let (st, _) = revoke(&app, &t, by, other.as_str()).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "revoke by {by}");
+    }
     assert!(roles.invite_calls().is_empty());
     assert_eq!(
         roles.invite_state(other.as_str()),
@@ -476,29 +484,26 @@ async fn a_workos_outage_is_503_and_publishes_nothing() {
     assert_eq!(roles.invite_state(id.as_str()), Some(InviteState::Pending));
 }
 
+/// Sets the caller's send count for the current clock hour, as `ratelimit::hit_window` keys it.
+async fn sends_this_hour(t: &TenantId, member: &str, count: &str) {
+    let key = format!("invites-hour:{t}:{member}");
+    admin_exec(
+        "insert into rate_limits (key, window_start, count) \
+         values (sha256(convert_to($1, 'UTF8')), to_timestamp(floor(extract(epoch from now()) / 3600) * 3600), $2::int) \
+         on conflict (key, window_start) do update set count = excluded.count",
+        &[&key, count],
+    )
+    .await;
+}
+
 #[tokio::test]
 #[ignore]
 async fn about_thirty_sends_an_hour_per_person() {
     let s = app_store().await;
     let (t, _, roles, app) = invites_org(&s).await;
-    // 29 sends and resends by Oli in the last hour; older ones and Ada's don't count.
-    admin_exec(
-        "insert into outbox (tenant_id, id, type, data, created_at) \
-         select $1, gen_random_uuid(), case when n % 2 = 0 then 'invite.sent.v1' else 'invite.resent.v1' end, \
-           jsonb_build_object('invitation', 'invitation_old', 'actor', jsonb_build_object('kind', 'member', 'id', $2)), \
-           now() - case when n <= 29 then interval '50 minutes' else interval '61 minutes' end \
-         from generate_series(1, 40) n",
-        &[t.as_str(), "oli"],
-    )
-    .await;
-    admin_exec(
-        "insert into outbox (tenant_id, id, type, data) \
-         select $1, gen_random_uuid(), 'invite.sent.v1', \
-           jsonb_build_object('invitation', 'invitation_old', 'actor', jsonb_build_object('kind', 'member', 'id', $2)) \
-         from generate_series(1, 30)",
-        &[t.as_str(), "ada"],
-    )
-    .await;
+    // 29 sends by Oli this hour; Ada's count is her own.
+    sends_this_hour(&t, "oli", "29").await;
+    sends_this_hour(&t, "ada", "30").await;
     let (st, v) = invite(&app, &t, "oli", "a@new.example", "member").await;
     assert_eq!(st, StatusCode::CREATED, "{v}");
     let (st, v) = invite(&app, &t, "oli", "b@new.example", "member").await;

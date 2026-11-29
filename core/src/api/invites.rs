@@ -28,7 +28,7 @@ pub fn routes() -> axum::Router<Arc<ApiState>> {
 /// Invite writes (send, resend, revoke) per caller per minute: bounds bursts and WorkOS calls.
 const WRITES_PER_MINUTE: i32 = 20;
 /// Invitation emails (sends and resends) per caller per hour.
-const SENDS_PER_HOUR: i64 = 30;
+const SENDS_PER_HOUR: i32 = 30;
 
 const ALREADY: ApiError =
     ApiError::conflict("This person is already in the organization or already invited.");
@@ -93,35 +93,20 @@ async fn burst(s: &ApiState, session: &Session) -> Result<(), ApiError> {
     }
 }
 
-/// 429 once the caller sent `SENDS_PER_HOUR` invitations in the last hour, counted from their
-/// `invite.sent.v1` and `invite.resent.v1` events: `ratelimit` windows are one minute only.
-/// ponytail: scans the tenant's outbox rows of the last hour (no index on type); concurrent sends
-/// can pass the count together, which the per-minute bucket bounds.
+/// 429 past `SENDS_PER_HOUR` send attempts by the caller in this clock hour; counted
+/// atomically, so concurrent sends cannot pass the limit together.
 async fn hourly(s: &ApiState, session: &Session) -> Result<(), ApiError> {
-    let mut tx = s.store.begin(&session.tenant).await?;
-    let (sent, oldest): (i64, Option<OffsetDateTime>) = sqlx::query_as(
-        "select count(*), min(created_at) from outbox \
-         where tenant_id = current_setting('mandate.tenant', true) \
-         and type in ('invite.sent.v1', 'invite.resent.v1') \
-         and data -> 'actor' ->> 'kind' = 'member' and data -> 'actor' ->> 'id' = $1 \
-         and created_at > now() - interval '1 hour'",
-    )
-    .bind(session.member.as_str())
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(StoreError::from)?;
-    tx.commit().await.map_err(StoreError::from)?;
-    if sent < SENDS_PER_HOUR {
-        return Ok(());
+    let key = format!("invites-hour:{}:{}", session.tenant, session.member);
+    let now = OffsetDateTime::now_utc();
+    match ratelimit::hit_window(&s.store, &key, SENDS_PER_HOUR, 3600, now).await? {
+        Some(secs) => Err(ApiError::rate_limited(secs)),
+        None => Ok(()),
     }
-    // Room again once the oldest send in the window is an hour old.
-    let wait = oldest.map_or(3600, |t| {
-        (t + time::Duration::HOUR - OffsetDateTime::now_utc()).whole_seconds()
-    });
-    Err(ApiError::rate_limited(wait.clamp(1, 3600)))
 }
 
 /// Publishes `event` (if any) and resolves the inviters of `invites`, in one tenant transaction.
+/// ponytail: runs after WorkOS changed the invitation; if this fails the change stands without its
+/// event (the client sees 500, and a retry of a send answers 409).
 async fn finish(
     s: &ApiState,
     session: &Session,
@@ -176,6 +161,10 @@ fn one(mut views: Vec<Value>) -> Result<Json<Value>, ApiError> {
 /// or an unknown one, 403 for an owner invite unless the caller is an owner, 409 if not pending.
 async fn pending(s: &ApiState, c: &Caller, id: &InvitationId) -> Result<OrgInvite, ApiError> {
     let invite = s.auth.org_invitation(id, &c.org).await?;
+    // Checked here too, not only in the WorkOS adapter: another org's invite is never acted on.
+    if invite.org.as_deref() != Some(c.org.as_str()) {
+        return Err(ApiError::not_found());
+    }
     if invite.role == Role::Owner && c.role != Role::Owner {
         return Err(ApiError::forbidden());
     }
@@ -238,6 +227,8 @@ async fn send(
 /// (they show invitees' emails).
 #[tracing::instrument(name = "invites.list", skip_all, fields(member = %session.member))]
 async fn list(State(s): State<Arc<ApiState>>, session: Session) -> Result<Json<Value>, ApiError> {
+    // Each list pages the org's whole invite history in WorkOS (no state filter), so it is limited too.
+    burst(&s, &session).await?;
     let c = caller(&s, &session).await?;
     let mut invites: Vec<OrgInvite> = s
         .auth
