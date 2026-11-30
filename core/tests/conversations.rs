@@ -2321,16 +2321,14 @@ async fn a_start_whose_session_cannot_be_recorded_is_failed_not_left_working() {
     // The row update after eve's create fails, for this tenant only.
     let trigger = format!("fail_{}", Uuid::new_v4().simple());
     let admin = common::admin_pool().await;
-    sqlx::query(
-        "create or replace function test_fail_update() returns trigger language plpgsql as \
-         $$ begin raise exception 'test: update refused'; end $$",
-    )
-    .execute(&admin)
-    .await
-    .unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "create trigger {trigger} before update on conversations for each row \
-         when (new.tenant_id = '{t}' and new.eve_session <> '') execute function test_fail_update()"
+    // the grants lock of common::app_store: concurrent DDL on conversations fails one side
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "begin; select pg_advisory_xact_lock(4242); \
+         create or replace function test_fail_update() returns trigger language plpgsql as \
+         $$ begin raise exception 'test: update refused'; end $$; \
+         create trigger {trigger} before update on conversations for each row \
+         when (new.tenant_id = '{t}' and new.eve_session <> '') execute function test_fail_update(); \
+         commit;"
     )))
     .execute(&admin)
     .await
@@ -2343,8 +2341,8 @@ async fn a_start_whose_session_cannot_be_recorded_is_failed_not_left_working() {
         Some(json!({ "message": "hello" })),
     )
     .await;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "drop trigger {trigger} on conversations"
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "begin; select pg_advisory_xact_lock(4242); drop trigger {trigger} on conversations; commit;"
     )))
     .execute(&admin)
     .await
@@ -3095,28 +3093,19 @@ async fn continue_on_a_channel_is_a_clear_409_for_now() {
 async fn a_failed_publish_opens_no_continued_conversation() {
     // Migrated first, so the outbox exists for the trigger.
     let h = harness().await;
-    let pool = common::admin_pool().await;
-    let mut c = pool.acquire().await.unwrap();
-    // The lock the channel tests take around their outbox triggers.
-    sqlx::query("select pg_advisory_lock(4242)")
-        .execute(&mut *c)
-        .await
-        .unwrap();
     sqlx::raw_sql(
-        "create or replace function test_fail_handoff() returns trigger language plpgsql as $$ \
+        // the grants lock of common::app_store: concurrent DDL on outbox fails one side
+        "begin; select pg_advisory_xact_lock(4242); \
+         create or replace function test_fail_handoff() returns trigger language plpgsql as $$ \
          begin if new.tenant_id like 'thoff-%' and new.type = 'conversation.started.v1' \
          then raise exception 'publish failed (test)'; end if; return new; end $$; \
          drop trigger if exists test_fail_handoff on outbox; \
          create trigger test_fail_handoff before insert on outbox \
-         for each row execute function test_fail_handoff();",
+         for each row execute function test_fail_handoff(); commit;",
     )
-    .execute(&mut *c)
+    .execute(&common::admin_pool().await)
     .await
     .unwrap();
-    sqlx::query("select pg_advisory_unlock(4242)")
-        .execute(&mut *c)
-        .await
-        .unwrap();
     let t = TenantId::parse(&format!(
         "thoff-{}",
         &Uuid::new_v4().simple().to_string()[..12]
