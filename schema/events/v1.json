@@ -1666,6 +1666,39 @@
         "type",
         "data"
       ]
+    },
+    {
+      "description": "`asker` said a mention means this node (ORY-110); the mention itself never leaves.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "directory.pick_confirmed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "asker": {
+              "type": "string"
+            },
+            "target_kind": {
+              "$ref": "#/$defs/Kind"
+            },
+            "target": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "asker",
+            "target_kind",
+            "target"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
     }
   ],
   "$defs": {
@@ -1909,6 +1942,14 @@
         "cancelled",
         "expired",
         "failed"
+      ]
+    },
+    "Kind": {
+      "type": "string",
+      "enum": [
+        "member",
+        "agent",
+        "team"
       ]
     }
   }

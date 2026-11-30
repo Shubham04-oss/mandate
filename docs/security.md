@@ -75,8 +75,8 @@
 - A member leaves one way, whatever noticed it (a directory event, a WorkOS membership event in the
   60-second sync, or the session re-check), in one transaction: grants to them and to their personal agent, their unspent
   approvals (asked for or given), their team rows and sessions go, their personal agent is disabled,
-  their linked channel accounts are unlinked, their Composio app connections are deleted, and
-  `member.removed.v1` is published. A turn token
+  their linked channel accounts are unlinked, their Composio app connections are deleted, their
+  directory node, edges and picks are deleted, and `member.removed.v1` is published. A turn token
   for a removed member is neither renewed nor re-minted, and the gate refuses its next tool call. Removal needs WorkOS's current answer for that user in that
   org: an old event for someone active again, or an outage, removes no one.
 - A user deleted outright in WorkOS (`user.deleted` in the sync, ORY-96) leaves every tenant
@@ -353,6 +353,29 @@ key and Composio's account ids.
 - **Errors carry no Composio text.** Composio's statuses reach the agent as fixed reasons and the
   operator log by status only; an app's own refusal reaches the agent cut to 500 characters. Results
   are cut at 32 KiB. Tool results are not screened for injection in this phase.
+
+## Directory (ORY-110)
+
+The identity resolver ([design](superpowers/specs/2026-11-30-identity-resolver-design.md)) decides
+who a name means, never access: every call it leads to still goes through the gate.
+
+- **Tenant on everything.** Nodes, edges and picks carry `tenant_id` with forced RLS, and every query
+  also filters by the transaction's tenant; ids are parsed before SQL. Another tenant's id reads as
+  not found, and can't be chosen.
+- **Name, role and team only.** Every result, to agents and the web, carries ids, names, the org
+  role and teams (an agent's kind and owner); never an email, a WorkOS id, a channel account or
+  availability.
+- **Gone with the person.** Triggers on `members`, `agents` and `teams` keep the nodes; deleting a
+  member or a team deletes their node, edges and picks in the same statement, so in the removal's
+  transaction. Disabled agents are never returned.
+- **Learning is per asker and bounded.** A confirmed pick is the asker's own (decision 6), and only a
+  node the mention matches for that asker can be chosen, so an agent can't teach the graph a name.
+- **Sharing lends nothing.** A `shared` edge is data the resolver shows; the gate never reads it.
+  Using a shared agent (ORY-111) will run as the user, never with the owner's grants or credentials.
+- **Never guess on an action.** A call that is not a read and names a member (`ask_member`) whom the
+  speaker's agent was only given as a medium-confidence pick, in this conversation in the last day,
+  answers `confirm_recipient` and does not run. This guards against mistakes, not a compromised eve
+  (which could confirm on its own); the gate decides the call either way.
 
 ## What a compromise of each part can do
 

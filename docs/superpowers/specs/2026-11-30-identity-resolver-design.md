@@ -1,6 +1,6 @@
 # Identity resolver: design
 
-Date: 2026-11-30. Linear: ORY-110. Status: draft for the owner's review. The six decisions in
+Date: 2026-11-30. Linear: ORY-110. Status: built on PR #78, for the owner's review. The six decisions in
 section 2 are the owner's (ORY-110 comment of 2026-11-30) and final; everything else is the
 builder's proposal, with the choices that need a yes marked **(confirm)**.
 
@@ -79,9 +79,9 @@ change.
 ORY-93 step 4 (teams by hand) is adding a team `source`, a team member role and approvers in
 parallel. The resolver reads teams only through `core/src/directory/teams.rs`:
 
-- `teams_of(member)`: the member's teams.
+- `teams_of(members)`: each member's teams, with their names.
 - `linked_teams(teams)`: the teams linked to those.
-- `team_names(teams)`: display names.
+- `members_of(team)`: a team's members.
 
 When step 4 lands, only this module changes. **Linked teams (confirm):** for now, a team is linked
 to the asker's team when they share at least one member (the graph's two hops through people).
@@ -121,6 +121,10 @@ Inside the tier, hand-tuned weights rank the candidates (a personal agent takes 
 
 Ties within equal scores are broken by name, then id, so results are stable.
 
+**A confirmed pick outranks the tiers** for that asker and mention: the asker has said who they
+mean. Otherwise a correction across teams ("no, Ana in Sales") could never be learned, because
+the asker's own team would always win. Built this way; **(confirm)**.
+
 ### 4.3 Decide, don't ask
 
 Let `top` and `next` be the two best scores in the winning tier.
@@ -148,6 +152,9 @@ recipients (tools name them: `ask_member`'s `member` today). If the speaker has 
 `medium` pick of a recipient in this conversation from the last 24 hours, the call does not run:
 the tool result is `confirm_recipient` with the person's facts and the alternates. The agent asks,
 then confirms (section 5.3) and retries. Reads and lookups use the intuitive pick and never stop.
+
+Naming the person exactly in the same conversation ("Ana Shah", or an id) settles an open pick
+without teaching the graph anything; confirming with `choose` settles it and learns it.
 
 This guards against acting on the wrong Ana by mistake. It is not an access control (a compromised
 eve could confirm on its own), and it needs none: the gate still decides the call, and the person

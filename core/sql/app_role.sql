@@ -109,3 +109,10 @@ grant update (answer, answer_audience, answered_by, answered_via, delegated_conv
 grant select, insert, update, delete on tool_apps, tool_app_allowed to :"role";
 grant select, insert, delete on tool_connections to :"role";
 grant update (status, expires_at) on tool_connections to :"role";
+-- The identity resolver (ORY-110). Nodes follow members, agents and teams through triggers that
+-- run as the app; confirmed picks are learned and replaced; a pick is recorded, then confirmed.
+-- A removal's trigger deletes what names the person who left.
+grant select, insert, delete on directory_nodes to :"role";
+grant update (name) on directory_nodes to :"role";
+grant select, insert, delete on directory_edges, directory_picks to :"role";
+grant update (confirmed_at) on directory_picks to :"role";

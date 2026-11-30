@@ -71,6 +71,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `invite.sent.v1` | `invitation`, `role`, `actor` | `api::invites` (send), once WorkOS has the invitation | `posthog` |
 | `invite.resent.v1` | `invitation`, `actor` | `api::invites` (resend) | `posthog` |
 | `invite.revoked.v1` | `invitation`, `actor` | `api::invites` (revoke) | `posthog` |
+| `directory.pick_confirmed.v1` | `asker`, `target_kind`, `target` | `directory::choose` (an asker said who a mention means) | `posthog` |
 | `channel.installed.v1` | `installation`, `kind`, `by` | `channels::identity` (install callback, enable) | `posthog` |
 | `channel.updated.v1` | `installation`, `kind`, `by` | `channels::identity` (set agent) | `posthog` |
 | `channel.removed.v1` | `installation`, `kind`, `actor` | `channels::identity` (admin), `channels::gateway` (Slack lifecycle) | `channel-cleanup`, `posthog` |

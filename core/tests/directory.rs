@@ -12,7 +12,7 @@ use http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use mandate::assertion::{self, Assertion};
 use mandate::guard::{Guard, GuardError, Screen, Verdict};
-use mandate::ids::{AgentId, MemberId, TenantId};
+use mandate::ids::{AgentId, MemberId, SpaceId, TenantId};
 use mandate::mcp::{AppState, router};
 use mandate::policy::Policy;
 use mandate::store::Store;
@@ -75,11 +75,22 @@ fn mcp(store: Store) -> axum::Router {
 
 /// A live turn token for `member` speaking to `agent` in `conversation`.
 fn turn(t: &TenantId, member: &str, agent: &str, conversation: Uuid) -> String {
+    turn_in(t, member, agent, conversation, None)
+}
+
+/// `turn`, in a channel space.
+fn turn_in(
+    t: &TenantId,
+    member: &str,
+    agent: &str,
+    conversation: Uuid,
+    space: Option<&str>,
+) -> String {
     let a = Assertion {
         tenant: t.clone(),
         member: Some(MemberId::parse(member).unwrap()),
         agent: AgentId::parse(agent).unwrap(),
-        space: None,
+        space: space.map(|s| SpaceId::parse(s).unwrap()),
         principal: None,
         run: None,
         conversation: Some(conversation),
@@ -496,14 +507,56 @@ async fn a_risky_action_on_a_low_confidence_pick_confirms_the_recipient() {
     .await;
     assert!(ok(&r).get("pending").is_some(), "{r}");
 
-    // The stop is per conversation: a pick in another conversation does not stop this one.
-    let elsewhere = turn(&t, "ivy", "ivy-bot", Uuid::new_v4());
-    resolve(&app, &elsewhere, json!({ "mention": "Sam" })).await;
+    // Only a picked recipient stops: Ana Rao was offered as an alternate, never picked.
     let r = tool(
         &app,
         &ivy,
         "ask_member",
         json!({ "member": "ana-rao", "question": "Hi?" }),
+    )
+    .await;
+    assert!(ok(&r).get("pending").is_some(), "{r}");
+
+    // The stop is per asker and conversation: Bo's guess in one conversation stops only there.
+    personal_agent(&s, &t, "bo-bot", "bo").await;
+    let (here, there) = (Uuid::new_v4(), Uuid::new_v4());
+    let r = resolve(
+        &app,
+        &turn(&t, "bo", "bo-bot", here),
+        json!({ "mention": "Ana" }),
+    )
+    .await;
+    assert_eq!(r["confidence"], "medium", "{r}");
+    let q = |text: &str| json!({ "member": "ana-shah", "question": text });
+    let r = tool(
+        &app,
+        &turn(&t, "bo", "bo-bot", there),
+        "ask_member",
+        q("Q1?"),
+    )
+    .await;
+    assert!(ok(&r).get("pending").is_some(), "{r}");
+    let r = tool(
+        &app,
+        &turn(&t, "bo", "bo-bot", here),
+        "ask_member",
+        q("Q2?"),
+    )
+    .await;
+    assert_eq!(ok(&r)["status"], "confirm_recipient", "{r}");
+    // Saying the full name settles the guess in that conversation, without learning anything.
+    let r = resolve(
+        &app,
+        &turn(&t, "bo", "bo-bot", here),
+        json!({ "mention": "Ana Shah" }),
+    )
+    .await;
+    assert_eq!(r["confidence"], "exact", "{r}");
+    let r = tool(
+        &app,
+        &turn(&t, "bo", "bo-bot", here),
+        "ask_member",
+        q("Q2?"),
     )
     .await;
     assert!(ok(&r).get("pending").is_some(), "{r}");
@@ -666,4 +719,119 @@ async fn web_search_and_resolve_rank_for_the_signed_in_member() {
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+}
+
+/// A conversation `member` spoke in, in `space` if given.
+async fn spoke(t: &TenantId, conversation: Uuid, space: Option<&str>, member: &str) {
+    let pool = admin_pool().await;
+    sqlx::query(
+        "insert into conversations (tenant_id, id, member, agent, eve_session, title, state, space) \
+         values ($1, $2, $3, 'ivy-bot', $4, 't', 'idle', $5) on conflict do nothing",
+    )
+    .bind(t.as_str())
+    .bind(conversation)
+    .bind(member)
+    .bind(conversation.to_string())
+    .bind(space)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into conversation_turns (tenant_id, conversation, turn_id, principal_kind, member) \
+         values ($1, $2, $3, 'member', $4)",
+    )
+    .bind(t.as_str())
+    .bind(conversation)
+    .bind(Uuid::new_v4().to_string())
+    .bind(member)
+    .execute(&pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore]
+async fn same_thread_space_and_recent_work_break_a_tie_inside_a_team() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    add_member(&s, &t, "ana-li", "Ana Li", false).await;
+    api_support::exec(
+        &s,
+        &t,
+        "insert into team_members (tenant_id, team_id, member_id) values ($1, 'eng', $2)",
+        &["ana-li"],
+    )
+    .await;
+    let app = mcp(s.clone());
+    let ana = json!({ "mention": "Ana" });
+
+    // Ana Li is in this thread.
+    let thread = Uuid::new_v4();
+    spoke(&t, thread, None, "ana-li").await;
+    let r = resolve(&app, &turn(&t, "ivy", "ivy-bot", thread), ana.clone()).await;
+    assert_eq!(
+        (&r["pick"]["id"], &r["confidence"]),
+        (&json!("ana-li"), &json!("medium")),
+        "{r}"
+    );
+
+    // Ana Shah spoke in this channel lately; Ivy's new thread there means her. (Same space is
+    // 20, under the margin, so it needs a second signal: one ask between them this week.)
+    spoke(&t, Uuid::new_v4(), Some("sp-1"), "ana-shah").await;
+    let pool = admin_pool().await;
+    let request = Uuid::new_v4();
+    sqlx::query(
+        "insert into pending_items (tenant_id, id, kind, agent, requested_by, state, expires_at) \
+         values ($1, $2, 'member_request', 'ivy-bot', 'ivy', 'answered', now() + interval '1 day')",
+    )
+    .bind(t.as_str())
+    .bind(request)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into member_requests (tenant_id, id, target, question, question_hash, hop) \
+         values ($1, $2, 'ana-shah', 'q', '\\x00', 0)",
+    )
+    .bind(t.as_str())
+    .bind(request)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let r = resolve(
+        &app,
+        &turn_in(&t, "ivy", "ivy-bot", Uuid::new_v4(), Some("sp-1")),
+        ana.clone(),
+    )
+    .await;
+    assert_eq!(r["pick"]["id"], "ana-shah", "{r}");
+    // Without the space, one ask alone is not enough to decide.
+    let r = resolve(
+        &app,
+        &turn(&t, "ivy", "ivy-bot", Uuid::new_v4()),
+        ana.clone(),
+    )
+    .await;
+    assert_eq!(r["status"], "ambiguous", "{r}");
+
+    // Bo has worked with neither; three approvals Ana Li gave him this week decide it for him.
+    personal_agent(&s, &t, "bo-bot", "bo").await;
+    for _ in 0..3 {
+        sqlx::query(
+            "insert into approvals (tenant_id, id, agent, tool, args, args_hash, requested_by, approved_by, \
+             expires_at, approved_at, used_at) values ($1, $2, 'ivy-bot', 'web.submit_form', '{}', '\\x00', \
+             'bo', 'ana-li', now(), now(), now())",
+        )
+        .bind(t.as_str())
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let r = resolve(&app, &turn(&t, "bo", "bo-bot", Uuid::new_v4()), ana).await;
+    assert_eq!(
+        (&r["pick"]["id"], &r["confidence"]),
+        (&json!("ana-li"), &json!("medium")),
+        "{r}"
+    );
 }
