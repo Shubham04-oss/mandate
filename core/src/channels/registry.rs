@@ -138,6 +138,8 @@ struct Conv {
     idle: bool,
     /// The scheduled run it was opened for, if any.
     schedule_run: Option<Uuid>,
+    /// Bound to a channel thread, so its turns start only with that channel's forward tokens.
+    threaded: bool,
 }
 
 async fn conversation(tx: &mut Tx, id: Uuid) -> Result<Option<Conv>, sqlx::Error> {
@@ -149,17 +151,19 @@ async fn conversation(tx: &mut Tx, id: Uuid) -> Result<Option<Conv>, sqlx::Error
         Option<String>,
         bool,
         Option<Uuid>,
+        bool,
     );
     let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select id, eve_session, finished_at is not null, agent, space, \
-               updated_at < now() - interval '{EVE_IDLE_END}', schedule_run from conversations \
+               updated_at < now() - interval '{EVE_IDLE_END}', schedule_run, \
+               thread is not null from conversations \
              where tenant_id = current_setting('mandate.tenant', true) and id = $1 for update"
     )))
     .bind(id)
     .fetch_optional(&mut **tx)
     .await?;
     Ok(row.map(
-        |(id, eve_session, finished, agent, space, idle, schedule_run)| Conv {
+        |(id, eve_session, finished, agent, space, idle, schedule_run, threaded)| Conv {
             id,
             eve_session,
             finished,
@@ -167,6 +171,7 @@ async fn conversation(tx: &mut Tx, id: Uuid) -> Result<Option<Conv>, sqlx::Error
             space,
             idle,
             schedule_run,
+            threaded,
         },
     ))
 }
@@ -257,8 +262,8 @@ impl Registry {
         if !matches!(a.purpose(), Purpose::Forward | Purpose::Turn) {
             return Err(Refusal::Unauthorized);
         }
-        // A token mints a turn token only while live: two turn tokens could otherwise re-mint each
-        // other forever, and an old forward token replayed could start a turn as its sender (ORY-104).
+        // A token mints a turn token only while live, so an old forward token replayed cannot start
+        // a turn as its sender (ORY-104). A web turn token still re-mints its successor while live.
         if r.event.started() && now >= a.expires_at {
             return Err(Refusal::Unauthorized);
         }
@@ -492,6 +497,11 @@ impl Registry {
         if c.agent != a.agent.as_str() || (r.event.started() && c.finished) {
             return Err(Refusal::Forbidden);
         }
+        // A thread's turns start only with a single-use forward token (ORY-104): eve reports them
+        // so, and a held turn token would let it start new turns as that speaker at will.
+        if r.event.started() && c.threaded {
+            return Err(Refusal::Forbidden);
+        }
         // A run's token names only the conversation opened for that run.
         if who.run.is_some() && c.schedule_run != who.run {
             return Err(Refusal::Forbidden);
@@ -521,6 +531,8 @@ async fn spend_forward(
     turn: &EveSessionId,
 ) -> Result<(), Refusal> {
     // Expired rows can never match a live token; the margin covers clock skew with the database.
+    // ponytail: rows are cleared only when the same tenant spends another forward token, so an idle
+    // tenant keeps its expired rows (hashes and ids only); add a sweep if that ever matters.
     sqlx::query(
         "delete from forward_token_uses where tenant_id = current_setting('mandate.tenant', true) \
          and expires_at < now() - interval '5 minutes'",

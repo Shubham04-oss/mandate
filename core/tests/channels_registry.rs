@@ -451,19 +451,36 @@ async fn an_expired_forward_token_cannot_start_a_turn() {
 #[ignore]
 async fn a_forward_token_starts_one_turn_only() {
     let e = env().await;
-    started(&e).await;
+    // session.started with Ann's forward token F, then her turn with the same F.
+    let (_, from_session) = started(&e).await;
     let ann = forward(&e.t, "ann", e.x);
     // A fresh token starts its turn, and eve retrying that same turn is answered again.
+    let mut held = Vec::new();
     for _ in 0..2 {
         let (status, v) = post(&e, &ann, turn_report("turn.started", "s1", "turn_1")).await;
         assert_eq!(status, StatusCode::OK, "{v}");
-        assert!(v["assertion"].is_string());
+        held.push(
+            verify(
+                v["assertion"].as_str().unwrap(),
+                &signing().verifying_key(),
+                now(),
+            )
+            .unwrap(),
+        );
     }
     let bob = forward(&e.t, "bob", e.x);
     let (status, _) = post(&e, &bob, turn_report("turn.started", "s1", "turn_2")).await;
     assert_eq!(status, StatusCode::OK);
+    // After Bob, neither F again nor any turn token Ann was answered starts another turn of hers.
     let (status, v) = post(&e, &ann, turn_report("turn.started", "s1", "turn_3")).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    held.push(from_session);
+    for turn in &held {
+        let (status, v) = post(&e, turn, turn_report("turn.started", "s1", "turn_3")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+        let (status, v) = post(&e, turn, report("session.started", "s1", "slack:C1:1.1")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    }
     assert_eq!(
         count(
             &e,
@@ -604,8 +621,9 @@ async fn an_expired_turn_token_cannot_start_a_turn_or_mint_another_token() {
         count(&e, "select count(*) from conversation_turns").await,
         0
     );
-    // Within its grace it still settles a turn; a live one still starts a turn.
-    let (status, v) = post(&e, &turn, turn_report("turn.started", "s1", "turn_1")).await;
+    // Within its grace it still settles a turn (started, on a thread, by a forward token).
+    let ann = forward(&e.t, "ann", e.x);
+    let (status, v) = post(&e, &ann, turn_report("turn.started", "s1", "turn_1")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(v["assertion"].is_string());
     assert_eq!(
@@ -625,15 +643,9 @@ async fn a_turn_token_gets_the_conversations_own_space_never_its_own() {
         space: Some(SpaceId::parse("sp-2").unwrap()),
         ..turn.clone()
     };
-    let (status, v) = post(&e, &elsewhere, turn_report("turn.started", "s1", "turn_1")).await;
-    assert_eq!(status, StatusCode::OK);
-    let minted = verify(
-        v["assertion"].as_str().unwrap(),
-        &signing().verifying_key(),
-        now(),
-    )
-    .unwrap();
-    assert_eq!(minted.space, Some(SpaceId::parse("sp-1").unwrap()));
+    // On a thread a turn token starts nothing at all (ORY-104), whatever space it names.
+    let (status, _) = post(&e, &elsewhere, turn_report("turn.started", "s1", "turn_1")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
     // A web conversation has no space, whatever the token says.
     let conv = Uuid::new_v4();
     let mut tx = e.s.begin(&e.t).await.unwrap();
