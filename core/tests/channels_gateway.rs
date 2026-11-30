@@ -601,6 +601,164 @@ async fn starter_only_holds_before_eve_reports_and_fails_closed_without_an_opene
     assert_eq!(forwarded(&e).len(), 2, "no opener: nobody is forwarded");
 }
 
+/// The speaker of the forward assertion on one request eve received.
+fn speaker(r: &Received) -> String {
+    let token = r.headers["authorization"]
+        .to_str()
+        .unwrap()
+        .strip_prefix("Bearer ")
+        .unwrap();
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let a = verify_with_grace(token, &signing().verifying_key(), now, 0).unwrap();
+    a.speaker().unwrap().to_string()
+}
+
+/// ORY-115: Ann and Cy mention the bot in one unbound thread at once, under an org-wide
+/// `starter_only`. Both read the thread as unbound; only the opener's message reaches eve.
+#[tokio::test]
+#[ignore]
+async fn concurrent_first_mentions_under_starter_only_forward_only_the_openers() {
+    let e = env().await;
+    add_member(&e.s, &e.t, "cy", "Cy", false).await;
+    link(&e.s, &e.t, "cy", &format!("{}:UCY", e.team)).await;
+    let pool = common::admin_pool().await;
+    sqlx::query(
+        "insert into settings (tenant_id, scope, scope_id, name, value, updated_by) \
+         values ($1, 'org', '', 'threads.multiplayer', '\"starter_only\"', 'ann')",
+    )
+    .bind(e.t.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    // Holding the space's row uncommitted parks both requests after they read the thread as
+    // unbound, so they race to bind it.
+    let mut hold = pool.begin().await.unwrap();
+    sqlx::query(
+        "insert into channel_spaces (tenant_id, id, installation, external_id, kind) \
+         values ($1, 'sp-held', $2, 'C1', 'shared')",
+    )
+    .bind(e.t.as_str())
+    .bind(e.inst)
+    .execute(&mut *hold)
+    .await
+    .unwrap();
+    let cy = json!({ "type": "app_mention", "user": "UCY", "channel": "C1", "ts": "13.2",
+                     "thread_ts": "13.1", "text": "<@UBOT> me" });
+    let race = async {
+        tokio::join!(
+            event(&e, mention("UANN", "13.1"), "Ev13a"),
+            event(&e, cy, "Ev13b"),
+        )
+    };
+    let release = async {
+        for _ in 0..100 {
+            let parked: i64 = sqlx::query_scalar(
+                "select count(*) from pg_stat_activity where wait_event_type = 'Lock' \
+                 and query like 'insert into channel_spaces%'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if parked == 2 {
+                hold.rollback().await.unwrap();
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("both mentions never reached the space insert");
+    };
+    let ((a, c), ()) = tokio::join!(race, release);
+    assert_eq!((a, c), (StatusCode::OK, StatusCode::OK));
+    let opener: String = sqlx::query_scalar(
+        "select opener from channel_threads where installation = $1 and thread_key = 'slack:C1:13.1'",
+    )
+    .bind(e.inst)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let got = forwarded(&e);
+    assert_eq!(got.len(), 1, "only the opener's mention");
+    assert_eq!(speaker(&got[0]), opener);
+}
+
+/// ORY-115: after eve's idle end, a replacement conversation binds to the thread; its starter,
+/// not the first conversation's, is the thread's opener.
+#[tokio::test]
+#[ignore]
+async fn after_a_replacement_conversation_its_starter_is_the_opener() {
+    let e = env().await;
+    add_member(&e.s, &e.t, "cy", "Cy", false).await;
+    link(&e.s, &e.t, "cy", &format!("{}:UCY", e.team)).await;
+    assert_eq!(
+        event(&e, mention("UANN", "14.1"), "Ev14a").await,
+        StatusCode::OK
+    );
+    // As the registry does: Ann's conversation ends, Cy's replaces it on the same thread.
+    let mut tx = e.s.begin(&e.t).await.unwrap();
+    let (thread, agent, space): (Uuid, String, String) =
+        sqlx::query_as("select id, agent, space from channel_threads where installation = $1")
+            .bind(e.inst)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+    for (id, member, session, from) in [
+        (first, "ann", "s1", None),
+        (second, "cy", "s2", Some(first)),
+    ] {
+        sqlx::query(
+            "insert into conversations (tenant_id, id, member, agent, eve_session, title, state, \
+               channel, thread, space, handoff_from) \
+             values ($1, $2, $3, $4, $5, '', 'working', 'slack', $6, $7, $8)",
+        )
+        .bind(e.t.as_str())
+        .bind(id)
+        .bind(member)
+        .bind(&agent)
+        .bind(session)
+        .bind(thread)
+        .bind(&space)
+        .bind(from)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query("update channel_threads set conversation = $1 where id = $2")
+            .bind(id)
+            .bind(thread)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "insert into settings (tenant_id, scope, scope_id, name, value, updated_by) \
+         values ($1, 'space', $2, 'threads.multiplayer', '\"starter_only\"', 'ann')",
+    )
+    .bind(e.t.as_str())
+    .bind(&space)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let reply = |user: &str, ts: &str| {
+        json!({ "type": "message", "user": user, "channel": "C1", "channel_type": "channel",
+                "ts": ts, "thread_ts": "14.1", "text": "again" })
+    };
+    assert_eq!(
+        event(&e, reply("UCY", "14.2"), "Ev14b").await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        forwarded(&e).len(),
+        2,
+        "Cy started the current conversation"
+    );
+    assert_eq!(
+        event(&e, reply("UANN", "14.3"), "Ev14c").await,
+        StatusCode::OK
+    );
+    assert_eq!(forwarded(&e).len(), 2, "Ann's conversation is over");
+}
+
 fn interaction(team: &str, action: &str, value: &str) -> Vec<u8> {
     let payload = json!({
         "type": "block_actions", "team": { "id": team }, "user": { "id": "UANN" },

@@ -317,8 +317,16 @@ impl Gateway {
         let Some(agent) = agent else {
             return Ok(dropped());
         };
-        let (thread, conversation) =
+        let (thread, conversation, opener) =
             bind_thread(&mut tx, inst.id, &space, &m.thread, &agent, &member).await?;
+        // Two first messages can both find the thread unbound; under starter_only, the one whose
+        // sender lost the bind is not its opener and is dropped (ORY-115).
+        if bound.is_none()
+            && opener.as_ref() != Some(&member)
+            && settings::multiplayer(&mut tx, Some(&space)).await? == Multiplayer::StarterOnly
+        {
+            return Ok(dropped());
+        }
         // Committed before forwarding, so the registry and proxy see the binding.
         tx.commit().await?;
 
@@ -613,7 +621,8 @@ async fn upsert_space(
     Ok(SpaceId::parse(&id)?)
 }
 
-/// The thread's row (made with `agent` and its `opener` if new, its own kept otherwise), touched now.
+/// The thread's row (made with `agent` and its `opener` if new, its own kept otherwise), touched
+/// now: its id, conversation and opener.
 async fn bind_thread(
     tx: &mut Tx,
     installation: Uuid,
@@ -621,12 +630,12 @@ async fn bind_thread(
     key: &ThreadKey,
     agent: &AgentId,
     opener: &MemberId,
-) -> Result<(Uuid, Option<Uuid>), StoreError> {
-    Ok(sqlx::query_as(
+) -> Result<(Uuid, Option<Uuid>, Option<MemberId>), StoreError> {
+    let (id, conversation, opener): (Uuid, Option<Uuid>, Option<String>) = sqlx::query_as(
         "insert into channel_threads (tenant_id, id, installation, space, thread_key, agent, opener) \
          values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5, $6) \
          on conflict (tenant_id, installation, thread_key) do update set last_inbound_at = now() \
-         returning id, conversation",
+         returning id, conversation, opener",
     )
     .bind(Uuid::new_v4())
     .bind(installation)
@@ -635,7 +644,9 @@ async fn bind_thread(
     .bind(agent.as_str())
     .bind(opener.as_str())
     .fetch_one(&mut **tx)
-    .await?)
+    .await?;
+    let opener = opener.map(|o| MemberId::parse(&o)).transpose()?;
+    Ok((id, conversation, opener))
 }
 
 /// The sender's personal operator, made if they have none; `None` if it is disabled.
