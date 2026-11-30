@@ -51,6 +51,11 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `conversation.finished.v1` | `conversation` | `api::conversations` (finish) | `posthog` |
 | `grant.created.v1` | `grant` | `api::grants` (create) | `posthog` |
 | `grant.revoked.v1` | `grant` | `api::grants` (revoke) | `posthog` |
+| `tool_app.enabled.v1` | `app`, `mode`, `actor` | `api::tools` (enable) | `posthog` |
+| `tool_app.updated.v1` | `app`, `actor` | `api::tools` (mode, allow list) | `posthog` |
+| `tool_app.disabled.v1` | `app`, `actor` | `api::tools` (disable) | `posthog` |
+| `tool_connection.created.v1` | `connection`, `app`, `member` | `api::tools` (confirm) | `posthog` |
+| `tool_connection.removed.v1` | `connection`, `app`, `member` | `api::tools` (disconnect, disable, mode change) | `posthog` |
 | `member.created.v1` | `member`, `actor` | directory sync (`identity`), sign-up and first sign-in (`api::auth`) | `posthog` |
 | `member.updated.v1` | `member`, `actor` | directory sync | `posthog` |
 | `member.removed.v1` | `member`, `actor` | directory sync, WorkOS membership sync, session re-check | `posthog` |

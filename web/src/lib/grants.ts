@@ -32,38 +32,64 @@ export const catalog = [
 	},
 ] as const;
 
-/**
- * Apps the Tools page shows as coming: the core has no tools for them yet, so nobody can be
- * allowed them. Named by their slug on Composio's logo CDN.
- */
-export const comingApps = [
-	{ logo: "slack", name: "Slack", about: "Read and reply in channels" },
-	{ logo: "gmail", name: "Gmail", about: "Read, draft and send email" },
-	{
-		logo: "googlecalendar",
-		name: "Google Calendar",
-		about: "See and book time",
-	},
-	{ logo: "googledrive", name: "Google Drive", about: "Find and read files" },
-	{ logo: "notion", name: "Notion", about: "Read and update pages" },
-	{ logo: "github", name: "GitHub", about: "Issues and pull requests" },
-	{ logo: "linear", name: "Linear", about: "Issues and projects" },
-	{ logo: "jira", name: "Jira", about: "Issues and boards" },
-	{ logo: "hubspot", name: "HubSpot", about: "Contacts and deals" },
-	{
-		logo: "salesforce",
-		name: "Salesforce",
-		about: "Accounts and opportunities",
-	},
-] as const;
-
 /** An app's logo on Composio's public CDN; unknown slugs get its grey placeholder. */
 export const logoUrl = (slug: string) =>
 	`https://logos.composio.dev/api/${encodeURIComponent(slug)}`;
 
-/** What a tool is called on Home's agents card. */
-export const toolTitle = (tool: string): string =>
-	catalog.find((t) => t.id === tool)?.title ?? tool;
+/** The app a Composio grant id names (`composio.<app>` or `composio.<app>.<action>`), else null. */
+export function composioApp(tool: string): string | null {
+	const [prefix, app, action, extra] = tool.split(".");
+	if (prefix !== "composio" || !app || extra !== undefined || action === "")
+		return null;
+	return app;
+}
+
+/** An action id's words: `composio.gmail.send_email` is "Send email". */
+export function actionWords(tool: string): string {
+	const action = tool.split(".")[2] ?? "";
+	const words = action.replaceAll("_", " ").trim();
+	return words ? words[0].toUpperCase() + words.slice(1) : tool;
+}
+
+/** What a tool is called on Home's agents card; a Composio one by its app and action. */
+export function toolTitle(tool: string): string {
+	const own = catalog.find((t) => t.id === tool);
+	if (own) return own.title;
+	const app = composioApp(tool);
+	if (!app) return tool;
+	return tool === `composio.${app}`
+		? `All of ${app}`
+		: `${app} · ${actionWords(tool)}`;
+}
+
+/** The grants that name this app or one of its actions. */
+export function appGrants(grants: Grant[], app: string): Grant[] {
+	return grants.filter((g) => composioApp(g.tool) === app);
+}
+
+/** An app's actions in the allow list's two columns: reads, then writes with destructive ones last. */
+export function actionColumns<T extends { name: string; column: string }>(
+	actions: T[],
+	filter = "",
+): { read: T[]; write: T[] } {
+	const q = filter.trim().toLowerCase();
+	const shown = actions.filter((a) => !q || a.name.toLowerCase().includes(q));
+	return {
+		read: shown.filter((a) => a.column === "read"),
+		write: [
+			...shown.filter((a) => a.column === "write"),
+			...shown.filter((a) => a.column === "destructive"),
+		],
+	};
+}
+
+/** The allow list with one action ticked or unticked, sorted as the core returns it. */
+export function toggled(allowed: string[], id: string, on: boolean): string[] {
+	const next = new Set(allowed);
+	if (on) next.add(id);
+	else next.delete(id);
+	return [...next].sort();
+}
 
 /**
  * The live grants that name this agent itself, soonest to end first. Only shown, never decided on:

@@ -169,6 +169,12 @@ const tools: Record<
 export function toolTitle(tool: string): string {
 	if (tool === "web.read_page") return "Read a web page";
 	if (tool === "web.submit_form") return "Submit a form";
+	// A Composio action, `composio.<app>.<action>`: its action in words.
+	const [prefix, , action] = tool.split(".");
+	if (prefix === "composio" && action) {
+		const words = action.replaceAll("_", " ");
+		return words[0].toUpperCase() + words.slice(1);
+	}
 	return tool;
 }
 

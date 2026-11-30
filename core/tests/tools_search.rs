@@ -19,6 +19,20 @@ use uuid::Uuid;
 
 const PLANTED: &str = "planted-query-7f3a9c";
 
+/// A global subscriber that wants every span and writes nowhere, set before any test here touches
+/// a callsite. Without it a test thread with no subscriber can cache a callsite as unwanted while
+/// another test's scoped capture is being set, so the capture misses it (ORY-108).
+fn trace_everything() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let sink = tracing_subscriber::fmt()
+            .with_writer(std::io::sink)
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        let _ = tracing::subscriber::set_global_default(sink);
+    });
+}
+
 #[derive(Default)]
 struct FakeSearch {
     queries: Mutex<Vec<String>>,
@@ -110,6 +124,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
 #[tokio::test]
 #[ignore]
 async fn results_carry_the_notice_and_are_capped() {
+    trace_everything();
     let store = app_store().await;
     let t = tenant();
     seed(&t).await;
@@ -137,6 +152,7 @@ async fn results_carry_the_notice_and_are_capped() {
 #[tokio::test]
 #[ignore]
 async fn a_blocked_query_is_never_sent_and_a_planted_query_is_never_logged() {
+    trace_everything();
     let store = app_store().await;
     let t = tenant();
     seed(&t).await;
@@ -194,6 +210,7 @@ async fn a_blocked_query_is_never_sent_and_a_planted_query_is_never_logged() {
 #[tokio::test]
 #[ignore]
 async fn thirty_searches_a_minute_per_tenant() {
+    trace_everything();
     let store = app_store().await;
     let t = tenant();
     seed(&t).await;
@@ -222,6 +239,7 @@ fn policy() -> Policy {
 #[tokio::test]
 #[ignore]
 async fn with_the_org_switch_off_web_search_is_neither_listed_nor_run() {
+    trace_everything();
     let store = app_store().await;
     let t = tenant();
     seed(&t).await;

@@ -75,7 +75,8 @@
 - A member leaves one way, whatever noticed it (a directory event, a WorkOS membership event in the
   60-second sync, or the session re-check), in one transaction: grants to them and to their personal agent, their unspent
   approvals (asked for or given), their team rows and sessions go, their personal agent is disabled,
-  their linked channel accounts are unlinked, and `member.removed.v1` is published. A turn token
+  their linked channel accounts are unlinked, their Composio app connections are deleted, and
+  `member.removed.v1` is published. A turn token
   for a removed member is neither renewed nor re-minted, and the gate refuses its next tool call. Removal needs WorkOS's current answer for that user in that
   org: an old event for someone active again, or an outage, removes no one.
 - A user deleted outright in WorkOS (`user.deleted` in the sync, ORY-96) leaves every tenant
@@ -320,6 +321,39 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   asked or were asked and every handoff they started, each with its event, at the commit that
   removes them; a late answer, decline or release is refused.
 
+## Composio app tools (ORY-102)
+
+Composio covers the long tail of apps ([tools.md](tools.md) 18). It holds the people's app
+credentials (OAuth tokens, encrypted and refreshed by Composio); the core holds only its project API
+key and Composio's account ids.
+
+- **What leaves Mandate, and to where.** Only the core calls Composio, at
+  `https://backend.composio.dev/api/v3.1`, through a resolver that allows that host alone and refuses
+  internal addresses, with no redirects. A call sends Composio the action, its arguments (written by
+  the agent), the account id and a `user_id` of the form `mandate:<tenant>:<member>`: ids only, never
+  an email or a name. Composio keeps execution logs (arguments and results) for up to a year unless
+  Zero Data Retention is on, and the app's own provider sees what the action does. People sign in to
+  the app on Composio's page (`connect.composio.dev`), never through Mandate.
+- **Off until an admin turns an app on.** No Composio tool exists for an org until an admin enables
+  that app, and disabling it deletes its allow list and every connection in the same transaction.
+- **Composio is not the boundary.** A project key can act for any of its users, and Composio may
+  not check that an account belongs to the `user_id` sent with it. The core therefore looks the
+  account up itself, tenant-scoped, from the agent's owner (or the org), on every call; the agent
+  never names an account, and its arguments go to Composio only as the action's `arguments`.
+- **Hint tags never loosen the gate.** Composio's `readOnlyHint` and friends are best-effort
+  guesses. No Composio action is a `Read`; every one asks until an admin ticks it or a standing
+  grant names it, and a `destructiveHint` action is a `Delete`, which always asks.
+- **A connection is confirmed with Composio.** The callback's parameters are hints; the core
+  activates a connection only when Composio reports that exact account active for that exact
+  `user_id` and app, and only for the person who started it. The link must be HTTPS on Composio's
+  own hosts before the browser is sent there.
+- **Removal.** A member's removal deletes their connections in its transaction. Deleting the
+  account at Composio follows disconnect, disable and mode changes after commit, best effort; an
+  account left there is unused, as no row points to it.
+- **Errors carry no Composio text.** Composio's statuses reach the agent as fixed reasons and the
+  operator log by status only; an app's own refusal reaches the agent cut to 500 characters. Results
+  are cut at 32 KiB. Tool results are not screened for injection in this phase.
+
 ## What a compromise of each part can do
 
 - **eve:** stall or confuse conversations; request tools the core will refuse; post guarded text
@@ -327,4 +361,7 @@ mediates every call; eve holds no AWS credentials and calls none of these.
 - **A browser session:** act within the one task it was opened for, with whatever login that task
   had; recorded.
 - **The web app:** show wrong information; cannot approve without the core verifying the approver.
+- **Composio (or its project key):** act in every connected account of every tenant on this
+  environment, within each account's OAuth scopes; it holds those tokens. It cannot widen what an
+  agent may do in Mandate. Rotate the key in Secrets Manager and at Composio.
 - **The core:** everything. It is small, Rust, reviewed, and its policy is proven.

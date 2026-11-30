@@ -196,6 +196,13 @@ variable "web_search_enabled" {
   default = false
 }
 
+# Composio app tools (docs/tools.md 18): wires the core's Composio key. The key's value is set by
+# the owner (docs/deploy.md, Agent tools); the core calls only backend.composio.dev.
+variable "composio_enabled" {
+  type    = bool
+  default = false
+}
+
 # Schedules on EventBridge Scheduler: the group, its role, the fire queue, schedule-sync and schedule-run.
 variable "schedules_enabled" {
   type    = bool

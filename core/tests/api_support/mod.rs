@@ -71,6 +71,15 @@ pub fn app(store: Store) -> App {
     App { router, store }
 }
 
+/// The web API router over a state the test built (for example with Composio in its catalog).
+pub fn app_with_state(state: Arc<ApiState>) -> App {
+    let store = state.store.clone();
+    App {
+        router: api::router(state),
+        store,
+    }
+}
+
 /// `app`, with `auth` in place of WorkOS.
 pub fn app_with_auth(store: Store, auth: Arc<dyn AuthProvider>) -> App {
     let router = api::router(state_auth(store.clone(), false, auth));

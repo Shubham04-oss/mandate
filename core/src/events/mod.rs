@@ -12,6 +12,7 @@ pub use consume::{Consumer, Handler, HandlerError, consumer};
 pub use run::start;
 
 pub use crate::channels::ChannelKind;
+use crate::composio::{App, Mode};
 use crate::ids::{AgentId, InvitationId, MemberId, SpaceId, TenantId};
 pub use crate::policy::RunMode;
 use crate::store::{StoreError, Tx};
@@ -441,6 +442,49 @@ pub enum Event {
     GrantCreated { grant: Uuid },
     #[serde(rename = "grant.revoked.v1")]
     GrantRevoked { grant: Uuid },
+    /// An admin enabled a Composio app (docs/tools.md 18.5).
+    #[serde(rename = "tool_app.enabled.v1")]
+    ToolAppEnabled {
+        #[schemars(with = "String")]
+        app: App,
+        mode: Mode,
+        #[schemars(with = "String")]
+        actor: MemberId,
+    },
+    /// An admin changed an enabled app's mode or allow list.
+    #[serde(rename = "tool_app.updated.v1")]
+    ToolAppUpdated {
+        #[schemars(with = "String")]
+        app: App,
+        #[schemars(with = "String")]
+        actor: MemberId,
+    },
+    #[serde(rename = "tool_app.disabled.v1")]
+    ToolAppDisabled {
+        #[schemars(with = "String")]
+        app: App,
+        #[schemars(with = "String")]
+        actor: MemberId,
+    },
+    /// A connection became active; `member` is its owner, `None` for the org's.
+    #[serde(rename = "tool_connection.created.v1")]
+    ToolConnectionCreated {
+        connection: Uuid,
+        #[schemars(with = "String")]
+        app: App,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<String>")]
+        member: Option<MemberId>,
+    },
+    #[serde(rename = "tool_connection.removed.v1")]
+    ToolConnectionRemoved {
+        connection: Uuid,
+        #[schemars(with = "String")]
+        app: App,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<String>")]
+        member: Option<MemberId>,
+    },
     #[serde(rename = "member.created.v1")]
     MemberCreated {
         #[schemars(with = "String")]
@@ -665,6 +709,11 @@ impl Event {
             Event::ConversationFinished { .. } => "conversation.finished.v1",
             Event::GrantCreated { .. } => "grant.created.v1",
             Event::GrantRevoked { .. } => "grant.revoked.v1",
+            Event::ToolAppEnabled { .. } => "tool_app.enabled.v1",
+            Event::ToolAppUpdated { .. } => "tool_app.updated.v1",
+            Event::ToolAppDisabled { .. } => "tool_app.disabled.v1",
+            Event::ToolConnectionCreated { .. } => "tool_connection.created.v1",
+            Event::ToolConnectionRemoved { .. } => "tool_connection.removed.v1",
             Event::MemberCreated { .. } => "member.created.v1",
             Event::MemberUpdated { .. } => "member.updated.v1",
             Event::MemberRemoved { .. } => "member.removed.v1",
@@ -856,6 +905,29 @@ pub(crate) fn samples() -> Vec<Event> {
         },
         Event::GrantCreated { grant: u },
         Event::GrantRevoked { grant: u },
+        Event::ToolAppEnabled {
+            app: App::parse("gmail").unwrap(),
+            mode: Mode::Member,
+            actor: m.clone(),
+        },
+        Event::ToolAppUpdated {
+            app: App::parse("gmail").unwrap(),
+            actor: m.clone(),
+        },
+        Event::ToolAppDisabled {
+            app: App::parse("gmail").unwrap(),
+            actor: m.clone(),
+        },
+        Event::ToolConnectionCreated {
+            connection: u,
+            app: App::parse("gmail").unwrap(),
+            member: Some(m.clone()),
+        },
+        Event::ToolConnectionRemoved {
+            connection: u,
+            app: App::parse("gmail").unwrap(),
+            member: None,
+        },
         Event::MemberCreated {
             member: m.clone(),
             actor: Actor::Member(m.clone()),
@@ -996,7 +1068,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 45, "add every new variant to samples()");
+        assert_eq!(all.len(), 50, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1076,6 +1148,10 @@ mod tests {
             "audience",
             "task",
             "outcome",
+            // Composio app tools (docs/tools.md, section 18.5): the app slug, its mode, ids.
+            "app",
+            "mode",
+            "connection",
         ];
         fn walk(v: &Value) {
             match v {
