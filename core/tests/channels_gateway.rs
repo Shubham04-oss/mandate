@@ -378,18 +378,38 @@ async fn failing_once_eve(delay: Duration) -> (Url, Arc<AtomicUsize>) {
 async fn a_cancelled_request_still_releases_a_forward_eve_refused() {
     let mut e = env().await;
     let (eve, seen) = failing_once_eve(Duration::from_millis(500)).await;
-    e.router = router_to(&e, eve)
-        .await
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::SERVICE_UNAVAILABLE,
-            Duration::from_millis(100),
-        ));
+    let plain = router_to(&e, eve).await;
+    e.router = plain.clone().layer(TimeoutLayer::with_status_code(
+        StatusCode::SERVICE_UNAVAILABLE,
+        Duration::from_millis(100),
+    ));
     assert_eq!(
         event(&e, mention("UANN", "15.1"), "EvCancel").await,
         StatusCode::SERVICE_UNAVAILABLE
     );
-    // The cancelled request's forward is refused once the request is long gone.
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    // The cancelled request's forward is refused once the request is long gone; wait for its
+    // claim to be released rather than a fixed sleep, so a slow runner can't race it.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let mut tx = e.s.begin(&e.t).await.unwrap();
+        let claimed: bool = sqlx::query_scalar(
+            "select exists (select 1 from channel_inbound where event_id = 'EvCancel')",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        if !claimed && seen.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the refused forward's claim was never released"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The retry goes without the short timeout: only the release is under test.
+    e.router = plain;
     assert_eq!(
         event(&e, mention("UANN", "15.1"), "EvCancel").await,
         StatusCode::OK
