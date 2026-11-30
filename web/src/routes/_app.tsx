@@ -23,11 +23,17 @@ export const Route = createFileRoute("/_app")({
 		isSettingsSection(search.settings) ? { settings: search.settings } : {},
 	// A lost session goes to /sign-in from the API module itself (src/lib/api/index.ts).
 	loader: keepOnFailedRefresh(async () => {
-		const [me, pending] = await Promise.all([
+		const [me, pending, asking] = await Promise.all([
 			api.me(),
 			api.approvals.list("pending"),
+			// teammates' questions for the tray and the count: a failure leaves them out rather than
+			// taking the app down
+			api.requests.list("inbox").then(
+				(r) => r.requests.filter((q) => q.state === "waiting"),
+				() => [],
+			),
 		]);
-		return { me, pending: pending.items };
+		return { me, pending: pending.items, asking };
 	}),
 	errorComponent: AppUnavailable,
 	pendingComponent: AppLoading,

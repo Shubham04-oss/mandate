@@ -6,11 +6,14 @@ import { Icon, type IconName } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { AvatarGroup } from "#/components/ui/avatar.tsx";
 import { agentName, describeApproval } from "#/lib/activity.ts";
-import type { Approval } from "#/lib/api/index.ts";
+import type { Approval, MemberRequest } from "#/lib/api/index.ts";
+import { timeLeft } from "#/lib/approvals.ts";
 import { clock, formatTime, usePref } from "#/lib/preferences.ts";
+import { nameOf } from "#/lib/requests.ts";
+import { RequestReply } from "./request-reply.tsx";
 
-/** How many asks the panel shows at once; the rest are a link away. */
-export const PANEL_ASKS = 3;
+/** How many items the tray shows at once; the rest are a link away. */
+export const PANEL_ASKS = 4;
 
 /**
  * The header's actions, on its right: things that need the person (approvals now; notifications
@@ -105,82 +108,131 @@ export function HeaderAction({
 	);
 }
 
-/** The asks this person can decide, decided right from the header. */
-export function ApprovalsAction({ waiting }: { waiting: Approval[] }) {
+/** What waits on the person: asks to decide, and teammates' questions to answer. */
+type Item =
+	| { kind: "approval"; approval: Approval }
+	| { kind: "request"; request: MemberRequest };
+
+/**
+ * Everything that needs the person, handled right from the header: Approve or Deny an ask, or
+ * answer a teammate's question in a line. The full pages are a link away, for history and detail.
+ */
+export function NeedsYouAction({
+	waiting,
+	requests = [],
+}: {
+	/** Asks this person can decide. */
+	waiting: Approval[];
+	/** Teammates' questions waiting on this person's answer. */
+	requests?: MemberRequest[];
+}) {
 	const timeFormat = usePref(clock);
 	const list = useRef<HTMLUListElement>(null);
-	// where the decided ask stood, so focus lands on the ask now in its place
-	const decided = useRef<number | null>(null);
+	// where the handled item stood, so focus lands on the item now in its place
+	const handled = useRef<number | null>(null);
 	const [said, setSaid] = useState("");
-	// Once the decided ask leaves, focus goes to the ask in its place, never to a decision button:
+	// Once the handled item leaves, focus goes to the item in its place, never to a button:
 	// a second Enter must not approve an ask the person hasn't read.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: it must run when the list changes
 	useEffect(() => {
-		const at = decided.current;
+		const at = handled.current;
 		if (at === null) return;
-		decided.current = null;
-		const asks = list.current?.querySelectorAll<HTMLLIElement>(":scope > li");
-		if (asks?.length) asks[Math.min(at, asks.length - 1)].focus();
-	}, [waiting]);
-	if (waiting.length === 0) return null;
+		handled.current = null;
+		const rows = list.current?.querySelectorAll<HTMLLIElement>(":scope > li");
+		if (rows?.length) rows[Math.min(at, rows.length - 1)].focus();
+	}, [waiting, requests]);
+	const items: Item[] = [
+		...waiting.map((approval) => ({ kind: "approval" as const, approval })),
+		...requests.map((request) => ({ kind: "request" as const, request })),
+	];
+	if (items.length === 0) return null;
 	const askers = [
 		...new Map(
 			waiting.map((a) => [a.requested_by.id, a.requested_by]),
 		).values(),
 	].slice(0, 3);
-	const shown = waiting.slice(0, PANEL_ASKS);
+	const shown = items.slice(0, PANEL_ASKS);
+	const more = items.length - shown.length;
+	const done = (i: number) => (outcome: string) => {
+		setSaid(outcome);
+		handled.current = i;
+	};
 	return (
 		<HeaderAction
-			label={`${waiting.length} need you`}
+			label={`${items.length} need you`}
 			icon="shield-check"
-			count={waiting.length}
+			count={items.length}
 		>
 			<div className="flex items-center gap-2 pb-3 font-semibold text-[12.5px]">
 				<StatusMark mark="needs-you" size={14} />
-				<span className="flex-1">{waiting.length} need you</span>
+				<span className="flex-1">{items.length} need you</span>
 				<AvatarGroup className="-space-x-1.5 *:data-[slot=avatar]:ring-background">
 					{askers.map((person) => (
 						<PersonAvatar key={person.id} person={person} className="size-5" />
 					))}
 				</AvatarGroup>
 			</div>
-			{/* outlives the ask it came from, so the decision is still announced */}
+			{/* outlives the item it came from, so what was done is still announced */}
 			<output className="sr-only">{said}</output>
 			<ul ref={list} className="m-0 flex list-none flex-col p-0">
-				{shown.map((a, i) => (
-					<li
-						key={a.id}
-						tabIndex={-1}
-						className="flex flex-col gap-3 border-border border-t py-3.5"
-					>
-						<div className="flex flex-col gap-0.5">
-							<span className="font-semibold text-[13px]">
-								{describeApproval(a)}
-							</span>
-							<span className="text-[11.5px] text-muted-foreground">
-								{agentName(a.agent)} · asked by {a.requested_by.name} · waits
-								until {formatTime(a.expires_at, timeFormat)}
-							</span>
-						</div>
-						<Decide
-							approval={a}
-							onDecided={(outcome) => {
-								setSaid(outcome);
-								decided.current = i;
-							}}
-						/>
-					</li>
-				))}
+				{shown.map((item, i) =>
+					item.kind === "approval" ? (
+						<li
+							key={item.approval.id}
+							tabIndex={-1}
+							className="flex flex-col gap-3 border-border border-t py-3.5"
+						>
+							<div className="flex flex-col gap-0.5">
+								<span className="font-semibold text-[13px]">
+									{describeApproval(item.approval)}
+								</span>
+								<span className="text-[11.5px] text-muted-foreground">
+									{agentName(item.approval.agent)} · asked by{" "}
+									{item.approval.requested_by.name} · waits until{" "}
+									{formatTime(item.approval.expires_at, timeFormat)}
+								</span>
+							</div>
+							<Decide approval={item.approval} onDecided={done(i)} />
+						</li>
+					) : (
+						<li
+							key={item.request.id}
+							tabIndex={-1}
+							className="flex flex-col gap-2.5 border-border border-t py-3.5"
+						>
+							<div className="flex flex-col gap-0.5">
+								<span className="text-[11.5px] text-muted-foreground">
+									{nameOf(item.request.from)} asks ·{" "}
+									{timeLeft(item.request.expires_at)}
+								</span>
+								<span className="font-semibold text-[13px] [overflow-wrap:anywhere]">
+									{item.request.question}
+								</span>
+							</div>
+							<RequestReply request={item.request} onDone={done(i)} />
+						</li>
+					),
+				)}
 			</ul>
-			<Link
-				to="/approvals"
-				className="tap-target relative flex items-center gap-1 border-border border-t pt-3 text-[12px] text-muted-foreground no-underline hover:text-foreground"
-			>
-				{waiting.length > PANEL_ASKS
-					? `${waiting.length - PANEL_ASKS} more in Approvals`
-					: "Open Approvals"}
-				<Icon name="chevron-right" size={13} />
-			</Link>
+			<div className="flex items-center gap-4 border-border border-t pt-3 text-[12px]">
+				{more > 0 ? (
+					<span className="text-muted-foreground">{more} more</span>
+				) : null}
+				<Link
+					to="/approvals"
+					className="tap-target relative flex items-center gap-1 text-muted-foreground no-underline hover:text-foreground"
+				>
+					Approvals
+					<Icon name="chevron-right" size={13} />
+				</Link>
+				<Link
+					to="/requests"
+					className="tap-target relative flex items-center gap-1 text-muted-foreground no-underline hover:text-foreground"
+				>
+					Requests
+					<Icon name="chevron-right" size={13} />
+				</Link>
+			</div>
 		</HeaderAction>
 	);
 }

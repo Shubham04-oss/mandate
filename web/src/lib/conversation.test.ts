@@ -9,6 +9,7 @@ import {
 	shownState,
 	stepLabel,
 	thinkingLabel,
+	toolTitle,
 	turnGoing,
 } from "./conversation.ts";
 
@@ -96,6 +97,19 @@ describe("stepLabel", () => {
 		expect(stepLabel({ tool: "crm.export", status: "completed" })).toBe(
 			"crm.export",
 		);
+	});
+
+	it("names the agent tools the core added, not their ids", () => {
+		expect(stepLabel({ tool: "web.search", status: "running" })).toBe(
+			"Searching the web",
+		);
+		expect(stepLabel({ tool: "ask_member", status: "completed" })).toBe(
+			"Asked a teammate",
+		);
+		expect(stepLabel({ tool: "schedule.create", status: "denied" })).toBe(
+			"Didn't set up the schedule",
+		);
+		expect(toolTitle("memory.forget")).toBe("Forget something");
 	});
 });
 

@@ -9,8 +9,8 @@ import {
 import { type ReactNode, useState } from "react";
 import { toast } from "sonner";
 import {
-	ApprovalsAction,
 	HeaderActions,
+	NeedsYouAction,
 } from "#/components/app/header-actions.tsx";
 import { useLiveRefresh } from "#/components/app/live-refresh.ts";
 import { PersonAvatar } from "#/components/auth/parts.tsx";
@@ -65,7 +65,7 @@ const appRoute = getRouteApi("/_app");
 type RailItem = {
 	label: string;
 	icon: IconName;
-	to?: "/" | "/approvals" | "/agent" | "/activity";
+	to?: "/" | "/approvals" | "/requests" | "/agent" | "/activity";
 	count?: number;
 	onClick?: () => void;
 	/** Shown in the tooltip, so the shortcut can be found. */
@@ -76,7 +76,7 @@ type RailItem = {
 type Place = RailItem & { to: NonNullable<RailItem["to"]> };
 
 // ponytail: no Teams page yet; it joins the list when there is one.
-const places = (waiting: number): Place[] => [
+const places = (waiting: number, asked: number): Place[] => [
 	{ label: "Home", icon: "home", to: "/" },
 	{
 		label: "Approvals",
@@ -84,6 +84,7 @@ const places = (waiting: number): Place[] => [
 		to: "/approvals",
 		count: waiting,
 	},
+	{ label: "Requests", icon: "mail", to: "/requests", count: asked },
 	{ label: "Your agent", icon: "agent", to: "/agent" },
 	{ label: "Activity", icon: "activity", to: "/activity" },
 ];
@@ -372,10 +373,10 @@ function RailAccount({
 // The app frame: a rail (narrow, or widened with labels) and a header on the surround colour, the canvas below them.
 // The header is as tall as the rail is wide, so the frame reads evenly on both sides.
 export function AppShell({ children }: { children: ReactNode }) {
-	const { me, pending } = appRoute.useLoaderData();
+	const { me, pending, asking } = appRoute.useLoaderData();
 	useLiveRefresh();
 	const waiting = decidable(pending);
-	const items = places(waiting.length);
+	const items = places(waiting.length, asking.length);
 	const title = useMatches({
 		select: (matches) =>
 			[...matches].reverse().find((m) => m.staticData.title)?.staticData.title,
@@ -485,7 +486,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 						<h1 className="m-0 font-semibold text-[15px]">{title}</h1>
 						<div className="absolute top-2 right-3 flex items-center gap-2">
 							<HeaderActions>
-								<ApprovalsAction waiting={waiting} />
+								<NeedsYouAction waiting={waiting} requests={asking} />
 							</HeaderActions>
 							<PersonAvatar
 								person={me.person}

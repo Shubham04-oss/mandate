@@ -32,6 +32,8 @@ import { Route as SignInRequiredRouteImport } from './routes/sign-in_.required'
 import { Route as AppAgentIndexRouteImport } from './routes/_app/agent/index'
 import { Route as AppAgentConversationIdRouteImport } from './routes/_app/agent/$conversationId'
 import { Route as AppAgentChatsRouteImport } from './routes/_app/agent/chats'
+import { Route as AppRequestsIndexRouteImport } from './routes/_app/requests/index'
+import { Route as AppRequestsRequestIdRouteImport } from './routes/_app/requests/$requestId'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -147,6 +149,16 @@ const AppAgentChatsRoute = AppAgentChatsRouteImport.update({
   path: '/agent/chats',
   getParentRoute: () => AppRoute,
 } as any)
+const AppRequestsIndexRoute = AppRequestsIndexRouteImport.update({
+  id: '/requests/',
+  path: '/requests/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppRequestsRequestIdRoute = AppRequestsRequestIdRouteImport.update({
+  id: '/requests/$requestId',
+  path: '/requests/$requestId',
+  getParentRoute: () => AppRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
@@ -170,7 +182,9 @@ export interface FileRoutesByFullPath {
   '/sign-in/required': typeof SignInRequiredRoute
   '/agent/$conversationId': typeof AppAgentConversationIdRoute
   '/agent/chats': typeof AppAgentChatsRoute
+  '/requests/$requestId': typeof AppRequestsRequestIdRoute
   '/agent/': typeof AppAgentIndexRoute
+  '/requests/': typeof AppRequestsIndexRoute
 }
 export interface FileRoutesByTo {
   '/choose-organization': typeof ChooseOrganizationRoute
@@ -194,7 +208,9 @@ export interface FileRoutesByTo {
   '/': typeof AppIndexRoute
   '/agent/$conversationId': typeof AppAgentConversationIdRoute
   '/agent/chats': typeof AppAgentChatsRoute
+  '/requests/$requestId': typeof AppRequestsRequestIdRoute
   '/agent': typeof AppAgentIndexRoute
+  '/requests': typeof AppRequestsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -220,7 +236,9 @@ export interface FileRoutesById {
   '/_app/': typeof AppIndexRoute
   '/_app/agent/$conversationId': typeof AppAgentConversationIdRoute
   '/_app/agent/chats': typeof AppAgentChatsRoute
+  '/_app/requests/$requestId': typeof AppRequestsRequestIdRoute
   '/_app/agent/': typeof AppAgentIndexRoute
+  '/_app/requests/': typeof AppRequestsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -246,7 +264,9 @@ export interface FileRouteTypes {
     | '/sign-in/required'
     | '/agent/$conversationId'
     | '/agent/chats'
+    | '/requests/$requestId'
     | '/agent/'
+    | '/requests/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/choose-organization'
@@ -270,7 +290,9 @@ export interface FileRouteTypes {
     | '/'
     | '/agent/$conversationId'
     | '/agent/chats'
+    | '/requests/$requestId'
     | '/agent'
+    | '/requests'
   id:
     | '__root__'
     | '/_app'
@@ -295,7 +317,9 @@ export interface FileRouteTypes {
     | '/_app/'
     | '/_app/agent/$conversationId'
     | '/_app/agent/chats'
+    | '/_app/requests/$requestId'
     | '/_app/agent/'
+    | '/_app/requests/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -481,6 +505,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppAgentChatsRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/requests/': {
+      id: '/_app/requests/'
+      path: '/requests'
+      fullPath: '/requests/'
+      preLoaderRoute: typeof AppRequestsIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/requests/$requestId': {
+      id: '/_app/requests/$requestId'
+      path: '/requests/$requestId'
+      fullPath: '/requests/$requestId'
+      preLoaderRoute: typeof AppRequestsRequestIdRouteImport
+      parentRoute: typeof AppRoute
+    }
   }
 }
 
@@ -490,7 +528,9 @@ interface AppRouteChildren {
   AppIndexRoute: typeof AppIndexRoute
   AppAgentConversationIdRoute: typeof AppAgentConversationIdRoute
   AppAgentChatsRoute: typeof AppAgentChatsRoute
+  AppRequestsRequestIdRoute: typeof AppRequestsRequestIdRoute
   AppAgentIndexRoute: typeof AppAgentIndexRoute
+  AppRequestsIndexRoute: typeof AppRequestsIndexRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
@@ -499,7 +539,9 @@ const AppRouteChildren: AppRouteChildren = {
   AppIndexRoute: AppIndexRoute,
   AppAgentConversationIdRoute: AppAgentConversationIdRoute,
   AppAgentChatsRoute: AppAgentChatsRoute,
+  AppRequestsRequestIdRoute: AppRequestsRequestIdRoute,
   AppAgentIndexRoute: AppAgentIndexRoute,
+  AppRequestsIndexRoute: AppRequestsIndexRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
