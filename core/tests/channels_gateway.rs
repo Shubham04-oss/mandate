@@ -377,12 +377,13 @@ async fn failing_once_eve(delay: Duration) -> (Url, Arc<AtomicUsize>) {
 #[ignore]
 async fn a_cancelled_request_still_releases_a_forward_eve_refused() {
     let mut e = env().await;
-    let (eve, seen) = failing_once_eve(Duration::from_secs(3)).await;
+    let (eve, seen) = failing_once_eve(Duration::from_millis(1500)).await;
     let plain = router_to(&e, eve).await;
     e.router = plain.clone().layer(TimeoutLayer::with_status_code(
         StatusCode::SERVICE_UNAVAILABLE,
-        // Long enough for a slow runner to reach the forward, well short of eve's 3 s.
-        Duration::from_secs(1),
+        // Long enough for a slow runner to reach the forward, short of eve's 1.5 s answer; and
+        // that stays under the 2.5 s forward timeout, past which a claim is rightly kept.
+        Duration::from_millis(750),
     ));
     assert_eq!(
         event(&e, mention("UANN", "15.1"), "EvCancel").await,
