@@ -1477,3 +1477,151 @@ async fn malformed_user_deleted_is_dead_lettered() {
     .unwrap();
     assert_eq!(dead, [(eid(201), None, "invalid workos user id".into())]);
 }
+
+/// `(type, data)` of the tenant's `team.*` events, in publish order.
+async fn team_events(s: &Store, t: &TenantId) -> Vec<(String, Value)> {
+    let mut tx = s.begin(t).await.unwrap();
+    let rows: Vec<(String, sqlx::types::Json<Value>)> =
+        sqlx::query_as("select type, data from outbox where type like 'team.%' order by seq")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    rows.into_iter().map(|(k, d)| (k, d.0)).collect()
+}
+
+#[tokio::test]
+#[ignore]
+async fn directory_team_changes_publish_team_events_once() {
+    let _turn = SYNC.lock().await;
+    let s = app_store().await;
+    let o = org();
+    reset_cursor().await;
+    let mut renamed = group("directory_group_ENG", &o);
+    renamed["name"] = json!("Platform");
+    let src = source(vec![
+        event(
+            1,
+            "dsync.user.created",
+            user("directory_user_ANN", &o, "active"),
+        ),
+        event(2, "dsync.group.created", group("directory_group_ENG", &o)),
+        membership(
+            3,
+            "dsync.group.user_added",
+            "directory_user_ANN",
+            "directory_group_ENG",
+            &o,
+        ),
+        // Each repeat or unchanged update below publishes nothing.
+        membership(
+            4,
+            "dsync.group.user_added",
+            "directory_user_ANN",
+            "directory_group_ENG",
+            &o,
+        ),
+        event(5, "dsync.group.updated", group("directory_group_ENG", &o)),
+        event(6, "dsync.group.updated", renamed),
+        membership(
+            7,
+            "dsync.group.user_removed",
+            "directory_user_ANN",
+            "directory_group_ENG",
+            &o,
+        ),
+        membership(
+            8,
+            "dsync.group.user_removed",
+            "directory_user_ANN",
+            "directory_group_ENG",
+            &o,
+        ),
+        // A user added to a group the sync has not seen creates it too.
+        membership(
+            9,
+            "dsync.group.user_added",
+            "directory_user_ANN",
+            "directory_group_OPS",
+            &o,
+        ),
+        event(10, "dsync.group.deleted", group("directory_group_OPS", &o)),
+        event(11, "dsync.group.deleted", group("directory_group_OPS", &o)),
+    ]);
+    assert_eq!(sync_directory(&s, &src, &nobody()).await.unwrap(), 11);
+    let t = tenant_of(&s, &o).await;
+    let actor = json!({ "kind": "directory" });
+    let (eng, ops, ann) = (
+        "directory_group_eng",
+        "directory_group_ops",
+        "directory_user_ann",
+    );
+    let expected = [
+        (
+            "team.created.v1",
+            json!({ "team": eng, "source": "directory", "actor": actor }),
+        ),
+        (
+            "team.member_added.v1",
+            json!({ "team": eng, "member": ann, "actor": actor }),
+        ),
+        ("team.updated.v1", json!({ "team": eng, "actor": actor })),
+        (
+            "team.member_removed.v1",
+            json!({ "team": eng, "member": ann, "actor": actor }),
+        ),
+        (
+            "team.created.v1",
+            json!({ "team": ops, "source": "directory", "actor": actor }),
+        ),
+        (
+            "team.member_added.v1",
+            json!({ "team": ops, "member": ann, "actor": actor }),
+        ),
+        ("team.deleted.v1", json!({ "team": ops, "actor": actor })),
+    ]
+    .map(|(k, v)| (k.to_owned(), v));
+    assert_eq!(team_events(&s, &t).await, expected);
+    // The cursor holds: the batch sent again applies and publishes nothing.
+    assert_eq!(sync_directory(&s, &src, &nobody()).await.unwrap(), 0);
+    assert_eq!(team_events(&s, &t).await, expected);
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_directory_never_takes_over_a_hand_made_team() {
+    let _turn = SYNC.lock().await;
+    let s = app_store().await;
+    let o = org();
+    let t = seed_directory(&s, &o, &nobody()).await;
+    // A hand-made team whose id a directory group would map to.
+    let mut tx = s.begin(&t).await.unwrap();
+    sqlx::query("insert into teams (tenant_id, id, name) values ($1, 'directory_group_x', 'Mine')")
+        .bind(t.as_str())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let src = source(vec![
+        event(10, "dsync.group.created", group("directory_group_X", &o)),
+        membership(
+            11,
+            "dsync.group.user_added",
+            "directory_user_BOB",
+            "directory_group_X",
+            &o,
+        ),
+        event(12, "dsync.group.deleted", group("directory_group_X", &o)),
+    ]);
+    sync_directory(&s, &src, &nobody()).await.unwrap();
+    let mut tx = s.begin(&t).await.unwrap();
+    let row: (String, Option<String>, String, i64) = sqlx::query_as(
+        "select name, workos_group_id, source, (select count(*) from team_members tm \
+         where tm.tenant_id = t.tenant_id and tm.team_id = t.id) from teams t \
+         where tenant_id = $1 and id = 'directory_group_x'",
+    )
+    .bind(t.as_str())
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(row, ("Mine".into(), None, "manual".into(), 0));
+}

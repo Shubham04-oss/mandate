@@ -1,6 +1,24 @@
 # Static files (scripts, styles, fonts, pictures) skip the Worker, so they get their headers here.
-# Rendered pages get these and the Content-Security-Policy from src/server.ts.
+# Rendered pages get these, the Content-Security-Policy and their caching from src/server.ts.
 /*
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   Strict-Transport-Security: max-age=31536000
+
+# The build names these by their content, so a changed file is a new address.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Fixed addresses that browsers and emails ask for by name: kept a day, then checked in the background.
+# Any other file here keeps Cloudflare's default and is checked on every use.
+/favicon.svg
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+/favicon.ico
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+/apple-touch-icon.png
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+/email/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800

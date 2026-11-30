@@ -417,6 +417,21 @@ async fn a_redelivery_or_a_lost_commit_never_sends_twice() {
 
 #[tokio::test]
 #[ignore]
+async fn a_forged_or_stale_event_emails_no_one() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let r = rig(s.clone());
+    let id = ask(&s, &t, "ann-bot", "bob", json!({ "n": 1 })).await;
+    let raw = r.delivery(&t, id, "ann-bot");
+    common::untrusted_copies_are_quarantined(&r.consumer, &r.store, &r.keys, &raw).await;
+    assert!(r.mail.to().is_empty());
+    // No copy claimed the send: the genuine delivery still emails the decider.
+    assert_eq!(r.deliver(&raw).await, Outcome::Handled);
+    assert_eq!(r.mail.to(), ["ann@example.com"]);
+}
+
+#[tokio::test]
+#[ignore]
 async fn a_refused_send_releases_its_claim_and_the_retry_sends() {
     let s = app_store().await;
     let t = org(&s).await;

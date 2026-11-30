@@ -34,7 +34,7 @@ function Chats() {
 					</span>
 					<Link
 						to="/agent"
-						className="ml-auto flex items-center gap-1.5 text-[12.5px] text-muted-foreground no-underline hover:text-foreground"
+						className="tap-target relative ml-auto flex items-center gap-1.5 text-[12.5px] text-muted-foreground no-underline hover:text-foreground"
 					>
 						<Icon name="pencil" size={14} strokeWidth={1.9} />
 						New chat

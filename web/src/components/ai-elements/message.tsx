@@ -34,8 +34,8 @@ export function MessageContent({
 		<div
 			className={cn(
 				from === "user"
-					? "max-w-[76%] whitespace-pre-wrap rounded-[22px] bg-selected px-4 py-2.5 text-[14px] leading-[1.6] shadow-[inset_0_0_0_1px_var(--border-quiet)]"
-					: "flex w-full flex-col gap-3",
+					? "max-w-[76%] whitespace-pre-wrap wrap-anywhere rounded-[22px] bg-selected px-4 py-2.5 text-[14px] leading-[1.6] shadow-[inset_0_0_0_1px_var(--border-quiet)]"
+					: "flex w-full min-w-0 flex-col gap-3 wrap-anywhere",
 				className,
 			)}
 			{...props}

@@ -18,7 +18,17 @@ export type Scene =
 	| "eclipse-corona"
 	| "cluster-violet";
 
-export const sceneUrl = (scene: Scene) => `/scenes/${scene}-2048.webp`;
+// Imported, so the build names each file by its content and it is cached for a year (public/_headers).
+const plates = import.meta.glob<string>("../../assets/scenes/*.webp", {
+	eager: true,
+	import: "default",
+});
+
+/** A plate's address: 2048 px wide, or 1280 px for a phone's band. */
+export const sceneUrl = (scene: Scene, size: "wide" | "narrow" = "wide") =>
+	plates[
+		`../../assets/scenes/${scene}-${size === "narrow" ? 1280 : 2048}.webp`
+	];
 
 /** Each auth screen shows one picture from its set per visit. */
 export const sceneSets = {
@@ -54,15 +64,15 @@ type AuthLayoutProps = {
 export function AuthLayout({ scenes, sceneCard, children }: AuthLayoutProps) {
 	const scene = useScene(scenes);
 	// the frame holds the sky's colour until the picture is chosen, then the picture fades in
-	const picture = {
-		backgroundImage: scene ? `url(${sceneUrl(scene)})` : undefined,
-	};
+	const picture = (size: "wide" | "narrow") => ({
+		backgroundImage: scene ? `url(${sceneUrl(scene, size)})` : undefined,
+	});
 	return (
-		<div className="flex min-h-dvh flex-col bg-background text-foreground split:grid split:h-dvh split:min-h-[640px] split:grid-cols-[minmax(0,1.15fr)_minmax(420px,1fr)]">
+		<div className="flex min-h-dvh flex-col bg-background pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] text-foreground split:grid split:h-dvh split:min-h-[640px] split:grid-cols-[minmax(0,1.15fr)_minmax(420px,1fr)]">
 			<div
 				aria-hidden="true"
 				className="scene scene-soft scene-sky relative m-3 mr-0 hidden overflow-hidden rounded-3xl split:block after:absolute after:inset-0 after:bg-linear-to-b after:from-50% after:from-[rgba(10,18,30,0)] after:to-[rgba(10,18,30,0.55)]"
-				style={picture}
+				style={picture("wide")}
 			>
 				{sceneCard && (
 					<div className="absolute top-7 right-7 z-10">{sceneCard}</div>
@@ -72,9 +82,10 @@ export function AuthLayout({ scenes, sceneCard, children }: AuthLayoutProps) {
 			<div
 				aria-hidden="true"
 				className="scene scene-band scene-sky relative h-[300px] flex-none bg-[center_60%] mask-b-from-55% split:hidden"
-				style={picture}
+				// the band is never wider than the split width, so a phone loads the smaller plate
+				style={picture("narrow")}
 			>
-				<Wordmark className="absolute top-[54px] left-[22px] text-white [text-shadow:0_1px_8px_rgba(0,0,0,0.25)]" />
+				<Wordmark className="absolute top-[max(54px,calc(env(safe-area-inset-top)+12px))] left-[22px] text-white [text-shadow:0_1px_8px_rgba(0,0,0,0.25)]" />
 			</div>
 
 			<div className="-mt-11 relative flex flex-1 flex-col px-[22px] pb-6 split:mt-0 split:px-10 split:py-7">
@@ -88,13 +99,13 @@ export function AuthLayout({ scenes, sceneCard, children }: AuthLayoutProps) {
 					</span>
 					<a
 						href={brand.privacyUrl}
-						className="text-inherit no-underline hover:text-foreground"
+						className="tap-target relative text-inherit no-underline hover:text-foreground"
 					>
 						Privacy
 					</a>
 					<a
 						href={brand.termsUrl}
-						className="text-inherit no-underline hover:text-foreground"
+						className="tap-target relative text-inherit no-underline hover:text-foreground"
 					>
 						Terms
 					</a>
@@ -207,7 +218,7 @@ export function TextLink({
 	return (
 		<Link
 			className={cn(
-				"no-underline hover:underline",
+				"tap-target relative no-underline hover:underline",
 				tone === "strong"
 					? "font-semibold text-foreground"
 					: "font-medium text-muted-foreground",

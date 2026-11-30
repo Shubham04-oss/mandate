@@ -30,13 +30,41 @@ export type Team = {
 	members: number;
 	is_admin: boolean;
 };
+/** An org role, as WorkOS holds it (core/src/events `Role`). */
+export type Role = "owner" | "admin" | "member";
 export type Me = {
 	person: Person;
 	org: Org;
 	orgs: Org[];
 	mfa_enabled: boolean;
 	is_admin: boolean;
+	role: Role;
 	teams: TeamRef[];
+};
+/**
+ * One person on the members routes (core/src/api/org.rs `member_view`). `joined_at`, `directory`
+ * and `can_remove` are the shape proposed in ORY-112; until the core sends them, the People page
+ * shows no join date, no directory badge and no Remove.
+ */
+export type Member = Person & {
+	role: Role;
+	/** When they joined; null for members from before it was recorded. */
+	joined_at?: string | null;
+	/** Provisioned by directory sync, so their membership is managed there. */
+	directory?: boolean;
+	/** The core's hint that the viewer may remove this member now. */
+	can_remove?: boolean;
+};
+/** A pending invitation (core/src/api/invites.rs `finish`). */
+export type Invite = {
+	id: string;
+	email: string;
+	role: Role;
+	state: "pending";
+	expires_at: string;
+	created_at: string;
+	/** Null when no member here sent it (a dashboard invite, or someone who left). */
+	inviter: Person | null;
 };
 /** `kind` and `owner` are null when the agent is gone (core/src/api/agents.rs `agent_view`). */
 export type Agent = {
@@ -342,7 +370,7 @@ export const apiBaseUrl = (import.meta.env.VITE_MANDATE_API_URL ?? "")
 	.trim()
 	.replace(/\/+$/, "");
 
-export type Method = "GET" | "POST" | "PUT" | "DELETE";
+export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 /** A W3C `traceparent` with fresh random ids, sampled. */
 export function traceparent(): string {
@@ -485,8 +513,32 @@ export const api = {
 	me: () => call<Me>("GET", "/v1/me"),
 	org: {
 		members: (q?: string, cursor?: string) =>
-			call<Page<Person>>("GET", `/v1/org/members${query({ q, cursor })}`),
+			call<Page<Member>>("GET", `/v1/org/members${query({ q, cursor })}`),
+		/** 403 unless an owner, or an admin moving someone between member and admin; 409 for the
+		 * last owner, someone who never signed in, or another change under way. */
+		setRole: (id: string, role: Role) =>
+			call<Member>("PATCH", `/v1/org/members/${encodeURIComponent(id)}/role`, {
+				role,
+			}),
+		/** Proposed in ORY-112; the page offers it only once the core sends `can_remove`. */
+		remove: (id: string) =>
+			call<void>("DELETE", `/v1/org/members/${encodeURIComponent(id)}`),
 		teams: () => call<{ items: Team[] }>("GET", "/v1/org/teams"),
+		/** Owners and admins only; only an owner invites, resends or revokes an owner. */
+		invites: {
+			list: () => call<{ items: Invite[] }>("GET", "/v1/org/invites"),
+			/** 409 `conflict` when already a member or invited; 429 past the hourly limits. */
+			send: (email: string, role: Role) =>
+				call<Invite>("POST", "/v1/org/invites", { email, role }),
+			/** 409 `conflict` once it is no longer pending; 429 past 3 resends an hour. */
+			resend: (id: string) =>
+				call<Invite>(
+					"POST",
+					`/v1/org/invites/${encodeURIComponent(id)}/resend`,
+				),
+			revoke: (id: string) =>
+				call<void>("DELETE", `/v1/org/invites/${encodeURIComponent(id)}`),
+		},
 	},
 	approvals: {
 		list: (state: "pending" | "decided", cursor?: string) =>
