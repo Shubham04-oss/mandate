@@ -12,7 +12,17 @@ describe("auth scenes", () => {
 		expect(sceneSets["sign-up"]).toContain(pickScene("sign-up", () => 1));
 	});
 
-	it("points at the small copy of each plate", () => {
-		expect(sceneUrl("nebula-ring")).toBe("/scenes/nebula-ring-2048.webp");
+	it("points at the small copy of each plate, and a smaller one for phones", () => {
+		expect(sceneUrl("nebula-ring")).toMatch(/\/nebula-ring-2048\.webp$/);
+		expect(sceneUrl("nebula-ring", "narrow")).toMatch(
+			/\/nebula-ring-1280\.webp$/,
+		);
+	});
+
+	it("has both sizes of every plate", () => {
+		for (const scene of [...sceneSets["sign-in"], ...sceneSets["sign-up"]]) {
+			expect(sceneUrl(scene)).toBeTruthy();
+			expect(sceneUrl(scene, "narrow")).toBeTruthy();
+		}
 	});
 });

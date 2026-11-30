@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { readdirSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 // Runs against the production build (npm run build first), served by the Worker runtime.
@@ -78,5 +79,56 @@ describe("a server-rendered page", () => {
 		const res = await fetch(`${origin}/ingest/e/`, { method: "POST", body: "{}" });
 		expect(res.status).toBe(404);
 		expect(res.headers.get("set-cookie")).toBeNull();
+	});
+});
+
+describe("caching", () => {
+	const page = () =>
+		fetch(`${origin}/sign-in`, { headers: { Accept: "text/html" } });
+	const cacheControl = async (path: string) => {
+		const res = await fetch(`${origin}${path}`);
+		expect(res.status, path).toBe(200);
+		return res.headers.get("cache-control");
+	};
+
+	it("revalidates every page, so a deploy shows at once, and keeps it out of shared caches", async () => {
+		expect((await page()).headers.get("cache-control")).toBe("private, no-cache");
+	});
+
+	it("keeps the hashed build files for a year: scripts, styles, fonts and pictures", async () => {
+		const files = readdirSync("dist/client/assets");
+		for (const ext of [".js", ".css", ".woff2", ".webp"]) {
+			const file = files.find((f) => f.endsWith(ext));
+			expect(file, ext).toBeTruthy();
+			expect(await cacheControl(`/assets/${file}`)).toBe(
+				"public, max-age=31536000, immutable",
+			);
+		}
+	});
+
+	it("serves the page's own scripts and styles from the hashed files", async () => {
+		const html = await (await page()).text();
+		const local = [...html.matchAll(/(?:src|href)="(\/[^"]+\.(?:js|css))"/g)].map(
+			(m) => m[1],
+		);
+		expect(local.length).toBeGreaterThan(0);
+		for (const path of local) expect(path).toMatch(/^\/assets\//);
+	});
+
+	it("checks the files at fixed addresses (icons, email logos) again after a day", async () => {
+		for (const path of [
+			"/favicon.svg",
+			"/favicon.ico",
+			"/apple-touch-icon.png",
+			"/email/oryxa-mark-light.png",
+		])
+			expect(await cacheControl(path), path).toBe(
+				"public, max-age=86400, stale-while-revalidate=604800",
+			);
+	});
+
+	it("never keeps what /ingest relays", async () => {
+		const res = await fetch(`${origin}/ingest/e/`, { method: "POST", body: "{}" });
+		expect(res.headers.get("cache-control")).toBe("no-store");
 	});
 });
