@@ -4,6 +4,7 @@ import { type ReactNode, useRef } from "react";
 import { Icon, type IconName } from "#/components/icons/icon.tsx";
 import { AppearanceSection } from "#/components/settings/appearance-section.tsx";
 import { NotificationsSection } from "#/components/settings/notifications-section.tsx";
+import { PeopleSection } from "#/components/settings/people-section.tsx";
 import { ToolsSection } from "#/components/settings/tools-section.tsx";
 import {
 	Dialog,
@@ -18,6 +19,7 @@ const appRoute = getRouteApi("/_app");
 const pages = {
 	appearance: AppearanceSection,
 	notifications: NotificationsSection,
+	people: PeopleSection,
 	tools: ToolsSection,
 } satisfies Record<string, () => ReactNode>;
 
@@ -27,19 +29,13 @@ export const isSettingsSection = (v: unknown): v is SettingsSection =>
 	typeof v === "string" && Object.hasOwn(pages, v);
 
 type Section = {
-	id:
-		| SettingsSection
-		| "account"
-		| "agent"
-		| "organization"
-		| "people"
-		| "teams";
+	id: SettingsSection | "account" | "agent" | "organization" | "teams";
 	label: string;
 	icon: IconName;
 };
 
-// ponytail: Account, Your agent and the organization's sections need the core; they show the
-// shape settings will take until they are built.
+// ponytail: Account, Your agent, Organization and Teams need the core; they show the shape
+// settings will take until they are built.
 const groups = (
 	orgName: string,
 ): { id: string; title: string; sections: Section[] }[] => [
