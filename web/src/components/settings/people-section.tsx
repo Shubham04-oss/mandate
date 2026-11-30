@@ -58,6 +58,7 @@ import {
 	invitable,
 	inviteActionError,
 	inviteError,
+	lowers,
 	manages,
 	removable,
 	removeError,
@@ -65,6 +66,7 @@ import {
 	roleChoices,
 	roleError,
 	roleLabel,
+	selfLoss,
 } from "#/lib/people.ts";
 
 const appRoute = getRouteApi("/_app");
@@ -96,6 +98,7 @@ export function People({
 	const [next, setNext] = useState<string | null>(null);
 	const [error, setError] = useState<unknown>(null);
 	const [more, setMore] = useState(false);
+	const [moreError, setMoreError] = useState<string | null>(null);
 	const [invites, setInvites] = useState<Invite[] | null>(null);
 	const [invitesError, setInvitesError] = useState<unknown>(null);
 	const [inviting, setInviting] = useState(false);
@@ -142,12 +145,13 @@ export function People({
 	const showMore = async () => {
 		if (!next || more) return;
 		setMore(true);
+		setMoreError(null);
 		try {
 			const page = await api.org.members(undefined, next);
 			setMembers((m) => [...(m ?? []), ...page.items]);
 			setNext(page.next);
 		} catch (e) {
-			setStatus(message(e));
+			setMoreError(message(e));
 		} finally {
 			setMore(false);
 		}
@@ -231,6 +235,14 @@ export function People({
 							>
 								Show more
 							</Button>
+						) : null}
+						{moreError ? (
+							<p
+								role="alert"
+								className="m-0 text-[12.5px] text-danger-foreground"
+							>
+								{moreError}
+							</p>
 						) : null}
 					</>
 				)}
@@ -345,10 +357,18 @@ function MemberRow({
 }) {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	// The lower role you picked for yourself, waiting on the confirm.
+	const [lowering, setLowering] = useState<Role | null>(null);
+	const trigger = useRef<HTMLButtonElement>(null);
 	const choices = roleChoices(viewer, member);
 
-	const setRole = async (to: Role) => {
+	const pick = (to: Role) => {
 		if (to === member.role || busy) return;
+		if (you && lowers(member.role, to)) setLowering(to);
+		else void setRole(to);
+	};
+
+	const setRole = async (to: Role) => {
 		setBusy(true);
 		setError(null);
 		try {
@@ -389,6 +409,7 @@ function MemberRow({
 				{choices ? (
 					<DropdownMenu>
 						<DropdownMenuTrigger
+							ref={trigger}
 							disabled={busy}
 							aria-describedby={error ? errorId : undefined}
 							render={
@@ -407,12 +428,14 @@ function MemberRow({
 								<DropdownMenuLabel>Role for {member.name}</DropdownMenuLabel>
 								<DropdownMenuRadioGroup
 									value={member.role}
-									onValueChange={(v) => void setRole(v as Role)}
+									onValueChange={(v) => pick(v as Role)}
 								>
 									{choices.map((r) => (
 										<DropdownMenuRadioItem
 											key={r}
 											value={r}
+											// closed at once, so a refusal under the row isn't hidden by the menu
+											closeOnClick
 											className="h-auto items-start py-2"
 										>
 											<span className="flex flex-col gap-0.5">
@@ -443,6 +466,38 @@ function MemberRow({
 					</Button>
 				) : null}
 			</span>
+			{lowering ? (
+				<AlertDialog
+					open
+					onOpenChange={(open) => {
+						if (!open) setLowering(null);
+					}}
+				>
+					<AlertDialogContent className="w-[400px]" finalFocus={trigger}>
+						<AlertDialogHeader>
+							<AlertDialogTitle>
+								Make yourself {roleLabel[lowering].toLowerCase()}?
+							</AlertDialogTitle>
+							<AlertDialogDescription>
+								{selfLoss(member.role, lowering)}
+							</AlertDialogDescription>
+						</AlertDialogHeader>
+						<AlertDialogFooter>
+							<AlertDialogCancel>Keep my role</AlertDialogCancel>
+							<AlertDialogAction
+								variant="destructive"
+								onClick={() => {
+									const to = lowering;
+									setLowering(null);
+									void setRole(to);
+								}}
+							>
+								Make me {roleLabel[lowering].toLowerCase()}
+							</AlertDialogAction>
+						</AlertDialogFooter>
+					</AlertDialogContent>
+				</AlertDialog>
+			) : null}
 			{error ? (
 				<p
 					id={errorId}
@@ -482,7 +537,7 @@ function InviteRow({
 				onRevoked();
 			}
 		} catch (e) {
-			setError(inviteActionError(e, action));
+			setError(inviteActionError(e, action, invite));
 		} finally {
 			setBusy(null);
 		}
@@ -497,7 +552,9 @@ function InviteRow({
 				<Icon name="mail" size={15} strokeWidth={1.8} />
 			</span>
 			<span className="flex min-w-0 flex-1 basis-[200px] flex-col gap-0.5">
-				<b className="truncate font-semibold text-[13px]">{invite.email}</b>
+				<b className="font-semibold text-[13px] [overflow-wrap:anywhere]">
+					{invite.email}
+				</b>
 				<span className="text-[12px] text-muted-foreground">
 					{roleLabel[invite.role]} · invited
 					{invite.inviter ? ` by ${invite.inviter.name}` : ""} on{" "}

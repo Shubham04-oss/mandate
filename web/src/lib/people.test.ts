@@ -6,10 +6,12 @@ import {
 	invitable,
 	inviteActionError,
 	inviteError,
+	lowers,
 	removable,
 	removeError,
 	roleChoices,
 	roleError,
+	selfLoss,
 	waitFor,
 } from "#/lib/people.ts";
 
@@ -151,18 +153,47 @@ describe("invite refusals", () => {
 	});
 
 	it("maps resend and revoke refusals", () => {
-		expect(inviteActionError(err(409, "conflict"), "resend")).toBe(
+		const member = { role: "member" as const };
+		expect(inviteActionError(err(409, "conflict"), "resend", member)).toBe(
 			"This invitation is no longer pending.",
 		);
-		expect(inviteActionError(err(404, "not_found"), "revoke")).toBe(
+		expect(inviteActionError(err(404, "not_found"), "revoke", member)).toBe(
 			"This invitation no longer exists.",
 		);
-		expect(inviteActionError(err(403, "forbidden"), "revoke")).toBe(
-			"Only an owner can resend or revoke an owner's invitation.",
-		);
 		expect(
-			inviteActionError(err(429, "rate_limited", "", 2400), "resend"),
+			inviteActionError(err(429, "rate_limited", "", 2400), "resend", member),
 		).toBe("Too many resends. Try again in 40 minutes.");
+	});
+
+	it("names the owner rule on a 403 only for an owner's invite", () => {
+		expect(
+			inviteActionError(err(403, "forbidden"), "revoke", { role: "owner" }),
+		).toBe("Only an owner can resend or revoke an owner's invitation.");
+		// a demoted admin isn't told it's an owner's invite
+		expect(
+			inviteActionError(err(403, "forbidden"), "resend", { role: "member" }),
+		).toBe("You can't manage invitations any more. Ask an owner.");
+	});
+});
+
+describe("lowering your own role", () => {
+	it("counts only a step down", () => {
+		expect(lowers("owner", "admin")).toBe(true);
+		expect(lowers("owner", "member")).toBe(true);
+		expect(lowers("admin", "member")).toBe(true);
+		expect(lowers("admin", "owner")).toBe(false);
+		expect(lowers("member", "admin")).toBe(false);
+		expect(lowers("admin", "admin")).toBe(false);
+	});
+
+	it("says what goes and who can give it back", () => {
+		expect(selfLoss("owner", "admin")).toBe(
+			"You'll no longer be able to make owners or change an owner's role. Only an owner can make you an owner again.",
+		);
+		expect(selfLoss("owner", "member")).toContain("Only an owner can give");
+		expect(selfLoss("admin", "member")).toContain(
+			"Only an owner or admin can make you an admin again.",
+		);
 	});
 });
 

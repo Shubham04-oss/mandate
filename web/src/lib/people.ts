@@ -50,6 +50,20 @@ export const removable = (viewer: Role, target: Pick<Member, "can_remove">) =>
 export const invitable = (viewer: Role, invite: Pick<Invite, "role">) =>
 	manages(viewer) && (invite.role !== "owner" || viewer === "owner");
 
+const rank: Record<Role, number> = { member: 0, admin: 1, owner: 2 };
+
+/** True when `to` gives less than `from`: the change that needs a confirm on your own row. */
+export const lowers = (from: Role, to: Role) => rank[to] < rank[from];
+
+/** What you give up by moving yourself from `from` down to `to`, and who can give it back. */
+export function selfLoss(from: Role, to: Role): string {
+	if (to === "admin")
+		return "You'll no longer be able to make owners or change an owner's role. Only an owner can make you an owner again.";
+	return from === "owner"
+		? "You'll no longer be able to invite people, change roles or choose which tools agents may use. Only an owner can give these back."
+		: "You'll no longer be able to invite people, change roles or choose which tools agents may use. Only an owner or admin can make you an admin again.";
+}
+
 /** "in 1 minute", "in 25 minutes"; rounds up so the wait is never shorter than said. */
 export function waitFor(seconds: number | undefined): string {
 	if (!seconds) return "in a few minutes";
@@ -103,12 +117,16 @@ export function inviteError(e: unknown, email: string, role: Role): string {
 export function inviteActionError(
 	e: unknown,
 	action: "resend" | "revoke",
+	invite: Pick<Invite, "role">,
 ): string {
 	if (!(e instanceof ApiError)) return fallback;
 	if (e.status === 409) return "This invitation is no longer pending.";
 	if (e.status === 404) return "This invitation no longer exists.";
+	// Only an owner's invite is an owner rule; otherwise the viewer lost the right to manage invites.
 	if (e.status === 403)
-		return "Only an owner can resend or revoke an owner's invitation.";
+		return invite.role === "owner"
+			? "Only an owner can resend or revoke an owner's invitation."
+			: "You can't manage invitations any more. Ask an owner.";
 	if (e.status === 429)
 		return action === "resend"
 			? `Too many resends. Try again ${waitFor(e.retryAfter)}.`
