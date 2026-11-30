@@ -404,12 +404,12 @@ async fn a_wrong_purpose_a_token_past_its_grace_a_loopback_peer_and_bad_input_ar
             "{bad}"
         );
     }
-    // A forward token starts nothing once expired, even within the turn token's grace (ORY-104).
+    // A token up to two hours past expiry still registers (a queued turn).
     let late = Assertion {
         expires_at: now() - 3600,
         ..forward(&e.t, "ann", e.x)
     };
-    assert_eq!(post(&e, &late, body).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(post(&e, &late, body).await.0, StatusCode::OK);
 }
 
 /// The same message's forward token, re-signed over another body: a distinct token.
@@ -422,11 +422,11 @@ fn another(a: &Assertion) -> Assertion {
 
 #[tokio::test]
 #[ignore]
-async fn an_expired_forward_token_cannot_start_a_turn() {
+async fn a_queued_forward_token_starts_one_turn_within_its_grace_and_none_past_it() {
     let e = env().await;
     started(&e).await;
-    let expired = Assertion {
-        expires_at: now() - 60,
+    let stale = Assertion {
+        expires_at: now() - RENEW_GRACE - 1,
         ..forward(&e.t, "bob", e.x)
     };
     for body in [
@@ -434,7 +434,7 @@ async fn an_expired_forward_token_cannot_start_a_turn() {
         report("session.started", "s1", "slack:C1:1.1"),
     ] {
         assert_eq!(
-            post(&e, &expired, body.clone()).await.0,
+            post(&e, &stale, body.clone()).await.0,
             StatusCode::UNAUTHORIZED,
             "{body}"
         );
@@ -442,6 +442,43 @@ async fn an_expired_forward_token_cannot_start_a_turn() {
     assert_eq!(
         count(&e, "select count(*) from conversation_turns").await,
         0
+    );
+    // An hour past expiry, inside the grace: a session start spends nothing, the turn starts once.
+    let queued = Assertion {
+        expires_at: now() - 3600,
+        ..forward(&e.t, "bob", e.x)
+    };
+    let (status, _) = post(&e, &queued, report("session.started", "s1", "slack:C1:1.1")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        count(&e, "select count(*) from forward_token_uses").await,
+        0
+    );
+    let (status, v) = post(&e, &queued, turn_report("turn.started", "s1", "turn_1")).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (status, _) = post(&e, &queued, turn_report("turn.started", "s1", "turn_2")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Another spend's cleanup keeps the row while its token is still inside the grace.
+    let (status, _) = post(
+        &e,
+        &another(&queued),
+        turn_report("turn.started", "s1", "turn_3"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        count(&e, "select count(*) from forward_token_uses").await,
+        2
+    );
+    let (status, _) = post(&e, &queued, turn_report("turn.started", "s1", "turn_4")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        count(
+            &e,
+            "select count(*) from conversation_turns where member = 'bob'"
+        )
+        .await,
+        2
     );
 }
 
@@ -489,9 +526,9 @@ async fn a_forward_token_starts_one_turn_only() {
         .await,
         1
     );
-    // Rows the token can no longer use are cleared as the registry goes.
+    // Rows past their token's grace are cleared as the registry goes.
     sqlx::query(
-        "update forward_token_uses set expires_at = now() - interval '1 hour' where tenant_id = $1",
+        "update forward_token_uses set expires_at = now() - interval '3 hours' where tenant_id = $1",
     )
     .bind(e.t.as_str())
     .execute(&common::admin_pool().await)

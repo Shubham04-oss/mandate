@@ -262,9 +262,10 @@ impl Registry {
         if !matches!(a.purpose(), Purpose::Forward | Purpose::Turn) {
             return Err(Refusal::Unauthorized);
         }
-        // A token mints a turn token only while live, so an old forward token replayed cannot start
-        // a turn as its sender (ORY-104). A web turn token still re-mints its successor while live.
-        if r.event.started() && now >= a.expires_at {
+        // A turn token starts a turn only while live (a web turn token still re-mints its successor
+        // while live). A forward token keeps its grace for a queued turn, but starts one turn only
+        // (`spend_forward`, ORY-104).
+        if a.purpose() == Purpose::Turn && r.event.started() && now >= a.expires_at {
             return Err(Refusal::Unauthorized);
         }
         let principal = a.principal().ok_or(Refusal::Unauthorized)?;
@@ -530,13 +531,15 @@ async fn spend_forward(
     conv: Uuid,
     turn: &EveSessionId,
 ) -> Result<(), Refusal> {
-    // Expired rows can never match a live token; the margin covers clock skew with the database.
+    // A row past its token's grace can never match an accepted token; the 5-minute margin covers
+    // clock skew with the database.
     // ponytail: rows are cleared only when the same tenant spends another forward token, so an idle
     // tenant keeps its expired rows (hashes and ids only); add a sweep if that ever matters.
     sqlx::query(
         "delete from forward_token_uses where tenant_id = current_setting('mandate.tenant', true) \
-         and expires_at < now() - interval '5 minutes'",
+         and expires_at < now() - make_interval(secs => $1)",
     )
+    .bind((RENEW_GRACE + 300) as f64)
     .execute(&mut **tx)
     .await?;
     let hash = Sha256::digest(token.as_bytes()).to_vec();
