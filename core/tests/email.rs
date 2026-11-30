@@ -11,7 +11,7 @@ use mandate::email::templates::Templates;
 use mandate::email::{Mail, MailError, Mailer, Names, address_hash};
 use mandate::events::consume::{Consumer, Outcome};
 use mandate::events::email::{Email, TEMPLATES};
-use mandate::events::sign::{Keyring, Signer};
+use mandate::events::sign::{Keyring, SignedEnvelope, Signer};
 use mandate::events::{EmailTemplate, Envelope, Event, EventType, Source, consumer};
 use mandate::ids::{AgentId, MemberId, TenantId};
 use mandate::store::Store;
@@ -177,6 +177,21 @@ impl Rig {
             .process(&self.store, &self.keys, raw, OffsetDateTime::now_utc())
             .await
     }
+}
+
+/// As if the core died after the send but before the inbox committed. Only this delivery's row:
+/// tests run in parallel on one inbox, and wiping another's turns its skipped redelivery handled.
+async fn lose_inbox_commit(raw: &[u8]) {
+    let event = serde_json::from_slice::<SignedEnvelope>(raw)
+        .unwrap()
+        .envelope
+        .id
+        .to_string();
+    admin_exec(
+        "delete from events_inbox where consumer = 'email' and event_id = $1::uuid",
+        &[&event],
+    )
+    .await;
 }
 
 /// Ann owns `ann-bot`; Bob is a stranger to it; Ann, Cy and Dee are on team `eng` with `eng-bot`.
@@ -409,8 +424,8 @@ async fn a_redelivery_or_a_lost_commit_never_sends_twice() {
     let raw = r.delivery(&t, id, "ann-bot");
     assert_eq!(r.deliver(&raw).await, Outcome::Handled);
     assert_eq!(r.deliver(&raw).await, Outcome::Skipped);
-    // As if the core died after the send but before the inbox committed: the claim still holds.
-    admin_exec("delete from events_inbox where consumer = 'email'", &[]).await;
+    // A lost inbox commit: the claim still holds.
+    lose_inbox_commit(&raw).await;
     assert_eq!(r.deliver(&raw).await, Outcome::Handled);
     assert_eq!(r.mail.to(), ["ann@example.com"]);
 }
@@ -459,7 +474,7 @@ async fn a_rejected_address_doesnt_stop_the_others_or_retry() {
     assert_eq!(r.mail.to(), ["ann@example.com", "dee@example.com"]);
     // Handled, so not retried; and the rejected claim stays, so no later delivery tries Cy again.
     assert_eq!(r.deliver(&raw).await, Outcome::Skipped);
-    admin_exec("delete from events_inbox where consumer = 'email'", &[]).await;
+    lose_inbox_commit(&raw).await;
     r.mail.reject.lock().unwrap().clear();
     assert_eq!(r.deliver(&raw).await, Outcome::Handled);
     assert_eq!(r.mail.to(), ["ann@example.com", "dee@example.com"]);
