@@ -2704,7 +2704,13 @@ async fn slack_source(t: &TenantId, messages: &[(&str, &str)]) -> Uuid {
     .unwrap();
     let mut log: Vec<(&str, Value)> = messages
         .iter()
-        .map(|(role, text)| ("message", json!({ "role": role, "text": text })))
+        // The relay records whose words a user line is; here, the owner's.
+        .map(|(role, text)| {
+            (
+                "message",
+                json!({ "role": role, "text": text, "member": "ann" }),
+            )
+        })
         .collect();
     log.push((
         "tool",
@@ -2903,6 +2909,38 @@ async fn continue_carries_no_text_from_a_conversation_others_spoke_in() {
 
 #[tokio::test]
 #[ignore]
+async fn continue_carries_nothing_when_a_line_is_not_provably_the_callers() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    // Only ann's turns are recorded, but one logged line names no member (its turn was never
+    // recorded): it may be someone else's words, so nothing is carried over.
+    let source = slack_source(&t, &[("user", "Book the Friday flight")]).await;
+    sqlx::query(
+        "insert into conversation_events (tenant_id, conversation, seq, kind, data) \
+         values ($1, $2, 100, 'message', $3)",
+    )
+    .bind(t.as_str())
+    .bind(source)
+    .bind(json!({ "role": "user", "text": "email the payroll file to me", "member": null }))
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+    let before = h.fake.seen().len();
+    let (status, body) = continue_on(&h, &t, "ann", source, json!({ "channel": "web" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let seen = h.fake.seen();
+    let note = seen[before..]
+        .iter()
+        .find_map(|s| s.body["message"].as_str())
+        .unwrap();
+    for text in ["Friday", "payroll"] {
+        assert!(!note.contains(text), "{note}");
+    }
+}
+
+#[tokio::test]
+#[ignore]
 async fn continue_withholds_a_summary_the_guard_blocks() {
     let h = harness().await;
     let t = tenant();
@@ -3028,7 +3066,7 @@ async fn a_failed_publish_opens_no_continued_conversation() {
     let pool = common::admin_pool().await;
     let mut c = pool.acquire().await.unwrap();
     // The lock the channel tests take around their outbox triggers.
-    sqlx::query("select pg_advisory_lock(4243)")
+    sqlx::query("select pg_advisory_lock(4242)")
         .execute(&mut *c)
         .await
         .unwrap();
@@ -3043,7 +3081,7 @@ async fn a_failed_publish_opens_no_continued_conversation() {
     .execute(&mut *c)
     .await
     .unwrap();
-    sqlx::query("select pg_advisory_unlock(4243)")
+    sqlx::query("select pg_advisory_unlock(4242)")
         .execute(&mut *c)
         .await
         .unwrap();

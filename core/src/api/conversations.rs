@@ -552,7 +552,14 @@ impl Conversations {
         let newest = newest_turn(&self.app.store, tenant, c).await?;
         // `None`: the fact names no current turn, so it decides nothing (ORY-100); its `who` is
         // only who is accountable for a denial or an audit row: the run, else the starter.
-        let speakers: Vec<Option<Speaker>> = facts.iter().map(|f| newest.of(f)).collect();
+        // A run turn outside a run conversation names no one: never the starter's grants.
+        let speakers: Vec<Option<Speaker>> = facts
+            .iter()
+            .map(|f| match newest.of(f) {
+                Some(Speaker::Run) if c.run.is_none() => None,
+                s => s,
+            })
+            .collect();
         let whos: Vec<Assertion> = speakers
             .iter()
             .map(|s| match (s, c.run) {
@@ -589,7 +596,12 @@ impl Conversations {
             if f.kind == "delivery.consumed" && c.space.is_some() {
                 // A channel conversation's member messages never pass `send`: log them here.
                 if let Some(text) = consumed_text(&f.data) {
-                    let ev = json!({ "role": "user", "text": text });
+                    // Whose words these are, so a handoff never carries someone else's as the caller's.
+                    let member = match s {
+                        Some(Speaker::Member(m)) => Value::from(m.as_str()),
+                        _ => Value::Null,
+                    };
+                    let ev = json!({ "role": "user", "text": text, "member": member });
                     push(&mut tx, id, "message", ev).await?;
                 }
             }
@@ -1758,6 +1770,15 @@ async fn handoff_note(
     .bind(HANDOFF_MESSAGES)
     .fetch_all(&mut **tx)
     .await?;
+    // A user line that isn't provably the caller's (another member, no recorded turn, or an
+    // older row without `member`) means others' words: carry nothing over.
+    if rows.iter().any(|d| {
+        d.0["role"].as_str() == Some("user") && d.0["member"].as_str() != Some(caller.as_str())
+    }) {
+        return Ok(format!(
+            "{head} Other people took part in it, so its messages were not carried over."
+        ));
+    }
     // Newest first, so the budget keeps the end of the conversation.
     let mut lines = Vec::new();
     let mut used = 0;
