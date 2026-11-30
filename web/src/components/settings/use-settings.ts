@@ -30,19 +30,26 @@ export function useSettings(scope: SettingScope) {
 
 	const change = useCallback(
 		async (name: string, value: string) => {
-			const before = values?.[name];
-			setValues((v) => (v ? { ...v, [name]: value } : v));
+			// read in the updater, so a second change before the next render sees the first one
+			let before: unknown;
+			setValues((v) => {
+				before = v?.[name];
+				return v ? { ...v, [name]: value } : v;
+			});
 			setError(null);
 			try {
 				await api.settings.change(scope, name, value);
 			} catch (e) {
-				setValues((v) => (v ? { ...v, [name]: before } : v));
+				// a later change that already replaced this one stays
+				setValues((v) =>
+					v && v[name] === value ? { ...v, [name]: before } : v,
+				);
 				setError(
 					e instanceof ApiError ? e.message : "That didn't save. Try again.",
 				);
 			}
 		},
-		[scope, values],
+		[scope],
 	);
 
 	return { values, error, change };

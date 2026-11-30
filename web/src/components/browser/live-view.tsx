@@ -39,7 +39,7 @@ export function LiveView({
 	onLive?: () => void;
 }) {
 	const divId = `dcv-${useId().replaceAll(":", "")}`;
-	const box = useRef<HTMLDivElement>(null);
+	const box = useRef<HTMLElement>(null);
 	const [status, setStatus] = useState<Status>("connecting");
 	const lost = useRef(onLost);
 	lost.current = onLost;
@@ -127,18 +127,23 @@ export function LiveView({
 	}, [divId]);
 
 	return (
-		<div
+		<section
 			ref={box}
+			aria-label="Live view of the browser"
 			className="relative aspect-video w-full overflow-hidden rounded-[14px] bg-[#0b0b0b] shadow-[inset_0_0_0_1px_var(--border-quiet)]"
 		>
 			<div id={divId} />
-			{status !== "live" ? (
-				<p className="absolute inset-0 m-0 grid place-items-center text-[13px] text-muted-foreground">
-					{status === "connecting"
-						? "Connecting to the browser…"
-						: "The live view dropped. Reconnecting…"}
-				</p>
-			) : null}
-		</div>
+			{/* always present, so screen readers hear each change; empty and click-through while live */}
+			<p
+				aria-live="polite"
+				className="pointer-events-none absolute inset-0 m-0 grid place-items-center text-[13px] text-muted-foreground"
+			>
+				{status === "connecting"
+					? "Connecting to the browser…"
+					: status === "lost"
+						? "The live view dropped. Reconnecting…"
+						: ""}
+			</p>
+		</section>
 	);
 }
