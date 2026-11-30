@@ -835,3 +835,72 @@ async fn same_thread_space_and_recent_work_break_a_tie_inside_a_team() {
         "{r}"
     );
 }
+
+#[tokio::test]
+#[ignore]
+async fn a_lone_prefix_match_is_a_guess_and_an_action_on_it_confirms() {
+    let s = app_store().await;
+    let t = tenant();
+    add_member(&s, &t, "ivy", "Ivy Ito", false).await;
+    add_member(&s, &t, "asta", "Anastasia Roy", false).await;
+    personal_agent(&s, &t, "ivy-bot", "ivy").await;
+    let app = mcp(s.clone());
+    let ivy = turn(&t, "ivy", "ivy-bot", Uuid::new_v4());
+
+    // "Ana" is not her name, only the start of it: a guess, not exact.
+    let r = resolve(&app, &ivy, json!({ "mention": "Ana" })).await;
+    assert_eq!(
+        (&r["pick"]["id"], &r["confidence"]),
+        (&json!("asta"), &json!("medium")),
+        "{r}"
+    );
+    let r = tool(
+        &app,
+        &ivy,
+        "ask_member",
+        json!({ "member": "asta", "question": "Is the deck ready?" }),
+    )
+    .await;
+    assert_eq!(ok(&r)["status"], "confirm_recipient", "{r}");
+    assert_eq!(ok(&r)["recipient"]["id"], "asta");
+
+    // Her whole first name is exact.
+    let r = resolve(&app, &ivy, json!({ "mention": "Anastasia" })).await;
+    assert_eq!(r["confidence"], "exact", "{r}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_learned_prefix_pick_beats_an_exact_match() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    add_member(&s, &t, "asta", "Anastasia Roy", false).await;
+    let app = mcp(s.clone());
+    let ivy = turn(&t, "ivy", "ivy-bot", Uuid::new_v4());
+
+    // Whole-word Anas win over the prefix match until Ivy says she means Anastasia.
+    let r = resolve(&app, &ivy, json!({ "mention": "Ana" })).await;
+    assert_eq!(r["pick"]["id"], "ana-shah", "{r}");
+    let r = resolve(
+        &app,
+        &ivy,
+        json!({ "mention": "Ana", "choose": { "kind": "member", "id": "asta" } }),
+    )
+    .await;
+    assert_eq!(
+        (&r["pick"]["id"], &r["confidence"]),
+        (&json!("asta"), &json!("high")),
+        "{r}"
+    );
+    let r = resolve(
+        &app,
+        &turn(&t, "ivy", "ivy-bot", Uuid::new_v4()),
+        json!({ "mention": "Ana" }),
+    )
+    .await;
+    assert_eq!(
+        (&r["pick"]["id"], &r["confidence"]),
+        (&json!("asta"), &json!("high")),
+        "{r}"
+    );
+}

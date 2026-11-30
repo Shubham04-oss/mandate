@@ -95,7 +95,8 @@ A mention is normalised (trimmed, lowercased, whitespace collapsed) and split in
 is a candidate when every token of the mention is a prefix of a different token of its name: "ana"
 and "ana s" both match "Ana Shah"; "shah" matches it too. Candidates that match every token
 exactly ("ana" in "Ana Shah") beat ones that only match by prefix ("ana" in "Anand"), so a prefix
-match is considered only when there is no exact one.
+match is considered only when there is no exact one. A node this asker confirmed for this mention
+is always kept, whatever its match.
 
 Never a candidate: the asker themself, a disabled agent, a nameless member, anything in another
 tenant.
@@ -131,8 +132,9 @@ Let `top` and `next` be the two best scores in the winning tier.
 
 | Situation | Answer | Confidence |
 | --- | --- | --- |
-| The mention is an id (`member:ana`), or exactly one candidate in the whole org | `resolved` | `exact` |
-| The winner carries this asker's confirmed pick for this mention, with `top - next ≥ 25` | `resolved` | `high` |
+| This asker confirmed a candidate for this mention, whatever the other scores | `resolved` | `high` |
+| The mention is an id (`member:ana`), or exactly one candidate in the whole org and it matches by whole words | `resolved` | `exact` |
+| Exactly one candidate, matched only by prefix ("Ana" for "Anastasia") | `resolved` | `medium` |
 | One candidate in the winning tier, or `top - next ≥ 25`, but other candidates exist | `resolved` | `medium` |
 | Two or more within 25 of the top in the winning tier | `ambiguous`: up to 5 candidates with their facts | none |
 | No candidate | `none`: say so and offer to invite | none |

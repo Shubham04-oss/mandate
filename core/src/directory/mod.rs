@@ -207,6 +207,10 @@ impl Node {
     fn is(&self, r: &NodeRef) -> bool {
         self.kind == r.kind && self.id == r.id
     }
+
+    fn is_same(&self, other: &Node) -> bool {
+        self.kind == other.kind && self.id == other.id
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -452,6 +456,8 @@ async fn load_ids(tx: &mut Tx, kind: Kind, ids: &[String]) -> Result<Vec<Node>, 
 
 struct Candidate {
     node: Node,
+    /// How its name matched; only a whole-word match can be exact.
+    quality: Match,
     tier: u8,
     score: f64,
     confirmed: bool,
@@ -567,9 +573,20 @@ async fn rank(
         .into_iter()
         .filter_map(|r| Some((matches(&r.2, mention)?, r)))
         .collect();
+    // Read before the strict filter: a learned pick stays whatever its match quality.
+    let confirmed = confirmed_pick(tx, &asker.member, mention).await?;
+    let is_confirmed = |k: Kind, id: &str| {
+        confirmed
+            .as_ref()
+            .is_some_and(|c| c.kind == k && c.id == id)
+    };
     if strict && let Some(best) = found.iter().map(|f| f.0).max() {
-        found.retain(|f| f.0 == best);
+        found.retain(|(q, (k, id, _))| *q == best || is_confirmed(*k, id));
     }
+    let quality: BTreeMap<(Kind, String), Match> = found
+        .iter()
+        .map(|(q, (k, id, _))| ((*k, id.clone()), *q))
+        .collect();
     let nodes = load(tx, found.into_iter().map(|f| f.1).collect()).await?;
     if nodes.is_empty() {
         return Ok(vec![]);
@@ -607,11 +624,10 @@ async fn rank(
         }
     };
     let weights = signals(tx, asker, &persons).await?;
-    let confirmed = confirmed_pick(tx, &asker.member, mention).await?;
     let mut ranked: Vec<Candidate> = nodes
         .into_iter()
         .map(|node| {
-            let is_confirmed = confirmed.as_ref().is_some_and(|c| node.is(c));
+            let is_confirmed = is_confirmed(node.kind, &node.id);
             let base = match (node.kind, &node.owner, person(&node)) {
                 (Kind::Team, _, _) => tier(std::slice::from_ref(&node.id)),
                 (Kind::Agent, Some(o), _) if o.kind == Kind::Team => {
@@ -625,6 +641,10 @@ async fn rank(
                 .and_then(|p| weights.get(&p).copied())
                 .unwrap_or(0.0);
             Candidate {
+                quality: quality
+                    .get(&(node.kind, node.id.clone()))
+                    .copied()
+                    .unwrap_or(Match::Prefix),
                 // The asker said who they mean: that outranks any team.
                 tier: if is_confirmed { 0 } else { base },
                 score: signal + if is_confirmed { CONFIRMED } else { 0.0 },
@@ -642,11 +662,32 @@ fn decide(ranked: Vec<Candidate>) -> Resolution {
     let Some(top) = ranked.first() else {
         return Resolution::None;
     };
-    if ranked.len() == 1 {
-        let pick = top.node.clone();
+    let others = |pick: &Candidate| -> Vec<Node> {
+        ranked
+            .iter()
+            .filter(|c| !c.node.is_same(&pick.node))
+            .take(MAX_ALTERNATES)
+            .map(|c| c.node.clone())
+            .collect()
+    };
+    // The asker said who they mean: no signal of anyone else's outweighs that.
+    if let Some(c) = ranked.iter().find(|c| c.confirmed) {
         return Resolution::Resolved {
-            pick,
-            confidence: Confidence::Exact,
+            pick: c.node.clone(),
+            confidence: Confidence::High,
+            alternates: others(c),
+        };
+    }
+    if ranked.len() == 1 {
+        // Only a whole-word match is exact; "Ana" for "Anastasia" is a guess.
+        let confidence = if top.quality == Match::Exact {
+            Confidence::Exact
+        } else {
+            Confidence::Medium
+        };
+        return Resolution::Resolved {
+            pick: top.node.clone(),
+            confidence,
             alternates: vec![],
         };
     }
@@ -665,16 +706,8 @@ fn decide(ranked: Vec<Candidate>) -> Resolution {
     }
     Resolution::Resolved {
         pick: top.node.clone(),
-        confidence: if top.confirmed {
-            Confidence::High
-        } else {
-            Confidence::Medium
-        },
-        alternates: ranked[1..]
-            .iter()
-            .take(MAX_ALTERNATES)
-            .map(|c| c.node.clone())
-            .collect(),
+        confidence: Confidence::Medium,
+        alternates: others(top),
     }
 }
 
@@ -1046,10 +1079,43 @@ mod tests {
                 agent_kind: None,
                 owner: None,
             },
+            quality: Match::Exact,
             tier,
             score,
             confirmed,
         }
+    }
+
+    fn prefix(c: Candidate) -> Candidate {
+        Candidate {
+            quality: Match::Prefix,
+            ..c
+        }
+    }
+
+    #[test]
+    fn a_lone_prefix_match_is_a_guess_not_exact() {
+        // "Ana" with only "Anastasia Roy" in the org.
+        let r = decide(vec![prefix(cand("anastasia", 2, 0.0, false))]);
+        assert_eq!(picked(&r), ("anastasia", Confidence::Medium));
+        assert_eq!(
+            picked(&decide(vec![cand("ana", 2, 0.0, false)])),
+            ("ana", Confidence::Exact)
+        );
+        // Confirmed by the asker, a prefix match is high.
+        let r = decide(vec![prefix(cand("anastasia", 0, 100.0, true))]);
+        assert_eq!(picked(&r), ("anastasia", Confidence::High));
+    }
+
+    #[test]
+    fn a_confirmed_pick_wins_however_strong_the_other_signals() {
+        // 100 for the pick against 90 (thread, space and recent work): within the margin.
+        let r = decide(vec![cand("a", 0, 100.0, true), cand("b", 0, 90.0, false)]);
+        assert_eq!(picked(&r), ("a", Confidence::High));
+        let Resolution::Resolved { alternates, .. } = r else {
+            unreachable!()
+        };
+        assert_eq!(alternates.len(), 1);
     }
 
     fn picked(r: &Resolution) -> (&str, Confidence) {
