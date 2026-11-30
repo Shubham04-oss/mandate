@@ -206,6 +206,19 @@ async fn state_of(t: &TenantId, id: &str) -> (String, Option<String>, bool) {
     .unwrap()
 }
 
+/// `state_of` once a sweep has stopped the session, waiting up to 5 s: a parallel test's sweep
+/// walks every tenant, so it may still hold or be stopping this one's rows.
+async fn swept(t: &TenantId, id: &str) -> (String, Option<String>, bool) {
+    for _ in 0..50 {
+        let row = state_of(t, id).await;
+        if row.2 {
+            return row;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    state_of(t, id).await
+}
+
 #[tokio::test]
 #[ignore]
 async fn open_splits_read_hosts_from_one_external_host_and_returns_the_host_only() {
@@ -481,6 +494,11 @@ async fn closing_or_outliving_a_handed_off_session_ends_its_task() {
     sweep(&w.store, w.backend.as_ref(), OffsetDateTime::now_utc())
         .await
         .unwrap();
+    // A parallel test's sweep may be the one ending it; it stops the session after that commits.
+    assert_eq!(
+        swept(&t, &lapsed).await,
+        ("closed".into(), Some("expired".into()), true)
+    );
     assert_eq!(task_state(&t, &second).await, "expired");
     assert_eq!(
         task_events(&t, "tool_task.completed.v1").await,
@@ -886,10 +904,18 @@ async fn the_sweep_stops_expired_idle_and_finished_sessions_and_a_removed_member
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    // Stopping it is the sweep's (a parallel test's may already have).
+    let (state, reason, _) = state_of(&t, &bobs).await;
     assert_eq!(
-        state_of(&t, &bobs).await,
-        ("closed".into(), Some("member_removed".into()), false)
+        (state.as_str(), reason.as_deref()),
+        ("closed", Some("member_removed"))
     );
+    // Another sweep (another core task's, or a parallel test's) may get there first, so check the
+    // rows, not which backend stopped them.
+    let rival = FakeBrowser::default();
+    sweep(&w.store, &rival, OffsetDateTime::now_utc())
+        .await
+        .unwrap();
     sweep(&w.store, w.backend.as_ref(), OffsetDateTime::now_utc())
         .await
         .unwrap();
@@ -900,29 +926,33 @@ async fn the_sweep_stops_expired_idle_and_finished_sessions_and_a_removed_member
         (&bobs, "member_removed"),
     ] {
         assert_eq!(
-            state_of(&t, id).await,
+            swept(&t, id).await,
             ("closed".into(), Some(reason.into()), true),
             "{reason}"
         );
     }
     assert_eq!(state_of(&t, &kept).await, ("open".into(), None, false));
-    // The sweep walks every tenant; count only this test's sessions.
+    // A later pass, by either sweep, stops none of this test's sessions again.
     let mine = [&expired, &idle, &finished, &bobs, &kept].map(|id| format!("be-{id}"));
-    let stopped_here = || {
-        w.backend
-            .stopped
+    let stopped_here = |b: &FakeBrowser| {
+        b.stopped
             .lock()
             .unwrap()
             .iter()
             .filter(|s| mine.contains(s))
             .count()
     };
-    assert_eq!(stopped_here(), 4);
-    // A second pass stops nothing again.
+    let before = (stopped_here(&rival), stopped_here(w.backend.as_ref()));
+    sweep(&w.store, &rival, OffsetDateTime::now_utc())
+        .await
+        .unwrap();
     sweep(&w.store, w.backend.as_ref(), OffsetDateTime::now_utc())
         .await
         .unwrap();
-    assert_eq!(stopped_here(), 4);
+    assert_eq!(
+        (stopped_here(&rival), stopped_here(w.backend.as_ref())),
+        before
+    );
 }
 
 /// One request to the browser routes as `member` (`None`: signed out).
