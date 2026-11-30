@@ -684,3 +684,45 @@ async fn team_changes_are_rate_limited() {
     }
     assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
 }
+
+#[tokio::test]
+#[ignore]
+async fn a_removal_racing_an_add_already_made_still_takes_the_team_row() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    // The add has passed its checks and written the row (not committed) when the removal starts.
+    let mut add = s.begin(&t).await.unwrap();
+    let eng = mandate::teams::lock(&mut add, &mandate::ids::TeamId::parse("eng").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let role = mandate::teams::TeamRole::Member;
+    let dee = member("dee");
+    assert!(
+        mandate::teams::add_member(&mut add, &eng, &dee, role, false, Actor::System)
+            .await
+            .unwrap()
+    );
+    let removal = tokio::spawn({
+        let (s, t) = (s.clone(), t.clone());
+        async move {
+            let mut tx = s.begin(&t).await.unwrap();
+            mandate::identity::remove_member(&mut tx, &member("dee"), Actor::System)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    add.commit().await.unwrap();
+    removal.await.unwrap();
+    let mut tx = s.begin(&t).await.unwrap();
+    let rows: i64 = sqlx::query_scalar(
+        "select count(*) from team_members where tenant_id = $1 and member_id = 'dee'",
+    )
+    .bind(t.as_str())
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(rows, 0, "a removed member left a team row behind");
+}
