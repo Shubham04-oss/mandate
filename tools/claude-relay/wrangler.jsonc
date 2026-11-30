@@ -1,0 +1,14 @@
+{
+  "name": "claude-relay",
+  "main": "./src/relay.ts",
+  "compatibility_date": "2026-11-01",
+  // Linear posts here; the URL alone grants nothing without Linear's signature.
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    // Linear project "Mandate — v1 launch"
+    "PROJECT_ID": "c983bc66-c48f-4a8d-9891-121f68cc672f",
+    "LABEL": "claude-auto"
+  }
+  // Secrets (wrangler secret put): LINEAR_WEBHOOK_SECRET, ROUTINE_ID, ROUTINE_TOKEN
+}
