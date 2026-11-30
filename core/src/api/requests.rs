@@ -104,7 +104,8 @@ async fn view(tx: &mut Tx, r: &Request) -> Result<Value, StoreError> {
     if let Some(c) = r.delegated_conversation {
         v["conversation"] = json!(c.to_string());
     }
-    if state == State::Answered {
+    // `visible` already limits this to the asker and the asked member.
+    if matches!(state, State::Answered | State::Done) {
         v["answer"] = json!({
             "text": r.answer,
             "audience": r.answer_audience,
