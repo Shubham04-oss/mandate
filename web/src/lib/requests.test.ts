@@ -6,6 +6,8 @@ import {
 	ordered,
 	requestMark,
 	requestStatus,
+	shownRequest,
+	withLinked,
 } from "./requests.ts";
 
 const req = (over: Partial<MemberRequest> = {}): MemberRequest => ({
@@ -60,5 +62,32 @@ describe("requests between teammates", () => {
 	it("names a removed member plainly rather than by an empty name", () => {
 		expect(nameOf({ name: null })).toBe("A teammate");
 		expect(nameOf({ name: "  " }, "your teammate")).toBe("your teammate");
+	});
+});
+
+describe("a linked request", () => {
+	const a = req({ id: "req_a" });
+	const b = req({ id: "req_b" });
+
+	it("never shows another request when the link's isn't in the list", () => {
+		expect(shownRequest([a, b], "req_gone", "req_gone")).toBeNull();
+		expect(shownRequest([a, b], "req_b", "req_b")).toBe(b);
+	});
+
+	it("falls back to the first only when nothing was linked", () => {
+		expect(shownRequest([a, b], null)).toBe(a);
+		expect(shownRequest([a, b], "req_gone")).toBe(a);
+		expect(shownRequest([], null)).toBeNull();
+	});
+
+	it("adds an older linked request to the box it belongs in", () => {
+		const old = req({ id: "req_old" });
+		expect(withLinked([a], [], old, "mem_ada").inbox).toEqual([a, old]);
+		expect(withLinked([a], [], old, "mem_priya").sent).toEqual([old]);
+		expect(withLinked([a], [], a, "mem_ada")).toEqual({ inbox: [a], sent: [] });
+		expect(withLinked([a], null, null, "mem_ada")).toEqual({
+			inbox: [a],
+			sent: null,
+		});
 	});
 });

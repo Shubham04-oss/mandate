@@ -25,6 +25,7 @@ import {
 	type RequestTab,
 	requestMark,
 	requestStatus,
+	shownRequest,
 } from "#/lib/requests.ts";
 
 // the core's limit (core/src/pending/requests.rs MAX_ANSWER_CHARS)
@@ -56,7 +57,8 @@ export function RequestList({
 	const [picked, setPicked] = useState<string | null>(chosen ?? null);
 	const items = tab === "inbox" ? inbox : sent;
 	const list = items ? ordered(items) : [];
-	const shown = list.find((r) => r.id === picked) ?? list[0] ?? null;
+	const shown = shownRequest(list, picked, chosen);
+	const linkMissing = !shown && !!chosen && picked === chosen;
 	const openCount = needsAnswer(inbox ?? []);
 	const tabsId = useId();
 	const tabList = useRef<HTMLDivElement>(null);
@@ -159,6 +161,11 @@ export function RequestList({
 			</section>
 			{shown ? (
 				<RequestDetail key={shown.id} ref={detail} request={shown} tab={tab} />
+			) : linkMissing ? (
+				<output className="block flex-1 p-4 text-sm text-muted-foreground">
+					This request isn't available. It may have been removed, or it wasn't
+					asked of you or by you.
+				</output>
 			) : null}
 		</div>
 	);
