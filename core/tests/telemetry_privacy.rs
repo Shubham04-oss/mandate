@@ -242,6 +242,9 @@ impl AuthProvider for Workos {
     async fn invitation(&self, _: &str) -> Result<Invitation, AuthError> {
         unfaked()
     }
+    async fn remove_membership(&self, _: &str, _: &str) -> Result<(), AuthError> {
+        unfaked()
+    }
     async fn user(&self, _: &str) -> Result<AuthUser, AuthError> {
         Ok(self.auth_user())
     }
