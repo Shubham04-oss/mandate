@@ -384,6 +384,20 @@ single task. The image is from Docker Hub and pinned by digest in `ecs.tf`; to u
 comment and the digest together. The image has no shell, so the task has no container health check:
 ECS replaces it if the collector exits.
 
+**Checking privacy (ORY-118).** The privacy tests prove no email, name, sign-in code, token or IP
+reaches telemetry (what they check: [security.md](security.md), Telemetry). CI runs both on every
+pull request; to run them yourself, against a local Postgres superuser as CI has:
+
+```sh
+export DATABASE_URL=postgres://postgres:mandate@127.0.0.1:5432/mandate
+cargo test -p mandate --test telemetry_privacy -- --include-ignored   # the core
+(cd agents && npm ci && node --test test/privacy.test.ts)              # eve
+```
+
+A failure names the sink and the canary, for example `JSON log lines: ["email"]`: find the line
+or span that records it and keep only an id there. Don't loosen the test or lean on the collector's
+masking instead; that is the backstop, not the control.
+
 ## Email (off until you turn it on)
 
 `email_enabled` (default `false`) lets the core send its own email through SES Mumbai: the `email`

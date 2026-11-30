@@ -112,15 +112,37 @@
 Everything is off until the owner adds the PostHog key and sets `telemetry_enabled`; until then
 logs go to CloudWatch only, as before.
 
-- **What leaves:** spans (route pattern, method, status, tenant id, trace id, timings), warn and
-  error logs, product events, errors (`$exception`: type, file and line or stack frames, trace id,
-  never the message), model calls (`$ai_generation`: model, provider, token counts, latency,
-  outcome, tenant, agent and member ids), and in the browser page views by route pattern,
-  exceptions and Web Vitals. All of it goes to PostHog (EU). Info logs stay in CloudWatch.
+- **What leaves, exactly.** All of it goes to PostHog (EU); info logs stay in CloudWatch.
+  - *Core spans:* one per request, named `METHOD /route/{pattern}`, with the method, route pattern,
+    response status, error flag, tenant id, trace id and timings; its steps' spans (`gate.authorize`,
+    `tool.call`, `guard.screen`, `eve.*`, `workos.*` and so on) carry only tool ids, kinds and
+    outcomes. `/healthz` makes none.
+  - *Core warn and error logs:* the line's fixed message, its fields (ids, kinds, statuses) and
+    its trace.
+  - *Core product events* (the `posthog` subscriber): the event's name, uuid and time, the member id
+    who did it (or `organization:<tenant>`), the tenant, and that event's own ids and enums, each
+    picked by name in `core/src/events/posthog.rs`.
+  - *Core errors* (`$exception`): module, file and line, trace id and tenant; a panic by its
+    location.
+  - *eve:* spans with metadata only (no model inputs or outputs; URLs without query, fragment or
+    credentials; proxy file and Twilio paths cut to their route), warn and error logs as the
+    logger's name and eve's error id, `$exception` as the error's type and code frames, and model
+    calls (`$ai_generation`: model, provider, token counts, cost, latency, stop reason, outcome,
+    tenant, agent and member ids).
+  - *Browser:* page views by route pattern, exceptions and Web Vitals.
 - **What never leaves:** emails, names, message text, prompts, model inputs and outputs, tool
-  arguments, codes, tokens, raw URLs and IP addresses. The core builds every PostHog property field
-  by field from typed ids and enums; spans are named by route pattern, never the raw path; the
-  web app's `/ingest` proxy forwards no cookies or client IP.
+  arguments and results, sign-in codes, passwords, tokens and keys (session cookies, assertions,
+  provider and API keys), raw paths, URLs and query strings, IP addresses, error messages and panic
+  payloads. The core builds every PostHog property field by field from typed ids and enums; the
+  web app's `/ingest` proxy forwards no cookies or client IP. The JSON log lines CloudWatch keeps
+  follow the same rule.
+- **Proven by test (ORY-118).** `core/tests/telemetry_privacy.rs` signs a canary person in with a
+  magic code, starts a conversation, makes a tool call with arguments and approves it through the
+  core's real routes, with WorkOS and eve failing once on the way; it fails if the canary email,
+  name, 6-digit code, bearer token, client IP, session cookie or turn token appears in any span,
+  JSON log line, warn+ log, `$exception`, PostHog product event or event envelope.
+  `agents/test/privacy.test.ts` does the same for eve's builders and its posts to PostHog. How to
+  run them: [deploy.md](deploy.md), Telemetry.
 - **One funnel:** the core and eve send OTLP only to the collector, which drops attributes not on
   its allowlist and redacts anything shaped like an email, code or token before export. That is a
   backstop, not the control: each sender keeps to ids at the source. PostHog's product events,

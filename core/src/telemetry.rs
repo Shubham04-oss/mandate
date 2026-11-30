@@ -19,6 +19,7 @@ use tracing::field::Empty;
 use tracing::{Instrument, Span};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::{Identity, SubscriberExt};
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
@@ -60,24 +61,34 @@ pub fn init(
     let export = export && std::env::var_os(ENDPOINT).is_some();
     let traces = tracer_provider(export)?;
     let logs = export.then(logger_provider).transpose()?;
+    subscriber(&traces, logs.as_ref(), exceptions, std::io::stderr)
+        .try_init()
+        .map_err(|_| TelemetryError::Installed)?;
+    Ok(Telemetry { traces, logs })
+}
+
+/// The subscriber `init` installs: JSON logs to `writer`, spans to `traces`, warn+ logs to `logs`,
+/// errors to `exceptions`. Public so the privacy test (ORY-118) reads back exactly what leaves.
+pub fn subscriber<W>(
+    traces: &SdkTracerProvider,
+    logs: Option<&SdkLoggerProvider>,
+    exceptions: Option<crate::exceptions::ExceptionLayer>,
+    writer: W,
+) -> impl tracing::Subscriber + Send + Sync + 'static
+where
+    W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
+{
     tracing_subscriber::registry()
         .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
-        .with(
-            tracing_subscriber::fmt::layer()
-                .json()
-                .with_writer(std::io::stderr),
-        )
+        .with(tracing_subscriber::fmt::layer().json().with_writer(writer))
         .with(span_layer(traces.tracer(SERVICE)))
-        .with(logs.as_ref().map(log_layer))
+        .with(logs.map(log_layer))
         // Never an Option: tracing-subscriber's Option<Layer> drops on_register_dispatch, and
         // without the dispatch the layer can't read a span's trace id.
         .with(match exceptions {
             Some(layer) => layer.boxed(),
             None => Identity::new().boxed(),
         })
-        .try_init()
-        .map_err(|_| TelemetryError::Installed)?;
-    Ok(Telemetry { traces, logs })
 }
 
 fn resource() -> Resource {
