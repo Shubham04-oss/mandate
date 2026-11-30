@@ -5,6 +5,7 @@ use crate::events::{self, Actor, Event};
 use crate::ids::{AgentId, MemberId, TeamId, TenantId};
 use crate::mcp::AppState;
 use crate::store::{self, Store, StoreError};
+use crate::teams;
 use async_trait::async_trait;
 use axum::Json;
 use axum::extract::State;
@@ -804,34 +805,17 @@ pub async fn remove_member(
     Ok(existed)
 }
 
-/// Which table a directory name belongs to.
-#[derive(Clone, Copy)]
-enum Named {
-    Member,
-    Team,
-}
-
-/// `None` keeps the stored name: an event without one must not erase it.
-async fn set_name(
-    tx: &mut store::Tx,
-    what: Named,
-    id: &str,
-    name: Option<&str>,
-) -> Result<(), StoreError> {
+/// A member's directory name; `None` keeps the stored one: an event without one must not erase it.
+/// Team names are set by `teams::sync_directory_team`.
+async fn set_name(tx: &mut store::Tx, id: &str, name: Option<&str>) -> Result<(), StoreError> {
     let Some(name) = name else { return Ok(()) };
-    let q = match what {
-        Named::Member => {
-            "update members set name = $2 where tenant_id = current_setting('mandate.tenant', true) and id = $1"
-        }
-        Named::Team => {
-            "update teams set name = $2 where tenant_id = current_setting('mandate.tenant', true) and id = $1"
-        }
-    };
-    sqlx::query(q)
-        .bind(id)
-        .bind(name)
-        .execute(&mut **tx)
-        .await?;
+    sqlx::query(
+        "update members set name = $2 where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+    )
+    .bind(id)
+    .bind(name)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -897,7 +881,7 @@ async fn apply(
                 workos_user.as_deref(),
             )
             .await?;
-            set_name(&mut tx, Named::Member, id.as_str(), name.as_deref()).await?;
+            set_name(&mut tx, id.as_str(), name.as_deref()).await?;
             store::ensure_personal_agent(&mut tx, &id).await?;
             let actor = Actor::Directory;
             let event = if existed {
@@ -917,10 +901,15 @@ async fn apply(
             }
         }
         Change::Team { id, group, name } => {
-            store::upsert_team(&mut tx, &id, &group).await?;
-            set_name(&mut tx, Named::Team, id.as_str(), name.as_deref()).await?;
+            if !teams::sync_directory_team(&mut tx, &id, &group, name.as_deref()).await? {
+                tracing::warn!(id = %e.id, team = %id, "a team made in Mandate holds this group's id; skipped");
+            }
         }
-        Change::RemoveTeam(id) => store::delete_team(&mut tx, &id).await?,
+        Change::RemoveTeam(id) => {
+            if teams::directory_owns(&mut tx, &id).await? {
+                teams::delete(&mut tx, &id, Actor::Directory).await?;
+            }
+        }
         // Removed tenant by tenant before this transaction.
         Change::RemoveWorkosUserEverywhere(_) => {}
         Change::Join {
@@ -942,18 +931,20 @@ async fn apply(
                 workos_user.as_deref(),
             )
             .await?;
-            set_name(&mut tx, Named::Member, member.as_str(), name.as_deref()).await?;
+            set_name(&mut tx, member.as_str(), name.as_deref()).await?;
             store::ensure_personal_agent(&mut tx, &member).await?;
-            store::upsert_team(&mut tx, &team, &group).await?;
-            set_name(&mut tx, Named::Team, team.as_str(), team_name.as_deref()).await?;
-            store::set_team_member(&mut tx, &team, &member, true).await?;
+            if teams::sync_directory_team(&mut tx, &team, &group, team_name.as_deref()).await? {
+                teams::sync_directory_member(&mut tx, &team, &member, true).await?;
+            }
             if !existed {
                 let actor = Actor::Directory;
                 events::publish(&mut tx, Event::MemberCreated { member, actor }).await?;
             }
         }
         Change::Leave { team, member } => {
-            store::set_team_member(&mut tx, &team, &member, false).await?
+            if teams::directory_owns(&mut tx, &team).await? {
+                teams::sync_directory_member(&mut tx, &team, &member, false).await?;
+            }
         }
         Change::Nothing => {}
     }

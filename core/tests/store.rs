@@ -313,6 +313,19 @@ async fn only_the_owner_can_approve() {
     let mut tx = s.begin(&t).await.unwrap();
     personal_agent(&t, "bot", "ann").await;
     seed(&t, "insert into agents (tenant_id, id, kind, owner_team) values ($1, 'teambot', 'team', 'ops')", &[]).await;
+    // Team rows need their team and member (ORY-93 step 4's foreign keys).
+    seed(
+        &t,
+        "insert into teams (tenant_id, id) values ($1, 'ops')",
+        &[],
+    )
+    .await;
+    seed(
+        &t,
+        "insert into members (tenant_id, id) values ($1, 'bob')",
+        &[],
+    )
+    .await;
     exec(
         &mut tx,
         &t,
@@ -459,6 +472,19 @@ async fn leaving_a_team_drops_your_unspent_approvals() {
         )
         .await;
     }
+    // Team rows need their teams and members (ORY-93 step 4's foreign keys).
+    seed(
+        &t,
+        "insert into teams (tenant_id, id) values ($1, 'ops'), ($1, 'dev')",
+        &[],
+    )
+    .await;
+    seed(
+        &t,
+        "insert into members (tenant_id, id) values ($1, 'ann'), ($1, 'bob')",
+        &[],
+    )
+    .await;
     let mut tx = s.begin(&t).await.unwrap();
     exec(
         &mut tx,

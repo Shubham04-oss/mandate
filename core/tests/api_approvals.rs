@@ -610,3 +610,143 @@ async fn disabled_agent_decision_is_409() {
     let (st, _) = call(&app, "POST", &path, Some((&t, "bob")), None).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 }
+
+/// Makes `who` the only approvers of `eng`, as the teams route does: the team turns to approvers.
+async fn approvers(s: &Store, t: &mandate::ids::TenantId, who: &[&str]) {
+    exec(
+        s,
+        t,
+        "update teams set approvals = 'approvers' where tenant_id = $1 and id = 'eng'",
+        &[],
+    )
+    .await;
+    for m in who {
+        exec(
+            s,
+            t,
+            "update team_members set approver = true where tenant_id = $1 and team_id = 'eng' and member_id = $2",
+            &[m],
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn team_approvers_alone_decide_for_team_bots() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    approvers(&s, &t, &["dee", "ann"]).await;
+    let id = ask(&s, &t, "eng-bot", "ann", json!({ "n": 1 })).await;
+    // Cy is on the team but no approver: refused, though the request is visible to him.
+    for d in [Decision::Approved, Decision::Denied] {
+        assert!(matches!(
+            decide(&s, &t, id, "cy", d).await,
+            Err(DecideError::Forbidden)
+        ));
+        // An approver still never decides their own request.
+        assert!(matches!(
+            decide(&s, &t, id, "ann", d).await,
+            Err(DecideError::Forbidden)
+        ));
+    }
+    // Who is emailed and carded is exactly who may decide.
+    let mut tx = s.begin(&t).await.unwrap();
+    let deciders = mandate::api::approvals::decider_members(&mut tx, id, OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(deciders, [member("dee")]);
+    decide(&s, &t, id, "dee", Decision::Approved).await.unwrap();
+    // Cy's inbox doesn't offer what he can't decide.
+    let app = app(s.clone());
+    let other = ask(&s, &t, "eng-bot", "ann", json!({ "n": 2 })).await;
+    let (st, v) = call(&app, "GET", "/v1/approvals", Some((&t, "cy")), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(!v.to_string().contains(&other.to_string()), "{v}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_team_with_approvers_but_none_left_fails_closed() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    approvers(&s, &t, &["dee"]).await;
+    let id = ask(&s, &t, "eng-bot", "ann", json!({})).await;
+    exec(
+        &s,
+        &t,
+        "update team_members set approver = false where tenant_id = $1 and team_id = 'eng'",
+        &[],
+    )
+    .await;
+    for who in ["cy", "dee"] {
+        assert!(matches!(
+            decide(&s, &t, id, who, Decision::Approved).await,
+            Err(DecideError::Forbidden)
+        ));
+    }
+    // Back to any member only when an admin says so.
+    exec(
+        &s,
+        &t,
+        "update teams set approvals = 'any_member' where tenant_id = $1 and id = 'eng'",
+        &[],
+    )
+    .await;
+    decide(&s, &t, id, "cy", Decision::Approved).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_approval_is_spent_only_while_its_approver_still_approves() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    approvers(&s, &t, &["dee"]).await;
+    let (agent, by, tool) = (
+        mandate::ids::AgentId::parse("eng-bot").unwrap(),
+        member("ann"),
+        mandate::ids::ToolId::parse("web.submit_form").unwrap(),
+    );
+    let args = json!({ "spend": 1 });
+    let id = ask(&s, &t, "eng-bot", "ann", args.clone()).await;
+    decide(&s, &t, id, "dee", Decision::Approved).await.unwrap();
+    // Dee stops being an approver before the call runs: the approval can't be spent.
+    exec(
+        &s,
+        &t,
+        "update team_members set approver = false where tenant_id = $1 and team_id = 'eng' and member_id = 'dee'",
+        &[],
+    )
+    .await;
+    let call = mandate::store::ApprovalCall {
+        agent: &agent,
+        member: &by,
+        tool: &tool,
+        args: &args,
+        conversation: None,
+    };
+    let now = OffsetDateTime::now_utc();
+    let mut tx = s.begin(&t).await.unwrap();
+    assert_eq!(
+        mandate::store::consume_approval(&mut tx, &call, now)
+            .await
+            .unwrap(),
+        None
+    );
+    tx.commit().await.unwrap();
+    // With her approver flag back, it is spent once.
+    exec(
+        &s,
+        &t,
+        "update team_members set approver = true where tenant_id = $1 and team_id = 'eng' and member_id = 'dee'",
+        &[],
+    )
+    .await;
+    let mut tx = s.begin(&t).await.unwrap();
+    let spent = mandate::store::consume_approval(&mut tx, &call, now)
+        .await
+        .unwrap();
+    assert_eq!(spent, Some((id, member("dee"))));
+    tx.commit().await.unwrap();
+}
