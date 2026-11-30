@@ -42,14 +42,24 @@ const DIRECTORY: ApiError =
     ApiError::conflict("This team is managed by your directory; change it there.");
 const NAME_TAKEN: ApiError = ApiError::conflict("Another team already has this name.");
 
-/// Whitespace collapsed; 1 to 64 characters with no control characters, else `invalid_input`.
+/// Whitespace collapsed; 1 to 64 characters with no control or invisible format characters, else
+/// `invalid_input`.
 fn team_name(raw: &str) -> Result<String, ApiError> {
     let name = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     let n = name.chars().count();
-    if n == 0 || n > MAX_NAME_CHARS || name.chars().any(char::is_control) {
+    if n == 0 || n > MAX_NAME_CHARS || name.chars().any(|c| c.is_control() || invisible(c)) {
         return Err(ApiError::invalid_input());
     }
     Ok(name)
+}
+
+/// Format characters (Unicode Cf) that reorder or hide text, so a name could render reversed or
+/// as another team's: bidi controls, zero-width characters, the byte-order mark and tags.
+// ponytail: the invisible Cf characters listed by hand, not all of Cf (no general-category crate).
+fn invisible(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
 }
 
 fn team_id(id: &str) -> Result<TeamId, ApiError> {
@@ -420,7 +430,20 @@ mod tests {
     fn team_names_are_trimmed_bounded_and_plain() {
         assert_eq!(team_name("  Design \t Team ").unwrap(), "Design Team");
         assert_eq!(team_name(&"é".repeat(64)).unwrap().chars().count(), 64);
-        for bad in ["", "   ", "a\u{0}b", "a\u{7f}b", &"x".repeat(65)] {
+        // Bidi and zero-width characters would let a name render reversed or as another team's.
+        for bad in [
+            "",
+            "   ",
+            "a\u{0}b",
+            "a\u{7f}b",
+            &"x".repeat(65),
+            "a\u{202e}b",
+            "a\u{200b}b",
+            "a\u{200f}b",
+            "a\u{2066}b",
+            "a\u{2069}b",
+            "a\u{feff}b",
+        ] {
             assert!(team_name(bad).is_err(), "{bad:?}");
         }
     }

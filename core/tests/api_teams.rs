@@ -726,3 +726,53 @@ async fn a_removal_racing_an_add_already_made_still_takes_the_team_row() {
     .unwrap();
     assert_eq!(rows, 0, "a removed member left a team row behind");
 }
+
+#[tokio::test]
+#[ignore]
+async fn adding_a_member_already_in_the_team_racing_their_removal_does_not_deadlock() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    // The add has checked Bob is still a member (its key share held) but not written its row yet
+    // when the removal starts.
+    let mut add = s.begin(&t).await.unwrap();
+    let eng = mandate::teams::lock(&mut add, &mandate::ids::TeamId::parse("eng").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query(
+        "select 1 from members where tenant_id = current_setting('mandate.tenant', true) \
+         and id = 'bob' for key share",
+    )
+    .execute(&mut *add)
+    .await
+    .unwrap();
+    let removal = tokio::spawn({
+        let (s, t) = (s.clone(), t.clone());
+        async move {
+            let mut tx = s.begin(&t).await?;
+            mandate::identity::remove_member(&mut tx, &member("bob"), Actor::System).await?;
+            tx.commit().await?;
+            Ok::<_, mandate::store::StoreError>(())
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let role = mandate::teams::TeamRole::Member;
+    let added =
+        mandate::teams::add_member(&mut add, &eng, &member("bob"), role, false, Actor::System)
+            .await;
+    assert!(
+        matches!(added, Ok(false)),
+        "Bob is already in eng: {added:?}"
+    );
+    add.commit().await.unwrap();
+    removal.await.unwrap().expect("the removal completes");
+    let mut tx = s.begin(&t).await.unwrap();
+    let rows: i64 = sqlx::query_scalar(
+        "select count(*) from team_members where tenant_id = $1 and member_id = 'bob'",
+    )
+    .bind(t.as_str())
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(rows, 0);
+}
