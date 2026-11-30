@@ -904,3 +904,89 @@ async fn a_learned_prefix_pick_beats_an_exact_match() {
         "{r}"
     );
 }
+
+#[tokio::test]
+#[ignore]
+async fn two_concurrent_chooses_leave_one_confirmed_pick() {
+    use mandate::directory::{self, Asker, Kind, Mention, NodeRef};
+    let s = app_store().await;
+    let t = org(&s).await;
+    let ivy = Asker {
+        member: MemberId::parse("ivy").unwrap(),
+        agent: Some(AgentId::parse("ivy-bot").unwrap()),
+        conversation: Some(Uuid::new_v4()),
+        space: None,
+    };
+    let ana = Mention::parse("Ana").unwrap();
+    let member = |id: &str| NodeRef::parse(Kind::Member, id).unwrap();
+
+    // Ivy answers "Ana Shah" while a retry answers "Ana Rao", each in its own transaction.
+    let mut first = s.begin(&t).await.unwrap();
+    directory::choose(&mut first, &ivy, &ana, None, &member("ana-shah"))
+        .await
+        .unwrap()
+        .unwrap();
+    let (pid_tx, pid_rx) = tokio::sync::oneshot::channel();
+    let second = tokio::spawn({
+        let (s, t, ivy, ana, rao) = (
+            s.clone(),
+            t.clone(),
+            ivy.clone(),
+            ana.clone(),
+            member("ana-rao"),
+        );
+        async move {
+            let mut tx = s.begin(&t).await.unwrap();
+            let pid: i32 = sqlx::query_scalar("select pg_backend_pid()")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            pid_tx.send(pid).unwrap();
+            directory::choose(&mut tx, &ivy, &ana, None, &rao)
+                .await
+                .unwrap()
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+    });
+    // Commit the first only once the second is held on it, or has finished without waiting.
+    let pid = pid_rx.await.unwrap();
+    let admin = admin_pool().await;
+    loop {
+        let held: Option<bool> = sqlx::query_scalar(
+            "select wait_event_type = 'Lock' from pg_stat_activity where pid = $1",
+        )
+        .bind(pid)
+        .fetch_optional(&admin)
+        .await
+        .unwrap()
+        .flatten();
+        if held == Some(true) || second.is_finished() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    first.commit().await.unwrap();
+    second.await.unwrap();
+
+    // One pick for the mention: the later answer.
+    let picks: Vec<String> = sqlx::query_scalar(
+        "select dst_id from directory_edges where tenant_id = $1 and kind = 'confirmed' order by dst_id",
+    )
+    .bind(t.as_str())
+    .fetch_all(&admin)
+    .await
+    .unwrap();
+    assert_eq!(picks, ["ana-rao"]);
+    let r = resolve(
+        &mcp(s.clone()),
+        &turn(&t, "ivy", "ivy-bot", Uuid::new_v4()),
+        json!({ "mention": "Ana" }),
+    )
+    .await;
+    assert_eq!(
+        (&r["pick"]["id"], &r["confidence"]),
+        (&json!("ana-rao"), &json!("high")),
+        "{r}"
+    );
+}

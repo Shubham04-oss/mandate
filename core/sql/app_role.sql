@@ -115,4 +115,5 @@ grant update (status, expires_at) on tool_connections to :"role";
 grant select, insert, delete on directory_nodes to :"role";
 grant update (name) on directory_nodes to :"role";
 grant select, insert, delete on directory_edges, directory_picks to :"role";
+grant update (dst_kind, dst_id, at) on directory_edges to :"role";
 grant update (confirmed_at) on directory_picks to :"role";
