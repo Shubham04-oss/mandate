@@ -70,6 +70,28 @@
   invitation email must stay switched off in its dashboard (it is, since 2026-11-29); the invitation
   email comes from Mandate's email path (ORY-60), so no one gets two.
 
+## Teams (ORY-93 step 4)
+
+- **Who manages a team** is read from the database in the request's transaction, never from the
+  session: org owners and admins manage every team, and only they create or delete one; a team
+  admin (a Mandate role on `team_members`) renames their own team, adds and removes its members,
+  and sets its admins, approvers and approvals rule. Members get 403. An org admin demoted in
+  WorkOS keeps these rights until the session re-check follows the role (at most 5 minutes, or 1
+  hour while WorkOS is down), as for every admin route.
+- **Directory teams** keep their name and members in the directory: changing either here answers
+  409. Their admins, approvers and approvals rule are Mandate's. The directory sync never takes
+  over or deletes a team made in Mandate, even if a group's id maps to the same team id.
+- **Who approves for a team bot:** any team member but the requester, until the team chooses
+  approvers; from then on only approvers, and still never the requester. Choosing an approver
+  switches the team to approvers-only, and only an explicit change switches it back, so the last
+  approver leaving the team or the org leaves nobody able to decide (fail closed) rather than
+  everybody. The rule is checked when an approval is decided and again when it is spent, so an
+  approver who loses the flag in between cannot spend it. Emails and cards go to exactly that set.
+- **Another org's** team or member reads as not found. Adding a member checks they are still in the
+  org, and a foreign key closes the race with a removal under way: the add waits for it, then fails.
+  A changed team's row is locked for the transaction, so changes to one team never interleave.
+- Each person makes at most 60 team changes a minute. Team events carry ids only.
+
 ## Removal
 
 - A member leaves one way, whatever noticed it (a directory event, a WorkOS membership event in the

@@ -444,6 +444,48 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             };
             (name, actor_member(actor, &mut props))
         }
+        Event::TeamCreated {
+            team,
+            source,
+            actor,
+        } => {
+            props.insert("team_id".into(), team.as_str().into());
+            props.insert("team_source".into(), source.as_str().into());
+            ("team_created", actor_member(actor, &mut props))
+        }
+        Event::TeamUpdated {
+            team,
+            member,
+            actor,
+        } => {
+            props.insert("team_id".into(), team.as_str().into());
+            if let Some(m) = member {
+                props.insert("member_id".into(), m.as_str().into());
+            }
+            ("team_updated", actor_member(actor, &mut props))
+        }
+        Event::TeamDeleted { team, actor } => {
+            props.insert("team_id".into(), team.as_str().into());
+            ("team_deleted", actor_member(actor, &mut props))
+        }
+        Event::TeamMemberAdded {
+            team,
+            member,
+            actor,
+        }
+        | Event::TeamMemberRemoved {
+            team,
+            member,
+            actor,
+        } => {
+            props.insert("team_id".into(), team.as_str().into());
+            props.insert("member_id".into(), member.as_str().into());
+            let name = match event {
+                Event::TeamMemberAdded { .. } => "team_member_added",
+                _ => "team_member_removed",
+            };
+            (name, actor_member(actor, &mut props))
+        }
     };
     props.insert(
         "$groups".into(),
@@ -670,6 +712,61 @@ pub(crate) mod tests {
             assert_eq!(c["event"], name);
             assert_eq!(c["distinct_id"], "m1");
             assert_eq!(c["properties"]["invitation_id"], "invitation_01HX");
+        }
+    }
+
+    #[test]
+    fn team_events_carry_ids_and_the_actor() {
+        let m = crate::ids::MemberId::parse("m1").unwrap();
+        let team = crate::ids::TeamId::parse("eng").unwrap();
+        let created = Event::TeamCreated {
+            team: team.clone(),
+            source: crate::events::TeamSource::Directory,
+            actor: Actor::Directory,
+        };
+        let c = capture(&env(&created), &created);
+        assert_eq!(c["event"], "team_created");
+        assert_eq!(c["properties"]["team_id"], "eng");
+        assert_eq!(c["properties"]["team_source"], "directory");
+        assert_eq!(c["properties"]["actor_kind"], "directory");
+        let updated = Event::TeamUpdated {
+            team: team.clone(),
+            member: Some(m.clone()),
+            actor: Actor::Member(m.clone()),
+        };
+        let c = capture(&env(&updated), &updated);
+        assert_eq!(c["event"], "team_updated");
+        assert_eq!(c["distinct_id"], "m1");
+        assert_eq!(c["properties"]["member_id"], "m1");
+        for (event, name) in [
+            (
+                Event::TeamDeleted {
+                    team: team.clone(),
+                    actor: Actor::Member(m.clone()),
+                },
+                "team_deleted",
+            ),
+            (
+                Event::TeamMemberAdded {
+                    team: team.clone(),
+                    member: m.clone(),
+                    actor: Actor::Member(m.clone()),
+                },
+                "team_member_added",
+            ),
+            (
+                Event::TeamMemberRemoved {
+                    team: team.clone(),
+                    member: m.clone(),
+                    actor: Actor::Member(m.clone()),
+                },
+                "team_member_removed",
+            ),
+        ] {
+            let c = capture(&env(&event), &event);
+            assert_eq!(c["event"], name);
+            assert_eq!(c["distinct_id"], "m1");
+            assert_eq!(c["properties"]["team_id"], "eng");
         }
     }
 

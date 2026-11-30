@@ -77,6 +77,11 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `invite.sent.v1` | `invitation`, `role`, `actor` | `api::invites` (send), once WorkOS has the invitation | `posthog` |
 | `invite.resent.v1` | `invitation`, `actor` | `api::invites` (resend) | `posthog` |
 | `invite.revoked.v1` | `invitation`, `actor` | `api::invites` (revoke) | `posthog` |
+| `team.created.v1` | `team`, `source`, `actor` | `teams` (`api::teams` create; the directory sync, on a new group) | `posthog` |
+| `team.updated.v1` | `team`, `actor`, + optional `member` | `teams`: renamed or approvals rule changed; with `member`, that member's team role or approver flag | `posthog` |
+| `team.deleted.v1` | `team`, `actor` | `teams` (`api::teams` delete; the directory sync, on a deleted group) | `posthog` |
+| `team.member_added.v1` | `team`, `member`, `actor` | `teams` (`api::teams`; the directory sync) | `posthog` |
+| `team.member_removed.v1` | `team`, `member`, `actor` | `teams` (`api::teams`; the directory sync) | `posthog` |
 | `channel.installed.v1` | `installation`, `kind`, `by` | `channels::identity` (install callback, enable) | `posthog` |
 | `channel.updated.v1` | `installation`, `kind`, `by` | `channels::identity` (set agent) | `posthog` |
 | `channel.removed.v1` | `installation`, `kind`, `actor` | `channels::identity` (admin), `channels::gateway` (Slack lifecycle) | `channel-cleanup`, `posthog` |
@@ -100,7 +105,9 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `tool_task.completed.v1` | `task`, `outcome` | `api::browser` (release), `tools::session` (close, the session sweep), directory sync (member removed) | `agent-resume`, `posthog` |
 
 `member.*` and `organization.created.v1` are also written to `lifecycle_log` in the same
-transaction. `invite.*` are not: an invitee is no member yet. The invitation email is sent from WorkOS's own
+transaction. `invite.*` are not: an invitee is no member yet. `team.*` are not either. A member leaving the org publishes
+`member.removed.v1` only, not a `team.member_removed.v1` per team, and a team's deletion only
+`team.deleted.v1`: subscribers that track team membership drop those rows on either. The invitation email is sent from WorkOS's own
 `invitation.created` and `invitation.resent` events (ORY-60), never from `invite.*`, so an invite
 sent from the WorkOS dashboard gets one too and none gets two. `email.bounced.v1` and `email.complained.v1` come from outside (SES, through
 the feedback queue only its EventBridge rule may write to) and are published by the core after it
