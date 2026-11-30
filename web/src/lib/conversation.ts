@@ -240,28 +240,3 @@ export function chatGroups(
 		},
 	].filter((g) => g.chats.length > 0);
 }
-
-/** One stretch of the chat: a line, or the steps your agent took between two lines. */
-export type Moment =
-	| { kind: "line"; key: string; line: Line }
-	| { kind: "steps"; key: string; steps: Step[] };
-
-/**
- * Lines and steps in the order they happened, steps run together into one stretch so they read
- * as one beat under the words they belong to. Both are keyed by their event's place in the log.
- */
-export function timeline(view: Pick<View, "lines" | "steps">): Moment[] {
-	const all = [
-		...view.lines.map((line) => ({ at: Number(line.key), line })),
-		...view.steps.map((step) => ({ at: Number(step.key), step })),
-	].sort((a, b) => a.at - b.at);
-	const out: Moment[] = [];
-	for (const item of all) {
-		const last = out.at(-1);
-		if ("line" in item)
-			out.push({ kind: "line", key: item.line.key, line: item.line });
-		else if (last?.kind === "steps") last.steps.push(item.step);
-		else out.push({ kind: "steps", key: item.step.key, steps: [item.step] });
-	}
-	return out;
-}

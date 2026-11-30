@@ -371,6 +371,25 @@
 	}
 }
 
+/* The caret after the last word of a reply still writing itself out, inside its last block. */
+.agent-caret > :last-child:not(ul, ol, pre, table, div)::after,
+.agent-caret > :is(ul, ol):last-child > li:last-child::after {
+	content: "";
+	display: inline-block;
+	width: 2px;
+	height: 1.1em;
+	margin-left: 2px;
+	vertical-align: -0.2em;
+	border-radius: 9999px;
+	background: var(--text);
+	animation: caret-blink 1s ease-in-out infinite;
+}
+@keyframes caret-blink {
+	50% {
+		opacity: 0.25;
+	}
+}
+
 /* While the theme switches, nothing fades on its own (see chooseTheme). */
 .theme-switching *,
 .theme-switching ::before,
