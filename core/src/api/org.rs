@@ -3,12 +3,14 @@ use crate::api::auth::{AuthError, AuthProvider};
 use crate::api::session::{Session, follow_role};
 use crate::api::{ApiError, ApiState, Input, ratelimit};
 use crate::events::{Actor, Role};
+use crate::identity;
 use crate::ids::MemberId;
 use crate::store::{StoreError, Tx};
 use axum::Json;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
-use axum::routing::{get, patch};
+use axum::routing::{delete, get, patch};
+use http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -21,6 +23,7 @@ pub(crate) const PAGE: i64 = 50;
 pub fn routes() -> axum::Router<Arc<ApiState>> {
     axum::Router::new()
         .route("/v1/org/members", get(members))
+        .route("/v1/org/members/{id}", delete(remove))
         .route("/v1/org/members/{id}/role", patch(set_role))
 }
 
@@ -42,7 +45,19 @@ fn like_pattern(q: &str) -> String {
     format!("%{escaped}%")
 }
 
-/// `GET /v1/org/members`: everyone in the org, in id order; `q` searches name and email.
+/// A member as `GET /v1/org/members` lists them: id, name, email, role, when they joined (null
+/// from before it was recorded) and whether directory sync provisioned them.
+type ListedRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    Option<OffsetDateTime>,
+    bool,
+);
+
+/// `GET /v1/org/members`: everyone in the org, in id order; `q` searches name and email. Each
+/// carries `can_remove`, a hint from the caller's stored role; `DELETE` decides on WorkOS's.
 async fn members(
     State(s): State<Arc<ApiState>>,
     session: Session,
@@ -54,8 +69,13 @@ async fn members(
         .map(|c| MemberId::parse(&c).map_err(|_| ApiError::invalid_input()))
         .transpose()?;
     let mut tx = s.store.begin(&session.tenant).await?;
-    let rows: Vec<(String, Option<String>, Option<String>, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "select id, name, email, role from members where tenant_id = current_setting('mandate.tenant', true) \
+    // Read now, not trusted from the session.
+    let caller = member_row(&mut tx, &session.member)
+        .await?
+        .map_or(Role::Member, |(_, _, role, _)| Role::from_workos(&role));
+    let rows: Vec<ListedRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "select id, name, email, role, created_at, workos_directory_user_id is not null \
+         from members where tenant_id = current_setting('mandate.tenant', true) \
          and ($1::text is null or name ilike $1 or email ilike $1) \
          and ($2::text is null or id > $2) order by id limit {}",
         PAGE + 1
@@ -74,8 +94,14 @@ async fn members(
     };
     let items: Vec<Value> = rows
         .iter()
-        .map(|(id, name, email, role)| {
-            member_view(id, name.clone(), email.clone(), Role::from_workos(role))
+        .map(|(id, name, email, role, joined, directory)| {
+            let role = Role::from_workos(role);
+            let mut v = member_view(id, name.clone(), email.clone(), role);
+            v["joined_at"] = joined.map_or(Value::Null, ts);
+            v["directory"] = json!(directory);
+            v["can_remove"] =
+                json!(id != session.member.as_str() && !directory && may_remove(caller, role));
+            v
         })
         .collect();
     Ok(Json(json!({ "items": items, "next": next })))
@@ -88,7 +114,8 @@ fn member_view(id: &str, name: Option<String>, email: Option<String>, role: Role
     v
 }
 
-/// Role changes per caller per minute; each one is a few WorkOS round trips under the tenant's lock.
+/// Role changes and removals per caller per minute; each one is a few WorkOS round trips under
+/// the tenant's lock.
 const ROLE_CHANGES_PER_MINUTE: i32 = 20;
 
 /// A member's name, email, stored role and WorkOS user.
@@ -123,17 +150,7 @@ async fn set_role(
     let span = tracing::Span::current();
     span.record("target", target.as_str());
     span.record("role", body.role.as_str());
-    let key = format!("role-change:{}:{}", session.tenant, session.member);
-    if let Some(secs) = ratelimit::hit(
-        &s.store,
-        &key,
-        ROLE_CHANGES_PER_MINUTE,
-        OffsetDateTime::now_utc(),
-    )
-    .await?
-    {
-        return Err(ApiError::rate_limited(secs));
-    }
+    role_change_limit(&s, &session).await?;
     let mut tx = s.store.begin(&session.tenant).await?;
     // Stored-state refusals come before the lock, so a refused request never holds it.
     let (_, _, stored, caller_user) = member_row(&mut tx, &session.member)
@@ -149,27 +166,8 @@ async fn set_role(
     let user = user.ok_or(ApiError::conflict(
         "This person has not signed in yet. Their role can be changed once they have.",
     ))?;
-    let org: Option<String> = sqlx::query_scalar(
-        "select workos_org_id from tenants where id = current_setting('mandate.tenant', true)",
-    )
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(StoreError::from)?;
-    let org = org.ok_or_else(|| {
-        tracing::error!("tenant has no workos org");
-        ApiError::internal()
-    })?;
-    // One role change per tenant at a time, from WorkOS's reads to commit, so two demotions of
-    // the last two owners cannot both pass the owner count; a busy lock is refused, not queued.
-    // ponytail: holds a transaction (a pooled connection) across WorkOS calls, at most one per
-    // tenant, for a rate-limited admin action.
-    let locked: bool = sqlx::query_scalar(
-        "select pg_try_advisory_xact_lock(hashtextextended('org-role:' || current_setting('mandate.tenant', true), 0))",
-    )
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(StoreError::from)?;
-    if !locked {
+    let org = workos_org(&mut tx).await?;
+    if !role_lock(&mut tx).await? {
         return Err(ApiError::conflict(
             "Another role change is in progress; try again.",
         ));
@@ -209,6 +207,139 @@ async fn set_role(
     }
     tx.commit().await.map_err(StoreError::from)?;
     Ok(Json(member_view(target.as_str(), name, email, new)))
+}
+
+/// Only an owner removes an owner; owners and admins remove anyone else; members no one.
+fn may_remove(caller: Role, target: Role) -> bool {
+    caller.is_admin() && (caller == Role::Owner || target != Role::Owner)
+}
+
+/// `DELETE /v1/org/members/{id}`: 204. Decided on WorkOS's current roles, as `set_role` is: an
+/// owner removes anyone, an admin removes members and admins; 403 otherwise, for members, and for
+/// oneself (so the last owner always stays). 404 for an id not in this tenant. 409 `conflict` for
+/// a member the directory manages, or when another role change or removal in the org is under
+/// way. WorkOS's membership goes first; if that fails nothing changes here. Then the one removal
+/// path, `identity::remove_member`, in this transaction.
+#[tracing::instrument(
+    name = "org.remove_member",
+    skip_all,
+    fields(member = %session.member, target = tracing::field::Empty)
+)]
+async fn remove(
+    State(s): State<Arc<ApiState>>,
+    session: Session,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let target = MemberId::parse(&id).map_err(|_| ApiError::not_found())?;
+    tracing::Span::current().record("target", target.as_str());
+    role_change_limit(&s, &session).await?;
+    let mut tx = s.store.begin(&session.tenant).await?;
+    // Stored-state refusals come before the lock, so a refused request never holds it.
+    let (_, _, stored, caller_user) = member_row(&mut tx, &session.member)
+        .await?
+        .ok_or_else(ApiError::forbidden)?;
+    if !Role::from_workos(&stored).is_admin() {
+        return Err(ApiError::forbidden());
+    }
+    let caller_user = caller_user.ok_or_else(ApiError::forbidden)?;
+    let (_, _, stored, user) = member_row(&mut tx, &target)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    if target == session.member {
+        return Err(ApiError::forbidden());
+    }
+    if directory_managed(&mut tx, &target).await? {
+        return Err(ApiError::conflict(
+            "Your directory manages this person. Remove them there.",
+        ));
+    }
+    let org = workos_org(&mut tx).await?;
+    if !role_lock(&mut tx).await? {
+        return Err(ApiError::conflict(
+            "Another role change or removal is in progress; try again.",
+        ));
+    }
+    let auth = s.auth.as_ref();
+    let caller = active_role(auth, &caller_user, &org)
+        .await?
+        .ok_or_else(ApiError::forbidden)?;
+    let membership = match &user {
+        Some(u) => auth.membership(u, &org).await?,
+        None => None,
+    };
+    // WorkOS's role while it has them active; else the stored one, the only word there is.
+    let role = match &membership {
+        Some(m) if m.active => Role::from_workos(&m.role),
+        _ => Role::from_workos(&stored),
+    };
+    if !may_remove(caller, role) {
+        return Err(ApiError::forbidden());
+    }
+    if let (Some(user), Some(_)) = (&user, &membership) {
+        // Gone from WorkOS but not committed here: the sync or their session re-check removes them.
+        match auth.remove_membership(user, &org).await {
+            Ok(()) | Err(AuthError::NotFound) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    identity::remove_member(&mut tx, &target, Actor::Member(session.member.clone())).await?;
+    tx.commit().await.map_err(StoreError::from)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Counts one role change or removal against the caller's per-minute limit.
+async fn role_change_limit(s: &ApiState, session: &Session) -> Result<(), ApiError> {
+    let key = format!("role-change:{}:{}", session.tenant, session.member);
+    match ratelimit::hit(
+        &s.store,
+        &key,
+        ROLE_CHANGES_PER_MINUTE,
+        OffsetDateTime::now_utc(),
+    )
+    .await?
+    {
+        Some(secs) => Err(ApiError::rate_limited(secs)),
+        None => Ok(()),
+    }
+}
+
+/// The tenant's WorkOS organization.
+async fn workos_org(tx: &mut Tx) -> Result<String, ApiError> {
+    let org: Option<String> = sqlx::query_scalar(
+        "select workos_org_id from tenants where id = current_setting('mandate.tenant', true)",
+    )
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(StoreError::from)?;
+    org.ok_or_else(|| {
+        tracing::error!("tenant has no workos org");
+        ApiError::internal()
+    })
+}
+
+/// One role change or removal per tenant at a time, from WorkOS's reads to commit, so two
+/// demotions of the last two owners cannot both pass the owner count; false if busy (refused,
+/// not queued).
+/// ponytail: holds a transaction (a pooled connection) across WorkOS calls, at most one per
+/// tenant, for a rate-limited admin action.
+async fn role_lock(tx: &mut Tx) -> Result<bool, StoreError> {
+    Ok(sqlx::query_scalar(
+        "select pg_try_advisory_xact_lock(hashtextextended('org-role:' || current_setting('mandate.tenant', true), 0))",
+    )
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+/// True if directory sync provisioned the member: they leave through the directory.
+async fn directory_managed(tx: &mut Tx, member: &MemberId) -> Result<bool, StoreError> {
+    Ok(sqlx::query_scalar(
+        "select workos_directory_user_id is not null from members \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+    )
+    .bind(member.as_str())
+    .fetch_optional(&mut **tx)
+    .await?
+    .unwrap_or(false))
 }
 
 /// The member's name, email, stored role and WorkOS user, if they are in the transaction's tenant.
@@ -265,5 +396,28 @@ pub(crate) fn bounded(v: Option<String>, max: usize) -> Result<Option<String>, A
         Some(v) if v.len() > max => Err(ApiError::invalid_input()),
         Some(v) if v.is_empty() => Ok(None),
         v => Ok(v),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_owner_removes_an_owner_and_a_member_removes_no_one() {
+        use Role::{Admin, Member, Owner};
+        for (caller, target, may) in [
+            (Owner, Owner, true),
+            (Owner, Admin, true),
+            (Owner, Member, true),
+            (Admin, Owner, false),
+            (Admin, Admin, true),
+            (Admin, Member, true),
+            (Member, Owner, false),
+            (Member, Admin, false),
+            (Member, Member, false),
+        ] {
+            assert_eq!(may_remove(caller, target), may, "{caller:?} {target:?}");
+        }
     }
 }
