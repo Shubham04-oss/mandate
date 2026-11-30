@@ -31,10 +31,13 @@ import type {
 	Conversation,
 	ConversationEvent,
 	Grant,
+	Invite,
 	Me,
+	Member,
 	Method,
 	Org,
 	Person,
+	Role,
 	SignInOutcome,
 	Team,
 	ToolAction,
@@ -121,6 +124,50 @@ const teams: Team[] = [
 	{ id: "team_finance", name: "Finance", members: 4, is_admin: false },
 ];
 
+// The org's members with their roles; Raya came from the directory, Kenji hasn't signed in yet.
+const roles = new Map<string, Role>([
+	[ada.id, "owner"],
+	[priya.id, "admin"],
+]);
+const gone = new Set<string>();
+const joined: Record<string, string | null> = {
+	[ada.id]: "2026-03-02T09:00:00Z",
+	[priya.id]: "2026-03-09T09:00:00Z",
+	[rohan.id]: "2026-06-18T09:00:00Z",
+	[raya.id]: "2026-09-01T09:00:00Z",
+	[kenji.id]: null,
+};
+const members = (): Member[] =>
+	people
+		.filter((p) => !gone.has(p.id))
+		.map((p) => ({
+			...p,
+			role: roles.get(p.id) ?? "member",
+			joined_at: joined[p.id] ?? null,
+			directory: p.id === raya.id,
+		}));
+const invites: Invite[] = [
+	{
+		id: "invitation_01SAM",
+		email: "sam@northstar.io",
+		role: "member",
+		state: "pending",
+		created_at: "2026-11-28T10:00:00Z",
+		expires_at: "2026-12-05T10:00:00Z",
+		inviter: priya,
+	},
+	{
+		id: "invitation_01LEE",
+		email: "lee@northstar.io",
+		role: "admin",
+		state: "pending",
+		created_at: "2026-11-29T15:30:00Z",
+		expires_at: "2026-12-06T15:30:00Z",
+		inviter: ada,
+	},
+];
+const resends = new Map<string, number>();
+
 const yourAgent: Agent = {
 	id: "agt_ada",
 	name: "Your agent",
@@ -156,6 +203,7 @@ const me = (org: Org = northstar): Me => ({
 	orgs,
 	mfa_enabled: true,
 	is_admin: !isMember(),
+	role: isMember() ? "member" : "owner",
 	teams: [
 		{ id: "team_platform", name: "Platform" },
 		{ id: "team_finance", name: "Finance" },
@@ -937,7 +985,12 @@ const routes: [Method, RegExp, Handler][] = [
 				new URLSearchParams(m[0].split("?")[1] ?? "").get("q")?.toLowerCase() ??
 				"";
 			return json(200, {
-				items: people.filter((p) => p.name.toLowerCase().includes(q)),
+				items: members()
+					.filter((m) => m.name.toLowerCase().includes(q))
+					.map((m) => ({
+						...m,
+						can_remove: !isMember() && m.id !== ada.id && !m.directory,
+					})),
 				next: null,
 			});
 		},
@@ -1071,6 +1124,134 @@ const routes: [Method, RegExp, Handler][] = [
 				},
 			]);
 			return accepted();
+		},
+	],
+	[
+		"PATCH",
+		/^\/v1\/org\/members\/([^/]+)\/role$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const member = members().find((x) => x.id === decodeURIComponent(m[1]));
+			if (!member) return fail(404, "not_found", "Not found.");
+			const role = b.role as Role;
+			if (!["owner", "admin", "member"].includes(role))
+				return fail(400, "invalid_input", "Please check what you entered.");
+			const owners = members().filter((x) => x.role === "owner");
+			if (member.role === "owner" && role !== "owner" && owners.length === 1)
+				return fail(
+					409,
+					"conflict",
+					"An organization needs at least one owner.",
+				);
+			if (member.id === kenji.id)
+				return fail(
+					409,
+					"conflict",
+					"This person has not signed in yet. Their role can be changed once they have.",
+				);
+			roles.set(member.id, role);
+			return json(200, { ...member, role });
+		},
+	],
+	[
+		"DELETE",
+		/^\/v1\/org\/members\/([^/]+)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const id = decodeURIComponent(m[1]);
+			if (!members().some((x) => x.id === id))
+				return fail(404, "not_found", "Not found.");
+			gone.add(id);
+			return json(204);
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/org\/invites$/,
+		() => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			return json(200, { items: invites });
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/org\/invites$/,
+		(_, b) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const email = typeof b.email === "string" ? b.email.trim() : "";
+			const role = b.role as Role;
+			if (
+				!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) ||
+				!["owner", "admin", "member"].includes(role)
+			)
+				return fail(400, "invalid_input", "Please check what you entered.");
+			// limit@ answers as the hourly cap does, with the wait in Retry-After.
+			if (email.startsWith("limit@"))
+				return fail(
+					429,
+					"rate_limited",
+					"Too many attempts. Please wait a minute and try again.",
+					{ "Retry-After": "1500" },
+				);
+			const lower = email.toLowerCase();
+			if (
+				members().some((x) => x.email?.toLowerCase() === lower) ||
+				invites.some((i) => i.email.toLowerCase() === lower)
+			)
+				return fail(
+					409,
+					"conflict",
+					"This person is already in the organization or already invited.",
+				);
+			const invite: Invite = {
+				id: `invitation_${Date.now()}`,
+				email,
+				role,
+				state: "pending",
+				created_at: new Date().toISOString(),
+				expires_at: inMinutes(7 * 24 * 60),
+				inviter: ada,
+			};
+			invites.unshift(invite);
+			return json(201, invite);
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/org\/invites\/([^/]+)\/resend$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const invite = invites.find((i) => i.id === decodeURIComponent(m[1]));
+			if (!invite) return fail(404, "not_found", "Not found.");
+			const sent = (resends.get(invite.id) ?? 0) + 1;
+			if (sent > 3)
+				return fail(
+					429,
+					"rate_limited",
+					"Too many attempts. Please wait a minute and try again.",
+					{ "Retry-After": "2400" },
+				);
+			resends.set(invite.id, sent);
+			invite.expires_at = inMinutes(7 * 24 * 60);
+			return json(200, invite);
+		},
+	],
+	[
+		"DELETE",
+		/^\/v1\/org\/invites\/([^/]+)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const i = invites.findIndex((x) => x.id === decodeURIComponent(m[1]));
+			if (i < 0)
+				return fail(409, "conflict", "This invitation is no longer pending.");
+			invites.splice(i, 1);
+			return json(204);
 		},
 	],
 	[
