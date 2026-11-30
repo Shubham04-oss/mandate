@@ -1,3 +1,4 @@
+import { getRouteApi } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import {
 	SettingRow,
@@ -6,14 +7,27 @@ import {
 	SettingsHeader,
 } from "#/components/settings/parts.tsx";
 import { useSettings } from "#/components/settings/use-settings.ts";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "#/components/ui/alert-dialog.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Switch } from "#/components/ui/switch.tsx";
 import { ApiError, api, type Memory, type Schedule } from "#/lib/api/index.ts";
 import { clock, formatWhen, usePref } from "#/lib/preferences.ts";
-import { runModeLabel, whenText } from "#/lib/schedules.ts";
+import { creatorNames, runModeLabel, whenText } from "#/lib/schedules.ts";
+
+const appRoute = getRouteApi("/_app");
 
 /** Your agent's own settings: who may ask you through it, what it remembers, and what it runs. */
 export function AgentSection() {
+	const { me } = appRoute.useLoaderData();
 	return (
 		<div className="flex flex-col gap-8">
 			<SettingsHeader eyebrow="You" title="Your agent">
@@ -22,7 +36,7 @@ export function AgentSection() {
 			</SettingsHeader>
 			<AskMe />
 			<Remembers />
-			<Schedules />
+			<Schedules viewer={me.person.id} />
 		</div>
 	);
 }
@@ -121,27 +135,42 @@ function Remembers() {
 	);
 }
 
-function Schedules() {
+/** The schedules the viewer may manage; `viewer` is their member id, to tell theirs from others'. */
+export function Schedules({ viewer }: { viewer: string }) {
 	const timeFormat = usePref(clock);
 	const [load, setLoad] = useState<Load<Schedule>>(null);
+	const [names, setNames] = useState<Map<string, string>>(new Map());
 	const [problem, setProblem] = useState<string | null>(null);
-	const refresh = useCallback(
-		() =>
-			api.schedules.list().then(
-				(r) => setLoad({ rows: r.schedules }),
-				(e) =>
-					setLoad(
-						e instanceof ApiError && e.status === 404
-							? { off: true }
-							: { failed: true },
-					),
-			),
-		[],
-	);
+	// a change on its way: Pause and Remove wait for it, and for the list it brings back
+	const [busy, setBusy] = useState(false);
+	// the schedule to confirm stays set while the dialog closes, so its title doesn't empty mid-fade
+	const [removing, setRemoving] = useState<Schedule | null>(null);
+	const [confirming, setConfirming] = useState(false);
+	const refresh = useCallback(async () => {
+		try {
+			const { schedules } = await api.schedules.list();
+			// ponytail: walks the members list on every refresh; the core could send each creator's name
+			const found = await creatorNames(
+				schedules.map((s) => s.created_by),
+				viewer,
+				(cursor) => api.org.members(undefined, cursor),
+			).catch(() => new Map<string, string>());
+			setNames(found);
+			setLoad({ rows: schedules });
+		} catch (e) {
+			// the core mounts schedules only where they're set up
+			setLoad(
+				e instanceof ApiError && e.status === 404
+					? { off: true }
+					: { failed: true },
+			);
+		}
+	}, [viewer]);
 	useEffect(() => {
 		void refresh();
 	}, [refresh]);
 	const act = async (go: () => Promise<void>) => {
+		setBusy(true);
 		setProblem(null);
 		try {
 			await go();
@@ -152,8 +181,13 @@ function Schedules() {
 					: "That didn't go through. Try again.",
 			);
 		}
-		void refresh();
+		await refresh();
+		setBusy(false);
 	};
+	const creator = (s: Schedule) =>
+		s.created_by === viewer
+			? null
+			: `Created by ${names.get(s.created_by) ?? "someone else"}`;
 	return (
 		<SettingsGroup id="schedules-h" title="Schedules">
 			<SettingsCard>
@@ -176,6 +210,7 @@ function Schedules() {
 								key={s.id}
 								title={s.title}
 								description={[
+									creator(s),
 									whenText(s.when, timeFormat),
 									paused
 										? "Paused"
@@ -184,12 +219,15 @@ function Schedules() {
 											: "Won't run again",
 									runModeLabel[s.effective_run_mode],
 									s.target === "slack" ? "In Slack" : "On the web",
-								].join(" · ")}
+								]
+									.filter(Boolean)
+									.join(" · ")}
 								control={
 									<div className="flex flex-none gap-1.5">
 										<Button
 											size="sm"
 											variant="outline"
+											disabled={busy}
 											onClick={() =>
 												act(() =>
 													api.schedules.update(s.id, {
@@ -203,7 +241,11 @@ function Schedules() {
 										<Button
 											size="sm"
 											variant="ghost"
-											onClick={() => act(() => api.schedules.remove(s.id))}
+											disabled={busy}
+											onClick={() => {
+												setRemoving(s);
+												setConfirming(true);
+											}}
 										>
 											Remove
 										</Button>
@@ -215,6 +257,29 @@ function Schedules() {
 				)}
 			</SettingsCard>
 			{problem ? <Problem>{problem}</Problem> : null}
+			<AlertDialog open={confirming} onOpenChange={setConfirming}>
+				<AlertDialogContent className="w-[400px]">
+					<AlertDialogHeader>
+						<AlertDialogTitle>Remove “{removing?.title}”?</AlertDialogTitle>
+						<AlertDialogDescription>
+							It won't run again, and this can't be undone. To stop it for a
+							while, pause it instead.
+						</AlertDialogDescription>
+					</AlertDialogHeader>
+					<AlertDialogFooter>
+						<AlertDialogCancel>Keep it</AlertDialogCancel>
+						<AlertDialogAction
+							variant="destructive"
+							onClick={() => {
+								setConfirming(false);
+								if (removing) void act(() => api.schedules.remove(removing.id));
+							}}
+						>
+							Remove
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
 		</SettingsGroup>
 	);
 }

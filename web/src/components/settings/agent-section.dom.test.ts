@@ -1,0 +1,143 @@
+// @vitest-environment happy-dom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Schedule } from "#/lib/api/index.ts";
+
+const api = vi.hoisted(() => ({
+	list: vi.fn(),
+	update: vi.fn(),
+	remove: vi.fn(),
+	members: vi.fn(),
+}));
+
+vi.mock("#/lib/api/index.ts", async (real) => {
+	const mod = await real<typeof import("#/lib/api/index.ts")>();
+	return {
+		...mod,
+		api: {
+			schedules: { list: api.list, update: api.update, remove: api.remove },
+			org: { members: api.members },
+		},
+	};
+});
+
+const { Schedules } = await import("./agent-section.tsx");
+
+(
+	globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+const schedule = (id: string, created_by: string): Schedule => ({
+	id,
+	agent: "agt_1",
+	created_by,
+	title: `Digest ${id}`,
+	prompt: "Sum up the day.",
+	when: { cron: "0 9 * * *", timezone: "UTC" },
+	target: "web",
+	run_mode: "read_only",
+	effective_run_mode: "read_only",
+	state: "active",
+	next_run_at: "2026-12-01T09:00:00Z",
+	created_at: "2026-11-29T09:00:00Z",
+});
+
+let host: HTMLElement;
+let root: Root;
+
+beforeEach(async () => {
+	for (const f of Object.values(api)) f.mockReset();
+	api.list.mockResolvedValue({
+		schedules: [schedule("s1", "ann"), schedule("s2", "bob")],
+	});
+	api.members.mockResolvedValue({
+		items: [
+			{ id: "ann", name: "Ann", email: null },
+			{ id: "bob", name: "Bob", email: null },
+		],
+		next: null,
+	});
+	host = document.createElement("div");
+	document.body.append(host);
+	root = createRoot(host);
+	await act(async () =>
+		root.render(createElement(Schedules, { viewer: "ann" })),
+	);
+});
+
+afterEach(async () => {
+	await act(async () => root.unmount());
+	host.remove();
+});
+
+const settle = () =>
+	act(async () => {
+		await new Promise((r) => setTimeout(r, 50));
+	});
+
+const rows = () => [...host.querySelectorAll("li")];
+const button = (row: Element, text: string) =>
+	[...row.querySelectorAll("button")].find((b) => b.textContent === text);
+const rowButtons = () => [
+	...host.querySelectorAll<HTMLButtonElement>("li button"),
+];
+const dialogButton = (text: string) =>
+	[
+		...document.querySelectorAll<HTMLButtonElement>(
+			"[role=alertdialog] button",
+		),
+	].find((b) => b.textContent === text);
+
+describe("schedules in Settings", () => {
+	it("names who made a schedule only when it isn't the viewer's", () => {
+		const [mine, theirs] = rows();
+		expect(mine.textContent).not.toContain("Created by");
+		expect(theirs.textContent).toContain("Created by Bob");
+	});
+
+	it("says someone else made it when their name can't be read", async () => {
+		api.members.mockRejectedValue(new Error("down"));
+		await act(async () =>
+			root.render(createElement(Schedules, { viewer: "cy" })),
+		);
+		await settle();
+		expect(rows()[0].textContent).toContain("Created by someone else");
+	});
+
+	it("asks before Remove, and removes nothing when kept", async () => {
+		api.remove.mockResolvedValue(undefined);
+		const [mine] = rows();
+		await act(async () => button(mine, "Remove")?.click());
+		await settle();
+		const dialog = document.querySelector("[role=alertdialog]");
+		expect(dialog?.textContent).toContain("Remove “Digest s1”?");
+		expect(dialog?.textContent).toContain("can't be undone");
+
+		await act(async () => dialogButton("Keep it")?.click());
+		await settle();
+		expect(api.remove).not.toHaveBeenCalled();
+
+		await act(async () => button(rows()[0], "Remove")?.click());
+		await settle();
+		await act(async () => dialogButton("Remove")?.click());
+		await settle();
+		expect(api.remove).toHaveBeenCalledWith("s1");
+	});
+
+	it("turns off Pause and Remove while a change is on its way", async () => {
+		let answer!: () => void;
+		api.update.mockReturnValue(
+			new Promise<void>((r) => {
+				answer = r;
+			}),
+		);
+		await act(async () => button(rows()[1], "Pause")?.click());
+		expect(api.update).toHaveBeenCalledWith("s2", { state: "paused" });
+		expect(rowButtons().every((b) => b.disabled)).toBe(true);
+
+		await act(async () => answer());
+		await settle();
+		expect(rowButtons().every((b) => !b.disabled)).toBe(true);
+	});
+});

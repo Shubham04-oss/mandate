@@ -1,4 +1,4 @@
-import type { RunMode, Schedule } from "#/lib/api/index.ts";
+import type { Page, Person, RunMode, Schedule } from "#/lib/api/index.ts";
 import { type Clock, formatWhen } from "#/lib/preferences.ts";
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -38,4 +38,25 @@ export function whenText(
 	if (days.every((d) => /^[0-6]$/.test(d)))
 		return `${days.map((d) => DAYS[Number(d)]).join(", ")} at ${at} (${zone})`;
 	return `${when.cron} (${zone})`;
+}
+
+/**
+ * The names of the people who made schedules other than the viewer's (an admin sees everyone's),
+ * read from the members list a page at a time until all are found.
+ */
+export async function creatorNames(
+	creators: string[],
+	viewer: string,
+	page: (cursor?: string) => Promise<Page<Person>>,
+): Promise<Map<string, string>> {
+	const wanted = new Set(creators.filter((id) => id !== viewer));
+	const names = new Map<string, string>();
+	let cursor: string | undefined;
+	while (wanted.size > 0) {
+		const p = await page(cursor);
+		for (const m of p.items) if (wanted.delete(m.id)) names.set(m.id, m.name);
+		if (!p.next) break;
+		cursor = p.next;
+	}
+	return names;
 }
