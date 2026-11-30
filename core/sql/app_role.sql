@@ -86,6 +86,8 @@ grant update (value, updated_by, updated_at) on settings to :"role";
 -- Turns are appended and settled.
 grant select, insert on conversation_turns to :"role";
 grant update (settled_at) on conversation_turns to :"role";
+-- Spent forward tokens (ORY-104): recorded once, deleted once expired.
+grant select, insert, delete on forward_token_uses to :"role";
 -- Agent tools, T1 (docs/tools.md 3.2, 3.3). Browser sessions are bookkeeping that mirrors
 -- AgentCore; a memory record's index row is only ever marked removed.
 grant select, insert on browser_sessions, memory_records to :"role";

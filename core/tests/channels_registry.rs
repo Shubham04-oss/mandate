@@ -243,7 +243,7 @@ async fn the_first_report_starts_the_conversation_and_answers_the_speakers_turn_
     assert_eq!(post(&e, &a, t1).await.0, StatusCode::OK);
     let mut t2 = report("turn.started", "s1", "slack:C1:1.1");
     t2["turn_id"] = json!("turn_2");
-    assert_eq!(post(&e, &a, t2).await.0, StatusCode::OK);
+    assert_eq!(post(&e, &another(&a), t2).await.0, StatusCode::OK);
     let bob = forward(&e.t, "bob", e.x);
     let mut t3 = report("turn.started", "s1", "slack:C1:1.1");
     t3["turn_id"] = json!("turn_3");
@@ -412,6 +412,141 @@ async fn a_wrong_purpose_a_token_past_its_grace_a_loopback_peer_and_bad_input_ar
     assert_eq!(post(&e, &late, body).await.0, StatusCode::OK);
 }
 
+/// The same message's forward token, re-signed over another body: a distinct token.
+fn another(a: &Assertion) -> Assertion {
+    Assertion {
+        body: Some(BodyHash::of(Uuid::new_v4().as_bytes())),
+        ..a.clone()
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_queued_forward_token_starts_one_turn_within_its_grace_and_none_past_it() {
+    let e = env().await;
+    started(&e).await;
+    let stale = Assertion {
+        expires_at: now() - RENEW_GRACE - 1,
+        ..forward(&e.t, "bob", e.x)
+    };
+    for body in [
+        turn_report("turn.started", "s1", "turn_1"),
+        report("session.started", "s1", "slack:C1:1.1"),
+    ] {
+        assert_eq!(
+            post(&e, &stale, body.clone()).await.0,
+            StatusCode::UNAUTHORIZED,
+            "{body}"
+        );
+    }
+    assert_eq!(
+        count(&e, "select count(*) from conversation_turns").await,
+        0
+    );
+    // An hour past expiry, inside the grace: a session start spends nothing, the turn starts once.
+    let queued = Assertion {
+        expires_at: now() - 3600,
+        ..forward(&e.t, "bob", e.x)
+    };
+    let (status, _) = post(&e, &queued, report("session.started", "s1", "slack:C1:1.1")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        count(&e, "select count(*) from forward_token_uses").await,
+        0
+    );
+    let (status, v) = post(&e, &queued, turn_report("turn.started", "s1", "turn_1")).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (status, _) = post(&e, &queued, turn_report("turn.started", "s1", "turn_2")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Another spend's cleanup keeps the row while its token is still inside the grace.
+    let (status, _) = post(
+        &e,
+        &another(&queued),
+        turn_report("turn.started", "s1", "turn_3"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        count(&e, "select count(*) from forward_token_uses").await,
+        2
+    );
+    let (status, _) = post(&e, &queued, turn_report("turn.started", "s1", "turn_4")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        count(
+            &e,
+            "select count(*) from conversation_turns where member = 'bob'"
+        )
+        .await,
+        2
+    );
+}
+
+/// A compromised eve replaying Ana's older forward token as a new turn would make her the
+/// thread's newest speaker after Bob (ORY-104): each forward token starts one turn.
+#[tokio::test]
+#[ignore]
+async fn a_forward_token_starts_one_turn_only() {
+    let e = env().await;
+    // session.started with Ann's forward token F, then her turn with the same F.
+    let (_, from_session) = started(&e).await;
+    let ann = forward(&e.t, "ann", e.x);
+    // A fresh token starts its turn, and eve retrying that same turn is answered again.
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let (status, v) = post(&e, &ann, turn_report("turn.started", "s1", "turn_1")).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        held.push(
+            verify(
+                v["assertion"].as_str().unwrap(),
+                &signing().verifying_key(),
+                now(),
+            )
+            .unwrap(),
+        );
+    }
+    let bob = forward(&e.t, "bob", e.x);
+    let (status, _) = post(&e, &bob, turn_report("turn.started", "s1", "turn_2")).await;
+    assert_eq!(status, StatusCode::OK);
+    // After Bob, neither F again nor any turn token Ann was answered starts another turn of hers.
+    let (status, v) = post(&e, &ann, turn_report("turn.started", "s1", "turn_3")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    held.push(from_session);
+    for turn in &held {
+        let (status, v) = post(&e, turn, turn_report("turn.started", "s1", "turn_3")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+        let (status, v) = post(&e, turn, report("session.started", "s1", "slack:C1:1.1")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    }
+    assert_eq!(
+        count(
+            &e,
+            "select count(*) from conversation_turns where member = 'ann'"
+        )
+        .await,
+        1
+    );
+    // Rows past their token's grace are cleared as the registry goes.
+    sqlx::query(
+        "update forward_token_uses set expires_at = now() - interval '3 hours' where tenant_id = $1",
+    )
+    .bind(e.t.as_str())
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+    let (status, _) = post(
+        &e,
+        &another(&ann),
+        turn_report("turn.started", "s1", "turn_4"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        count(&e, "select count(*) from forward_token_uses").await,
+        1
+    );
+}
+
 #[tokio::test]
 #[ignore]
 async fn a_turn_token_reports_only_its_own_conversations_session() {
@@ -523,8 +658,9 @@ async fn an_expired_turn_token_cannot_start_a_turn_or_mint_another_token() {
         count(&e, "select count(*) from conversation_turns").await,
         0
     );
-    // Within its grace it still settles a turn; a live one still starts a turn.
-    let (status, v) = post(&e, &turn, turn_report("turn.started", "s1", "turn_1")).await;
+    // Within its grace it still settles a turn (started, on a thread, by a forward token).
+    let ann = forward(&e.t, "ann", e.x);
+    let (status, v) = post(&e, &ann, turn_report("turn.started", "s1", "turn_1")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(v["assertion"].is_string());
     assert_eq!(
@@ -544,15 +680,9 @@ async fn a_turn_token_gets_the_conversations_own_space_never_its_own() {
         space: Some(SpaceId::parse("sp-2").unwrap()),
         ..turn.clone()
     };
-    let (status, v) = post(&e, &elsewhere, turn_report("turn.started", "s1", "turn_1")).await;
-    assert_eq!(status, StatusCode::OK);
-    let minted = verify(
-        v["assertion"].as_str().unwrap(),
-        &signing().verifying_key(),
-        now(),
-    )
-    .unwrap();
-    assert_eq!(minted.space, Some(SpaceId::parse("sp-1").unwrap()));
+    // On a thread a turn token starts nothing at all (ORY-104), whatever space it names.
+    let (status, _) = post(&e, &elsewhere, turn_report("turn.started", "s1", "turn_1")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
     // A web conversation has no space, whatever the token says.
     let conv = Uuid::new_v4();
     let mut tx = e.s.begin(&e.t).await.unwrap();

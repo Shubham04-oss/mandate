@@ -17,6 +17,7 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use http::{StatusCode, header};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use time::OffsetDateTime;
 use tracing::Instrument;
@@ -137,6 +138,8 @@ struct Conv {
     idle: bool,
     /// The scheduled run it was opened for, if any.
     schedule_run: Option<Uuid>,
+    /// Bound to a channel thread, so its turns start only with that channel's forward tokens.
+    threaded: bool,
 }
 
 async fn conversation(tx: &mut Tx, id: Uuid) -> Result<Option<Conv>, sqlx::Error> {
@@ -148,17 +151,19 @@ async fn conversation(tx: &mut Tx, id: Uuid) -> Result<Option<Conv>, sqlx::Error
         Option<String>,
         bool,
         Option<Uuid>,
+        bool,
     );
     let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select id, eve_session, finished_at is not null, agent, space, \
-               updated_at < now() - interval '{EVE_IDLE_END}', schedule_run from conversations \
+               updated_at < now() - interval '{EVE_IDLE_END}', schedule_run, \
+               thread is not null from conversations \
              where tenant_id = current_setting('mandate.tenant', true) and id = $1 for update"
     )))
     .bind(id)
     .fetch_optional(&mut **tx)
     .await?;
     Ok(row.map(
-        |(id, eve_session, finished, agent, space, idle, schedule_run)| Conv {
+        |(id, eve_session, finished, agent, space, idle, schedule_run, threaded)| Conv {
             id,
             eve_session,
             finished,
@@ -166,6 +171,7 @@ async fn conversation(tx: &mut Tx, id: Uuid) -> Result<Option<Conv>, sqlx::Error
             space,
             idle,
             schedule_run,
+            threaded,
         },
     ))
 }
@@ -256,7 +262,9 @@ impl Registry {
         if !matches!(a.purpose(), Purpose::Forward | Purpose::Turn) {
             return Err(Refusal::Unauthorized);
         }
-        // A turn token mints another only while live, or the two could re-mint each other forever.
+        // A turn token starts a turn only while live (a web turn token still re-mints its successor
+        // while live). A forward token keeps its grace for a queued turn, but starts one turn only
+        // (`spend_forward`, ORY-104).
         if a.purpose() == Purpose::Turn && r.event.started() && now >= a.expires_at {
             return Err(Refusal::Unauthorized);
         }
@@ -314,6 +322,9 @@ impl Registry {
         }
         match (r.event, &turn) {
             (ReportEvent::TurnStarted, Some(t)) => {
+                if a.purpose() == Purpose::Forward {
+                    spend_forward(&mut tx, token, a.expires_at, conv, t).await?;
+                }
                 turn_started(&mut tx, conv, t, principal.clone()).await?
             }
             (ReportEvent::TurnSettled, Some(t)) => turn_settled(&mut tx, conv, t).await?,
@@ -487,6 +498,11 @@ impl Registry {
         if c.agent != a.agent.as_str() || (r.event.started() && c.finished) {
             return Err(Refusal::Forbidden);
         }
+        // A thread's turns start only with a single-use forward token (ORY-104): eve reports them
+        // so, and a held turn token would let it start new turns as that speaker at will.
+        if r.event.started() && c.threaded {
+            return Err(Refusal::Forbidden);
+        }
         // A run's token names only the conversation opened for that run.
         if who.run.is_some() && c.schedule_run != who.run {
             return Err(Refusal::Forbidden);
@@ -503,6 +519,59 @@ impl Registry {
             .transpose()
             .map_err(StoreError::from)?;
         Ok((c.id, space))
+    }
+}
+
+/// Spends a forward token on one turn (ORY-104); eve retrying that same turn is not a reuse.
+/// The token's hash is its identity: a verified token is canonical (strict base64 and signature).
+async fn spend_forward(
+    tx: &mut Tx,
+    token: &str,
+    expires_at: i64,
+    conv: Uuid,
+    turn: &EveSessionId,
+) -> Result<(), Refusal> {
+    // A row past its token's grace can never match an accepted token; the 5-minute margin covers
+    // clock skew with the database.
+    // ponytail: rows are cleared only when the same tenant spends another forward token, so an idle
+    // tenant keeps its expired rows (hashes and ids only); add a sweep if that ever matters.
+    sqlx::query(
+        "delete from forward_token_uses where tenant_id = current_setting('mandate.tenant', true) \
+         and expires_at < now() - make_interval(secs => $1)",
+    )
+    .bind((RENEW_GRACE + 300) as f64)
+    .execute(&mut **tx)
+    .await?;
+    let hash = Sha256::digest(token.as_bytes()).to_vec();
+    let inserted = sqlx::query(
+        "insert into forward_token_uses (tenant_id, token, conversation, turn_id, expires_at) \
+         values (current_setting('mandate.tenant'), $1, $2, $3, to_timestamp($4)) \
+         on conflict do nothing",
+    )
+    .bind(&hash)
+    .bind(conv)
+    .bind(turn.as_str())
+    .bind(expires_at as f64)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    if inserted == 1 {
+        return Ok(());
+    }
+    let same_turn: bool = sqlx::query_scalar(
+        "select exists (select 1 from forward_token_uses \
+         where tenant_id = current_setting('mandate.tenant', true) \
+         and token = $1 and conversation = $2 and turn_id = $3)",
+    )
+    .bind(&hash)
+    .bind(conv)
+    .bind(turn.as_str())
+    .fetch_one(&mut **tx)
+    .await?;
+    if same_turn {
+        Ok(())
+    } else {
+        Err(Refusal::Forbidden)
     }
 }
 
