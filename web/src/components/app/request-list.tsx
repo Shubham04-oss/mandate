@@ -19,6 +19,7 @@ import {
 } from "#/lib/preferences.ts";
 import {
 	isOpen,
+	MAX_ANSWER,
 	nameOf,
 	needsAnswer,
 	ordered,
@@ -27,9 +28,6 @@ import {
 	requestStatus,
 	shownRequest,
 } from "#/lib/requests.ts";
-
-// the core's limit (core/src/pending/requests.rs MAX_ANSWER_CHARS)
-const MAX_ANSWER = 4000;
 
 const tabs: { id: RequestTab; label: string }[] = [
 	{ id: "inbox", label: "For you" },
