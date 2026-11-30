@@ -277,7 +277,7 @@ pub async fn outbox(s: &Store, t: &TenantId) -> Vec<(String, Value)> {
 pub async fn install_poison() {
     let pool = crate::common::admin_pool().await;
     let mut c = pool.acquire().await.unwrap();
-    sqlx::query("select pg_advisory_lock(4243)")
+    sqlx::query("select pg_advisory_lock(4242)")
         .execute(&mut *c)
         .await
         .unwrap();
@@ -292,7 +292,7 @@ pub async fn install_poison() {
     .execute(&mut *c)
     .await
     .unwrap();
-    sqlx::query("select pg_advisory_unlock(4243)")
+    sqlx::query("select pg_advisory_unlock(4242)")
         .execute(&mut *c)
         .await
         .unwrap();
