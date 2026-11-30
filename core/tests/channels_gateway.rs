@@ -20,9 +20,12 @@ use mandate::ids::{MemberId, TenantId};
 use mandate::store::Store;
 use serde_json::{Value, json};
 use sha2::Sha256;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use time::OffsetDateTime;
 use tower::ServiceExt;
+use url::Url;
 use uuid::Uuid;
 
 const SIGNING_SECRET: &str = "slack-signing-secret";
@@ -272,12 +275,8 @@ async fn a_replayed_event_id_reaches_eve_once() {
     assert_eq!(forwarded(&e).len(), 1);
 }
 
-#[tokio::test]
-#[ignore]
-async fn a_failed_forward_is_503_and_its_retry_is_forwarded() {
-    let s = app_store().await;
-    let mut e = env().await;
-    let (down, seen) = fake_eve(500).await;
+/// The same gateway as `e`'s, forwarding to `eve` instead.
+async fn router_to(e: &Env, eve: Url) -> axum::Router {
     let creds = Arc::new(MemoryStore::default());
     let adapter = Arc::new(SlackAdapter::new(
         Secret::new(SIGNING_SECRET.into()),
@@ -286,16 +285,78 @@ async fn a_failed_forward_is_503_and_its_retry_is_forwarded() {
         creds,
     ));
     let gw = Gateway::new(
-        s,
+        app_store().await,
         signing(),
-        down,
+        eve,
         e.actions.clone(),
         vec![adapter],
         "https://api.example".into(),
         "https://app.example",
     )
     .unwrap();
-    let healthy = std::mem::replace(&mut e.router, public_routes(gw));
+    public_routes(gw)
+}
+
+/// An eve that counts each request on arrival and answers 200 after `delay`.
+async fn slow_eve(delay: Duration) -> (Url, Arc<AtomicUsize>) {
+    let seen = Arc::new(AtomicUsize::new(0));
+    let count = seen.clone();
+    let app = axum::Router::new().fallback(move || {
+        let count = count.clone();
+        async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(delay).await;
+            axum::Json(json!({ "ok": true }))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (Url::parse(&format!("http://{addr}")).unwrap(), seen)
+}
+
+/// ORY-114: the event id is claimed before the forward, so a concurrent copy is a duplicate.
+#[tokio::test]
+#[ignore]
+async fn two_concurrent_deliveries_of_one_event_forward_once() {
+    let mut e = env().await;
+    let (eve, seen) = slow_eve(Duration::from_millis(300)).await;
+    e.router = router_to(&e, eve).await;
+    let (a, b) = tokio::join!(
+        event(&e, mention("UANN", "11.1"), "EvTwin"),
+        event(&e, mention("UANN", "11.1"), "EvTwin"),
+    );
+    assert_eq!((a, b), (StatusCode::OK, StatusCode::OK));
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+}
+
+/// ORY-114: a forward eve takes but answers too slowly keeps its claim, so Slack's retry (during
+/// or after it) is not forwarded again.
+#[tokio::test]
+#[ignore]
+async fn a_slow_forward_and_its_retry_forward_once() {
+    let mut e = env().await;
+    let (eve, seen) = slow_eve(Duration::from_secs(4)).await;
+    e.router = router_to(&e, eve).await;
+    let first = event(&e, mention("UANN", "12.1"), "EvSlow");
+    let retry = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        event(&e, mention("UANN", "12.1"), "EvSlow").await
+    };
+    let (_, during) = tokio::join!(first, retry);
+    assert_eq!(during, StatusCode::OK, "a duplicate is acknowledged");
+    let after = event(&e, mention("UANN", "12.1"), "EvSlow").await;
+    assert_eq!(after, StatusCode::OK);
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_failed_forward_is_503_and_its_retry_is_forwarded() {
+    let mut e = env().await;
+    let (down, seen) = fake_eve(500).await;
+    let down = router_to(&e, down).await;
+    let healthy = std::mem::replace(&mut e.router, down);
     assert_eq!(
         event(&e, mention("UANN", "2.1"), "EvRetry").await,
         StatusCode::SERVICE_UNAVAILABLE

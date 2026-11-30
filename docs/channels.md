@@ -256,9 +256,13 @@ What the gateway does with a verified request, in order:
    dropped (eve gets the `app_mention`).
 10. In one tenant transaction: upsert the space and the thread binding (agent chosen per section 4),
     touch `last_inbound_at`. Commit before forwarding, so the registry and proxy see the binding.
-    *As built:* the event id is recorded once eve answers 2xx (a dropped message records it at
-    once), so a forward that failed with 503 is forwarded again on Slack's retry instead of being
-    lost to the dedupe.
+    *As built (ORY-114):* step 5 claims the event id in its own committed transaction before
+    anything else, so a concurrent copy, or Slack's retry while a slow forward is in flight, is a
+    duplicate. The claim is released only when eve never took the forward (not sent, or a non-2xx
+    answer) or the core failed before forwarding; that is a `503`, and Slack's retry is forwarded.
+    A forward eve took but did not answer within 2.5 s keeps its claim and is answered `200`, so
+    eve gets each message once rather than twice. Only a claim under a minute old can be deleted
+    (a restrictive RLS policy), so older handled ids stay the replay defence.
 11. Rewrite file URLs in the body to the proxy's file base: every `files.slack.com` URL on a file
     object (`url_private`, `url_private_download`, thumbnails) moves to
     `{MANDATE_CORE_PRIVATE_URL}/private/v1/channels/slack/files/`, and any other URL on it
@@ -742,7 +746,9 @@ grant select, insert on channel_installations to :"role";
 grant update (agent, credential_ref, disabled_at) on channel_installations to :"role";
 grant select, insert, delete on channel_identities, channel_links to :"role";
 grant update (attempts) on channel_links to :"role";
-grant select, insert on channel_spaces, channel_inbound to :"role";
+grant select, insert on channel_spaces to :"role";
+-- A claim eve never took is released (ORY-114); RLS limits it to claims under a minute old.
+grant select, insert, delete on channel_inbound to :"role";
 grant select, insert on channel_threads to :"role";
 grant update (conversation, last_inbound_at) on channel_threads to :"role";
 grant select, insert, delete on channel_messages to :"role";
