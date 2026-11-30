@@ -95,7 +95,7 @@
 ## Removal
 
 - A member leaves one way, whatever noticed it (a directory event, a WorkOS membership event in the
-  60-second sync, or the session re-check), in one transaction: grants to them and to their personal agent, their unspent
+  60-second sync, the session re-check, or an owner or admin in Settings), in one transaction: grants to them and to their personal agent, their unspent
   approvals (asked for or given), their team rows and sessions go, their personal agent is disabled,
   their linked channel accounts are unlinked, their Composio app connections are deleted, their
   directory node, edges and picks are deleted, and `member.removed.v1` is published. A turn token
@@ -106,6 +106,13 @@
   never brings a deleted user id back, so this event is not re-checked. At the session re-check,
   WorkOS not knowing the user removes them only while it still knows the org; not knowing either
   (as a wrong environment's key gives) signs out and removes no one.
+- **From Settings** (`DELETE /v1/org/members/{id}`, ORY-112), decided on WorkOS's current roles as
+  role changes are: an owner removes anyone, an admin removes members and admins, a member no one,
+  and nobody removes themselves, so the last owner always stays. Someone the directory provisioned
+  leaves through the directory (409). WorkOS's membership is deleted first, so if that fails
+  nothing changes; if the commit after it fails, the sync or the session re-check finishes the
+  removal. It shares role changes' per-org lock and their 20-a-minute limit per person. The members
+  list's `can_remove` is only a hint, from stored roles.
 - Grants a member gave others stay after they leave (`granted_by` still names them), so teammates
   don't lose access without warning.
 - A deleted team loses its members and grants; its bots are disabled, with their grants and unspent

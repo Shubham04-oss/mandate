@@ -282,9 +282,14 @@ async fn members_search_and_paging() {
     let (st, v) = call(&app, "GET", "/v1/org/members", Some((&t, "bob")), None).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(ids(&v), ["ann", "bob", "cy"]);
+    let ann = &v["items"][0];
+    assert!(ann["joined_at"].is_string(), "{ann}");
     assert_eq!(
-        v["items"][0],
-        json!({ "id": "ann", "name": "Ann Lee", "email": "ann@example.com", "role": "admin" })
+        ann,
+        &json!({
+            "id": "ann", "name": "Ann Lee", "email": "ann@example.com", "role": "admin",
+            "joined_at": ann["joined_at"], "directory": false, "can_remove": false
+        })
     );
     assert_eq!(v["items"][1]["role"], json!("member"));
     // Search by name or email, case-insensitive; LIKE wildcards are literal.
@@ -866,4 +871,444 @@ async fn a_busy_lock_answers_conflict() {
     held.rollback().await.unwrap();
     let (st, _) = set_role(&app, &t, "oli", "max", "admin").await;
     assert_eq!(st, StatusCode::OK);
+}
+
+/// `(id, can_remove)` of every member, in id order, as `by` sees them.
+async fn removable(app: &App, t: &TenantId, by: &str) -> Vec<(String, bool)> {
+    let (st, v) = call(app, "GET", "/v1/org/members", Some((t, by)), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["id"].as_str().unwrap().to_owned(),
+                i["can_remove"].as_bool().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+#[ignore]
+async fn members_show_when_they_joined_and_who_may_remove_them() {
+    use time::format_description::well_known::Rfc3339;
+    use time::{Duration, OffsetDateTime};
+    let s = app_store().await;
+    let (t, _, _, app) = roles_org(&s).await;
+    // Abe is a second owner and Amy a second admin; Dee came from the directory; Neo's row is
+    // from before join dates were recorded.
+    add_member(&s, &t, "abe", "Abe Owner", false).await;
+    add_member(&s, &t, "amy", "Amy Admin", true).await;
+    add_member(&s, &t, "dee", "Dee Directory", false).await;
+    for sql in [
+        "update members set role = 'owner' where tenant_id = $1 and id = 'abe'",
+        "update members set workos_directory_user_id = 'directory_user_dee' where tenant_id = $1 and id = 'dee'",
+        "update members set created_at = null where tenant_id = $1 and id = 'neo'",
+    ] {
+        exec(&s, &t, sql, &[]).await;
+    }
+    let (st, v) = call(&app, "GET", "/v1/org/members", Some((&t, "max")), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let items = v["items"].as_array().unwrap();
+    let item = |id: &str| items.iter().find(|i| i["id"] == json!(id)).unwrap();
+    // RFC 3339, from when the row was made; null from before it was recorded.
+    let joined = item("max")["joined_at"].as_str().unwrap();
+    let at = OffsetDateTime::parse(joined, &Rfc3339).unwrap();
+    assert!(
+        (OffsetDateTime::now_utc() - at).abs() < Duration::minutes(5),
+        "{joined}"
+    );
+    assert_eq!(item("neo")["joined_at"], json!(null));
+    let directory: Vec<&str> = items
+        .iter()
+        .filter(|i| i["directory"] == json!(true))
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(directory, ["dee"]);
+    assert!(items.iter().all(|i| i["directory"].is_boolean()));
+    let ids = ["abe", "ada", "amy", "dee", "max", "neo", "oli"];
+    let rows = |can: [bool; 7]| -> Vec<(String, bool)> {
+        ids.iter().map(|i| i.to_string()).zip(can).collect()
+    };
+    // An owner: anyone but themselves and directory rows, other owners included.
+    assert_eq!(
+        removable(&app, &t, "oli").await,
+        rows([true, true, true, false, true, true, false])
+    );
+    // An admin: members and other admins; never an owner, themselves or a directory row.
+    assert_eq!(
+        removable(&app, &t, "ada").await,
+        rows([false, false, true, false, true, true, false])
+    );
+    // A member: no one.
+    assert_eq!(removable(&app, &t, "max").await, rows([false; 7]));
+    // The caller's role is read now, not from the session: demoted, Ada may remove no one.
+    exec(
+        &s,
+        &t,
+        "update members set role = 'member' where tenant_id = $1 and id = 'ada'",
+        &[],
+    )
+    .await;
+    assert_eq!(removable(&app, &t, "ada").await, rows([false; 7]));
+}
+
+async fn remove(app: &App, t: &TenantId, by: &str, target: &str) -> (StatusCode, Value) {
+    call(
+        app,
+        "DELETE",
+        &format!("/v1/org/members/{target}"),
+        Some((t, by)),
+        None,
+    )
+    .await
+}
+
+async fn is_member(s: &Store, t: &TenantId, id: &str) -> bool {
+    let mut tx = s.begin(t).await.unwrap();
+    let r: bool = sqlx::query_scalar(
+        "select exists (select 1 from members where tenant_id = current_setting('mandate.tenant', true) and id = $1)",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    r
+}
+
+/// The `member.removed.v1` events in the tenant's outbox, in order.
+async fn removed_events(s: &Store, t: &TenantId) -> Vec<Value> {
+    outbox(s, t)
+        .await
+        .into_iter()
+        .filter(|(k, _)| k == "member.removed.v1")
+        .map(|(_, d)| d)
+        .collect()
+}
+
+#[tokio::test]
+#[ignore]
+async fn owner_removes_anyone_but_themselves() {
+    let s = app_store().await;
+    let (t, org, roles, app) = roles_org(&s).await;
+    let ada = sign_in(&s, &t, "ada").await;
+    personal_agent(&s, &t, "ada-bot", "ada").await;
+    let (st, v) = remove(&app, &t, "oli", "ada").await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{v}");
+    // WorkOS first, for exactly this user in exactly this org; then gone here, named by who.
+    assert_eq!(roles.removals(), [("user_ada".to_owned(), org.clone())]);
+    assert_eq!(roles.role("user_ada", &org), None);
+    assert!(!is_member(&s, &t, "ada").await);
+    assert_eq!(
+        removed_events(&s, &t).await,
+        [json!({ "member": "ada", "actor": { "kind": "member", "id": "oli" } })]
+    );
+    // The one removal path ran: her sessions ended and her agent is off.
+    let (st, _) = call_with(&app, "GET", "/v1/org/members", Some(&ada), None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let mut tx = s.begin(&t).await.unwrap();
+    let disabled: bool = sqlx::query_scalar("select disabled from agents where id = 'ada-bot'")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(disabled);
+    // A member, and another owner.
+    let (st, _) = set_role(&app, &t, "oli", "max", "owner").await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, v) = remove(&app, &t, "oli", "max").await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{v}");
+    // Never themselves.
+    let (st, v) = remove(&app, &t, "oli", "oli").await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+    assert!(is_member(&s, &t, "oli").await);
+    assert_eq!(roles.removals().len(), 2);
+    // Once gone, they read as not found.
+    let (st, _) = remove(&app, &t, "oli", "ada").await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+#[ignore]
+async fn admin_removes_members_and_admins_only() {
+    let s = app_store().await;
+    let (t, org, roles, app) = roles_org(&s).await;
+    // Abe is a second admin, signed in.
+    add_member(&s, &t, "abe", "Abe Admin", true).await;
+    exec(
+        &s,
+        &t,
+        "update members set workos_user_id = 'user_abe' where tenant_id = $1 and id = 'abe'",
+        &[],
+    )
+    .await;
+    roles.set("user_abe", &org, "admin", true);
+    // Max was made owner in WorkOS and is still a member here: WorkOS's role decides.
+    roles.set("user_max", &org, "owner", true);
+    let (st, v) = remove(&app, &t, "ada", "max").await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+    assert!(roles.removals().is_empty());
+    roles.set("user_max", &org, "member", true);
+    for target in ["max", "abe"] {
+        let (st, v) = remove(&app, &t, "ada", target).await;
+        assert_eq!(st, StatusCode::NO_CONTENT, "{target}: {v}");
+        assert!(!is_member(&s, &t, target).await, "{target}");
+    }
+    // Never an owner, never themselves.
+    for target in ["oli", "ada"] {
+        let (st, v) = remove(&app, &t, "ada", target).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{target}: {v}");
+        assert!(is_member(&s, &t, target).await, "{target}");
+    }
+    assert_eq!(
+        roles.removals(),
+        [
+            ("user_max".to_owned(), org.clone()),
+            ("user_abe".to_owned(), org.clone())
+        ]
+    );
+    assert_eq!(removed_events(&s, &t).await.len(), 2);
+}
+
+#[tokio::test]
+#[ignore]
+async fn member_may_not_remove_anyone() {
+    let s = app_store().await;
+    let (t, org, roles, app) = roles_org(&s).await;
+    for target in ["neo", "ada", "oli", "max", "nobody"] {
+        let (st, v) = remove(&app, &t, "max", target).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{target}: {v}");
+        assert_eq!(v["error"]["code"], json!("forbidden"));
+    }
+    // Demoted in WorkOS and not yet here: refused on WorkOS's role.
+    roles.set("user_ada", &org, "member", true);
+    let (st, _) = remove(&app, &t, "ada", "neo").await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    // Demoted here: refused before WorkOS is asked.
+    roles.set("user_ada", &org, "admin", true);
+    exec(
+        &s,
+        &t,
+        "update members set role = 'member' where tenant_id = $1 and id = 'ada'",
+        &[],
+    )
+    .await;
+    let (st, _) = remove(&app, &t, "ada", "neo").await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert!(roles.removals().is_empty());
+    assert!(removed_events(&s, &t).await.is_empty());
+    for id in ["neo", "ada", "oli", "max"] {
+        assert!(is_member(&s, &t, id).await, "{id}");
+    }
+    let (st, _) = call(&app, "DELETE", "/v1/org/members/neo", None, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_last_owner_cannot_be_removed() {
+    use mandate::api::auth::AuthProvider;
+    let s = app_store().await;
+    let (t, org, roles, app) = roles_org(&s).await;
+    // Only an owner removes an owner, and never themselves: Oli, the only owner, stays.
+    for by in ["ada", "max", "oli"] {
+        let (st, v) = remove(&app, &t, by, "oli").await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{by}: {v}");
+    }
+    // With two owners, one removes the other; the one left stays.
+    let (st, _) = set_role(&app, &t, "oli", "max", "owner").await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, v) = remove(&app, &t, "max", "oli").await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{v}");
+    for by in ["ada", "max"] {
+        let (st, _) = remove(&app, &t, by, "max").await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{by}");
+    }
+    assert!(is_member(&s, &t, "max").await);
+    assert_eq!(roles.active_owners(&org).await.unwrap(), ["user_max"]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn concurrent_removals_keep_an_owner() {
+    use mandate::api::auth::AuthProvider;
+    let s = app_store().await;
+    let (t, org, roles, app) = roles_org(&s).await;
+    let (st, _) = set_role(&app, &t, "oli", "max", "owner").await;
+    assert_eq!(st, StatusCode::OK);
+    // Each owner removes the other while WorkOS is slow. Serialized, the loser finds the lock
+    // busy (409) or itself gone (403).
+    roles.delay_ms.store(300, Ordering::SeqCst);
+    let (a, b) = tokio::join!(
+        remove(&app, &t, "oli", "max"),
+        remove(&app, &t, "max", "oli"),
+    );
+    let done = [a.0, b.0]
+        .iter()
+        .filter(|s| **s == StatusCode::NO_CONTENT)
+        .count();
+    assert_eq!(done, 1, "{a:?} {b:?}");
+    assert!(
+        [a.0, b.0].iter().all(|s| [
+            StatusCode::NO_CONTENT,
+            StatusCode::FORBIDDEN,
+            StatusCode::CONFLICT
+        ]
+        .contains(s)),
+        "{a:?} {b:?}"
+    );
+    let left = [
+        is_member(&s, &t, "oli").await,
+        is_member(&s, &t, "max").await,
+    ];
+    assert_eq!(left.iter().filter(|m| **m).count(), 1, "{left:?}");
+    assert_eq!(roles.active_owners(&org).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_directory_member_leaves_through_the_directory() {
+    let s = app_store().await;
+    let (t, _, roles, app) = roles_org(&s).await;
+    exec(
+        &s,
+        &t,
+        "update members set workos_directory_user_id = 'directory_user_max' where tenant_id = $1 and id = 'max'",
+        &[],
+    )
+    .await;
+    for by in ["oli", "ada"] {
+        let (st, v) = remove(&app, &t, by, "max").await;
+        assert_eq!(st, StatusCode::CONFLICT, "{by}: {v}");
+        assert_eq!(v["error"]["code"], json!("conflict"));
+    }
+    assert!(is_member(&s, &t, "max").await);
+    assert!(roles.removals().is_empty());
+    assert!(removed_events(&s, &t).await.is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn removing_an_unknown_or_other_tenant_member_is_not_found() {
+    let s = app_store().await;
+    let (t, _, roles, app) = roles_org(&s).await;
+    let other = tenant();
+    add_member(&s, &other, "zed", "Zed Other", false).await;
+    for target in ["nobody", "zed", "NOT%20AN%20ID"] {
+        for by in ["oli", "ada"] {
+            let (st, v) = remove(&app, &t, by, target).await;
+            assert_eq!(st, StatusCode::NOT_FOUND, "{by} {target}: {v}");
+            assert_eq!(v["error"]["code"], json!("not_found"));
+        }
+    }
+    assert!(is_member(&s, &other, "zed").await);
+    assert!(roles.removals().is_empty());
+    assert!(removed_events(&s, &other).await.is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_workos_failure_on_removal_changes_nothing() {
+    let s = app_store().await;
+    let (t, org, roles, app) = roles_org(&s).await;
+    // The delete fails.
+    roles.down.store(true, Ordering::SeqCst);
+    let (st, v) = remove(&app, &t, "oli", "max").await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert!(is_member(&s, &t, "max").await);
+    assert_eq!(roles.role("user_max", &org).as_deref(), Some("member"));
+    assert_eq!(roles.removals().len(), 1);
+    // The reads fail: no delete is tried.
+    roles.down.store(false, Ordering::SeqCst);
+    roles.reads_down.store(true, Ordering::SeqCst);
+    let (st, v) = remove(&app, &t, "oli", "max").await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(roles.removals().len(), 1);
+    assert!(is_member(&s, &t, "max").await);
+    assert!(removed_events(&s, &t).await.is_empty());
+    roles.reads_down.store(false, Ordering::SeqCst);
+    // Already gone from WorkOS: removed here too, with nothing there to delete.
+    roles
+        .memberships
+        .lock()
+        .unwrap()
+        .remove(&("user_max".to_owned(), org.clone()));
+    let (st, v) = remove(&app, &t, "oli", "max").await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{v}");
+    assert!(!is_member(&s, &t, "max").await);
+    // Never signed in, so no WorkOS user: removed here only.
+    let (st, v) = remove(&app, &t, "oli", "neo").await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{v}");
+    assert!(!is_member(&s, &t, "neo").await);
+    assert_eq!(roles.removals().len(), 1);
+    assert_eq!(removed_events(&s, &t).await.len(), 2);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_busy_lock_refuses_a_removal() {
+    let s = app_store().await;
+    let (t, _, roles, app) = roles_org(&s).await;
+    // A role change or removal in this tenant holds the lock.
+    let pool = common::admin_pool().await;
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("select pg_advisory_xact_lock(hashtextextended('org-role:' || $1, 0))")
+        .bind(t.as_str())
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let (st, v) = remove(&app, &t, "oli", "max").await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert!(roles.removals().is_empty());
+    assert!(is_member(&s, &t, "max").await);
+    held.rollback().await.unwrap();
+    let (st, v) = remove(&app, &t, "oli", "max").await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{v}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn removals_share_the_role_change_rate_limit() {
+    let s = app_store().await;
+    let (t, _, roles, app) = roles_org(&s).await;
+    // 20 a minute; a minute that turns mid-loop starts the count again.
+    let mut tries = 0;
+    let mut st = StatusCode::NOT_FOUND;
+    while st == StatusCode::NOT_FOUND && tries <= 40 {
+        (st, _) = remove(&app, &t, "ada", "nobody").await;
+        tries += 1;
+    }
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    assert!(tries > 20, "{tries}");
+    let (st, v) = remove(&app, &t, "ada", "max").await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    let (st, _) = set_role(&app, &t, "ada", "max", "admin").await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    assert!(roles.removals().is_empty());
+    assert!(is_member(&s, &t, "max").await);
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_web_origin_may_preflight_a_removal() {
+    use tower::ServiceExt;
+    let s = app_store().await;
+    let router = mandate::api::router(state(s));
+    let req = http::Request::builder()
+        .method("OPTIONS")
+        .uri("/v1/org/members/max")
+        .header(http::header::ORIGIN, WEB)
+        .header("access-control-request-method", "DELETE")
+        .header("access-control-request-headers", "x-mandate")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let res = router.oneshot(req).await.unwrap();
+    assert!(res.status().is_success(), "{}", res.status());
+    let h = res.headers();
+    assert_eq!(h["access-control-allow-origin"], WEB);
+    let allowed = h["access-control-allow-methods"].to_str().unwrap();
+    assert!(allowed.contains("DELETE"), "{allowed}");
 }

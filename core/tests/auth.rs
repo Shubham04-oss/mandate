@@ -1046,6 +1046,21 @@ impl AuthProvider for Fake {
         }
     }
 
+    async fn remove_membership(&self, user: &str, org: &str) -> Result<(), AuthError> {
+        self.call(format!("remove-membership {user} {org}"));
+        let mut found = false;
+        self.update(user, |u| {
+            let before = u.memberships.len();
+            u.memberships.retain(|m| m.org != org);
+            found = u.memberships.len() < before;
+        });
+        if found {
+            Ok(())
+        } else {
+            Err(AuthError::NotFound)
+        }
+    }
+
     async fn active_owners(&self, org: &str) -> Result<Vec<String>, AuthError> {
         self.call(format!("active-owners {org}"));
         let users = self.users.lock().unwrap();

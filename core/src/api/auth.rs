@@ -247,6 +247,8 @@ pub trait AuthProvider: Send + Sync {
     async fn membership(&self, user: &str, org: &str) -> Result<Option<Membership>, AuthError>;
     /// Sets the user's role slug in exactly `org`; `NotFound` if they have no membership there.
     async fn set_role(&self, user: &str, org: &str, role: Role) -> Result<(), AuthError>;
+    /// Deletes the user's membership in exactly `org`; `NotFound` if they have none there.
+    async fn remove_membership(&self, user: &str, org: &str) -> Result<(), AuthError>;
     /// WorkOS user ids of the active `owner` memberships in `org`, every page.
     async fn active_owners(&self, org: &str) -> Result<Vec<String>, AuthError>;
     /// Invites `email` to `org` for `role`, from WorkOS user `inviter`, valid 7 days. `Conflict`
@@ -2372,6 +2374,30 @@ impl AuthProvider for WorkosAuth {
         api.update_organization_membership(&id, om::UpdateOrganizationMembershipParams::new(body))
             .await
             .map(|_| ())
+            .map_err(classify)
+    }
+
+    #[tracing::instrument(name = "workos.remove_membership", skip_all)]
+    async fn remove_membership(&self, user: &str, org: &str) -> Result<(), AuthError> {
+        use workos::organization_membership as om;
+        let p = om::ListOrganizationMembershipsParams {
+            user_id: Some(user.to_owned()),
+            organization_id: Some(org.to_owned()),
+            ..Default::default()
+        };
+        let api = self.client.organization_membership();
+        let list = api
+            .list_organization_memberships(p)
+            .await
+            .map_err(classify)?;
+        let id = list
+            .data
+            .into_iter()
+            .find(|m| m.organization_id == org)
+            .map(|m| m.id)
+            .ok_or(AuthError::NotFound)?;
+        api.delete_organization_membership(&id)
+            .await
             .map_err(classify)
     }
 

@@ -312,11 +312,13 @@ pub struct Roles {
     pub memberships: Mutex<HashMap<(String, String), (String, bool)>>,
     /// Every `set_role` call, in order.
     pub calls: Mutex<Vec<(String, String, Role)>>,
-    /// `set_role` fails as if WorkOS were down.
+    /// Every `remove_membership` call, `(user, org)`, in order.
+    pub removals: Mutex<Vec<(String, String)>>,
+    /// `set_role` and `remove_membership` fail as if WorkOS were down.
     pub down: AtomicBool,
     /// `membership` and `active_owners` fail as if WorkOS were down.
     pub reads_down: AtomicBool,
-    /// How long `set_role` takes, to widen a race.
+    /// How long `set_role` and `remove_membership` take, to widen a race.
     pub delay_ms: AtomicU64,
 }
 
@@ -349,6 +351,10 @@ impl Roles {
 
     pub fn calls(&self) -> Vec<(String, String, Role)> {
         self.calls.lock().unwrap().clone()
+    }
+
+    pub fn removals(&self) -> Vec<(String, String)> {
+        self.removals.lock().unwrap().clone()
     }
 
     /// An invitation as WorkOS would hold it, e.g. one sent from its dashboard or another org.
@@ -550,6 +556,21 @@ impl AuthProvider for Roles {
                 m.0 = role.as_str().to_owned();
                 Ok(())
             }
+            None => Err(AuthError::NotFound),
+        }
+    }
+    async fn remove_membership(&self, user: &str, org: &str) -> Result<(), AuthError> {
+        let key = (user.to_owned(), org.to_owned());
+        self.removals.lock().unwrap().push(key.clone());
+        let delay = self.delay_ms.load(Ordering::SeqCst);
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        }
+        if self.down.load(Ordering::SeqCst) {
+            return Err(AuthError::Upstream("fake down".into()));
+        }
+        match self.memberships.lock().unwrap().remove(&key) {
+            Some(_) => Ok(()),
             None => Err(AuthError::NotFound),
         }
     }
