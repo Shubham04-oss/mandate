@@ -17,6 +17,7 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use http::{StatusCode, header};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use time::OffsetDateTime;
 use tracing::Instrument;
@@ -256,8 +257,9 @@ impl Registry {
         if !matches!(a.purpose(), Purpose::Forward | Purpose::Turn) {
             return Err(Refusal::Unauthorized);
         }
-        // A turn token mints another only while live, or the two could re-mint each other forever.
-        if a.purpose() == Purpose::Turn && r.event.started() && now >= a.expires_at {
+        // A token mints a turn token only while live: two turn tokens could otherwise re-mint each
+        // other forever, and an old forward token replayed could start a turn as its sender (ORY-104).
+        if r.event.started() && now >= a.expires_at {
             return Err(Refusal::Unauthorized);
         }
         let principal = a.principal().ok_or(Refusal::Unauthorized)?;
@@ -314,6 +316,9 @@ impl Registry {
         }
         match (r.event, &turn) {
             (ReportEvent::TurnStarted, Some(t)) => {
+                if a.purpose() == Purpose::Forward {
+                    spend_forward(&mut tx, token, a.expires_at, conv, t).await?;
+                }
                 turn_started(&mut tx, conv, t, principal.clone()).await?
             }
             (ReportEvent::TurnSettled, Some(t)) => turn_settled(&mut tx, conv, t).await?,
@@ -503,6 +508,55 @@ impl Registry {
             .transpose()
             .map_err(StoreError::from)?;
         Ok((c.id, space))
+    }
+}
+
+/// Spends a forward token on one turn (ORY-104); eve retrying that same turn is not a reuse.
+/// The token's hash is its identity: a verified token is canonical (strict base64 and signature).
+async fn spend_forward(
+    tx: &mut Tx,
+    token: &str,
+    expires_at: i64,
+    conv: Uuid,
+    turn: &EveSessionId,
+) -> Result<(), Refusal> {
+    // Expired rows can never match a live token; the margin covers clock skew with the database.
+    sqlx::query(
+        "delete from forward_token_uses where tenant_id = current_setting('mandate.tenant', true) \
+         and expires_at < now() - interval '5 minutes'",
+    )
+    .execute(&mut **tx)
+    .await?;
+    let hash = Sha256::digest(token.as_bytes()).to_vec();
+    let inserted = sqlx::query(
+        "insert into forward_token_uses (tenant_id, token, conversation, turn_id, expires_at) \
+         values (current_setting('mandate.tenant'), $1, $2, $3, to_timestamp($4)) \
+         on conflict do nothing",
+    )
+    .bind(&hash)
+    .bind(conv)
+    .bind(turn.as_str())
+    .bind(expires_at as f64)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    if inserted == 1 {
+        return Ok(());
+    }
+    let same_turn: bool = sqlx::query_scalar(
+        "select exists (select 1 from forward_token_uses \
+         where tenant_id = current_setting('mandate.tenant', true) \
+         and token = $1 and conversation = $2 and turn_id = $3)",
+    )
+    .bind(&hash)
+    .bind(conv)
+    .bind(turn.as_str())
+    .fetch_one(&mut **tx)
+    .await?;
+    if same_turn {
+        Ok(())
+    } else {
+        Err(Refusal::Forbidden)
     }
 }
 
