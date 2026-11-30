@@ -1,0 +1,196 @@
+import { useRouter } from "@tanstack/react-router";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { StatusMark } from "#/components/icons/status-mark.tsx";
+import { Button } from "#/components/ui/button.tsx";
+import { ApiError, api, type BrowserSession } from "#/lib/api/index.ts";
+import { timeLeft } from "#/lib/approvals.ts";
+import { LiveView } from "./live-view.tsx";
+
+/** How often the page checks whether the agent closed the browser or handed it over. */
+const REFRESH_MS = 10_000;
+
+/**
+ * How long to wait before reconnecting after `failures` drops in a row, or null to stop and let the
+ * person try again: each attempt mints a new live view address, so a stream that can't connect
+ * mustn't loop.
+ */
+export function retryDelay(failures: number): number | null {
+	return failures >= 1 && failures <= 3 ? 1000 * 2 ** (failures - 1) : null;
+}
+
+/** Who's at the wheel, as the page's one line. */
+export function browserLine(state: BrowserSession["state"]): string {
+	switch (state) {
+		case "open":
+			return "Your agent is driving";
+		case "human":
+			return "You're in control";
+		case "closed":
+			return "This browser has closed";
+	}
+}
+
+/**
+ * The agent's browser, live: watch it work, take over for a login or a judgment call, and give it
+ * back. The core decides who may do which; the page shows what it answers.
+ */
+export function BrowserPage({
+	id,
+	session,
+}: {
+	id: string;
+	session: BrowserSession;
+}) {
+	const router = useRouter();
+	const [url, setUrl] = useState<string | null>(null);
+	const [problem, setProblem] = useState<string | null>(null);
+	const [busy, setBusy] = useState(false);
+	const ended = session.state === "closed";
+
+	// A live view address lasts 5 minutes and is used once to connect; a drop asks for a new one.
+	const connect = useCallback(async () => {
+		setUrl(null);
+		try {
+			const live = await api.browser.live(id);
+			setUrl(live.url);
+			setProblem(null);
+		} catch (e) {
+			setProblem(
+				e instanceof ApiError
+					? e.message
+					: "The live view couldn't start. Try again in a moment.",
+			);
+			void router.invalidate();
+		}
+	}, [id, router]);
+
+	useEffect(() => {
+		if (!ended) void connect();
+	}, [ended, connect]);
+
+	// a drop reconnects after a growing pause, and stops after a few so a broken stream can't loop
+	const failures = useRef(0);
+	const [stalled, setStalled] = useState(false);
+	const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	useEffect(() => () => clearTimeout(retry.current), []);
+	const lost = useCallback(() => {
+		failures.current += 1;
+		const wait = retryDelay(failures.current);
+		setUrl(null);
+		if (wait === null) {
+			setStalled(true);
+			return;
+		}
+		retry.current = setTimeout(() => void connect(), wait);
+	}, [connect]);
+	const tryAgain = () => {
+		failures.current = 0;
+		setStalled(false);
+		setProblem(null);
+		void connect();
+	};
+
+	// the agent may close the browser or hand it over while the page is open
+	useEffect(() => {
+		if (ended) return;
+		const t = setInterval(() => void router.invalidate(), REFRESH_MS);
+		return () => clearInterval(t);
+	}, [ended, router]);
+
+	const act = async (change: (id: string) => Promise<void>) => {
+		setBusy(true);
+		setProblem(null);
+		try {
+			await change(id);
+		} catch (e) {
+			setProblem(
+				e instanceof ApiError ? e.message : "Something went wrong. Try again.",
+			);
+		} finally {
+			setBusy(false);
+			void router.invalidate();
+		}
+	};
+
+	return (
+		<div className="flex flex-1 flex-col gap-4 p-3 sm:p-5">
+			<header className="flex flex-wrap items-center gap-x-3 gap-y-2">
+				<StatusMark
+					mark={
+						ended ? "done" : session.state === "human" ? "needs-you" : "working"
+					}
+					size={15}
+				/>
+				<div className="flex min-w-0 flex-1 flex-col">
+					<h2 className="m-0 truncate font-semibold text-[15px]">
+						{session.host ?? "The agent's browser"}
+					</h2>
+					<span className="text-[12px] text-muted-foreground">
+						{browserLine(session.state)}
+						{ended
+							? null
+							: ` · closes in ${timeLeft(session.expires_at).replace(" left", "")}`}
+					</span>
+				</div>
+				{session.state === "open" ? (
+					<Button disabled={busy} onClick={() => act(api.browser.takeover)}>
+						Take over
+					</Button>
+				) : session.state === "human" ? (
+					<Button disabled={busy} onClick={() => act(api.browser.release)}>
+						Give back to your agent
+					</Button>
+				) : null}
+			</header>
+
+			{ended ? (
+				<p className="m-0 text-[13px] text-muted-foreground">
+					Your agent closed this browser, or it timed out. Anything it did is in
+					the chat it came from.
+				</p>
+			) : url ? (
+				<LiveView
+					url={url}
+					onLost={lost}
+					onLive={() => {
+						failures.current = 0;
+					}}
+				/>
+			) : (
+				<div
+					role={stalled || problem ? "alert" : undefined}
+					aria-live="polite"
+					className="flex aspect-video w-full flex-col items-center justify-center gap-3 rounded-[14px] bg-[#0b0b0b] px-4 text-center text-[13px] text-muted-foreground shadow-[inset_0_0_0_1px_var(--border-quiet)]"
+				>
+					<span>
+						{stalled
+							? "The live view keeps dropping. Your agent carries on; try again in a moment."
+							: (problem ??
+								(failures.current
+									? "The live view dropped. Reconnecting…"
+									: "Getting the live view…"))}
+					</span>
+					{stalled || problem ? (
+						<Button size="sm" onClick={tryAgain}>
+							Try again
+						</Button>
+					) : null}
+				</div>
+			)}
+
+			{problem && url ? (
+				<p role="alert" className="m-0 text-[12px] text-danger-foreground">
+					{problem}
+				</p>
+			) : null}
+
+			{ended ? null : (
+				<p className="m-0 max-w-[620px] text-[12px] text-muted-foreground leading-normal">
+					{session.state === "human"
+						? "Your agent waits while you're in control. Sign in or finish the step it asked for, then give it back."
+						: "Watching doesn't interrupt your agent. Take over if it needs you to sign in or make a call; it pauses until you give it back."}
+				</p>
+			)}
+		</div>
+	);
+}
