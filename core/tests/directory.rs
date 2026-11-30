@@ -641,6 +641,8 @@ async fn directory_tools_are_listed_by_default() {
         .collect();
     assert!(names.contains(&"directory.resolve"), "{names:?}");
     assert!(names.contains(&"directory.expand"), "{names:?}");
+    // Retired for directory.resolve (ORY-120): a plain name search records no pick to confirm.
+    assert!(!names.contains(&"members.find"), "{names:?}");
 }
 
 #[tokio::test]
