@@ -14,7 +14,9 @@ use mandate::assertion::{
 use mandate::channels::ThreadKey;
 use mandate::channels::registry::{Registry, Report, ReportEvent, bind_started};
 use mandate::eve::StartTarget;
-use mandate::events::{Actor, Envelope, Event, EventType, Handler, Source};
+use mandate::events::consume::Outcome as Consumed;
+use mandate::events::sign::{Keyring, Signer};
+use mandate::events::{Actor, Envelope, Event, EventType, Handler, Source, consumer};
 use mandate::gate::{Outcome, authorize_tool, list_tools};
 use mandate::ids::{AgentId, MemberId, SpaceId, TenantId, ToolId};
 use mandate::policy::{Decision, Effect, Policy};
@@ -27,6 +29,7 @@ use mandate::tools::{GrantRule, Standing, Tool, ToolError};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
@@ -1289,15 +1292,19 @@ async fn a_firing_ahead_of_its_time_is_invalid_and_takes_nothing() {
 struct FakeScheduler {
     schedules: Mutex<HashMap<Uuid, ScheduleSpec>>,
     fail_delete: bool,
+    /// Upserts and deletes asked for, failed ones included.
+    calls: AtomicUsize,
 }
 
 #[async_trait]
 impl Scheduler for FakeScheduler {
     async fn upsert(&self, s: &ScheduleSpec, _: &str) -> Result<(), SchedulerError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         self.schedules.lock().unwrap().insert(s.id, s.clone());
         Ok(())
     }
     async fn delete(&self, id: Uuid, _: &str) -> Result<(), SchedulerError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         if self.fail_delete {
             return Err(SchedulerError::Transport("down".into()));
         }
@@ -1645,6 +1652,192 @@ async fn a_slack_run_binds_its_own_thread_and_starts_with_a_run_token() {
     );
     let outcome: Vec<(String,)> = query(&s, &t, "select outcome from schedule_runs").await;
     assert_eq!(outcome[0].0, "failed");
+}
+
+// ---- schedule-sync and schedule-run through the consumer kit ----
+
+/// `e` signed as the publisher signs it, and the keyring that trusts it.
+fn signed(t: &TenantId, e: &Event) -> (Vec<u8>, Keyring) {
+    let mut b = [0u8; 32];
+    b[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+    let signer = Signer::new(Source::core(), ed25519_dalek::SigningKey::from_bytes(&b));
+    let mut keys = Keyring::default();
+    keys.add(signer.source().clone(), signer.verifying_key());
+    let raw = serde_json::to_vec(&signer.sign(envelope(t, e)).unwrap()).unwrap();
+    (raw, keys)
+}
+
+/// Ann's new hourly schedule, and its `schedule.created.v1`.
+async fn created(t: &TenantId) -> Event {
+    seed(t).await;
+    let sched = schedule(t, "ann-op", "ann", "read_only", None, None).await;
+    Event::ScheduleCreated {
+        schedule: sched,
+        agent: agent("ann-op"),
+        by: member("ann"),
+        run_mode: mandate::policy::RunMode::ReadOnly,
+        target: mandate::channels::ChannelKind::Web,
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn schedule_sync_skips_a_redelivered_event() {
+    let s = app_store().await;
+    let t = tenant();
+    let (raw, keys) = signed(&t, &created(&t).await);
+    let fake = Arc::new(FakeScheduler::default());
+    let c = consumer("schedule-sync", ScheduleSync(fake.clone()));
+    let now = OffsetDateTime::now_utc();
+    assert_eq!(c.process(&s, &keys, &raw, now).await, Consumed::Handled);
+    assert_eq!(c.process(&s, &keys, &raw, now).await, Consumed::Skipped);
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn schedule_sync_never_acts_on_a_forged_or_stale_event() {
+    let s = app_store().await;
+    let t = tenant();
+    let (raw, keys) = signed(&t, &created(&t).await);
+    let fake = Arc::new(FakeScheduler::default());
+    let c = consumer("schedule-sync", ScheduleSync(fake.clone()));
+    common::untrusted_copies_are_quarantined(&c, &s, &keys, &raw).await;
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+    // No copy marked the event handled: the genuine delivery still creates the AWS schedule.
+    let now = OffsetDateTime::now_utc();
+    assert_eq!(c.process(&s, &keys, &raw, now).await, Consumed::Handled);
+    assert_eq!(fake.schedules.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn schedule_sync_leaves_a_failed_delete_for_redelivery() {
+    let s = app_store().await;
+    let t = tenant();
+    let Event::ScheduleCreated {
+        schedule: sched, ..
+    } = created(&t).await
+    else {
+        panic!("created");
+    };
+    update(
+        &s,
+        &t,
+        "update schedules set state = 'removed' where id = $1",
+        sched,
+    )
+    .await;
+    let removed = Event::ScheduleRemoved {
+        schedule: sched,
+        actor: Actor::System,
+    };
+    let (raw, keys) = signed(&t, &removed);
+    let now = OffsetDateTime::now_utc();
+    let down = Arc::new(FakeScheduler {
+        fail_delete: true,
+        ..Default::default()
+    });
+    let c = consumer("schedule-sync", ScheduleSync(down.clone()));
+    // Not acked: every delivery fails while AWS does, so the queue retries, then dead-letters.
+    for _ in 0..2 {
+        assert_eq!(c.process(&s, &keys, &raw, now).await, Consumed::Failed);
+    }
+    assert_eq!(down.calls.load(Ordering::SeqCst), 2);
+    // AWS is back (the same consumer, restarted): the redelivery deletes it, once.
+    let up = Arc::new(FakeScheduler::default());
+    let c = consumer("schedule-sync", ScheduleSync(up.clone()));
+    assert_eq!(c.process(&s, &keys, &raw, now).await, Consumed::Handled);
+    assert_eq!(c.process(&s, &keys, &raw, now).await, Consumed::Skipped);
+    assert_eq!(up.calls.load(Ordering::SeqCst), 1);
+}
+
+/// eve down: every web start asks to be retried.
+struct DownWeb;
+
+#[async_trait]
+impl WebRuns for DownWeb {
+    async fn start(&self, _: &TenantId, _: Uuid) -> Result<(), StartError> {
+        Err(StartError::Retry("eve answered 503".into()))
+    }
+}
+
+fn web_run(s: &Store, web: Arc<dyn WebRuns>) -> Run {
+    Run {
+        store: s.clone(),
+        signing: key(),
+        web: Some(web),
+        slack: Arc::new(FakeStarter::default()),
+    }
+}
+
+/// Ann's web schedule fires once; its `schedule.fired.v1`.
+async fn fired(s: &Store, t: &TenantId) -> Event {
+    seed(t).await;
+    let sched = schedule(t, "ann-op", "ann", "read_only", None, None).await;
+    let Fired::Started(run) = apply(s, &firing(t, sched, 1, hour()), OffsetDateTime::now_utc())
+        .await
+        .unwrap()
+    else {
+        panic!("starts");
+    };
+    Event::ScheduleFired {
+        schedule: sched,
+        run,
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn schedule_run_starts_a_redelivered_run_once() {
+    let s = app_store().await;
+    let t = tenant();
+    let (raw, keys) = signed(&t, &fired(&s, &t).await);
+    let web = Arc::new(FakeWeb::default());
+    let c = consumer("schedule-run", web_run(&s, web.clone()));
+    let now = OffsetDateTime::now_utc();
+    assert_eq!(c.process(&s, &keys, &raw, now).await, Consumed::Handled);
+    assert_eq!(c.process(&s, &keys, &raw, now).await, Consumed::Skipped);
+    assert_eq!(web.0.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn schedule_run_never_starts_a_forged_or_stale_run() {
+    let s = app_store().await;
+    let t = tenant();
+    let (raw, keys) = signed(&t, &fired(&s, &t).await);
+    let web = Arc::new(FakeWeb::default());
+    let c = consumer("schedule-run", web_run(&s, web.clone()));
+    common::untrusted_copies_are_quarantined(&c, &s, &keys, &raw).await;
+    assert!(web.0.lock().unwrap().is_empty());
+    // No copy marked the event handled: the genuine delivery still starts the run.
+    let now = OffsetDateTime::now_utc();
+    assert_eq!(c.process(&s, &keys, &raw, now).await, Consumed::Handled);
+    assert_eq!(web.0.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn schedule_run_leaves_a_run_eve_could_not_start_for_redelivery() {
+    let s = app_store().await;
+    let t = tenant();
+    let (raw, keys) = signed(&t, &fired(&s, &t).await);
+    let now = OffsetDateTime::now_utc();
+    let c = consumer("schedule-run", web_run(&s, Arc::new(DownWeb)));
+    // Not acked: every delivery fails while eve does, so the queue retries, then dead-letters.
+    for _ in 0..2 {
+        assert_eq!(c.process(&s, &keys, &raw, now).await, Consumed::Failed);
+    }
+    // Nothing was booked as failed: the run still waits to start.
+    let outcome: Vec<(String,)> = query(&s, &t, "select outcome from schedule_runs").await;
+    assert_eq!(outcome[0].0, "started");
+    // eve is back (the same consumer, restarted): the redelivery starts it, once.
+    let web = Arc::new(FakeWeb::default());
+    let c = consumer("schedule-run", web_run(&s, web.clone()));
+    assert_eq!(c.process(&s, &keys, &raw, now).await, Consumed::Handled);
+    assert_eq!(c.process(&s, &keys, &raw, now).await, Consumed::Skipped);
+    assert_eq!(web.0.lock().unwrap().len(), 1);
 }
 
 // ---- the registry and renewal ----
