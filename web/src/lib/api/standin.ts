@@ -28,6 +28,8 @@ import type {
 	Agent,
 	Approval,
 	ApprovalState,
+	BrowserSession,
+	Channel,
 	Conversation,
 	ConversationEvent,
 	Grant,
@@ -35,10 +37,13 @@ import type {
 	Me,
 	Member,
 	MemberRequest,
+	Memory,
 	Method,
 	Org,
 	Person,
 	Role,
+	Schedule,
+	Setting,
 	SignInOutcome,
 	Team,
 	TeamDetail,
@@ -281,6 +286,108 @@ const inMinutes = (m: number) =>
 const minutesAgo = (m: number) =>
 	new Date(Date.now() - m * 60_000).toISOString();
 
+/** What Ada's agent remembers about her. */
+const memories: Memory[] = [
+	{
+		id: "mem_1",
+		text: "Ada prefers short answers with the numbers first.",
+		saved_at: minutesAgo(60 * 30),
+		agent: "agt_ada",
+	},
+	{
+		id: "mem_2",
+		text: "Northstar's fiscal year starts in April.",
+		saved_at: minutesAgo(60 * 72),
+		agent: "agt_ada",
+	},
+	{
+		id: "mem_3",
+		text: "Ada's manager is Kenji Sato; weekly 1:1 on Tuesdays.",
+		saved_at: minutesAgo(60 * 24 * 6),
+		agent: "agt_ada",
+	},
+];
+
+const schedules: Schedule[] = [
+	{
+		id: "sch_digest",
+		agent: "agt_ada",
+		created_by: "mem_ada",
+		title: "Morning support digest",
+		prompt: "Sum up new tickets on help.acme.com since yesterday.",
+		when: { cron: "0 9 * * 1,2,3,4,5", timezone: "Asia/Kolkata" },
+		target: "web",
+		run_mode: "read_only",
+		effective_run_mode: "read_only",
+		state: "active",
+		next_run_at: inMinutes(60 * 14),
+		created_at: minutesAgo(60 * 24 * 3),
+	},
+	{
+		id: "sch_renewal",
+		agent: "agt_ada",
+		created_by: "mem_ada",
+		title: "Remind me about the Acme renewal",
+		prompt: "Check whether legal signed the Acme renewal and tell me.",
+		when: { at: inMinutes(60 * 50) },
+		target: "slack",
+		run_mode: "read_only",
+		effective_run_mode: "read_only",
+		state: "paused",
+		next_run_at: null,
+		created_at: minutesAgo(60 * 5),
+	},
+];
+
+/** Settings by scope, as the core lists them; anything not set is the default. */
+const settingDefaults: Record<string, Record<string, unknown>> = {
+	org: {
+		"tools.web_search": "on",
+		"tools.memory": "on",
+		"memory.spaces": "on",
+		"tools.ask_member": "on",
+		"tools.schedules": "on",
+		"schedules.creation": "ask",
+		"schedules.run_mode": "writes_ask",
+	},
+	member: { "ask_member.accept": "on" },
+};
+const settingsSet = new Map<string, unknown>();
+
+// a function declaration, so the stand-in's data above can read the tab's storage too
+function store() {
+	return typeof window === "undefined" ? null : window.sessionStorage;
+}
+
+// kept in the tab, since adding and linking Slack leave the page and come back
+const slackKey = "standin:slack";
+const channels: Channel[] = [
+	(() => {
+		try {
+			const kept = store()?.getItem(slackKey);
+			if (kept) return JSON.parse(kept) as Channel;
+		} catch {
+			// private mode: Slack starts off
+		}
+		return { kind: "slack", enabled: false, linked: false } as Channel;
+	})(),
+];
+const keepSlack = () => {
+	try {
+		store()?.setItem(slackKey, JSON.stringify(channels[0]));
+	} catch {
+		// private mode: Slack forgets on the next load
+	}
+};
+
+/** The agent's browser on the support desk, opened for Ada; stand-ins have no live view. */
+const browsers = new Map<string, BrowserSession>([
+	[
+		"brs_desk",
+		{ state: "open", host: "help.acme.com", expires_at: inMinutes(24) },
+	],
+]);
+
 const named = (p: Person) => ({ id: p.id, name: p.name });
 
 /** Questions from teammates' agents to Ada, and the one her agent asked (ask_member). */
@@ -334,6 +441,25 @@ const requests: MemberRequest[] = [
 ];
 
 const approvals: Approval[] = [
+	{
+		id: "apv_act",
+		agent: yourAgent,
+		tool: "web.session.act",
+		args: {
+			session: "brs_desk",
+			action: "click",
+			target: "Close ticket",
+		},
+		effect: "external",
+		requested_by: ada,
+		requested_at: minutesAgo(2),
+		expires_at: inMinutes(28),
+		state: "pending",
+		decided_by: null,
+		decided_at: null,
+		can_decide: true,
+		conversation: null,
+	},
 	{
 		id: "apv_form",
 		agent: supportBot,
@@ -457,9 +583,6 @@ const activity: Activity[] = [
 // ── Session (per tab, so a reload keeps you signed in) ───────────────────────────────────────────
 
 const sessionKey = "mandate.standin.session";
-const store = () =>
-	typeof window === "undefined" ? null : window.sessionStorage;
-
 // The core sends the identity provider's full address; here it is the app itself, in full.
 const here = (path: string) =>
 	new URL(path, globalThis.location?.origin ?? "http://localhost:3000").href;
@@ -1269,6 +1392,199 @@ const routes: [Method, RegExp, Handler][] = [
 			approval.decided_at = new Date().toISOString();
 			resume(approval);
 			return json(200, approval);
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/memory\?scope=member$/,
+		() => (signedIn() ? json(200, { memories }) : signedOut()),
+	],
+	[
+		"DELETE",
+		/^\/v1\/memory\/([^/?]+)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const i = memories.findIndex((x) => x.id === decodeURIComponent(m[1]));
+			if (i < 0) return fail(404, "not_found", "Not found.");
+			memories.splice(i, 1);
+			return json(204);
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/schedules$/,
+		() =>
+			signedIn()
+				? json(200, {
+						schedules: schedules.filter((x) => x.state !== "removed"),
+					})
+				: signedOut(),
+	],
+	[
+		"PATCH",
+		/^\/v1\/schedules\/([^/?]+)$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			const x = schedules.find((y) => y.id === decodeURIComponent(m[1]));
+			if (!x) return fail(404, "not_found", "Not found.");
+			if (x.state === "removed")
+				return fail(409, "conflict", "This schedule was removed.");
+			if (b.state === "active" || b.state === "paused") {
+				x.state = b.state;
+				x.next_run_at = b.state === "active" ? inMinutes(60 * 14) : null;
+			}
+			return json(204);
+		},
+	],
+	[
+		"DELETE",
+		/^\/v1\/schedules\/([^/?]+)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const x = schedules.find((y) => y.id === decodeURIComponent(m[1]));
+			if (!x) return fail(404, "not_found", "Not found.");
+			x.state = "removed";
+			return json(204);
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/settings\?scope=(org|member)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const scope = m[1];
+			const settings: Setting[] = Object.entries(settingDefaults[scope]).map(
+				([name, value]) => {
+					const key = `${scope}:${name}`;
+					return settingsSet.has(key)
+						? {
+								name,
+								value: settingsSet.get(key),
+								source: scope as Setting["source"],
+							}
+						: { name, value, source: "default" };
+				},
+			);
+			return json(200, { settings });
+		},
+	],
+	[
+		"PUT",
+		/^\/v1\/settings\/(org|member)\/([^/?]+)$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			if (m[1] === "org" && isMember()) return forbidden();
+			const name = decodeURIComponent(m[2]);
+			if (!(name in settingDefaults[m[1]]) || typeof b.value !== "string")
+				return fail(
+					422,
+					"invalid_input",
+					"That setting or value is not allowed.",
+				);
+			settingsSet.set(`${m[1]}:${name}`, b.value);
+			return json(204);
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/channels$/,
+		() => (signedIn() ? json(200, { channels }) : signedOut()),
+	],
+	[
+		"POST",
+		/^\/v1\/channels\/slack\/(install|link)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const slack = channels[0];
+			// stand-ins can't reach Slack: install and link happen at once, as if Slack came back
+			if (m[1] === "install") {
+				if (isMember()) return forbidden();
+				if (slack.enabled)
+					return fail(409, "installed", "This channel is already on.");
+				slack.enabled = true;
+				slack.installation = { id: "ins_slack", agent: null };
+				keepSlack();
+				return json(200, { url: "/settings/channels?installed=slack" });
+			}
+			if (!slack.enabled)
+				return fail(
+					409,
+					"not_installed",
+					"Your organization has not turned this channel on.",
+				);
+			slack.linked = true;
+			keepSlack();
+			return json(200, { url: "/settings/channels?linked=slack" });
+		},
+	],
+	[
+		"DELETE",
+		/^\/v1\/channels\/identities\/slack$/,
+		() => {
+			if (!signedIn()) return signedOut();
+			if (!channels[0].linked) return fail(404, "not_found", "Not found.");
+			channels[0].linked = false;
+			keepSlack();
+			return json(204);
+		},
+	],
+	[
+		"DELETE",
+		/^\/v1\/channels\/installations\/([^/?]+)$/,
+		() => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			channels[0] = { kind: "slack", enabled: false, linked: false };
+			keepSlack();
+			return json(204);
+		},
+	],
+	[
+		"PUT",
+		/^\/v1\/channels\/installations\/([^/?]+)\/agent$/,
+		(_, b) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const ins = channels[0].installation;
+			if (!ins) return fail(404, "not_found", "Not found.");
+			ins.agent = typeof b.agent === "string" ? b.agent : null;
+			keepSlack();
+			return json(204);
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/browser\/sessions\/([^/?]+)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const b = browsers.get(decodeURIComponent(m[1]));
+			return b ? json(200, b) : fail(404, "not_found", "Not found.");
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/browser\/sessions\/([^/]+)\/(live|takeover|release)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const b = browsers.get(decodeURIComponent(m[1]));
+			if (!b) return fail(404, "not_found", "Not found.");
+			if (b.state === "closed")
+				return fail(409, "conflict", "This browser session has ended.");
+			if (m[2] === "live")
+				return fail(
+					503,
+					"unavailable",
+					"There's no live view on stand-ins: it needs the real core and AgentCore.",
+				);
+			const from = m[2] === "takeover" ? "open" : "human";
+			if (b.state !== from)
+				return fail(
+					409,
+					"conflict",
+					"The browser session is not in that state.",
+				);
+			b.state = m[2] === "takeover" ? "human" : "open";
+			return json(204);
 		},
 	],
 	[

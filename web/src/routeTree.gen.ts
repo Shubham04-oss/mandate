@@ -32,8 +32,10 @@ import { Route as SignInRequiredRouteImport } from './routes/sign-in_.required'
 import { Route as AppAgentIndexRouteImport } from './routes/_app/agent/index'
 import { Route as AppAgentConversationIdRouteImport } from './routes/_app/agent/$conversationId'
 import { Route as AppAgentChatsRouteImport } from './routes/_app/agent/chats'
+import { Route as AppBrowserSessionIdRouteImport } from './routes/_app/browser/$sessionId'
 import { Route as AppRequestsIndexRouteImport } from './routes/_app/requests/index'
 import { Route as AppRequestsRequestIdRouteImport } from './routes/_app/requests/$requestId'
+import { Route as AppSettingsChannelsRouteImport } from './routes/_app/settings/channels'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -149,6 +151,11 @@ const AppAgentChatsRoute = AppAgentChatsRouteImport.update({
   path: '/agent/chats',
   getParentRoute: () => AppRoute,
 } as any)
+const AppBrowserSessionIdRoute = AppBrowserSessionIdRouteImport.update({
+  id: '/browser/$sessionId',
+  path: '/browser/$sessionId',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppRequestsIndexRoute = AppRequestsIndexRouteImport.update({
   id: '/requests/',
   path: '/requests/',
@@ -157,6 +164,11 @@ const AppRequestsIndexRoute = AppRequestsIndexRouteImport.update({
 const AppRequestsRequestIdRoute = AppRequestsRequestIdRouteImport.update({
   id: '/requests/$requestId',
   path: '/requests/$requestId',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppSettingsChannelsRoute = AppSettingsChannelsRouteImport.update({
+  id: '/settings/channels',
+  path: '/settings/channels',
   getParentRoute: () => AppRoute,
 } as any)
 
@@ -182,7 +194,9 @@ export interface FileRoutesByFullPath {
   '/sign-in/required': typeof SignInRequiredRoute
   '/agent/$conversationId': typeof AppAgentConversationIdRoute
   '/agent/chats': typeof AppAgentChatsRoute
+  '/browser/$sessionId': typeof AppBrowserSessionIdRoute
   '/requests/$requestId': typeof AppRequestsRequestIdRoute
+  '/settings/channels': typeof AppSettingsChannelsRoute
   '/agent/': typeof AppAgentIndexRoute
   '/requests/': typeof AppRequestsIndexRoute
 }
@@ -208,7 +222,9 @@ export interface FileRoutesByTo {
   '/': typeof AppIndexRoute
   '/agent/$conversationId': typeof AppAgentConversationIdRoute
   '/agent/chats': typeof AppAgentChatsRoute
+  '/browser/$sessionId': typeof AppBrowserSessionIdRoute
   '/requests/$requestId': typeof AppRequestsRequestIdRoute
+  '/settings/channels': typeof AppSettingsChannelsRoute
   '/agent': typeof AppAgentIndexRoute
   '/requests': typeof AppRequestsIndexRoute
 }
@@ -236,7 +252,9 @@ export interface FileRoutesById {
   '/_app/': typeof AppIndexRoute
   '/_app/agent/$conversationId': typeof AppAgentConversationIdRoute
   '/_app/agent/chats': typeof AppAgentChatsRoute
+  '/_app/browser/$sessionId': typeof AppBrowserSessionIdRoute
   '/_app/requests/$requestId': typeof AppRequestsRequestIdRoute
+  '/_app/settings/channels': typeof AppSettingsChannelsRoute
   '/_app/agent/': typeof AppAgentIndexRoute
   '/_app/requests/': typeof AppRequestsIndexRoute
 }
@@ -264,7 +282,9 @@ export interface FileRouteTypes {
     | '/sign-in/required'
     | '/agent/$conversationId'
     | '/agent/chats'
+    | '/browser/$sessionId'
     | '/requests/$requestId'
+    | '/settings/channels'
     | '/agent/'
     | '/requests/'
   fileRoutesByTo: FileRoutesByTo
@@ -290,7 +310,9 @@ export interface FileRouteTypes {
     | '/'
     | '/agent/$conversationId'
     | '/agent/chats'
+    | '/browser/$sessionId'
     | '/requests/$requestId'
+    | '/settings/channels'
     | '/agent'
     | '/requests'
   id:
@@ -317,7 +339,9 @@ export interface FileRouteTypes {
     | '/_app/'
     | '/_app/agent/$conversationId'
     | '/_app/agent/chats'
+    | '/_app/browser/$sessionId'
     | '/_app/requests/$requestId'
+    | '/_app/settings/channels'
     | '/_app/agent/'
     | '/_app/requests/'
   fileRoutesById: FileRoutesById
@@ -505,6 +529,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppAgentChatsRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/browser/$sessionId': {
+      id: '/_app/browser/$sessionId'
+      path: '/browser/$sessionId'
+      fullPath: '/browser/$sessionId'
+      preLoaderRoute: typeof AppBrowserSessionIdRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/requests/': {
       id: '/_app/requests/'
       path: '/requests'
@@ -519,6 +550,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppRequestsRequestIdRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/settings/channels': {
+      id: '/_app/settings/channels'
+      path: '/settings/channels'
+      fullPath: '/settings/channels'
+      preLoaderRoute: typeof AppSettingsChannelsRouteImport
+      parentRoute: typeof AppRoute
+    }
   }
 }
 
@@ -528,7 +566,9 @@ interface AppRouteChildren {
   AppIndexRoute: typeof AppIndexRoute
   AppAgentConversationIdRoute: typeof AppAgentConversationIdRoute
   AppAgentChatsRoute: typeof AppAgentChatsRoute
+  AppBrowserSessionIdRoute: typeof AppBrowserSessionIdRoute
   AppRequestsRequestIdRoute: typeof AppRequestsRequestIdRoute
+  AppSettingsChannelsRoute: typeof AppSettingsChannelsRoute
   AppAgentIndexRoute: typeof AppAgentIndexRoute
   AppRequestsIndexRoute: typeof AppRequestsIndexRoute
 }
@@ -539,7 +579,9 @@ const AppRouteChildren: AppRouteChildren = {
   AppIndexRoute: AppIndexRoute,
   AppAgentConversationIdRoute: AppAgentConversationIdRoute,
   AppAgentChatsRoute: AppAgentChatsRoute,
+  AppBrowserSessionIdRoute: AppBrowserSessionIdRoute,
   AppRequestsRequestIdRoute: AppRequestsRequestIdRoute,
+  AppSettingsChannelsRoute: AppSettingsChannelsRoute,
   AppAgentIndexRoute: AppAgentIndexRoute,
   AppRequestsIndexRoute: AppRequestsIndexRoute,
 }

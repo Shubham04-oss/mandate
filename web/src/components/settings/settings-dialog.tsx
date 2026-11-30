@@ -2,9 +2,12 @@ import { getRouteApi } from "@tanstack/react-router";
 import { cn } from "cn";
 import { type ReactNode, useRef } from "react";
 import { Icon, type IconName } from "#/components/icons/icon.tsx";
+import { AgentSection } from "#/components/settings/agent-section.tsx";
 import { AppearanceSection } from "#/components/settings/appearance-section.tsx";
 import { NotificationsSection } from "#/components/settings/notifications-section.tsx";
+import { OrganizationSection } from "#/components/settings/organization-section.tsx";
 import { PeopleSection } from "#/components/settings/people-section.tsx";
+import { SlackSection } from "#/components/settings/slack-section.tsx";
 import { TeamsSection } from "#/components/settings/teams-section.tsx";
 import { ToolsSection } from "#/components/settings/tools-section.tsx";
 import {
@@ -18,9 +21,12 @@ const appRoute = getRouteApi("/_app");
 
 /** The sections that are built, each kept in the address as ?settings=<section>. */
 const pages = {
+	agent: AgentSection,
 	appearance: AppearanceSection,
 	notifications: NotificationsSection,
+	organization: OrganizationSection,
 	people: PeopleSection,
+	slack: SlackSection,
 	teams: TeamsSection,
 	tools: ToolsSection,
 } satisfies Record<string, () => ReactNode>;
@@ -31,13 +37,12 @@ export const isSettingsSection = (v: unknown): v is SettingsSection =>
 	typeof v === "string" && Object.hasOwn(pages, v);
 
 type Section = {
-	id: SettingsSection | "account" | "agent" | "organization";
+	id: SettingsSection | "account";
 	label: string;
 	icon: IconName;
 };
 
-// ponytail: Account, Your agent and Organization need the core; they show the shape
-// settings will take until they are built.
+// ponytail: Account needs the core; it shows the shape settings will take until it's built.
 const groups = (
 	orgName: string,
 ): { id: string; title: string; sections: Section[] }[] => [
@@ -63,7 +68,10 @@ const groups = (
 	{
 		id: "connections",
 		title: "Connections",
-		sections: [{ id: "tools", label: "Tools", icon: "link" }],
+		sections: [
+			{ id: "tools", label: "Tools", icon: "link" },
+			{ id: "slack", label: "Slack", icon: "send" },
+		],
 	},
 ];
 

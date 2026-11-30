@@ -13,6 +13,14 @@ function apiOrigin(apiUrl: string): string | null {
 	}
 }
 
+/**
+ * AgentCore Browser's live view stream, which the browser page's DCV client opens itself.
+ * ponytail: the core's browsers run in ap-south-1 (docs/tools.md 3.1); confirm the stream host in
+ * the live check, and move it to config if browsers ever run in another region.
+ */
+const LIVE_VIEW =
+	"https://bedrock-agentcore.ap-south-1.amazonaws.com wss://bedrock-agentcore.ap-south-1.amazonaws.com";
+
 /** The page's Content-Security-Policy: scripts only from here or with this response's nonce. */
 export function contentSecurityPolicy(nonce: string, apiUrl: string): string {
 	const api = apiOrigin(apiUrl);
@@ -22,7 +30,9 @@ export function contentSecurityPolicy(nonce: string, apiUrl: string): string {
 		"style-src 'self' 'unsafe-inline'",
 		"img-src 'self' data: https:",
 		"font-src 'self'",
-		`connect-src 'self'${api ? ` ${api}` : ""}`,
+		`connect-src 'self'${api ? ` ${api}` : ""} ${LIVE_VIEW}`,
+		// the live view's decoders and PostHog's session recorder start blob: workers
+		"worker-src 'self' blob:",
 		"frame-ancestors 'none'",
 		"base-uri 'none'",
 		"form-action 'self'",

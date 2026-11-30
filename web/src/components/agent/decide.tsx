@@ -1,4 +1,4 @@
-import { useRouter } from "@tanstack/react-router";
+import { Link, useRouter } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "#/components/ui/button.tsx";
 import { track, waitedMs } from "#/lib/analytics.ts";
@@ -88,9 +88,24 @@ export function Decide({
 		}
 	};
 
+	// an ask to act in the agent's browser can be watched before it's decided
+	const browser =
+		typeof approval.args.session === "string" &&
+		approval.tool.startsWith("web.session.")
+			? approval.args.session
+			: null;
 	return (
 		<>
 			<ApprovalDetails approval={approval} />
+			{browser ? (
+				<Link
+					to="/browser/$sessionId"
+					params={{ sessionId: browser }}
+					className="w-fit text-[12.5px] text-soft-foreground underline underline-offset-2 hover:text-foreground"
+				>
+					Watch live
+				</Link>
+			) : null}
 			{outcome ? (
 				<output
 					ref={said}
