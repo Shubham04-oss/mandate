@@ -377,19 +377,37 @@ async fn failing_once_eve(delay: Duration) -> (Url, Arc<AtomicUsize>) {
 #[ignore]
 async fn a_cancelled_request_still_releases_a_forward_eve_refused() {
     let mut e = env().await;
-    let (eve, seen) = failing_once_eve(Duration::from_millis(500)).await;
-    e.router = router_to(&e, eve)
-        .await
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::SERVICE_UNAVAILABLE,
-            Duration::from_millis(100),
-        ));
+    let (eve, seen) = failing_once_eve(Duration::from_secs(1)).await;
+    let gateway = router_to(&e, eve).await;
+    // Only the first request is cut off; the provider's retry comes later, on its own clock.
+    e.router = gateway.clone().layer(TimeoutLayer::with_status_code(
+        StatusCode::SERVICE_UNAVAILABLE,
+        Duration::from_millis(300),
+    ));
     assert_eq!(
         event(&e, mention("UANN", "15.1"), "EvCancel").await,
         StatusCode::SERVICE_UNAVAILABLE
     );
-    // The cancelled request's forward is refused once the request is long gone.
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    // The cancelled request's forward is refused once the request is long gone; its claim goes.
+    let pool = common::admin_pool().await;
+    let mut released = false;
+    for _ in 0..100 {
+        let claimed: bool = sqlx::query_scalar(
+            "select exists (select 1 from channel_inbound where installation = $1 \
+             and event_id = 'EvCancel')",
+        )
+        .bind(e.inst)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if seen.load(Ordering::SeqCst) == 1 && !claimed {
+            released = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(released, "the refused forward's claim was released");
+    e.router = gateway;
     assert_eq!(
         event(&e, mention("UANN", "15.1"), "EvCancel").await,
         StatusCode::OK
