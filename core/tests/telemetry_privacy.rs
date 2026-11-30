@@ -28,7 +28,7 @@ use mandate::eve::EveClient;
 use mandate::events::posthog::Posthog;
 use mandate::events::publisher::{InProcessSink, Sink};
 use mandate::events::sign::{Keyring, Signer};
-use mandate::events::{Envelope, EventType, Role, Source, consumer};
+use mandate::events::{Envelope, EventType, Role, Source, TraceParent, consumer};
 use mandate::exceptions::{ExceptionLayer, Reporter};
 use mandate::guard::{Guard, GuardError, Verdict};
 use mandate::ids::{AgentId, InvitationId, MemberId, TenantId};
@@ -479,8 +479,8 @@ async fn send(app: &axum::Router, req: Request<Body>) -> (StatusCode, HeaderMap,
 /// subscriber to a fake PostHog; returns the envelopes as they travel and what PostHog got.
 async fn ship_events(store: &Store, t: &TenantId) -> (String, Vec<Value>) {
     let mut tx = store.begin(t).await.unwrap();
-    let rows: Vec<(Uuid, String, Value, OffsetDateTime)> =
-        sqlx::query_as("select id, type, data, created_at from outbox order by seq")
+    let rows: Vec<(Uuid, String, Value, OffsetDateTime, Option<String>)> =
+        sqlx::query_as("select id, type, data, created_at, traceparent from outbox order by seq")
             .fetch_all(&mut *tx)
             .await
             .unwrap();
@@ -488,7 +488,7 @@ async fn ship_events(store: &Store, t: &TenantId) -> (String, Vec<Value>) {
     let signer = Signer::new(Source::core(), SigningKey::from_bytes(&[23; 32]));
     let batch: Vec<_> = rows
         .into_iter()
-        .map(|(id, ty, data, at)| {
+        .map(|(id, ty, data, at, traceparent)| {
             let env = Envelope {
                 id,
                 source: Source::core(),
@@ -496,6 +496,7 @@ async fn ship_events(store: &Store, t: &TenantId) -> (String, Vec<Value>) {
                 tenant: t.clone(),
                 occurred_at: at,
                 data,
+                traceparent: traceparent.and_then(|t| TraceParent::parse(&t).ok()),
             };
             signer.sign(env).unwrap()
         })
