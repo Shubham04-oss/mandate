@@ -13,4 +13,7 @@ Only the client is vendored: the package's own `BrowserLiveView` also needs `dcv
 AWS Cloudscape and its global styles, and the package itself brings servers and the AWS SDK.
 
 The SDK is under the NICE/Amazon DCV EULA (`EULA.txt`), not an open-source licence; third-party
-notices are in `third-party-licenses.txt`. To update, copy the same folder from a newer package.
+notices are in `third-party-licenses.txt`. Section 10 lets us use, reproduce and distribute the SDK
+if we keep its notices, ship the EULA with every copy (it's here and at `/dcv-sdk/EULA.txt`), and
+have each end user agree to the EULA before using it, which Oryxa's terms of service must cover.
+To update, copy the same folder from a newer package.
