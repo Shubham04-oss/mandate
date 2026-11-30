@@ -125,6 +125,59 @@ export type Activity = {
 };
 export type Page<T> = { items: T[]; next: string | null };
 
+/** Something your agent remembers about you (core/src/api/memory.rs). */
+export type Memory = {
+	id: string;
+	text: string;
+	saved_at: string;
+	agent: string;
+};
+
+/** How far a scheduled run may go without asking: lowest to highest. */
+export type RunMode = "read_only" | "writes_ask" | "read_write";
+/** A run your agent does on its own later (core/src/api/schedules.rs `view`). */
+export type Schedule = {
+	id: string;
+	agent: string;
+	created_by: string;
+	title: string;
+	prompt: string;
+	when: { cron: string; timezone: string } | { at: string };
+	target: "web" | "slack";
+	run_mode: RunMode;
+	/** The strictest of its own mode and the agent's and org's ceilings. */
+	effective_run_mode: RunMode;
+	state: "active" | "paused" | "removed";
+	/** Null when paused or it won't run again. */
+	next_run_at: string | null;
+	created_at: string;
+};
+
+/** A setting as the core reports it (core/src/settings.rs): its value and the layer it came from. */
+export type Setting = {
+	name: string;
+	value: unknown;
+	source: "default" | "org" | "agent" | "space" | "member";
+	kind?: string;
+};
+export type SettingScope = "org" | "agent" | "space" | "member";
+
+/** A channel and whether your org turned it on and you linked an account (core/src/channels). */
+export type Channel = {
+	kind: "slack" | "whatsapp" | "sms";
+	enabled: boolean;
+	linked: boolean;
+	installation?: { id: string; agent: string | null };
+};
+
+/** A browser session the agent opened (core/src/api/browser.rs): it drives, or you do. */
+export type BrowserSession = {
+	state: "open" | "human" | "closed";
+	/** The site it was opened on. */
+	host: string | null;
+	expires_at: string;
+};
+
 /** Where a teammate's question stands (core/src/pending/mod.rs); `waiting` and `working` are open. */
 export type RequestState =
 	| "waiting"
@@ -633,6 +686,103 @@ export const api = {
 			call<Approval>("POST", `/v1/approvals/${encodeURIComponent(id)}/approve`),
 		deny: (id: string) =>
 			call<Approval>("POST", `/v1/approvals/${encodeURIComponent(id)}/deny`),
+	},
+	/** What your agent remembers about you; 404 when memory isn't set up on the core. */
+	memory: {
+		list: () =>
+			call<{ memories: Memory[] }>(
+				"GET",
+				`/v1/memory${query({ scope: "member" })}`,
+			),
+		forget: (id: string) =>
+			call<void>("DELETE", `/v1/memory/${encodeURIComponent(id)}`),
+	},
+	/** Schedules you made, or of agents you decide for; admins see all. */
+	schedules: {
+		list: () => call<{ schedules: Schedule[] }>("GET", "/v1/schedules"),
+		/** 422 `higher_mode` when a run mode would rise; it can only be lowered. */
+		update: (
+			id: string,
+			change: { state?: "active" | "paused"; run_mode?: RunMode },
+		) => call<void>("PATCH", `/v1/schedules/${encodeURIComponent(id)}`, change),
+		remove: (id: string) =>
+			call<void>("DELETE", `/v1/schedules/${encodeURIComponent(id)}`),
+	},
+	/** Org, agent and space settings change for org admins only (403 otherwise); member ones for you. */
+	settings: {
+		list: (scope: SettingScope, id?: string) =>
+			call<{ settings: Setting[] }>(
+				"GET",
+				`/v1/settings${query({ scope, id })}`,
+			),
+		/** 422 when the value isn't one the setting allows. */
+		change: (scope: SettingScope, name: string, value: unknown, id?: string) =>
+			call<void>(
+				"PUT",
+				`/v1/settings/${scope}/${encodeURIComponent(name)}`,
+				id ? { id, value } : { value },
+			),
+		/** Back to the scope above, or the default. */
+		reset: (scope: SettingScope, name: string, id?: string) =>
+			call<void>(
+				"DELETE",
+				`/v1/settings/${scope}/${encodeURIComponent(name)}${query({ id })}`,
+			),
+	},
+	/** Slack and the other chat channels; 404 when the core has no Slack app configured. */
+	channels: {
+		list: () => call<{ channels: Channel[] }>("GET", "/v1/channels"),
+		/** Admins: Slack's install page to send the browser to; it comes back to /settings/channels. */
+		installSlack: () =>
+			call<{ url: string }>("POST", "/v1/channels/slack/install"),
+		/** Slack's sign-in page that links your Slack account; 409 `not_installed` before install. */
+		linkSlack: () => call<{ url: string }>("POST", "/v1/channels/slack/link"),
+		unlink: (kind: Channel["kind"]) =>
+			call<void>("DELETE", `/v1/channels/identities/${kind}`),
+		/** Admins: turns the channel off for everyone. */
+		remove: (installation: string) =>
+			call<void>(
+				"DELETE",
+				`/v1/channels/installations/${encodeURIComponent(installation)}`,
+			),
+		/** Admins: which team agent answers in Slack; null for each person's own agent. */
+		setAgent: (installation: string, agent: string | null) =>
+			call<void>(
+				"PUT",
+				`/v1/channels/installations/${encodeURIComponent(installation)}/agent`,
+				{ agent },
+			),
+	},
+	/**
+	 * The agent's browser sessions: whoever opened one may watch, take over and give it back; a
+	 * decider of an ask that names it may watch while the agent drives. Anyone else gets 404.
+	 */
+	browser: {
+		get: (id: string) =>
+			call<BrowserSession>(
+				"GET",
+				`/v1/browser/sessions/${encodeURIComponent(id)}`,
+			),
+		/** A live view address for this browser only, good for 5 minutes; never store or share it. */
+		live: (id: string) =>
+			call<{ url: string; expires_at: string }>(
+				"POST",
+				`/v1/browser/sessions/${encodeURIComponent(id)}/live`,
+				{},
+			),
+		/** 409 when it isn't the agent's turn to drive (already yours, or ended). */
+		takeover: (id: string) =>
+			call<void>(
+				"POST",
+				`/v1/browser/sessions/${encodeURIComponent(id)}/takeover`,
+				{},
+			),
+		release: (id: string) =>
+			call<void>(
+				"POST",
+				`/v1/browser/sessions/${encodeURIComponent(id)}/release`,
+				{},
+			),
 	},
 	/** Questions from teammates' agents (`inbox`), and the ones your agent asked (`sent`). */
 	requests: {
