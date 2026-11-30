@@ -442,7 +442,7 @@ function NothingWaiting() {
 			<i
 				aria-hidden="true"
 				className="absolute inset-0 bg-cover bg-center opacity-[0.55]"
-				style={{ backgroundImage: "url(/scenes/eclipse-corona-2048.webp)" }}
+				style={{ backgroundImage: `url(${sceneUrl("eclipse-corona")})` }}
 			/>
 			<EmptyHeader className="relative">
 				<EmptyTitle className="text-white">Nothing waiting for you</EmptyTitle>

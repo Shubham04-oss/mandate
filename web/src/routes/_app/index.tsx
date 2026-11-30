@@ -219,7 +219,7 @@ function QuickActions({ onPick }: { onPick: (text: string) => void }) {
 						type="button"
 						title={action.meta}
 						onClick={() => onPick(action.prompt)}
-						className="inline-flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border-0 bg-raised px-3 text-[12.5px] text-muted-foreground shadow-[inset_0_0_0_1px_var(--field)] transition-colors duration-150 hover:bg-hover hover:text-foreground"
+						className="tap-target relative inline-flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border-0 bg-raised px-3 text-[12.5px] text-muted-foreground shadow-[inset_0_0_0_1px_var(--field)] transition-colors duration-150 hover:bg-hover hover:text-foreground"
 					>
 						<Icon name={action.icon} size={15} strokeWidth={1.8} />
 						{action.title}
@@ -300,7 +300,7 @@ function WorkingNow({ conversations }: { conversations: Conversation[] }) {
 			more={
 				<Link
 					to="/agent"
-					className="text-inherit no-underline hover:text-foreground"
+					className="tap-target relative text-inherit no-underline hover:text-foreground"
 				>
 					Open
 				</Link>
@@ -322,7 +322,7 @@ function Recent({ rows }: { rows: Row[] }) {
 			more={
 				<Link
 					to="/activity"
-					className="text-inherit no-underline hover:text-foreground"
+					className="tap-target relative text-inherit no-underline hover:text-foreground"
 				>
 					All activity
 				</Link>
@@ -352,7 +352,7 @@ function Today({ handled, waiting }: { handled: number; waiting: number }) {
 				{waiting > 0 ? (
 					<Link
 						to="/approvals"
-						className="flex h-9 items-center gap-2 rounded-[10px] bg-hover px-3 text-[12.5px] text-foreground no-underline hover:bg-active"
+						className="tap-target relative flex h-9 items-center gap-2 rounded-[10px] bg-hover px-3 text-[12.5px] text-foreground no-underline hover:bg-active"
 					>
 						<StatusMark mark="needs-you" size={14} />
 						<span className="flex-1">
@@ -386,7 +386,7 @@ const viewLabels: Record<HomeView, string> = {
 };
 
 const linkClass =
-	"ml-auto flex shrink-0 items-center gap-1 text-[12px] text-muted-foreground no-underline hover:text-foreground";
+	"tap-target relative ml-auto flex shrink-0 items-center gap-1 text-[12px] text-muted-foreground no-underline hover:text-foreground";
 
 /**
  * The galaxy with a glass panel on it. Pill tabs at its top swap what the panel shows, and
