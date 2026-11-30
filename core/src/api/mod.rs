@@ -15,6 +15,7 @@ pub mod ratelimit;
 pub mod requests;
 pub mod schedules;
 pub mod session;
+pub mod teams;
 pub mod tools;
 
 use crate::store::{Store, StoreError};
@@ -230,6 +231,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .merge(grants::routes())
         .merge(tools::routes())
         .merge(org::routes())
+        .merge(teams::routes())
         .merge(invites::routes());
     with_routes(routes, state)
 }

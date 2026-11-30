@@ -13,7 +13,7 @@ pub use run::start;
 
 pub use crate::channels::ChannelKind;
 use crate::composio::{App, Mode};
-use crate::ids::{AgentId, InvitationId, MemberId, SpaceId, TenantId};
+use crate::ids::{AgentId, InvitationId, MemberId, SpaceId, TeamId, TenantId};
 pub use crate::policy::RunMode;
 use crate::store::{StoreError, Tx};
 use schemars::JsonSchema;
@@ -173,6 +173,23 @@ impl Role {
     /// Owners can do everything admins can.
     pub fn is_admin(self) -> bool {
         matches!(self, Role::Owner | Role::Admin)
+    }
+}
+
+/// Where a team comes from: made in Mandate, or a directory group (name and members read-only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamSource {
+    Manual,
+    Directory,
+}
+
+impl TeamSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TeamSource::Manual => "manual",
+            TeamSource::Directory => "directory",
+        }
     }
 }
 
@@ -684,6 +701,47 @@ pub enum Event {
         invitation: InvitationId,
         actor: Actor,
     },
+    #[serde(rename = "team.created.v1")]
+    TeamCreated {
+        #[schemars(with = "String")]
+        team: TeamId,
+        source: TeamSource,
+        actor: Actor,
+    },
+    /// Renamed, or its approvals rule changed; with `member`, that member's team role or approver flag.
+    #[serde(rename = "team.updated.v1")]
+    TeamUpdated {
+        #[schemars(with = "String")]
+        team: TeamId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<String>")]
+        member: Option<MemberId>,
+        actor: Actor,
+    },
+    /// Its members, grants and bots' approvals are gone and its bots disabled, in the same transaction.
+    #[serde(rename = "team.deleted.v1")]
+    TeamDeleted {
+        #[schemars(with = "String")]
+        team: TeamId,
+        actor: Actor,
+    },
+    #[serde(rename = "team.member_added.v1")]
+    TeamMemberAdded {
+        #[schemars(with = "String")]
+        team: TeamId,
+        #[schemars(with = "String")]
+        member: MemberId,
+        actor: Actor,
+    },
+    /// Not published when a member leaves the org: `member.removed.v1` covers all their teams.
+    #[serde(rename = "team.member_removed.v1")]
+    TeamMemberRemoved {
+        #[schemars(with = "String")]
+        team: TeamId,
+        #[schemars(with = "String")]
+        member: MemberId,
+        actor: Actor,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -743,6 +801,11 @@ impl Event {
             Event::InviteSent { .. } => "invite.sent.v1",
             Event::InviteResent { .. } => "invite.resent.v1",
             Event::InviteRevoked { .. } => "invite.revoked.v1",
+            Event::TeamCreated { .. } => "team.created.v1",
+            Event::TeamUpdated { .. } => "team.updated.v1",
+            Event::TeamDeleted { .. } => "team.deleted.v1",
+            Event::TeamMemberAdded { .. } => "team.member_added.v1",
+            Event::TeamMemberRemoved { .. } => "team.member_removed.v1",
         }
     }
 
@@ -1055,6 +1118,30 @@ pub(crate) fn samples() -> Vec<Event> {
         },
         Event::InviteRevoked {
             invitation: InvitationId::parse("invitation_01HXYZ").unwrap(),
+            actor: Actor::Member(m.clone()),
+        },
+        Event::TeamCreated {
+            team: TeamId::parse("eng").unwrap(),
+            source: TeamSource::Manual,
+            actor: Actor::Member(m.clone()),
+        },
+        Event::TeamUpdated {
+            team: TeamId::parse("eng").unwrap(),
+            member: Some(m.clone()),
+            actor: Actor::Member(m.clone()),
+        },
+        Event::TeamDeleted {
+            team: TeamId::parse("eng").unwrap(),
+            actor: Actor::Directory,
+        },
+        Event::TeamMemberAdded {
+            team: TeamId::parse("eng").unwrap(),
+            member: m.clone(),
+            actor: Actor::Directory,
+        },
+        Event::TeamMemberRemoved {
+            team: TeamId::parse("eng").unwrap(),
+            member: m.clone(),
             actor: Actor::Member(m),
         },
     ]
@@ -1068,7 +1155,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 50, "add every new variant to samples()");
+        assert_eq!(all.len(), 55, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1152,6 +1239,9 @@ mod tests {
             "app",
             "mode",
             "connection",
+            // Teams (ORY-93 step 4): the team id and where it comes from.
+            "team",
+            "source",
         ];
         fn walk(v: &Value) {
             match v {
