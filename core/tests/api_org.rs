@@ -351,35 +351,6 @@ async fn members_search_and_paging() {
 
 #[tokio::test]
 #[ignore]
-async fn teams_list() {
-    let s = app_store().await;
-    let t = org(&s).await;
-    exec(
-        &s,
-        &t,
-        "insert into teams (tenant_id, id, name) values ($1, 'ops', 'Operations')",
-        &[],
-    )
-    .await;
-    let app = app(s.clone());
-    let (st, v) = call(&app, "GET", "/v1/org/teams", Some((&t, "ann")), None).await;
-    assert_eq!(st, StatusCode::OK, "{v}");
-    assert_eq!(
-        v["items"],
-        json!([
-            { "id": "eng", "name": "eng", "members": 2, "is_admin": false },
-            { "id": "ops", "name": "Operations", "members": 0, "is_admin": false },
-        ])
-    );
-    // The same member id in another tenant sees none of these.
-    let other = tenant();
-    add_member(&s, &other, "ann", "Ann Other", false).await;
-    let (_, v) = call(&app, "GET", "/v1/org/teams", Some((&other, "ann")), None).await;
-    assert_eq!(v["items"], json!([]));
-}
-
-#[tokio::test]
-#[ignore]
 async fn agents_list_shows_my_operator() {
     let s = app_store().await;
     let t = org(&s).await;

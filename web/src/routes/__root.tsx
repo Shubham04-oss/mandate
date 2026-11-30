@@ -16,7 +16,10 @@ export const Route = createRootRoute({
 			},
 			{
 				name: "viewport",
-				content: "width=device-width, initial-scale=1",
+				// edge to edge under a notch (the layouts pad by the safe areas), and an on-screen
+				// keyboard shrinks the page instead of covering the composer
+				content:
+					"width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content",
 			},
 			{
 				title: "oryxa",

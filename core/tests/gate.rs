@@ -263,6 +263,9 @@ async fn seed_team(t: &TenantId, tool: &str) {
     let mut tx = admin_pool().await.begin().await.unwrap();
     for q in [
         "insert into agents (tenant_id, id, kind, owner_team) values ($1, 'tbot', 'team', 'ops')",
+        // Team rows need their team and members (ORY-93 step 4's foreign keys).
+        "insert into teams (tenant_id, id) values ($1, 'ops')",
+        "insert into members (tenant_id, id) values ($1, 'ann'), ($1, 'bob') on conflict do nothing",
         "insert into team_members (tenant_id, team_id, member_id) values ($1, 'ops', 'ann'), ($1, 'ops', 'bob')",
     ] {
         sqlx::query(q)

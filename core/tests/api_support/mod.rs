@@ -145,14 +145,28 @@ pub async fn call(
     who: Option<(&TenantId, &str)>,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
+    let token = match who {
+        // A fresh session per call.
+        Some((t, m)) => Some(sign_in(&app.store, t, m).await),
+        None => None,
+    };
+    call_with(app, method, uri, token.as_deref(), body).await
+}
+
+/// One request with session cookie `token` (`None`: no session), for a session kept across calls.
+pub async fn call_with(
+    app: &App,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let mut req = http::Request::builder()
         .method(method)
         .uri(uri)
         .header("x-mandate", "1")
         .header(http::header::ORIGIN, WEB);
-    if let Some((t, m)) = who {
-        // A fresh session per call.
-        let token = sign_in(&app.store, t, m).await;
+    if let Some(token) = token {
         req = req.header(http::header::COOKIE, format!("mandate_session={token}"));
     }
     let req = match body {

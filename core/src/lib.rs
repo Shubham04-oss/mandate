@@ -17,5 +17,6 @@ pub mod policy;
 pub mod schedules;
 pub mod settings;
 pub mod store;
+pub mod teams;
 pub mod telemetry;
 pub mod tools;

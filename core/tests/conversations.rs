@@ -1444,10 +1444,29 @@ async fn deliver(h: &Harness, t: &TenantId) -> Vec<Outcome> {
 
 /// `deliver`, as if `source` had signed and sent the events.
 async fn deliver_from(h: &Harness, t: &TenantId, source: Source) -> Vec<Outcome> {
+    let (signer, keys) = publisher(source);
+    let resume = consumer("agent-resume", Resume(h.conv.clone()));
+    let mut out = Vec::new();
+    for raw in outcomes(h, t, &signer).await {
+        out.push(
+            resume
+                .process(&h.store, &keys, &raw, OffsetDateTime::now_utc())
+                .await,
+        );
+    }
+    out
+}
+
+/// `source`'s signer, and the keyring that trusts it.
+fn publisher(source: Source) -> (Signer, Keyring) {
     let signer = Signer::new(source, ed25519_dalek::SigningKey::from_bytes(&[7; 32]));
     let mut keys = Keyring::default();
     keys.add(signer.source().clone(), signer.verifying_key());
-    let resume = consumer("agent-resume", Resume(h.conv.clone()));
+    (signer, keys)
+}
+
+/// Every approval outcome in `t`'s outbox, signed by `signer`.
+async fn outcomes(h: &Harness, t: &TenantId, signer: &Signer) -> Vec<Vec<u8>> {
     let mut tx = h.store.begin(t).await.unwrap();
     let rows: Vec<(Uuid, String, Value, OffsetDateTime)> = sqlx::query_as(
         "select id, type, data, created_at from outbox \
@@ -1457,24 +1476,37 @@ async fn deliver_from(h: &Harness, t: &TenantId, source: Source) -> Vec<Outcome>
     .await
     .unwrap();
     drop(tx);
-    let mut out = Vec::new();
-    for (id, ty, data, at) in rows {
-        let env = Envelope {
-            id,
-            source: signer.source().clone(),
-            r#type: EventType::parse(&ty).unwrap(),
-            tenant: t.clone(),
-            occurred_at: at,
-            data,
-        };
-        let raw = serde_json::to_vec(&signer.sign(env).unwrap()).unwrap();
-        out.push(
-            resume
-                .process(&h.store, &keys, &raw, OffsetDateTime::now_utc())
-                .await,
-        );
-    }
-    out
+    rows.into_iter()
+        .map(|(id, ty, data, at)| {
+            let env = Envelope {
+                id,
+                source: signer.source().clone(),
+                r#type: EventType::parse(&ty).unwrap(),
+                tenant: t.clone(),
+                occurred_at: at,
+                data,
+            };
+            serde_json::to_vec(&signer.sign(env).unwrap()).unwrap()
+        })
+        .collect()
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_forged_or_stale_decision_resumes_nothing() {
+    let h = harness().await;
+    let t = tenant();
+    let (_, approval) = asked(&h, &t).await;
+    decide(&h, &t, approval, Decision::Approved).await;
+    let (signer, keys) = publisher(Source::core());
+    let resume = consumer("agent-resume", Resume(h.conv.clone()));
+    let raws = outcomes(&h, &t, &signer).await;
+    assert_eq!(raws.len(), 1);
+    common::untrusted_copies_are_quarantined(&resume, &h.store, &keys, &raws[0]).await;
+    assert!(answers(&h).is_empty());
+    // No copy marked the event handled: the genuine delivery still resumes the turn.
+    assert_eq!(deliver(&h, &t).await, vec![Outcome::Handled]);
+    assert_eq!(answers(&h).len(), 1);
 }
 
 #[tokio::test]

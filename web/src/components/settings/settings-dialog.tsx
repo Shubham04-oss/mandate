@@ -4,6 +4,7 @@ import { type ReactNode, useRef } from "react";
 import { Icon, type IconName } from "#/components/icons/icon.tsx";
 import { AppearanceSection } from "#/components/settings/appearance-section.tsx";
 import { NotificationsSection } from "#/components/settings/notifications-section.tsx";
+import { PeopleSection } from "#/components/settings/people-section.tsx";
 import { ToolsSection } from "#/components/settings/tools-section.tsx";
 import {
 	Dialog,
@@ -18,6 +19,7 @@ const appRoute = getRouteApi("/_app");
 const pages = {
 	appearance: AppearanceSection,
 	notifications: NotificationsSection,
+	people: PeopleSection,
 	tools: ToolsSection,
 } satisfies Record<string, () => ReactNode>;
 
@@ -27,19 +29,13 @@ export const isSettingsSection = (v: unknown): v is SettingsSection =>
 	typeof v === "string" && Object.hasOwn(pages, v);
 
 type Section = {
-	id:
-		| SettingsSection
-		| "account"
-		| "agent"
-		| "organization"
-		| "people"
-		| "teams";
+	id: SettingsSection | "account" | "agent" | "organization" | "teams";
 	label: string;
 	icon: IconName;
 };
 
-// ponytail: Account, Your agent and the organization's sections need the core; they show the
-// shape settings will take until they are built.
+// ponytail: Account, Your agent, Organization and Teams need the core; they show the shape
+// settings will take until they are built.
 const groups = (
 	orgName: string,
 ): { id: string; title: string; sections: Section[] }[] => [
@@ -90,7 +86,9 @@ export function SettingsDialog({
 				if (!open) onSection(undefined);
 			}}
 		>
-			<DialogContent className="h-[min(760px,calc(100dvh-2rem))] w-[min(1080px,calc(100%-2rem))] max-w-none rounded-[28px] max-[720px]:h-dvh max-[720px]:w-full max-[720px]:max-w-full max-[720px]:rounded-none max-[720px]:border-0 min-[721px]:flex-row">
+			{/* On a phone the sections scroll sideways under the close button, which keeps the strip's
+			    colour and fades it out on its left so the two never overlap. */}
+			<DialogContent className="h-[min(760px,calc(100dvh-2rem))] w-[min(1080px,calc(100%-2rem))] max-w-none rounded-[28px] max-[720px]:h-dvh max-[720px]:w-full max-[720px]:max-w-full max-[720px]:rounded-none max-[720px]:border-0 max-[720px]:pb-[env(safe-area-inset-bottom)] min-[721px]:flex-row max-[720px]:[&>[data-slot=dialog-close]]:bg-background max-[720px]:[&>[data-slot=dialog-close]]:shadow-[-14px_0_10px_2px_var(--base)]">
 				<nav
 					aria-label="Settings"
 					className="flex flex-none flex-col gap-4 bg-background px-3 pt-5 pb-3 max-[720px]:flex-row max-[720px]:items-center max-[720px]:gap-1 max-[720px]:overflow-x-auto max-[720px]:pt-3 max-[720px]:pr-14 min-[721px]:m-2 min-[721px]:mr-0 min-[721px]:w-56 min-[721px]:rim min-[721px]:rounded-[22px] min-[721px]:px-2"
@@ -123,7 +121,7 @@ export function SettingsDialog({
 											if (isSettingsSection(item.id)) onSection(item.id);
 										}}
 										className={cn(
-											"flex h-[34px] shrink-0 items-center gap-2.5 rounded-row border-0 bg-transparent px-2.5 text-left text-[13px] text-soft-foreground",
+											"tap-target relative flex h-[34px] shrink-0 items-center gap-2.5 rounded-row border-0 bg-transparent px-2.5 text-left text-[13px] text-soft-foreground",
 											built
 												? "cursor-pointer hover:bg-hover hover:text-foreground"
 												: "cursor-not-allowed opacity-55 max-[720px]:hidden",

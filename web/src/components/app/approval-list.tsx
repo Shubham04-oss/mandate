@@ -87,6 +87,8 @@ export function ApprovalList({
 		setTab(t);
 		setChosen(null);
 		setAt(0);
+		// a tab change also changes the shown ask; focus must stay on the tab, not jump to it
+		refocus.current = false;
 	};
 
 	return (

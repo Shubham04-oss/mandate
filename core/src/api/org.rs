@@ -1,4 +1,4 @@
-//! The organization: its members and teams, and the shapes other routes share.
+//! The organization: its members, and the shapes other routes share. Teams are `api::teams`.
 use crate::api::auth::{AuthError, AuthProvider};
 use crate::api::session::{Session, follow_role};
 use crate::api::{ApiError, ApiState, Input, ratelimit};
@@ -22,7 +22,6 @@ pub fn routes() -> axum::Router<Arc<ApiState>> {
     axum::Router::new()
         .route("/v1/org/members", get(members))
         .route("/v1/org/members/{id}/role", patch(set_role))
-        .route("/v1/org/teams", get(teams))
 }
 
 #[derive(Deserialize)]
@@ -234,28 +233,6 @@ pub(crate) async fn active_role(
         .await?
         .filter(|m| m.active)
         .map(|m| Role::from_workos(&m.role)))
-}
-
-/// `GET /v1/org/teams`. ponytail: `is_admin` is always false; team admins do not exist until
-/// team bots return (on hold).
-async fn teams(State(s): State<Arc<ApiState>>, session: Session) -> Result<Json<Value>, ApiError> {
-    let mut tx = s.store.begin(&session.tenant).await?;
-    let rows: Vec<(String, Option<String>, i64)> = sqlx::query_as(
-        "select t.id, t.name, (select count(*) from team_members tm \
-           where tm.tenant_id = t.tenant_id and tm.team_id = t.id) \
-         from teams t where t.tenant_id = current_setting('mandate.tenant', true) order by t.id",
-    )
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(StoreError::from)?;
-    tx.commit().await.map_err(StoreError::from)?;
-    let items: Vec<Value> = rows
-        .into_iter()
-        .map(|(id, name, n)| {
-            json!({ "id": id, "name": name.unwrap_or_else(|| id.clone()), "members": n, "is_admin": false })
-        })
-        .collect();
-    Ok(Json(json!({ "items": items })))
 }
 
 /// RFC 3339, as every timestamp in the API.
