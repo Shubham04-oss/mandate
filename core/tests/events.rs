@@ -379,10 +379,13 @@ async fn the_trace_runs_from_the_publishing_span_to_the_handler() {
     let provider = SdkTracerProvider::builder()
         .with_simple_exporter(exporter.clone())
         .build();
-    let _traced = tracing::subscriber::set_default(
+    // Global, not scoped: tracing caches a callsite's interest process-wide from the first thread
+    // to reach it, so a parallel test without a subscriber could disable `event.consume` for all.
+    tracing::subscriber::set_global_default(
         tracing_subscriber::Registry::default()
             .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test"))),
-    );
+    )
+    .unwrap();
     let store = app_store().await;
     let signer = Signer::new(Source::core(), key());
     let t = tenant();
