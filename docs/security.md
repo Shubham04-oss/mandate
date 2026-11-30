@@ -163,8 +163,10 @@ logs go to CloudWatch only, as before.
   logs must keep prompt and response bodies off.
 - **Trace context is not trust.** The web app starts a new trace on each state-changing call; a
   browser's `traceparent` is recorded as a link on a new trace,
-  never as the parent; only eve's calls to `/mcp` over the private network may parent a span. The
-  core keeps every span and the collector samples, so no caller decides what is sampled.
+  never as the parent; only eve's calls to `/mcp` over the private network may parent a span, and,
+  for a subscriber's span, a signed event's `traceparent` (the core set it when publishing, and the
+  signature covers it). The core keeps every span and the collector samples, so no caller decides
+  what is sampled.
 - **AI Gateway metadata** (`cf-aig-metadata`) carries ids only: tenant, agent, conversation, trace.
 
 ## Email (ORY-81)

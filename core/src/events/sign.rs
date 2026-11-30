@@ -227,6 +227,7 @@ mod tests {
             tenant: TenantId::parse("t1").unwrap(),
             occurred_at: at,
             data: e.data(),
+            traceparent: None,
         }
     }
 
@@ -363,6 +364,77 @@ mod tests {
                 assert_eq!(r, Err(VerifyError::Stale));
             }
         }
+    }
+
+    const PARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+
+    fn resign(mut v: Value, k: &SigningKey) -> Vec<u8> {
+        v.as_object_mut().unwrap().remove("signature");
+        v["kid"] = kid(&k.verifying_key()).into();
+        let sig = k.sign(canonical(&v).as_bytes());
+        v["signature"] = B64.encode(sig.to_bytes()).into();
+        serde_json::to_vec(&v).unwrap()
+    }
+
+    #[test]
+    fn an_envelope_signed_before_traceparent_existed_still_verifies() {
+        let ring = ring(Source::core(), &key(1));
+        // Exactly the fields the publisher signed before ORY-117.
+        let old = serde_json::json!({
+            "id": Uuid::nil(),
+            "source": "mandate.core",
+            "type": "approval.expired.v1",
+            "tenant": "t1",
+            "occurred_at": "2027-01-15T08:00:00Z",
+            "data": {"approval": Uuid::nil()},
+        });
+        let env = ring.verify(&resign(old, &key(1)), now()).unwrap();
+        assert_eq!(env.traceparent, None);
+        assert_eq!(env.r#type.as_str(), "approval.expired.v1");
+        // And one without a traceparent is still signed over those fields alone.
+        let signer = Signer::new(Source::core(), key(1));
+        let signed = signer
+            .sign(envelope(Source::core(), &samples()[0], now()))
+            .unwrap();
+        assert!(
+            serde_json::to_value(&signed)
+                .unwrap()
+                .get("traceparent")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_traceparent_is_signed() {
+        let signer = Signer::new(Source::core(), key(1));
+        let ring = ring(Source::core(), &key(1));
+        let mut env = envelope(Source::core(), &samples()[0], now());
+        env.traceparent = Some(crate::telemetry::TraceParent::parse(PARENT).unwrap());
+        let signed = signer.sign(env.clone()).unwrap();
+        assert_eq!(ring.verify(&wire(&signed), now()), Ok(env.clone()));
+        let good = serde_json::to_value(&signed).unwrap();
+        assert_eq!(good["traceparent"], PARENT);
+        // Swapped, dropped, or added to an envelope signed without one: refused.
+        let mut swapped = good.clone();
+        swapped["traceparent"] = "00-11111111111111111111111111111111-2222222222222222-01".into();
+        let mut dropped = good.clone();
+        dropped.as_object_mut().unwrap().remove("traceparent");
+        env.traceparent = None;
+        let mut added = serde_json::to_value(signer.sign(env).unwrap()).unwrap();
+        added["traceparent"] = PARENT.into();
+        for bad in [swapped, dropped, added] {
+            assert_eq!(
+                ring.verify(&serde_json::to_vec(&bad).unwrap(), now()),
+                Err(VerifyError::BadSignature)
+            );
+        }
+        // Signed, but not a canonical traceparent: not decoded.
+        let mut odd = good;
+        odd["traceparent"] = "00-0AF7651916CD43DD8448EB211C80319C-B7AD6B7169203331-01".into();
+        assert_eq!(
+            ring.verify(&resign(odd, &key(1)), now()),
+            Err(VerifyError::Undecodable)
+        );
     }
 
     #[test]

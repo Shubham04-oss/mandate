@@ -2,7 +2,7 @@
 //! process when no bus is configured. At least once; consumers deduplicate.
 use super::consume::{Consumer, Outcome};
 use super::sign::{Keyring, SignedEnvelope, Signer};
-use super::{Envelope, EventType};
+use super::{Envelope, EventType, TraceParent};
 use crate::ids::TenantId;
 use crate::store::{Store, StoreError};
 use async_trait::async_trait;
@@ -142,8 +142,16 @@ pub async fn publish_pending(
         .execute(&mut *tx)
         .await
         .map_err(StoreError::from)?;
-    let rows: Vec<(String, Uuid, String, serde_json::Value, OffsetDateTime)> = sqlx::query_as(
-        "select tenant_id, id, type, data, created_at from outbox \
+    type Row = (
+        String,
+        Uuid,
+        String,
+        serde_json::Value,
+        OffsetDateTime,
+        Option<String>,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        "select tenant_id, id, type, data, created_at, traceparent from outbox \
          where sent_at is null order by seq limit $1 for update",
     )
     .bind(BATCH)
@@ -155,7 +163,7 @@ pub async fn publish_pending(
     }
     let mut batch = Vec::with_capacity(rows.len());
     let mut ids = Vec::with_capacity(rows.len());
-    for (tenant, id, ty, data, at) in rows {
+    for (tenant, id, ty, data, at, traceparent) in rows {
         let env = Envelope {
             id,
             source: signer.source().clone(),
@@ -163,6 +171,8 @@ pub async fn publish_pending(
             tenant: TenantId::parse(&tenant).map_err(|_| PublishError::Row(id))?,
             occurred_at: at,
             data,
+            // Telemetry never holds up an event: a bad one only loses the trace.
+            traceparent: traceparent.and_then(|t| TraceParent::parse(&t).ok()),
         };
         batch.push(signer.sign(env).ok_or(PublishError::Row(id))?);
         ids.push(id);

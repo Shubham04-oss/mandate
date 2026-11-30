@@ -33,6 +33,12 @@ request ─► core: state change + events::publish(tx) ─► outbox (same tran
 7. **Every subscriber is observable:** an alarm when its dead-letter queue holds anything, and one
    when its oldest message is older than 15 minutes (a consumer that is stuck, not only failing).
 
+**One trace.** `events::publish` stores the current span's W3C `traceparent` with the event (ORY-117);
+the publisher signs it into the envelope, and the consumer kit runs each handler in a span named
+`<consumer> <type>` whose parent it is, so a request, its events and their subscribers form one
+trace. It holds ids only and is covered by the signature. An envelope without one (published
+outside a trace, or from before it existed) verifies as before and starts a new trace.
+
 The JSON Schema of every type is `schema/events/v1.json` (generated from `core/src/events/mod.rs`
 with `MANDATE_WRITE_SCHEMA=1`; a test keeps it current).
 

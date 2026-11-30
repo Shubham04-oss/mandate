@@ -576,6 +576,7 @@ pub(crate) mod tests {
             tenant: TenantId::parse("acme").unwrap(),
             occurred_at: OffsetDateTime::UNIX_EPOCH,
             data: event.data(),
+            traceparent: None,
         }
     }
 

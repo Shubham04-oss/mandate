@@ -26,6 +26,13 @@
     "signature": {
       "description": "Ed25519 over the canonical JSON (sorted keys, no whitespace) of every other field,\nbase64url without padding.",
       "type": "string"
+    },
+    "traceparent": {
+      "description": "W3C `traceparent` of the span that published the event (ids only); absent on events\npublished outside a trace and on events from before it existed.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

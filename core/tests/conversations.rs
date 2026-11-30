@@ -1485,6 +1485,7 @@ async fn outcomes(h: &Harness, t: &TenantId, signer: &Signer) -> Vec<Vec<u8>> {
                 tenant: t.clone(),
                 occurred_at: at,
                 data,
+                traceparent: None,
             };
             serde_json::to_vec(&signer.sign(env).unwrap()).unwrap()
         })

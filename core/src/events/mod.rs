@@ -16,6 +16,7 @@ use crate::composio::{App, Mode};
 use crate::ids::{AgentId, InvitationId, MemberId, SpaceId, TeamId, TenantId};
 pub use crate::policy::RunMode;
 use crate::store::{StoreError, Tx};
+pub use crate::telemetry::TraceParent;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt;
@@ -115,6 +116,10 @@ pub struct Envelope {
     #[serde(with = "time::serde::rfc3339")]
     pub occurred_at: OffsetDateTime,
     pub data: serde_json::Value,
+    /// The publishing span, so a subscriber's span joins its trace. Left out when absent, so an
+    /// envelope without one signs and verifies exactly as before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traceparent: Option<TraceParent>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -845,16 +850,18 @@ impl Event {
 
 /// Writes the event to the outbox (and a lifecycle event to `lifecycle_log`) in the caller's
 /// transaction, so it is published exactly when the change commits. The tenant is the
-/// transaction's; a transaction without one fails.
+/// transaction's; a transaction without one fails. The current span's `traceparent` goes with it.
 pub async fn publish(tx: &mut Tx, event: Event) -> Result<(), StoreError> {
     let id = Uuid::new_v4();
+    let traceparent = TraceParent::current();
     sqlx::query(
-        "insert into outbox (tenant_id, id, type, data) \
-         values (nullif(current_setting('mandate.tenant', true), ''), $1, $2, $3)",
+        "insert into outbox (tenant_id, id, type, data, traceparent) \
+         values (nullif(current_setting('mandate.tenant', true), ''), $1, $2, $3, $4)",
     )
     .bind(id)
     .bind(event.event_type())
     .bind(sqlx::types::Json(event.data()))
+    .bind(traceparent.as_ref().map(TraceParent::as_str))
     .execute(&mut **tx)
     .await?;
     if let Some((member, actor)) = event.lifecycle() {
@@ -894,6 +901,9 @@ struct Wire {
     /// Ed25519 over the canonical JSON (sorted keys, no whitespace) of every other field,
     /// base64url without padding.
     signature: String,
+    /// W3C `traceparent` of the span that published the event (ids only); absent on events
+    /// published outside a trace and on events from before it existed.
+    traceparent: Option<String>,
     #[serde(flatten)]
     event: Event,
 }
@@ -1276,6 +1286,7 @@ mod tests {
                 tenant: TenantId::parse("t1").unwrap(),
                 occurred_at: OffsetDateTime::UNIX_EPOCH,
                 data: e.data(),
+                traceparent: None,
             };
             assert_eq!(Event::from_envelope(&env).unwrap(), e);
         }
@@ -1306,6 +1317,7 @@ mod tests {
                 tenant: TenantId::parse("t1").unwrap(),
                 occurred_at: OffsetDateTime::UNIX_EPOCH,
                 data: data.clone(),
+                traceparent: None,
             };
             let e = Event::from_envelope(&env).unwrap();
             // Absent optional fields stay absent on the way back out.
