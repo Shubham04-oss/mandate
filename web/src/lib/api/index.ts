@@ -24,12 +24,25 @@ export type Org = {
 	summary: { people: number; agents: number } | null;
 };
 export type TeamRef = { id: string; name: string };
+/** Who may approve a team bot's requests: anyone in the team, or only its approvers. */
+export type TeamApprovals = "any_member" | "approvers";
+/** A team in the list (core/src/api/teams.rs `list`). */
 export type Team = {
 	id: string;
 	name: string;
+	/** Made in Mandate, or synced from a directory, whose name and members are the directory's. */
+	source: "manual" | "directory";
 	members: number;
+	approvals: TeamApprovals;
+	/** The viewer is this team's admin. */
 	is_admin: boolean;
+	/** The core's hint that the viewer may manage this team (org admin or team admin). */
+	can_manage: boolean;
 };
+export type TeamRole = "member" | "admin";
+export type TeamMember = Person & { role: TeamRole; approver: boolean };
+/** One team with its members (core/src/api/teams.rs `detail_view`). */
+export type TeamDetail = Omit<Team, "members"> & { members: TeamMember[] };
 /** An org role, as WorkOS holds it (core/src/events `Role`). */
 export type Role = "owner" | "admin" | "member";
 export type Me = {
@@ -524,6 +537,50 @@ export const api = {
 		remove: (id: string) =>
 			call<void>("DELETE", `/v1/org/members/${encodeURIComponent(id)}`),
 		teams: () => call<{ items: Team[] }>("GET", "/v1/org/teams"),
+		/** Teams (core/src/api/teams.rs). A directory team answers 409 to name and membership
+		 * changes; only org owners and admins create or delete; a team admin manages their own. */
+		team: {
+			get: (id: string) =>
+				call<TeamDetail>("GET", `/v1/org/teams/${encodeURIComponent(id)}`),
+			/** 409 when another team has the name (any case). */
+			create: (name: string) =>
+				call<TeamDetail>("POST", "/v1/org/teams", { name }),
+			update: (
+				id: string,
+				change: { name?: string; approvals?: TeamApprovals },
+			) =>
+				call<TeamDetail>(
+					"PATCH",
+					`/v1/org/teams/${encodeURIComponent(id)}`,
+					change,
+				),
+			/** Its bots are disabled, and their grants and unspent approvals go with it. */
+			delete: (id: string) =>
+				call<void>("DELETE", `/v1/org/teams/${encodeURIComponent(id)}`),
+			/** 404 for someone not in the org; 409 if already in the team. */
+			addMember: (id: string, member: string) =>
+				call<TeamMember>(
+					"POST",
+					`/v1/org/teams/${encodeURIComponent(id)}/members`,
+					{ member },
+				),
+			/** Choosing an approver makes the team's approvals approvers-only. */
+			setMember: (
+				id: string,
+				member: string,
+				change: { role?: TeamRole; approver?: boolean },
+			) =>
+				call<TeamMember>(
+					"PATCH",
+					`/v1/org/teams/${encodeURIComponent(id)}/members/${encodeURIComponent(member)}`,
+					change,
+				),
+			removeMember: (id: string, member: string) =>
+				call<void>(
+					"DELETE",
+					`/v1/org/teams/${encodeURIComponent(id)}/members/${encodeURIComponent(member)}`,
+				),
+		},
 		/** Owners and admins only; only an owner invites, resends or revokes an owner. */
 		invites: {
 			list: () => call<{ items: Invite[] }>("GET", "/v1/org/invites"),
