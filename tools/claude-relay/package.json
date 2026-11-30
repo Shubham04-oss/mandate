@@ -1,0 +1,13 @@
+{
+  "name": "claude-relay",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "deploy": "wrangler deploy"
+  },
+  "engines": { "node": ">=24" },
+  "devDependencies": {
+    "wrangler": "^4.70.0"
+  }
+}
