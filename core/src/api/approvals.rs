@@ -7,7 +7,7 @@ use crate::api::{ApiError, ApiState};
 use crate::channels::ChannelKind;
 use crate::events::{self, Event};
 use crate::ids::{AgentId, MemberId, TenantId, ToolId};
-use crate::store::{self, AuditEntry, Store, StoreError, Tx};
+use crate::store::{self, AuditEntry, Store, StoreError, Tx, team_approver};
 use axum::Json;
 use axum::extract::{Path, Query, State as Ax};
 use axum::routing::{get, post};
@@ -78,12 +78,16 @@ pub enum DecideError {
     Store(#[from] StoreError),
 }
 
-/// Who would decide if agent `g` were enabled: its owner for a personal agent, or a member of the
-/// owning team other than the requester. `a` is the approvals row alias, `$2` the member.
+/// Who would decide if agent `g` were enabled: its owner for a personal agent, or for a team bot
+/// a team approver (any member until the team chooses approvers) other than the requester. `a`
+/// is the approvals row alias, `$2` the member.
 macro_rules! decider {
     () => {
-        "(g.owner_member = $2 or (a.requested_by <> $2 and exists (select 1 from team_members tm \
-         where tm.tenant_id = a.tenant_id and tm.team_id = g.owner_team and tm.member_id = $2)))"
+        concat!(
+            "(g.owner_member = $2 or (a.requested_by <> $2 and ",
+            team_approver!("$2"),
+            "))"
+        )
     };
 }
 /// Who may decide: a decider of the approval's agent; never for a disabled agent.
@@ -232,7 +236,7 @@ pub async fn decide_approval(
 }
 
 /// Why `by` could not decide: hidden from them (404), their agent disabled (409), not theirs to
-/// decide (403), or no longer pending (409).
+/// decide (403: a team member who is not an approver, or the requester), or no longer pending (409).
 async fn why_not(
     tx: &mut Tx,
     approval: Uuid,
@@ -242,10 +246,11 @@ async fn why_not(
     // A missing agent row counts as disabled.
     let (may, visible, disabled): (bool, bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select {MAY_DECIDE}, a.requested_by = $2 or exists (select 1 from agents g \
-         where g.tenant_id = a.tenant_id and g.id = a.agent and {}), \
+         where g.tenant_id = a.tenant_id and g.id = a.agent and (g.owner_member = $2 \
+           or exists (select 1 from team_members tm where tm.tenant_id = g.tenant_id \
+             and tm.team_id = g.owner_team and tm.member_id = $2))), \
          coalesce((select g.disabled from agents g where g.tenant_id = a.tenant_id and g.id = a.agent), true) \
-         from approvals a where a.tenant_id = current_setting('mandate.tenant', true) and a.id = $1",
-        decider!()
+         from approvals a where a.tenant_id = current_setting('mandate.tenant', true) and a.id = $1"
     )))
     .bind(approval)
     .bind(by.as_str())

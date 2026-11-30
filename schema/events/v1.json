@@ -26,6 +26,13 @@
     "signature": {
       "description": "Ed25519 over the canonical JSON (sorted keys, no whitespace) of every other field,\nbase64url without padding.",
       "type": "string"
+    },
+    "traceparent": {
+      "description": "W3C `traceparent` of the span that published the event (ids only); absent on events\npublished outside a trace and on events from before it existed.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [
@@ -1666,6 +1673,200 @@
         "type",
         "data"
       ]
+    },
+    {
+      "description": "`asker` said a mention means this node (ORY-110); the mention itself never leaves.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "directory.pick_confirmed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "asker": {
+              "type": "string"
+            },
+            "target_kind": {
+              "$ref": "#/$defs/Kind"
+            },
+            "target": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "asker",
+            "target_kind",
+            "target"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "team.created.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "team": {
+              "type": "string"
+            },
+            "source": {
+              "$ref": "#/$defs/TeamSource"
+            },
+            "actor": {
+              "$ref": "#/$defs/Actor"
+            }
+          },
+          "required": [
+            "team",
+            "source",
+            "actor"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "Renamed, or its approvals rule changed; with `member`, that member's team role or approver flag.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "team.updated.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "team": {
+              "type": "string"
+            },
+            "member": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "actor": {
+              "$ref": "#/$defs/Actor"
+            }
+          },
+          "required": [
+            "team",
+            "actor"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "Its members, grants and bots' approvals are gone and its bots disabled, in the same transaction.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "team.deleted.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "team": {
+              "type": "string"
+            },
+            "actor": {
+              "$ref": "#/$defs/Actor"
+            }
+          },
+          "required": [
+            "team",
+            "actor"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "team.member_added.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "team": {
+              "type": "string"
+            },
+            "member": {
+              "type": "string"
+            },
+            "actor": {
+              "$ref": "#/$defs/Actor"
+            }
+          },
+          "required": [
+            "team",
+            "member",
+            "actor"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "Not published when a member leaves the org: `member.removed.v1` covers all their teams.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "team.member_removed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "team": {
+              "type": "string"
+            },
+            "member": {
+              "type": "string"
+            },
+            "actor": {
+              "$ref": "#/$defs/Actor"
+            }
+          },
+          "required": [
+            "team",
+            "member",
+            "actor"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
     }
   ],
   "$defs": {
@@ -1909,6 +2110,22 @@
         "cancelled",
         "expired",
         "failed"
+      ]
+    },
+    "Kind": {
+      "type": "string",
+      "enum": [
+        "member",
+        "agent",
+        "team"
+      ]
+    },
+    "TeamSource": {
+      "description": "Where a team comes from: made in Mandate, or a directory group (name and members read-only).",
+      "type": "string",
+      "enum": [
+        "manual",
+        "directory"
       ]
     }
   }

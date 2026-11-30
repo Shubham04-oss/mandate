@@ -9,6 +9,8 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::Duration;
 use time::OffsetDateTime;
+use tracing::{Instrument, Span};
+use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HandlerError {
@@ -81,13 +83,35 @@ impl Consumer {
             Ok(env) => env,
             Err(reason) => return self.quarantine(store, raw, reason).await,
         };
-        match self.handle(store, &env).await {
-            Ok(o) => o,
-            Err(e) => {
-                tracing::warn!(consumer = self.name, event = %env.id, error = %e, "event handler failed");
-                Outcome::Failed
+        async {
+            match self.handle(store, &env).await {
+                Ok(o) => o,
+                Err(e) => {
+                    tracing::warn!(consumer = self.name, event = %env.id, error = %e, "event handler failed");
+                    Outcome::Failed
+                }
             }
         }
+        .instrument(self.span(&env))
+        .await
+    }
+
+    /// One span per delivery, a child of the span that published the event. The envelope's
+    /// `traceparent` was signed with it by a trusted source, so unlike a caller's header it may
+    /// parent. Keys the telemetry collector allows (infra/envs/dev/ecs.tf).
+    fn span(&self, env: &Envelope) -> Span {
+        let span = tracing::info_span!(
+            "event.consume",
+            otel.name = %format_args!("{} {}", self.name, env.r#type),
+            otel.kind = "consumer",
+            "tenant.id" = env.tenant.as_str(),
+            "event.id" = %env.id,
+        );
+        if let Some(tp) = &env.traceparent {
+            // Fails only once the span has started, which it hasn't.
+            let _ = span.set_parent(tp.context());
+        }
+        span
     }
 
     async fn handle(&self, store: &Store, env: &Envelope) -> Result<Outcome, HandlerError> {
@@ -189,5 +213,89 @@ impl Consumer {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::{EventType, Source, TraceParent};
+    use crate::ids::TenantId;
+    use opentelemetry::trace::{SpanId, TraceId, TracerProvider as _};
+    use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SpanData};
+    use tracing::subscriber::with_default;
+    use tracing_subscriber::Registry;
+    use tracing_subscriber::layer::SubscriberExt;
+    use uuid::Uuid;
+
+    const PARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+
+    struct Nothing;
+
+    #[async_trait]
+    impl Handler for Nothing {
+        async fn handle(&self, _: &mut Tx, _: &Envelope) -> Result<(), HandlerError> {
+            Ok(())
+        }
+    }
+
+    fn env(traceparent: Option<&str>) -> Envelope {
+        Envelope {
+            id: Uuid::from_u128(7),
+            source: Source::core(),
+            r#type: EventType::parse("approval.decided.v1").unwrap(),
+            tenant: TenantId::parse("acme").unwrap(),
+            occurred_at: OffsetDateTime::UNIX_EPOCH,
+            data: serde_json::json!({}),
+            traceparent: traceparent.map(|t| TraceParent::parse(t).unwrap()),
+        }
+    }
+
+    /// The span `consumer.span` makes for `env`, as exported.
+    fn consumed(env: &Envelope) -> SpanData {
+        let exporter = InMemorySpanExporter::default();
+        let provider = SdkTracerProvider::builder()
+            .with_simple_exporter(exporter.clone())
+            .build();
+        let subscriber =
+            Registry::default().with(crate::telemetry::span_layer(provider.tracer("test")));
+        with_default(subscriber, || {
+            consumer("agent-resume", Nothing).span(env).in_scope(|| {});
+        });
+        provider.force_flush().unwrap();
+        let mut spans = exporter.get_finished_spans().unwrap();
+        assert_eq!(spans.len(), 1, "{spans:?}");
+        spans.remove(0)
+    }
+
+    #[test]
+    fn the_handler_span_is_a_child_of_the_publishing_span() {
+        let span = consumed(&env(Some(PARENT)));
+        assert_eq!(
+            span.span_context.trace_id(),
+            TraceId::from_hex("0af7651916cd43dd8448eb211c80319c").unwrap()
+        );
+        assert_eq!(
+            span.parent_span_id,
+            SpanId::from_hex("b7ad6b7169203331").unwrap()
+        );
+        assert_eq!(span.name, "agent-resume approval.decided.v1");
+        assert_eq!(span.span_kind, opentelemetry::trace::SpanKind::Consumer);
+        let attr = |k: &str| {
+            span.attributes
+                .iter()
+                .find(|kv| kv.key.as_str() == k)
+                .map(|kv| kv.value.to_string())
+        };
+        assert_eq!(attr("tenant.id").as_deref(), Some("acme"));
+        assert_eq!(attr("event.id"), Some(Uuid::from_u128(7).to_string()));
+    }
+
+    #[test]
+    fn without_a_traceparent_the_handler_span_starts_a_trace() {
+        let span = consumed(&env(None));
+        assert_eq!(span.parent_span_id, SpanId::INVALID);
+        assert!(span.span_context.is_valid());
+        assert!(span.links.links.is_empty());
     }
 }

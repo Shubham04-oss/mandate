@@ -786,6 +786,8 @@ run "each_consumer_has_a_fifo_queue_with_a_dead_letter_queue" {
       "organization.created.v1", "member.signed_up.v1", "member.signed_in.v1", "organization.chosen.v1",
       "setting.changed.v1", "email.sent.v1", "email.bounced.v1", "email.complained.v1",
       "invite.sent.v1", "invite.resent.v1", "invite.revoked.v1",
+      "team.created.v1", "team.updated.v1", "team.deleted.v1", "team.member_added.v1",
+      "team.member_removed.v1",
       "channel.installed.v1", "channel.updated.v1", "channel.removed.v1", "channel_identity.linked.v1",
       "channel_identity.unlinked.v1", "conversation.session_replaced.v1", "conversation.joined.v1",
       "approval.expired.v1", "notification.sent.v1", "message.withheld.v1",
@@ -794,7 +796,7 @@ run "each_consumer_has_a_fifo_queue_with_a_dead_letter_queue" {
       "member_request.answered.v1", "member_request.declined.v1", "member_request.expired.v1",
       "member_request.cancelled.v1", "tool_task.created.v1", "tool_task.completed.v1",
       "tool_app.enabled.v1", "tool_app.updated.v1", "tool_app.disabled.v1",
-      "tool_connection.created.v1", "tool_connection.removed.v1",
+      "tool_connection.created.v1", "tool_connection.removed.v1", "directory.pick_confirmed.v1",
     ]) && awscc_eventsv2_subscriber.consumer["posthog"].filter_configuration.filters[0].scope == "SYSTEM_METADATA"
     error_message = "posthog receives every core event type, matched on the trusted detail type"
   }

@@ -144,6 +144,12 @@ Owns every decision and every credential path. Modes of one binary (`mandate ser
   No custom domain. The web app never calls WorkOS directly. *Updated by the owner (2026-11-21):*
   passwords, password reset and two-step (TOTP) are in v1 too, matching the designed screens; the
   core passes typed passwords to WorkOS and never stores them.
+- **Teams.** A team comes from a directory group (SCIM; its name and members read-only in Mandate)
+  or is made in Mandate by an org owner or admin; both kinds live side by side. Each member of a
+  team is a `member` or a team `admin`, and may be an approver. Team admins manage their own team;
+  once a team chooses approvers, only they decide its bots' approvals (never the requester).
+  Routes are `/v1/org/teams`; changes publish `team.*` events. Teams are also the primary unit the
+  identity resolver (ORY-110) searches: a member's teams are one index lookup on `team_members`.
 - **Policy layers.** Platform policies are Cedar files in the repo, proven by SymCC in CI. Tenant
   settings are data chosen from templates (no raw Cedar in v1) and enter evaluation as entities and
   context. Grants are data, not policy. SymCC proves the platform invariants hold for any grant or

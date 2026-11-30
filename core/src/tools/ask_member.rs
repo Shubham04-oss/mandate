@@ -218,6 +218,9 @@ impl Tool for AskMember {
     fn grant(&self) -> GrantRule {
         GrantRule::Builtin(settings::Name::ToolsAskMember, Standing::Always)
     }
+    fn recipients(&self, args: &Value) -> Vec<MemberId> {
+        ask_args(args).map(|(m, _)| vec![m]).unwrap_or_default()
+    }
     fn validate(&self, args: &Value) -> Result<(), ToolError> {
         ask_args(args).map(drop)
     }

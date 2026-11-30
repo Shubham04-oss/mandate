@@ -70,13 +70,35 @@
   invitation email must stay switched off in its dashboard (it is, since 2026-11-29); the invitation
   email comes from Mandate's email path (ORY-60), so no one gets two.
 
+## Teams (ORY-93 step 4)
+
+- **Who manages a team** is read from the database in the request's transaction, never from the
+  session: org owners and admins manage every team, and only they create or delete one; a team
+  admin (a Mandate role on `team_members`) renames their own team, adds and removes its members,
+  and sets its admins, approvers and approvals rule. Members get 403. An org admin demoted in
+  WorkOS keeps these rights until the session re-check follows the role (at most 5 minutes, or 1
+  hour while WorkOS is down), as for every admin route.
+- **Directory teams** keep their name and members in the directory: changing either here answers
+  409. Their admins, approvers and approvals rule are Mandate's. The directory sync never takes
+  over or deletes a team made in Mandate, even if a group's id maps to the same team id.
+- **Who approves for a team bot:** any team member but the requester, until the team chooses
+  approvers; from then on only approvers, and still never the requester. Choosing an approver
+  switches the team to approvers-only, and only an explicit change switches it back, so the last
+  approver leaving the team or the org leaves nobody able to decide (fail closed) rather than
+  everybody. The rule is checked when an approval is decided and again when it is spent, so an
+  approver who loses the flag in between cannot spend it. Emails and cards go to exactly that set.
+- **Another org's** team or member reads as not found. Adding a member checks they are still in the
+  org, and a foreign key closes the race with a removal under way: the add waits for it, then fails.
+  A changed team's row is locked for the transaction, so changes to one team never interleave.
+- Each person makes at most 60 team changes a minute. Team events carry ids only.
+
 ## Removal
 
 - A member leaves one way, whatever noticed it (a directory event, a WorkOS membership event in the
   60-second sync, or the session re-check), in one transaction: grants to them and to their personal agent, their unspent
   approvals (asked for or given), their team rows and sessions go, their personal agent is disabled,
-  their linked channel accounts are unlinked, their Composio app connections are deleted, and
-  `member.removed.v1` is published. A turn token
+  their linked channel accounts are unlinked, their Composio app connections are deleted, their
+  directory node, edges and picks are deleted, and `member.removed.v1` is published. A turn token
   for a removed member is neither renewed nor re-minted, and the gate refuses its next tool call. Removal needs WorkOS's current answer for that user in that
   org: an old event for someone active again, or an outage, removes no one.
 - A user deleted outright in WorkOS (`user.deleted` in the sync, ORY-96) leaves every tenant
@@ -163,8 +185,10 @@ logs go to CloudWatch only, as before.
   logs must keep prompt and response bodies off.
 - **Trace context is not trust.** The web app starts a new trace on each state-changing call; a
   browser's `traceparent` is recorded as a link on a new trace,
-  never as the parent; only eve's calls to `/mcp` over the private network may parent a span. The
-  core keeps every span and the collector samples, so no caller decides what is sampled.
+  never as the parent; only eve's calls to `/mcp` over the private network may parent a span, and,
+  for a subscriber's span, a signed event's `traceparent` (the core set it when publishing, and the
+  signature covers it). The core keeps every span and the collector samples, so no caller decides
+  what is sampled.
 - **AI Gateway metadata** (`cf-aig-metadata`) carries ids only: tenant, agent, conversation, trace.
 
 ## Email (ORY-81)
@@ -375,6 +399,29 @@ key and Composio's account ids.
 - **Errors carry no Composio text.** Composio's statuses reach the agent as fixed reasons and the
   operator log by status only; an app's own refusal reaches the agent cut to 500 characters. Results
   are cut at 32 KiB. Tool results are not screened for injection in this phase.
+
+## Directory (ORY-110)
+
+The identity resolver ([design](superpowers/specs/2026-11-30-identity-resolver-design.md)) decides
+who a name means, never access: every call it leads to still goes through the gate.
+
+- **Tenant on everything.** Nodes, edges and picks carry `tenant_id` with forced RLS, and every query
+  also filters by the transaction's tenant; ids are parsed before SQL. Another tenant's id reads as
+  not found, and can't be chosen.
+- **Name, role and team only.** Every result, to agents and the web, carries ids, names, the org
+  role and teams (an agent's kind and owner); never an email, a WorkOS id, a channel account or
+  availability.
+- **Gone with the person.** Triggers on `members`, `agents` and `teams` keep the nodes; deleting a
+  member or a team deletes their node, edges and picks in the same statement, so in the removal's
+  transaction. Disabled agents are never returned.
+- **Learning is per asker and bounded.** A confirmed pick is the asker's own (decision 6), and only a
+  node the mention matches for that asker can be chosen, so an agent can't teach the graph a name.
+- **Sharing lends nothing.** A `shared` edge is data the resolver shows; the gate never reads it.
+  Using a shared agent (ORY-111) will run as the user, never with the owner's grants or credentials.
+- **Never guess on an action.** A call that is not a read and names a member (`ask_member`) whom the
+  speaker's agent was only given as a medium-confidence pick, in this conversation in the last day,
+  answers `confirm_recipient` and does not run. This guards against mistakes, not a compromised eve
+  (which could confirm on its own); the gate decides the call either way.
 
 ## What a compromise of each part can do
 

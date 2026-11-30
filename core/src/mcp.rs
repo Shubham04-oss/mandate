@@ -163,6 +163,13 @@ impl ServerHandler for Mcp {
             .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
         // The effect of these exact args: the same tool can be Read for one call and External for another.
         let effect = tool.effect(&args);
+        // An action on a recipient the resolver only guessed confirms them first (ORY-110).
+        if effect != Effect::Read
+            && let Some(stop) = confirm_recipient(s, &who, &tool.recipients(&args)).await
+        {
+            tracing::info!(tool = %id, "recipient to confirm");
+            return Ok(stop.into());
+        }
         let now = OffsetDateTime::now_utc();
         let rule = tool.grant();
         let outcome = authorize_tool(&s.store, &s.policy, &who, &id, &rule, effect, &args, now);
@@ -202,6 +209,40 @@ impl ServerHandler for Mcp {
             }
         };
         Ok(result.into())
+    }
+}
+
+/// `Some` answer to give instead of running the call: `confirm_recipient`, or a failure to check,
+/// which fails closed.
+async fn confirm_recipient(
+    s: &AppState,
+    who: &Assertion,
+    recipients: &[crate::ids::MemberId],
+) -> Option<CallToolResult> {
+    let member = who.speaker()?;
+    if recipients.is_empty() {
+        return None;
+    }
+    let asker = crate::directory::Asker {
+        member: member.clone(),
+        agent: Some(who.agent.clone()),
+        conversation: who.conversation,
+        space: who.space.clone(),
+    };
+    let checked = async {
+        let mut tx = s.store.begin(&who.tenant).await?;
+        let v = crate::directory::confirm_recipient(&mut tx, &asker, recipients).await?;
+        tx.commit().await?;
+        Ok::<_, StoreError>(v)
+    };
+    match checked.await {
+        Ok(v) => v.map(CallToolResult::structured),
+        Err(error) => {
+            tracing::warn!(%error, "recipient check failed");
+            Some(CallToolResult::error(vec![ContentBlock::text(
+                "the tool failed",
+            )]))
+        }
     }
 }
 

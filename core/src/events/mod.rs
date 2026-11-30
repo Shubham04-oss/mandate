@@ -13,9 +13,10 @@ pub use run::start;
 
 pub use crate::channels::ChannelKind;
 use crate::composio::{App, Mode};
-use crate::ids::{AgentId, InvitationId, MemberId, SpaceId, TenantId};
+use crate::ids::{AgentId, InvitationId, MemberId, SpaceId, TeamId, TenantId};
 pub use crate::policy::RunMode;
 use crate::store::{StoreError, Tx};
+pub use crate::telemetry::TraceParent;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt;
@@ -115,6 +116,10 @@ pub struct Envelope {
     #[serde(with = "time::serde::rfc3339")]
     pub occurred_at: OffsetDateTime,
     pub data: serde_json::Value,
+    /// The publishing span, so a subscriber's span joins its trace. Left out when absent, so an
+    /// envelope without one signs and verifies exactly as before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traceparent: Option<TraceParent>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -173,6 +178,23 @@ impl Role {
     /// Owners can do everything admins can.
     pub fn is_admin(self) -> bool {
         matches!(self, Role::Owner | Role::Admin)
+    }
+}
+
+/// Where a team comes from: made in Mandate, or a directory group (name and members read-only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamSource {
+    Manual,
+    Directory,
+}
+
+impl TeamSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TeamSource::Manual => "manual",
+            TeamSource::Directory => "directory",
+        }
     }
 }
 
@@ -684,6 +706,55 @@ pub enum Event {
         invitation: InvitationId,
         actor: Actor,
     },
+    /// `asker` said a mention means this node (ORY-110); the mention itself never leaves.
+    #[serde(rename = "directory.pick_confirmed.v1")]
+    DirectoryPickConfirmed {
+        #[schemars(with = "String")]
+        asker: MemberId,
+        target_kind: crate::directory::Kind,
+        target: String,
+    },
+    #[serde(rename = "team.created.v1")]
+    TeamCreated {
+        #[schemars(with = "String")]
+        team: TeamId,
+        source: TeamSource,
+        actor: Actor,
+    },
+    /// Renamed, or its approvals rule changed; with `member`, that member's team role or approver flag.
+    #[serde(rename = "team.updated.v1")]
+    TeamUpdated {
+        #[schemars(with = "String")]
+        team: TeamId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<String>")]
+        member: Option<MemberId>,
+        actor: Actor,
+    },
+    /// Its members, grants and bots' approvals are gone and its bots disabled, in the same transaction.
+    #[serde(rename = "team.deleted.v1")]
+    TeamDeleted {
+        #[schemars(with = "String")]
+        team: TeamId,
+        actor: Actor,
+    },
+    #[serde(rename = "team.member_added.v1")]
+    TeamMemberAdded {
+        #[schemars(with = "String")]
+        team: TeamId,
+        #[schemars(with = "String")]
+        member: MemberId,
+        actor: Actor,
+    },
+    /// Not published when a member leaves the org: `member.removed.v1` covers all their teams.
+    #[serde(rename = "team.member_removed.v1")]
+    TeamMemberRemoved {
+        #[schemars(with = "String")]
+        team: TeamId,
+        #[schemars(with = "String")]
+        member: MemberId,
+        actor: Actor,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -743,6 +814,12 @@ impl Event {
             Event::InviteSent { .. } => "invite.sent.v1",
             Event::InviteResent { .. } => "invite.resent.v1",
             Event::InviteRevoked { .. } => "invite.revoked.v1",
+            Event::DirectoryPickConfirmed { .. } => "directory.pick_confirmed.v1",
+            Event::TeamCreated { .. } => "team.created.v1",
+            Event::TeamUpdated { .. } => "team.updated.v1",
+            Event::TeamDeleted { .. } => "team.deleted.v1",
+            Event::TeamMemberAdded { .. } => "team.member_added.v1",
+            Event::TeamMemberRemoved { .. } => "team.member_removed.v1",
         }
     }
 
@@ -782,16 +859,18 @@ impl Event {
 
 /// Writes the event to the outbox (and a lifecycle event to `lifecycle_log`) in the caller's
 /// transaction, so it is published exactly when the change commits. The tenant is the
-/// transaction's; a transaction without one fails.
+/// transaction's; a transaction without one fails. The current span's `traceparent` goes with it.
 pub async fn publish(tx: &mut Tx, event: Event) -> Result<(), StoreError> {
     let id = Uuid::new_v4();
+    let traceparent = TraceParent::current();
     sqlx::query(
-        "insert into outbox (tenant_id, id, type, data) \
-         values (nullif(current_setting('mandate.tenant', true), ''), $1, $2, $3)",
+        "insert into outbox (tenant_id, id, type, data, traceparent) \
+         values (nullif(current_setting('mandate.tenant', true), ''), $1, $2, $3, $4)",
     )
     .bind(id)
     .bind(event.event_type())
     .bind(sqlx::types::Json(event.data()))
+    .bind(traceparent.as_ref().map(TraceParent::as_str))
     .execute(&mut **tx)
     .await?;
     if let Some((member, actor)) = event.lifecycle() {
@@ -831,6 +910,9 @@ struct Wire {
     /// Ed25519 over the canonical JSON (sorted keys, no whitespace) of every other field,
     /// base64url without padding.
     signature: String,
+    /// W3C `traceparent` of the span that published the event (ids only); absent on events
+    /// published outside a trace and on events from before it existed.
+    traceparent: Option<String>,
     #[serde(flatten)]
     event: Event,
 }
@@ -1055,6 +1137,35 @@ pub(crate) fn samples() -> Vec<Event> {
         },
         Event::InviteRevoked {
             invitation: InvitationId::parse("invitation_01HXYZ").unwrap(),
+            actor: Actor::Member(m.clone()),
+        },
+        Event::DirectoryPickConfirmed {
+            asker: m.clone(),
+            target_kind: crate::directory::Kind::Member,
+            target: "m2".into(),
+        },
+        Event::TeamCreated {
+            team: TeamId::parse("eng").unwrap(),
+            source: TeamSource::Manual,
+            actor: Actor::Member(m.clone()),
+        },
+        Event::TeamUpdated {
+            team: TeamId::parse("eng").unwrap(),
+            member: Some(m.clone()),
+            actor: Actor::Member(m.clone()),
+        },
+        Event::TeamDeleted {
+            team: TeamId::parse("eng").unwrap(),
+            actor: Actor::Directory,
+        },
+        Event::TeamMemberAdded {
+            team: TeamId::parse("eng").unwrap(),
+            member: m.clone(),
+            actor: Actor::Directory,
+        },
+        Event::TeamMemberRemoved {
+            team: TeamId::parse("eng").unwrap(),
+            member: m.clone(),
             actor: Actor::Member(m),
         },
     ]
@@ -1068,7 +1179,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 50, "add every new variant to samples()");
+        assert_eq!(all.len(), 56, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1152,6 +1263,13 @@ mod tests {
             "app",
             "mode",
             "connection",
+            // The identity resolver (ORY-110): who confirmed a pick, and the node's kind and id.
+            "asker",
+            "target_kind",
+            "target",
+            // Teams (ORY-93 step 4): the team id and where it comes from.
+            "team",
+            "source",
         ];
         fn walk(v: &Value) {
             match v {
@@ -1186,6 +1304,7 @@ mod tests {
                 tenant: TenantId::parse("t1").unwrap(),
                 occurred_at: OffsetDateTime::UNIX_EPOCH,
                 data: e.data(),
+                traceparent: None,
             };
             assert_eq!(Event::from_envelope(&env).unwrap(), e);
         }
@@ -1216,6 +1335,7 @@ mod tests {
                 tenant: TenantId::parse("t1").unwrap(),
                 occurred_at: OffsetDateTime::UNIX_EPOCH,
                 data: data.clone(),
+                traceparent: None,
             };
             let e = Event::from_envelope(&env).unwrap();
             // Absent optional fields stay absent on the way back out.

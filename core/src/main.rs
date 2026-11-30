@@ -254,6 +254,7 @@ async fn serve() -> Result<()> {
     });
     tools.extend(mandate::tools::ask_member::tools(asks.clone()));
     tools.extend(mandate::tools::pending::tools(store.clone()));
+    tools.extend(mandate::directory::tools(store.clone()));
     let mut catalog = Catalog::new(tools);
     if let Some(c) = composio(&store)? {
         catalog = catalog.with_composio(c);

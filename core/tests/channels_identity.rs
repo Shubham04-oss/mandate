@@ -486,6 +486,7 @@ async fn channel_cleanup_revokes_and_deletes_the_token_once() {
         tenant: e.t.clone(),
         occurred_at: OffsetDateTime::now_utc(),
         data,
+        traceparent: None,
     };
     let cleanup = Cleanup {
         creds: e.creds.clone(),
