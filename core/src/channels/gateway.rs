@@ -104,7 +104,7 @@ impl Gateway {
 
     /// One provider webhook, start to finish, in a `channel.inbound` span.
     pub async fn inbound(
-        &self,
+        self: &Arc<Self>,
         kind: ChannelKind,
         path: &str,
         headers: &HeaderMap,
@@ -132,7 +132,7 @@ impl Gateway {
     }
 
     async fn run(
-        &self,
+        self: &Arc<Self>,
         kind: ChannelKind,
         path: &str,
         headers: &HeaderMap,
@@ -202,8 +202,7 @@ impl Gateway {
                     event_id,
                     opens,
                 };
-                self.message(adapter.as_ref(), kind, headers, &body, m)
-                    .await
+                self.message(adapter, kind, headers, body, m).await
             }
         }
     }
@@ -221,11 +220,11 @@ impl Gateway {
     }
 
     async fn message(
-        &self,
-        adapter: &dyn Adapter,
+        self: &Arc<Self>,
+        adapter: Arc<dyn Adapter>,
         kind: ChannelKind,
         headers: &HeaderMap,
-        body: &[u8],
+        body: Bytes,
         m: Message,
     ) -> Result<(Outcome, Response), StoreError> {
         let user = match &m.sender {
@@ -237,13 +236,39 @@ impl Gateway {
             // linked one whose org has the channel off is refused.
             return Ok(match (&m.install, user) {
                 (InstallKey::Shared, Some(u)) if !routed(&self.store, u).await? => {
-                    ("unlinked", self.prompt(adapter, None, u).await)
+                    ("unlinked", self.prompt(adapter.as_ref(), None, u).await)
                 }
                 (InstallKey::Shared, _) => ("refused", StatusCode::FORBIDDEN.into_response()),
                 _ => ("refused", StatusCode::NOT_FOUND.into_response()),
             });
         };
         crate::telemetry::record_tenant(inst.tenant.as_str());
+        // In its own task, so a request the provider gives up on (or the timeout layer drops)
+        // still forwards and keeps or releases its claim: none is left behind by a cancel.
+        let gw = Arc::clone(self);
+        let headers = headers.clone();
+        let task = async move {
+            gw.claimed(adapter.as_ref(), &headers, &body, &inst, &m)
+                .await
+        };
+        match tokio::spawn(task.in_current_span()).await {
+            Ok(res) => res,
+            Err(e) => {
+                tracing::error!(error = %e, "inbound delivery task failed");
+                Ok(("error", StatusCode::SERVICE_UNAVAILABLE.into_response()))
+            }
+        }
+    }
+
+    /// Claims the event, delivers it, and gives the claim back if eve never took it.
+    async fn claimed(
+        &self,
+        adapter: &dyn Adapter,
+        headers: &HeaderMap,
+        body: &[u8],
+        inst: &Installation,
+        m: &Message,
+    ) -> Result<(Outcome, Response), StoreError> {
         // Claimed before anything else, in its own transaction, so a concurrent copy or a retry
         // during a slow forward is a duplicate (ORY-114).
         if let Some(e) = &m.event_id
@@ -251,7 +276,7 @@ impl Gateway {
         {
             return Ok(("duplicate", StatusCode::OK.into_response()));
         }
-        let res = self.deliver(adapter, headers, body, &inst, &m).await;
+        let res = self.deliver(adapter, headers, body, inst, m).await;
         // eve never took it: the claim is given back so the provider's retry is delivered.
         let release = matches!(res, Err(_) | Ok((_, _, Delivery::Undelivered)));
         if release
@@ -539,15 +564,20 @@ async fn unclaim(
     event: &str,
 ) -> Result<(), StoreError> {
     let mut tx = store.begin(tenant).await?;
-    sqlx::query(
+    let released = sqlx::query(
         "delete from channel_inbound where tenant_id = current_setting('mandate.tenant', true) \
          and installation = $1 and event_id = $2",
     )
     .bind(installation)
     .bind(event)
     .execute(&mut *tx)
-    .await?;
+    .await?
+    .rows_affected();
     tx.commit().await?;
+    if released == 0 {
+        // Past the release window (or already gone): the provider's retry will be a duplicate.
+        tracing::error!("an inbound claim eve never took could not be released");
+    }
     Ok(())
 }
 

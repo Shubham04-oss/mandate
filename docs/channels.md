@@ -266,7 +266,9 @@ What the gateway does with a verified request, in order:
     answer) or the core failed before forwarding; that is a `503`, and Slack's retry is forwarded.
     A forward eve took but did not answer within 2.5 s keeps its claim and is answered `200`, so
     eve gets each message once rather than twice. Only a claim under a minute old can be deleted
-    (a restrictive RLS policy), so older handled ids stay the replay defence.
+    (a restrictive RLS policy), so older handled ids stay the replay defence. Claim, forward and
+    release run in their own task, so a request the provider abandons or the timeout layer drops
+    still settles its claim.
 11. Rewrite file URLs in the body to the proxy's file base: every `files.slack.com` URL on a file
     object (`url_private`, `url_private_download`, thumbnails) moves to
     `{MANDATE_CORE_PRIVATE_URL}/private/v1/channels/slack/files/`, and any other URL on it

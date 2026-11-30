@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use time::OffsetDateTime;
 use tower::ServiceExt;
+use tower_http::timeout::TimeoutLayer;
 use url::Url;
 use uuid::Uuid;
 
@@ -350,6 +351,52 @@ async fn a_slow_forward_and_its_retry_forward_once() {
     assert_eq!(seen.load(Ordering::SeqCst), 1);
 }
 
+/// An eve whose first request fails with 500 after `delay`; later ones answer 200 at once.
+async fn failing_once_eve(delay: Duration) -> (Url, Arc<AtomicUsize>) {
+    let seen = Arc::new(AtomicUsize::new(0));
+    let count = seen.clone();
+    let app = axum::Router::new().fallback(move || {
+        let count = count.clone();
+        async move {
+            if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                tokio::time::sleep(delay).await;
+                return StatusCode::INTERNAL_SERVER_ERROR;
+            }
+            StatusCode::OK
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (Url::parse(&format!("http://{addr}")).unwrap(), seen)
+}
+
+/// ORY-114: a request dropped mid-forward (Slack gave up, or the timeout layer fired) still
+/// settles its claim; a forward eve refused is released, so the provider's retry is delivered.
+#[tokio::test]
+#[ignore]
+async fn a_cancelled_request_still_releases_a_forward_eve_refused() {
+    let mut e = env().await;
+    let (eve, seen) = failing_once_eve(Duration::from_millis(500)).await;
+    e.router = router_to(&e, eve)
+        .await
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Duration::from_millis(100),
+        ));
+    assert_eq!(
+        event(&e, mention("UANN", "15.1"), "EvCancel").await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    // The cancelled request's forward is refused once the request is long gone.
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(
+        event(&e, mention("UANN", "15.1"), "EvCancel").await,
+        StatusCode::OK
+    );
+    assert_eq!(seen.load(Ordering::SeqCst), 2, "the retry reached eve");
+}
+
 #[tokio::test]
 #[ignore]
 async fn a_failed_forward_is_503_and_its_retry_is_forwarded() {
@@ -633,6 +680,10 @@ async fn concurrent_first_mentions_under_starter_only_forward_only_the_openers()
     // Holding the space's row uncommitted parks both requests after they read the thread as
     // unbound, so they race to bind it.
     let mut hold = pool.begin().await.unwrap();
+    let holder: i32 = sqlx::query_scalar("select pg_backend_pid()")
+        .fetch_one(&mut *hold)
+        .await
+        .unwrap();
     sqlx::query(
         "insert into channel_spaces (tenant_id, id, installation, external_id, kind) \
          values ($1, 'sp-held', $2, 'C1', 'shared')",
@@ -653,9 +704,9 @@ async fn concurrent_first_mentions_under_starter_only_forward_only_the_openers()
     let release = async {
         for _ in 0..100 {
             let parked: i64 = sqlx::query_scalar(
-                "select count(*) from pg_stat_activity where wait_event_type = 'Lock' \
-                 and query like 'insert into channel_spaces%'",
+                "select count(*) from pg_stat_activity where $1 = any(pg_blocking_pids(pid))",
             )
+            .bind(holder)
             .fetch_one(&pool)
             .await
             .unwrap();
