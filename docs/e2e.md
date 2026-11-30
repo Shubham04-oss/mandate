@@ -7,7 +7,7 @@ every run costs money, so keep runs short.
 ## What is real and what is faked
 
 Real: the core's web API, conversations, MCP gate and Cedar policies, the tools (memory, schedules,
-`ask_member`, `members.find`, pending items), events (delivered in process, signed), the registry,
+`ask_member`, `directory.*`, pending items), events (delivered in process, signed), the registry,
 Postgres with the production grants (`core/sql/app_role.sql`, RLS forced), eve with its Postgres
 workflow world, and the model.
 

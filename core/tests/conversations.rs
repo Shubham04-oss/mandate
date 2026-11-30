@@ -1444,10 +1444,29 @@ async fn deliver(h: &Harness, t: &TenantId) -> Vec<Outcome> {
 
 /// `deliver`, as if `source` had signed and sent the events.
 async fn deliver_from(h: &Harness, t: &TenantId, source: Source) -> Vec<Outcome> {
+    let (signer, keys) = publisher(source);
+    let resume = consumer("agent-resume", Resume(h.conv.clone()));
+    let mut out = Vec::new();
+    for raw in outcomes(h, t, &signer).await {
+        out.push(
+            resume
+                .process(&h.store, &keys, &raw, OffsetDateTime::now_utc())
+                .await,
+        );
+    }
+    out
+}
+
+/// `source`'s signer, and the keyring that trusts it.
+fn publisher(source: Source) -> (Signer, Keyring) {
     let signer = Signer::new(source, ed25519_dalek::SigningKey::from_bytes(&[7; 32]));
     let mut keys = Keyring::default();
     keys.add(signer.source().clone(), signer.verifying_key());
-    let resume = consumer("agent-resume", Resume(h.conv.clone()));
+    (signer, keys)
+}
+
+/// Every approval outcome in `t`'s outbox, signed by `signer`.
+async fn outcomes(h: &Harness, t: &TenantId, signer: &Signer) -> Vec<Vec<u8>> {
     let mut tx = h.store.begin(t).await.unwrap();
     let rows: Vec<(Uuid, String, Value, OffsetDateTime)> = sqlx::query_as(
         "select id, type, data, created_at from outbox \
@@ -1457,24 +1476,38 @@ async fn deliver_from(h: &Harness, t: &TenantId, source: Source) -> Vec<Outcome>
     .await
     .unwrap();
     drop(tx);
-    let mut out = Vec::new();
-    for (id, ty, data, at) in rows {
-        let env = Envelope {
-            id,
-            source: signer.source().clone(),
-            r#type: EventType::parse(&ty).unwrap(),
-            tenant: t.clone(),
-            occurred_at: at,
-            data,
-        };
-        let raw = serde_json::to_vec(&signer.sign(env).unwrap()).unwrap();
-        out.push(
-            resume
-                .process(&h.store, &keys, &raw, OffsetDateTime::now_utc())
-                .await,
-        );
-    }
-    out
+    rows.into_iter()
+        .map(|(id, ty, data, at)| {
+            let env = Envelope {
+                id,
+                source: signer.source().clone(),
+                r#type: EventType::parse(&ty).unwrap(),
+                tenant: t.clone(),
+                occurred_at: at,
+                data,
+                traceparent: None,
+            };
+            serde_json::to_vec(&signer.sign(env).unwrap()).unwrap()
+        })
+        .collect()
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_forged_or_stale_decision_resumes_nothing() {
+    let h = harness().await;
+    let t = tenant();
+    let (_, approval) = asked(&h, &t).await;
+    decide(&h, &t, approval, Decision::Approved).await;
+    let (signer, keys) = publisher(Source::core());
+    let resume = consumer("agent-resume", Resume(h.conv.clone()));
+    let raws = outcomes(&h, &t, &signer).await;
+    assert_eq!(raws.len(), 1);
+    common::untrusted_copies_are_quarantined(&resume, &h.store, &keys, &raws[0]).await;
+    assert!(answers(&h).is_empty());
+    // No copy marked the event handled: the genuine delivery still resumes the turn.
+    assert_eq!(deliver(&h, &t).await, vec![Outcome::Handled]);
+    assert_eq!(answers(&h).len(), 1);
 }
 
 #[tokio::test]
@@ -2289,16 +2322,14 @@ async fn a_start_whose_session_cannot_be_recorded_is_failed_not_left_working() {
     // The row update after eve's create fails, for this tenant only.
     let trigger = format!("fail_{}", Uuid::new_v4().simple());
     let admin = common::admin_pool().await;
-    sqlx::query(
-        "create or replace function test_fail_update() returns trigger language plpgsql as \
-         $$ begin raise exception 'test: update refused'; end $$",
-    )
-    .execute(&admin)
-    .await
-    .unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "create trigger {trigger} before update on conversations for each row \
-         when (new.tenant_id = '{t}' and new.eve_session <> '') execute function test_fail_update()"
+    // the grants lock of common::app_store: concurrent DDL on conversations fails one side
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "begin; select pg_advisory_xact_lock(4242); \
+         create or replace function test_fail_update() returns trigger language plpgsql as \
+         $$ begin raise exception 'test: update refused'; end $$; \
+         create trigger {trigger} before update on conversations for each row \
+         when (new.tenant_id = '{t}' and new.eve_session <> '') execute function test_fail_update(); \
+         commit;"
     )))
     .execute(&admin)
     .await
@@ -2311,8 +2342,8 @@ async fn a_start_whose_session_cannot_be_recorded_is_failed_not_left_working() {
         Some(json!({ "message": "hello" })),
     )
     .await;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "drop trigger {trigger} on conversations"
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "begin; select pg_advisory_xact_lock(4242); drop trigger {trigger} on conversations; commit;"
     )))
     .execute(&admin)
     .await
@@ -3063,28 +3094,19 @@ async fn continue_on_a_channel_is_a_clear_409_for_now() {
 async fn a_failed_publish_opens_no_continued_conversation() {
     // Migrated first, so the outbox exists for the trigger.
     let h = harness().await;
-    let pool = common::admin_pool().await;
-    let mut c = pool.acquire().await.unwrap();
-    // The lock the channel tests take around their outbox triggers.
-    sqlx::query("select pg_advisory_lock(4242)")
-        .execute(&mut *c)
-        .await
-        .unwrap();
     sqlx::raw_sql(
-        "create or replace function test_fail_handoff() returns trigger language plpgsql as $$ \
+        // the grants lock of common::app_store: concurrent DDL on outbox fails one side
+        "begin; select pg_advisory_xact_lock(4242); \
+         create or replace function test_fail_handoff() returns trigger language plpgsql as $$ \
          begin if new.tenant_id like 'thoff-%' and new.type = 'conversation.started.v1' \
          then raise exception 'publish failed (test)'; end if; return new; end $$; \
          drop trigger if exists test_fail_handoff on outbox; \
          create trigger test_fail_handoff before insert on outbox \
-         for each row execute function test_fail_handoff();",
+         for each row execute function test_fail_handoff(); commit;",
     )
-    .execute(&mut *c)
+    .execute(&common::admin_pool().await)
     .await
     .unwrap();
-    sqlx::query("select pg_advisory_unlock(4242)")
-        .execute(&mut *c)
-        .await
-        .unwrap();
     let t = TenantId::parse(&format!(
         "thoff-{}",
         &Uuid::new_v4().simple().to_string()[..12]

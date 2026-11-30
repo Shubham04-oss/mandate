@@ -3,7 +3,8 @@ mod common;
 use async_trait::async_trait;
 use common::app_store;
 use ed25519_dalek::SigningKey;
-use mandate::events::consume::Outcome;
+use mandate::events::consume::{Consumer, Outcome};
+use mandate::events::posthog::Posthog;
 use mandate::events::publisher::{InProcessSink, Sink, SinkError, publish_pending};
 use mandate::events::sign::{Keyring, SignedEnvelope, Signer};
 use mandate::events::{
@@ -11,7 +12,7 @@ use mandate::events::{
 };
 use mandate::ids::{AgentId, MemberId, TenantId};
 use mandate::store::{Store, Tx};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -64,6 +65,7 @@ fn signed(signer: &Signer, t: &TenantId, e: &Event) -> Vec<u8> {
         tenant: t.clone(),
         occurred_at: OffsetDateTime::now_utc(),
         data: e.data(),
+        traceparent: None,
     };
     serde_json::to_vec(&signer.sign(env).unwrap()).unwrap()
 }
@@ -362,6 +364,83 @@ async fn in_process_delivery_reaches_the_handler() {
     assert_eq!(Event::from_envelope(mine[0]).unwrap(), started(5));
 }
 
+/// One trace from the request that publishes to the handler that reacts (ORY-117).
+#[tokio::test]
+#[ignore]
+async fn the_trace_runs_from_the_publishing_span_to_the_handler() {
+    use opentelemetry::trace::{TraceContextExt, TracerProvider as _};
+    use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
+    use tracing::Instrument;
+    use tracing_opentelemetry::OpenTelemetrySpanExt;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let _one = PUBLISHER.lock().await;
+    let exporter = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    // Global, not scoped: tracing caches a callsite's interest process-wide from the first thread
+    // to reach it, so a parallel test without a subscriber could disable `event.consume` for all.
+    tracing::subscriber::set_global_default(
+        tracing_subscriber::Registry::default()
+            .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test"))),
+    )
+    .unwrap();
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    let t = tenant();
+    let request = tracing::info_span!("request");
+    publish_one(&store, &t, started(10))
+        .instrument(request.clone())
+        .await;
+    let parent = request.context().span().span_context().clone();
+    publish_one(&store, &t, started(11)).await;
+
+    // Sent outside any span: the traceparent comes from the outbox row, not the publisher.
+    let sent = Recording::default();
+    drain(&store, &signer, &sent).await;
+    let mine: Vec<SignedEnvelope> = sent
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.envelope.tenant == t)
+        .cloned()
+        .collect();
+    let [traced, untraced] = mine.as_slice() else {
+        panic!("{mine:?}")
+    };
+    assert_eq!(
+        traced.envelope.traceparent.as_ref().map(|t| t.as_str()),
+        Some(format!("00-{}-{}-01", parent.trace_id(), parent.span_id()).as_str())
+    );
+    assert_eq!(untraced.envelope.traceparent, None);
+
+    let name = unique("traced");
+    let c = consumer(name, Counting::default());
+    for s in &mine {
+        let raw = serde_json::to_vec(s).unwrap();
+        let out = c
+            .process(&store, &keys_for(&signer), &raw, OffsetDateTime::now_utc())
+            .await;
+        assert_eq!(out, Outcome::Handled);
+    }
+    provider.force_flush().unwrap();
+    let handled: Vec<_> = exporter
+        .get_finished_spans()
+        .unwrap()
+        .into_iter()
+        .filter(|x| x.name == format!("{name} conversation.started.v1"))
+        .collect();
+    let [child, root] = handled.as_slice() else {
+        panic!("{handled:?}")
+    };
+    assert_eq!(child.span_context.trace_id(), parent.trace_id());
+    assert_eq!(child.parent_span_id, parent.span_id());
+    assert_ne!(root.span_context.trace_id(), parent.trace_id());
+    assert_eq!(root.parent_span_id, opentelemetry::trace::SpanId::INVALID);
+}
+
 #[tokio::test]
 #[ignore]
 async fn replayed_event_is_skipped() {
@@ -489,6 +568,118 @@ async fn handler_failure_retries() {
     assert_eq!(h.calls.load(Ordering::SeqCst), 1);
 }
 
+// ---- posthog ----
+
+/// A local PostHog `/batch/` endpoint: keeps every body it is sent and answers `status`.
+struct FakePosthog {
+    url: url::Url,
+    got: Arc<Mutex<Vec<serde_json::Value>>>,
+    status: Arc<AtomicU16>,
+}
+
+async fn fake_posthog() -> FakePosthog {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let status = Arc::new(AtomicU16::new(200));
+    let (seen, answer) = (got.clone(), status.clone());
+    let app = axum::Router::new().route(
+        "/batch/",
+        axum::routing::post(move |axum::Json(v): axum::Json<serde_json::Value>| {
+            let (seen, answer) = (seen.clone(), answer.clone());
+            async move {
+                seen.lock().unwrap().push(v);
+                axum::http::StatusCode::from_u16(answer.load(Ordering::SeqCst)).unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    FakePosthog {
+        url: format!("http://{addr}/batch/").parse().unwrap(),
+        got,
+        status,
+    }
+}
+
+impl FakePosthog {
+    fn consumer(&self) -> Consumer {
+        consumer(
+            "posthog",
+            Posthog::at(self.url.clone(), "phc_test".into()).unwrap(),
+        )
+    }
+
+    /// The PostHog event uuid of each batch received, in order.
+    fn uuids(&self) -> Vec<String> {
+        self.got
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|b| b["batch"][0]["uuid"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+/// The id of a signed delivery.
+fn id_of(raw: &[u8]) -> String {
+    let v: serde_json::Value = serde_json::from_slice(raw).unwrap();
+    v["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+#[ignore]
+async fn posthog_sends_a_redelivered_event_once() {
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    let keys = keys_for(&signer);
+    let ph = fake_posthog().await;
+    let c = ph.consumer();
+    let raw = signed(&signer, &tenant(), &started(1));
+    let now = OffsetDateTime::now_utc();
+    assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Handled);
+    assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Skipped);
+    assert_eq!(ph.uuids(), vec![id_of(&raw)]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn posthog_never_sends_a_forged_or_stale_event() {
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    let keys = keys_for(&signer);
+    let ph = fake_posthog().await;
+    let c = ph.consumer();
+    let raw = signed(&signer, &tenant(), &started(1));
+    common::untrusted_copies_are_quarantined(&c, &store, &keys, &raw).await;
+    assert!(ph.uuids().is_empty());
+    // No copy marked the event handled: the genuine delivery is still sent.
+    let now = OffsetDateTime::now_utc();
+    assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Handled);
+    assert_eq!(ph.uuids(), vec![id_of(&raw)]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn posthog_leaves_a_failed_send_for_redelivery() {
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    let keys = keys_for(&signer);
+    let ph = fake_posthog().await;
+    let c = ph.consumer();
+    let raw = signed(&signer, &tenant(), &started(1));
+    let now = OffsetDateTime::now_utc();
+    ph.status.store(503, Ordering::SeqCst);
+    // Not acked: every delivery fails while PostHog does, so the queue retries, then dead-letters.
+    for _ in 0..2 {
+        assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Failed);
+    }
+    ph.status.store(200, Ordering::SeqCst);
+    assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Handled);
+    assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Skipped);
+    // Three attempts, one event: PostHog drops a repeated uuid, so it counts once.
+    assert_eq!(ph.uuids(), vec![id_of(&raw); 3]);
+}
+
 /// The dev bus and its test queue; `None` (skipped) without them or without AWS credentials.
 async fn live_bus() -> Option<(aws_config::SdkConfig, String, String)> {
     let (Ok(bus), Ok(queue)) = (
@@ -522,6 +713,7 @@ async fn bus_round_trip() {
         tenant: t.clone(),
         occurred_at: OffsetDateTime::now_utc(),
         data: started(9).data(),
+        traceparent: None,
     };
     mandate::events::publisher::BusSink::new(&cfg, bus)
         .send(&[signer.sign(env.clone()).unwrap()])

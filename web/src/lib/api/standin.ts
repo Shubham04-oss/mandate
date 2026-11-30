@@ -31,12 +31,18 @@ import type {
 	Conversation,
 	ConversationEvent,
 	Grant,
+	Invite,
 	Me,
+	Member,
 	Method,
 	Org,
 	Person,
+	Role,
 	SignInOutcome,
 	Team,
+	TeamDetail,
+	TeamMember,
+	TeamRole,
 	ToolAction,
 	ToolApp,
 	ToolAppMode,
@@ -115,11 +121,111 @@ const orgs: Org[] = [
 	},
 ];
 
-const teams: Team[] = [
-	{ id: "team_platform", name: "Platform", members: 8, is_admin: true },
-	{ id: "team_support", name: "Support", members: 5, is_admin: false },
-	{ id: "team_finance", name: "Finance", members: 4, is_admin: false },
+// Teams with their members; Support comes from the directory, whose name and members are its own.
+type StandInTeam = Pick<Team, "id" | "name" | "source" | "approvals"> & {
+	people: Map<string, { role: TeamRole; approver: boolean }>;
+};
+const teamRows: StandInTeam[] = [
+	{
+		id: "team_platform",
+		name: "Platform",
+		source: "manual",
+		approvals: "approvers",
+		people: new Map([
+			[ada.id, { role: "admin", approver: true }],
+			[rohan.id, { role: "member", approver: false }],
+			[kenji.id, { role: "member", approver: false }],
+		]),
+	},
+	{
+		id: "team_support",
+		name: "Support",
+		source: "directory",
+		approvals: "any_member",
+		people: new Map([
+			[priya.id, { role: "admin", approver: false }],
+			[raya.id, { role: "member", approver: false }],
+		]),
+	},
+	{
+		id: "team_finance",
+		name: "Finance",
+		source: "manual",
+		approvals: "any_member",
+		people: new Map([[ada.id, { role: "member", approver: false }]]),
+	},
 ];
+const teamOf = (t: StandInTeam): Team => {
+	const teamAdmin = t.people.get(ada.id)?.role === "admin";
+	return {
+		id: t.id,
+		name: t.name,
+		source: t.source,
+		approvals: t.approvals,
+		members: t.people.size,
+		is_admin: teamAdmin,
+		can_manage: !isMember() || teamAdmin,
+	};
+};
+const teamMember = (t: StandInTeam, id: string): TeamMember | null => {
+	const p = people.find((x) => x.id === id);
+	const m = t.people.get(id);
+	return p && m ? { ...p, ...m } : null;
+};
+const teamDetail = (t: StandInTeam): TeamDetail => {
+	const { members: _, ...rest } = teamOf(t);
+	return {
+		...rest,
+		members: [...t.people.keys()]
+			.map((id) => teamMember(t, id))
+			.filter((m): m is TeamMember => m !== null),
+	};
+};
+const teams = (): Team[] => teamRows.map(teamOf);
+
+// The org's members with their roles; Raya came from the directory, Kenji hasn't signed in yet.
+const roles = new Map<string, Role>([
+	[ada.id, "owner"],
+	[priya.id, "admin"],
+]);
+const gone = new Set<string>();
+const joined: Record<string, string | null> = {
+	[ada.id]: "2026-03-02T09:00:00Z",
+	[priya.id]: "2026-03-09T09:00:00Z",
+	[rohan.id]: "2026-06-18T09:00:00Z",
+	[raya.id]: "2026-09-01T09:00:00Z",
+	[kenji.id]: null,
+};
+const members = (): Member[] =>
+	people
+		.filter((p) => !gone.has(p.id))
+		.map((p) => ({
+			...p,
+			role: roles.get(p.id) ?? "member",
+			joined_at: joined[p.id] ?? null,
+			directory: p.id === raya.id,
+		}));
+const invites: Invite[] = [
+	{
+		id: "invitation_01SAM",
+		email: "sam@northstar.io",
+		role: "member",
+		state: "pending",
+		created_at: "2026-11-28T10:00:00Z",
+		expires_at: "2026-12-05T10:00:00Z",
+		inviter: priya,
+	},
+	{
+		id: "invitation_01LEE",
+		email: "lee@northstar.io",
+		role: "admin",
+		state: "pending",
+		created_at: "2026-11-29T15:30:00Z",
+		expires_at: "2026-12-06T15:30:00Z",
+		inviter: ada,
+	},
+];
+const resends = new Map<string, number>();
 
 const yourAgent: Agent = {
 	id: "agt_ada",
@@ -156,6 +262,7 @@ const me = (org: Org = northstar): Me => ({
 	orgs,
 	mfa_enabled: true,
 	is_admin: !isMember(),
+	role: isMember() ? "member" : "owner",
 	teams: [
 		{ id: "team_platform", name: "Platform" },
 		{ id: "team_finance", name: "Finance" },
@@ -650,9 +757,15 @@ const grants: Grant[] = [
 const catalog = ["web.read_page", "web.submit_form"];
 const principalExists = (kind: unknown, id: unknown) =>
 	(kind === "member" && people.some((p) => p.id === id)) ||
-	(kind === "team" && teams.some((t) => t.id === id)) ||
+	(kind === "team" && teamRows.some((t) => t.id === id)) ||
 	(kind === "agent" &&
 		[yourAgent, supportBot, opsBot, salesBot].some((a) => a.id === id));
+const directoryTeam = () =>
+	fail(
+		409,
+		"conflict",
+		"This team is managed by your directory; change it there.",
+	);
 const forbidden = () =>
 	fail(403, "forbidden", "Only your organization's admins can do this.");
 
@@ -937,7 +1050,12 @@ const routes: [Method, RegExp, Handler][] = [
 				new URLSearchParams(m[0].split("?")[1] ?? "").get("q")?.toLowerCase() ??
 				"";
 			return json(200, {
-				items: people.filter((p) => p.name.toLowerCase().includes(q)),
+				items: members()
+					.filter((m) => m.name.toLowerCase().includes(q))
+					.map((m) => ({
+						...m,
+						can_remove: !isMember() && m.id !== ada.id && !m.directory,
+					})),
 				next: null,
 			});
 		},
@@ -945,7 +1063,130 @@ const routes: [Method, RegExp, Handler][] = [
 	[
 		"GET",
 		/^\/v1\/org\/teams$/,
-		() => (signedIn() ? json(200, { items: teams }) : signedOut()),
+		() => (signedIn() ? json(200, { items: teams() }) : signedOut()),
+	],
+	[
+		"POST",
+		/^\/v1\/org\/teams$/,
+		(_, b) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const name = typeof b.name === "string" ? b.name.trim() : "";
+			if (!name || name.length > 64)
+				return fail(400, "invalid_input", "Please check what you entered.");
+			if (teamRows.some((t) => t.name.toLowerCase() === name.toLowerCase()))
+				return fail(409, "conflict", "Another team already has this name.");
+			const t: StandInTeam = {
+				id: `team_${Date.now()}`,
+				name,
+				source: "manual",
+				approvals: "any_member",
+				people: new Map(),
+			};
+			teamRows.push(t);
+			return json(201, teamDetail(t));
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/org\/teams\/([^/]+)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const t = teamRows.find((x) => x.id === decodeURIComponent(m[1]));
+			return t
+				? json(200, teamDetail(t))
+				: fail(404, "not_found", "Not found.");
+		},
+	],
+	[
+		"PATCH",
+		/^\/v1\/org\/teams\/([^/]+)$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			const t = teamRows.find((x) => x.id === decodeURIComponent(m[1]));
+			if (!t) return fail(404, "not_found", "Not found.");
+			if (!teamOf(t).can_manage) return forbidden();
+			if (typeof b.name === "string") {
+				if (t.source === "directory") return directoryTeam();
+				const name = b.name.trim();
+				if (!name || name.length > 64)
+					return fail(400, "invalid_input", "Please check what you entered.");
+				if (
+					teamRows.some(
+						(x) => x !== t && x.name.toLowerCase() === name.toLowerCase(),
+					)
+				)
+					return fail(409, "conflict", "Another team already has this name.");
+				t.name = name;
+			}
+			if (b.approvals === "any_member" || b.approvals === "approvers")
+				t.approvals = b.approvals;
+			return json(200, teamDetail(t));
+		},
+	],
+	[
+		"DELETE",
+		/^\/v1\/org\/teams\/([^/]+)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const i = teamRows.findIndex((x) => x.id === decodeURIComponent(m[1]));
+			if (i < 0) return fail(404, "not_found", "Not found.");
+			if (isMember()) return forbidden();
+			if (teamRows[i].source === "directory") return directoryTeam();
+			teamRows.splice(i, 1);
+			return json(204);
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/org\/teams\/([^/]+)\/members$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			const t = teamRows.find((x) => x.id === decodeURIComponent(m[1]));
+			if (!t) return fail(404, "not_found", "Not found.");
+			if (!teamOf(t).can_manage) return forbidden();
+			if (t.source === "directory") return directoryTeam();
+			const id = String(b.member);
+			if (!people.some((p) => p.id === id))
+				return fail(404, "not_found", "Not found.");
+			if (t.people.has(id))
+				return fail(409, "conflict", "This person is already in the team.");
+			t.people.set(id, { role: "member", approver: false });
+			return json(201, teamMember(t, id));
+		},
+	],
+	[
+		"PATCH",
+		/^\/v1\/org\/teams\/([^/]+)\/members\/([^/]+)$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			const t = teamRows.find((x) => x.id === decodeURIComponent(m[1]));
+			if (!t) return fail(404, "not_found", "Not found.");
+			if (!teamOf(t).can_manage) return forbidden();
+			const row = t.people.get(decodeURIComponent(m[2]));
+			if (!row) return fail(404, "not_found", "Not found.");
+			if (b.role === "admin" || b.role === "member") row.role = b.role;
+			if (typeof b.approver === "boolean") {
+				row.approver = b.approver;
+				// as the core does: choosing an approver makes approvals approvers-only
+				if (b.approver) t.approvals = "approvers";
+			}
+			return json(200, teamMember(t, decodeURIComponent(m[2])));
+		},
+	],
+	[
+		"DELETE",
+		/^\/v1\/org\/teams\/([^/]+)\/members\/([^/]+)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const t = teamRows.find((x) => x.id === decodeURIComponent(m[1]));
+			if (!t) return fail(404, "not_found", "Not found.");
+			if (!teamOf(t).can_manage) return forbidden();
+			if (t.source === "directory") return directoryTeam();
+			if (!t.people.delete(decodeURIComponent(m[2])))
+				return fail(404, "not_found", "Not found.");
+			return json(204);
+		},
 	],
 	[
 		"GET",
@@ -1071,6 +1312,134 @@ const routes: [Method, RegExp, Handler][] = [
 				},
 			]);
 			return accepted();
+		},
+	],
+	[
+		"PATCH",
+		/^\/v1\/org\/members\/([^/]+)\/role$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const member = members().find((x) => x.id === decodeURIComponent(m[1]));
+			if (!member) return fail(404, "not_found", "Not found.");
+			const role = b.role as Role;
+			if (!["owner", "admin", "member"].includes(role))
+				return fail(400, "invalid_input", "Please check what you entered.");
+			const owners = members().filter((x) => x.role === "owner");
+			if (member.role === "owner" && role !== "owner" && owners.length === 1)
+				return fail(
+					409,
+					"conflict",
+					"An organization needs at least one owner.",
+				);
+			if (member.id === kenji.id)
+				return fail(
+					409,
+					"conflict",
+					"This person has not signed in yet. Their role can be changed once they have.",
+				);
+			roles.set(member.id, role);
+			return json(200, { ...member, role });
+		},
+	],
+	[
+		"DELETE",
+		/^\/v1\/org\/members\/([^/]+)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const id = decodeURIComponent(m[1]);
+			if (!members().some((x) => x.id === id))
+				return fail(404, "not_found", "Not found.");
+			gone.add(id);
+			return json(204);
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/org\/invites$/,
+		() => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			return json(200, { items: invites });
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/org\/invites$/,
+		(_, b) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const email = typeof b.email === "string" ? b.email.trim() : "";
+			const role = b.role as Role;
+			if (
+				!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) ||
+				!["owner", "admin", "member"].includes(role)
+			)
+				return fail(400, "invalid_input", "Please check what you entered.");
+			// limit@ answers as the hourly cap does, with the wait in Retry-After.
+			if (email.startsWith("limit@"))
+				return fail(
+					429,
+					"rate_limited",
+					"Too many attempts. Please wait a minute and try again.",
+					{ "Retry-After": "1500" },
+				);
+			const lower = email.toLowerCase();
+			if (
+				members().some((x) => x.email?.toLowerCase() === lower) ||
+				invites.some((i) => i.email.toLowerCase() === lower)
+			)
+				return fail(
+					409,
+					"conflict",
+					"This person is already in the organization or already invited.",
+				);
+			const invite: Invite = {
+				id: `invitation_${Date.now()}`,
+				email,
+				role,
+				state: "pending",
+				created_at: new Date().toISOString(),
+				expires_at: inMinutes(7 * 24 * 60),
+				inviter: ada,
+			};
+			invites.unshift(invite);
+			return json(201, invite);
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/org\/invites\/([^/]+)\/resend$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const invite = invites.find((i) => i.id === decodeURIComponent(m[1]));
+			if (!invite) return fail(404, "not_found", "Not found.");
+			const sent = (resends.get(invite.id) ?? 0) + 1;
+			if (sent > 3)
+				return fail(
+					429,
+					"rate_limited",
+					"Too many attempts. Please wait a minute and try again.",
+					{ "Retry-After": "2400" },
+				);
+			resends.set(invite.id, sent);
+			invite.expires_at = inMinutes(7 * 24 * 60);
+			return json(200, invite);
+		},
+	],
+	[
+		"DELETE",
+		/^\/v1\/org\/invites\/([^/]+)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const i = invites.findIndex((x) => x.id === decodeURIComponent(m[1]));
+			if (i < 0)
+				return fail(409, "conflict", "This invitation is no longer pending.");
+			invites.splice(i, 1);
+			return json(204);
 		},
 	],
 	[

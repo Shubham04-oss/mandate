@@ -246,6 +246,7 @@ async fn serve(store: Store) -> Result<()> {
     tools.extend(mandate::tools::schedule::tools(store.clone()));
     tools.extend(mandate::tools::ask_member::tools(asks.clone()));
     tools.extend(mandate::tools::pending::tools(store.clone()));
+    tools.extend(mandate::directory::tools(store.clone()));
     let state = Arc::new(AppState {
         store: store.clone(),
         policy,

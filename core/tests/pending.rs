@@ -400,6 +400,7 @@ impl World {
                     tenant: t.clone(),
                     occurred_at: at,
                     data,
+                    traceparent: None,
                 };
                 serde_json::to_vec(&self.signer.sign(env).unwrap()).unwrap()
             })
@@ -1005,6 +1006,7 @@ async fn a_draft_eve_could_not_start_is_started_by_the_redelivered_event_once() 
         tenant: t.clone(),
         occurred_at: at,
         data,
+        traceparent: None,
     };
     let mut tx = w.store.begin(&t).await.unwrap();
     w.notify().handle(&mut tx, &env).await.unwrap();
@@ -1585,6 +1587,38 @@ async fn the_asked_member_gets_one_card_and_one_email_without_the_question_in_ei
     assert_eq!(outbox(&t, "notification.sent.v1").await.len(), 2);
 }
 
+#[tokio::test]
+#[ignore]
+async fn a_forged_or_stale_request_event_notifies_no_one() {
+    let w = world().await;
+    let t = tenant_named("t");
+    seed(&w.store, &t).await;
+    ana_on_slack(&t).await;
+    let slack = Arc::new(FakeSlack::default());
+    let notify = consumer(
+        "member-request-notify",
+        RequestNotify::new(
+            w.store.clone(),
+            vec![slack.clone()],
+            None,
+            None,
+            "https://app.example.com/",
+        ),
+    );
+    w.asked(&who(&t, "bo", None), "ana", "Is the deck ready?")
+        .await;
+    let raws = w.signed(&t, &["member_request.created.v1"]).await;
+    assert_eq!(raws.len(), 1);
+    common::untrusted_copies_are_quarantined(&notify, &w.store, &w.keys, &raws[0]).await;
+    assert!(slack.notices.lock().unwrap().is_empty());
+    // No copy marked the event handled: the genuine delivery still posts the card.
+    let got = notify
+        .process(&w.store, &w.keys, &raws[0], OffsetDateTime::now_utc())
+        .await;
+    assert_eq!(got, Consumed::Handled);
+    assert_eq!(slack.notices.lock().unwrap().len(), 1);
+}
+
 /// Serves one fixed batch of WorkOS events.
 struct Events(Vec<workos::EventSchema>);
 
@@ -1803,6 +1837,7 @@ async fn a_wake_redelivered_after_its_commit_failed_writes_one_notice() {
         tenant: t.clone(),
         occurred_at: at,
         data,
+        traceparent: None,
     };
     // The handler runs, then its transaction (and the inbox row) never commits.
     let mut tx = w.store.begin(&t).await.unwrap();

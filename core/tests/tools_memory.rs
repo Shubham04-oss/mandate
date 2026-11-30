@@ -19,6 +19,7 @@ use mandate::tools::memory::{
 use mandate::tools::{Tool, ToolError};
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -37,6 +38,8 @@ struct FakeMemory {
     planted: Mutex<Vec<Recalled>>,
     puts: Mutex<usize>,
     deletes: Mutex<Vec<String>>,
+    /// Every delete fails, as an AgentCore outage would.
+    fail_deletes: AtomicBool,
 }
 
 #[async_trait]
@@ -105,6 +108,9 @@ impl MemoryBackend for FakeMemory {
     }
 
     async fn delete(&self, _: &Namespace, rec: &BackendRecord) -> Result<(), ToolError> {
+        if self.fail_deletes.load(Ordering::SeqCst) {
+            return Err(ToolError::Backend("down".into()));
+        }
         self.deletes.lock().unwrap().push(rec.0.clone());
         Ok(())
     }
@@ -847,6 +853,7 @@ fn signed(signer: &Signer, t: &TenantId, e: &Event) -> Vec<u8> {
         tenant: t.clone(),
         occurred_at: OffsetDateTime::now_utc(),
         data: e.data(),
+        traceparent: None,
     };
     serde_json::to_vec(&signer.sign(env).unwrap()).unwrap()
 }
@@ -924,4 +931,82 @@ async fn purge_deletes_a_forgotten_record_once_and_a_removed_members_records() {
     )
     .await;
     assert_eq!(live, 2);
+}
+
+/// A signer as the publisher's, and the keyring that trusts it.
+fn publisher() -> (Signer, Keyring) {
+    let mut b = [0u8; 32];
+    b[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+    let signer = Signer::new(Source::core(), SigningKey::from_bytes(&b));
+    let mut keys = Keyring::default();
+    keys.add(signer.source().clone(), signer.verifying_key());
+    (signer, keys)
+}
+
+/// Ann saves a record and forgets it; the signed `memory.removed.v1` for it.
+async fn forgotten(w: &World, t: &TenantId, signer: &Signer) -> Vec<u8> {
+    seed(t).await;
+    let ann = who(t, "ann", "ann-bot", None);
+    let id = w.save(&ann, json!({ "text": "one" })).await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.forget(&ann, &id).await.unwrap();
+    signed(
+        signer,
+        t,
+        &Event::MemoryRemoved {
+            record: Uuid::parse_str(&id).unwrap(),
+            actor: Actor::Member(MemberId::parse("ann").unwrap()),
+        },
+    )
+}
+
+#[tokio::test]
+#[ignore]
+async fn purge_deletes_nothing_for_a_forged_or_stale_event() {
+    let w = world().await;
+    let t = tenant_named("t");
+    let (signer, keys) = publisher();
+    let raw = forgotten(&w, &t, &signer).await;
+    let c = consumer("memory-purge", Purge(w.backend.clone()));
+    common::untrusted_copies_are_quarantined(&c, &w.store, &keys, &raw).await;
+    assert!(w.backend.deletes.lock().unwrap().is_empty());
+    // No copy marked the event handled: the genuine delivery still purges the record.
+    let now = OffsetDateTime::now_utc();
+    assert_eq!(
+        c.process(&w.store, &keys, &raw, now).await,
+        Consumed::Handled
+    );
+    assert_eq!(w.backend.deletes.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn purge_leaves_a_failed_delete_for_redelivery() {
+    let w = world().await;
+    let t = tenant_named("t");
+    let (signer, keys) = publisher();
+    let raw = forgotten(&w, &t, &signer).await;
+    let c = consumer("memory-purge", Purge(w.backend.clone()));
+    let now = OffsetDateTime::now_utc();
+    w.backend.fail_deletes.store(true, Ordering::SeqCst);
+    // Not acked: every delivery fails while AgentCore does, so the queue retries, then dead-letters.
+    for _ in 0..2 {
+        assert_eq!(
+            c.process(&w.store, &keys, &raw, now).await,
+            Consumed::Failed
+        );
+    }
+    assert!(w.backend.deletes.lock().unwrap().is_empty());
+    w.backend.fail_deletes.store(false, Ordering::SeqCst);
+    assert_eq!(
+        c.process(&w.store, &keys, &raw, now).await,
+        Consumed::Handled
+    );
+    assert_eq!(
+        c.process(&w.store, &keys, &raw, now).await,
+        Consumed::Skipped
+    );
+    assert_eq!(w.backend.deletes.lock().unwrap().len(), 1);
 }

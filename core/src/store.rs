@@ -6,6 +6,21 @@ use uuid::Uuid;
 
 pub type Tx = sqlx::Transaction<'static, Postgres>;
 
+/// SQL: `$m` is a member of team bot `g`'s team who may approve for it: any member, or only its
+/// approvers once the team has chosen them (ORY-93 step 4). The requester check is the caller's.
+macro_rules! team_approver {
+    ($m:literal) => {
+        concat!(
+            "exists (select 1 from team_members tm join teams tt \
+             on tt.tenant_id = tm.tenant_id and tt.id = tm.team_id \
+             where tm.tenant_id = g.tenant_id and tm.team_id = g.owner_team and tm.member_id = ",
+            $m,
+            " and (tm.approver or tt.approvals = 'any_member'))"
+        )
+    };
+}
+pub(crate) use team_approver;
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("database error: {0}")]
@@ -266,6 +281,9 @@ pub async fn ensure_personal_agent(tx: &mut Tx, member: &MemberId) -> Result<(),
 pub async fn remove_member(tx: &mut Tx, member: &MemberId) -> Result<(), StoreError> {
     let t = "current_setting('mandate.tenant', true)";
     for q in [
+        // The member row first (its team rows go with it, by cascade): adding to a team locks the
+        // member before its team row too, so the two never wait on each other in a cycle.
+        format!("delete from members where tenant_id = {t} and id = $1"),
         format!(
             "delete from approvals where tenant_id = {t} and used_at is null \
              and (requested_by = $1 or approved_by = $1)"
@@ -285,9 +303,9 @@ pub async fn remove_member(tx: &mut Tx, member: &MemberId) -> Result<(), StoreEr
             "delete from tool_connections where tenant_id = {t} \
              and owner_kind = 'member' and owner_id = $1"
         ),
+        // Also team rows with no member row, left from before the foreign key (NOT VALID).
         format!("delete from team_members where tenant_id = {t} and member_id = $1"),
         format!("delete from sessions where tenant_id = {t} and member = $1"),
-        format!("delete from members where tenant_id = {t} and id = $1"),
         format!(
             // An admin's earlier disable keeps its reason, so a return does not undo it.
             "update agents set disabled = true, \
@@ -303,21 +321,28 @@ pub async fn remove_member(tx: &mut Tx, member: &MemberId) -> Result<(), StoreEr
     Ok(())
 }
 
-pub async fn upsert_team(tx: &mut Tx, team: &TeamId, workos_group: &str) -> Result<(), StoreError> {
-    sqlx::query(
+/// The directory group's team, row-locked; `Some(true)` if new. `None` if a team made in
+/// Mandate holds the id: the directory never takes one over.
+pub async fn upsert_team(
+    tx: &mut Tx,
+    team: &TeamId,
+    workos_group: &str,
+) -> Result<Option<bool>, StoreError> {
+    Ok(sqlx::query_scalar(
         "insert into teams (tenant_id, id, workos_group_id) values (current_setting('mandate.tenant'), $1, $2) \
-         on conflict (tenant_id, id) do update set workos_group_id = excluded.workos_group_id",
+         on conflict (tenant_id, id) do update set workos_group_id = excluded.workos_group_id \
+         where teams.workos_group_id is not null returning xmax = 0",
     )
     .bind(team.as_str())
     .bind(workos_group)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
+    .fetch_optional(&mut **tx)
+    .await?)
 }
 
 /// A deleted team: no members, no grants to it or its bots, no unspent approval on its bots,
 /// and its bots disabled (kept, not deleted, so their audit and conversations still resolve).
-pub async fn delete_team(tx: &mut Tx, team: &TeamId) -> Result<(), StoreError> {
+/// True if the team existed.
+pub async fn delete_team(tx: &mut Tx, team: &TeamId) -> Result<bool, StoreError> {
     let t = "current_setting('mandate.tenant', true)";
     let bots = format!("select id from agents where tenant_id = {t} and owner_team = $1");
     for q in [
@@ -337,23 +362,29 @@ pub async fn delete_team(tx: &mut Tx, team: &TeamId) -> Result<(), StoreError> {
              disabled_reason = case when disabled then disabled_reason else 'owner_removed' end \
              where tenant_id = {t} and owner_team = $1"
         ),
-        format!("delete from teams where tenant_id = {t} and id = $1"),
     ] {
         sqlx::query(sqlx::AssertSqlSafe(q))
             .bind(team.as_str())
             .execute(&mut **tx)
             .await?;
     }
-    Ok(())
+    let gone = sqlx::query(
+        "delete from teams where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+    )
+    .bind(team.as_str())
+    .execute(&mut **tx)
+    .await?;
+    Ok(gone.rows_affected() > 0)
 }
 
 /// Leaving also drops the unspent approvals the member asked for or gave on the team's agents.
+/// True if membership changed (joined, or left).
 pub async fn set_team_member(
     tx: &mut Tx,
     team: &TeamId,
     member: &MemberId,
     present: bool,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     let qs: &[&str] = if present {
         &["insert into team_members (tenant_id, team_id, member_id) \
            values (current_setting('mandate.tenant'), $1, $2) on conflict do nothing"]
@@ -367,14 +398,17 @@ pub async fn set_team_member(
                and owner_team = $1)",
         ]
     };
-    for &q in qs {
-        sqlx::query(q)
+    let mut changed = false;
+    for (i, &q) in qs.iter().enumerate() {
+        let r = sqlx::query(q)
             .bind(team.as_str())
             .bind(member.as_str())
             .execute(&mut **tx)
             .await?;
+        // The first statement is the membership row itself.
+        changed |= i == 0 && r.rows_affected() > 0;
     }
-    Ok(())
+    Ok(changed)
 }
 
 pub async fn member_for_workos_user(
@@ -527,19 +561,19 @@ pub async fn consume_approval_as(
     run: Option<Uuid>,
     now: OffsetDateTime,
 ) -> Result<Option<(Uuid, MemberId)>, StoreError> {
-    let r: Option<(Uuid, String)> = sqlx::query_as(
+    let r: Option<(Uuid, String)> = sqlx::query_as(concat!(
         "update approvals set used_at = $4 where tenant_id = current_setting('mandate.tenant', true) and id = ( \
            select a.id from approvals a where a.agent = $1 and a.tool = $2 and a.binding = $3 and a.tenant_id = current_setting('mandate.tenant', true) \
            and a.requested_by = $5 and a.approved_by is not null and a.used_at is null and a.expires_at > $4 \
            and exists (select 1 from agents g where g.id = a.agent and not g.disabled \
              and g.tenant_id = current_setting('mandate.tenant', true) \
              and (g.owner_member = a.approved_by or (a.approved_by <> a.requested_by \
-               and exists (select 1 from team_members tm \
-               where tm.tenant_id = current_setting('mandate.tenant', true) \
-               and tm.team_id = g.owner_team and tm.member_id = a.approved_by)))) \
+               and ",
+        team_approver!("a.approved_by"),
+        "))) \
            limit 1 for update of a skip locked) \
          returning id, approved_by",
-    )
+    ))
     .bind(call.agent.as_str())
     .bind(call.tool.as_str())
     .bind(call.binding_for(run).as_slice())

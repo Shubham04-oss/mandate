@@ -275,27 +275,19 @@ pub async fn outbox(s: &Store, t: &TenantId) -> Vec<(String, Value)> {
 /// Makes every outbox insert for a tenant whose id starts with `poison-` fail, so a test can show
 /// a state change and its event commit together or not at all.
 pub async fn install_poison() {
-    let pool = crate::common::admin_pool().await;
-    let mut c = pool.acquire().await.unwrap();
-    sqlx::query("select pg_advisory_lock(4242)")
-        .execute(&mut *c)
-        .await
-        .unwrap();
     sqlx::raw_sql(
-        "create or replace function mandate_test_poison() returns trigger language plpgsql as $$ \
+        // the grants lock of common::app_store: concurrent DDL on outbox fails one side
+        "begin; select pg_advisory_xact_lock(4242); \
+         create or replace function mandate_test_poison() returns trigger language plpgsql as $$ \
          begin if new.tenant_id like 'poison-%' then raise exception 'poisoned outbox'; end if; \
          return new; end $$; \
          drop trigger if exists mandate_test_poison on outbox; \
          create trigger mandate_test_poison before insert on outbox \
-         for each row execute function mandate_test_poison();",
+         for each row execute function mandate_test_poison(); commit;",
     )
-    .execute(&mut *c)
+    .execute(&crate::common::admin_pool().await)
     .await
     .unwrap();
-    sqlx::query("select pg_advisory_unlock(4242)")
-        .execute(&mut *c)
-        .await
-        .unwrap();
 }
 
 pub fn poisoned_tenant() -> TenantId {
