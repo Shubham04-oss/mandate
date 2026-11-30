@@ -3,6 +3,9 @@ import type { MemberRequest, RequestState } from "#/lib/api/index.ts";
 
 export type RequestTab = "inbox" | "sent";
 
+/** The longest answer, in characters: the core's MAX_ANSWER_CHARS (core/src/pending/requests.rs). */
+export const MAX_ANSWER = 4000;
+
 export const isOpen = (state: RequestState) =>
 	state === "waiting" || state === "working";
 

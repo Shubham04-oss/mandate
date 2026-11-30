@@ -3,10 +3,7 @@ import { useId, useState } from "react";
 import { Button } from "#/components/ui/button.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { ApiError, api, type MemberRequest } from "#/lib/api/index.ts";
-import { nameOf } from "#/lib/requests.ts";
-
-// the core's limit (core/src/pending/requests.rs MAX_ANSWER_CHARS)
-const MAX_ANSWER = 4000;
+import { MAX_ANSWER, nameOf } from "#/lib/requests.ts";
 
 /**
  * A quick answer to a teammate's question, for the tray: a line to write back, or hand it to your

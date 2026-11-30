@@ -757,6 +757,43 @@ async fn only_the_target_answers_or_declines_and_the_first_settlement_wins() {
 
 #[tokio::test]
 #[ignore]
+async fn a_done_request_keeps_its_answer_for_the_asker_and_the_asked_only() {
+    let w = world().await;
+    let t = tenant_named("t");
+    seed(&w.store, &t).await;
+    let id = w.asked(&who(&t, "bo", None), "ana", "Deck?").await;
+    answer(&w, &t, id).await;
+    // No route sets a member request `done` today; the view must still keep its answer if one does.
+    sqlx::query("update pending_items set state = 'done' where tenant_id = $1 and id = $2")
+        .bind(t.as_str())
+        .bind(id)
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+    let path = format!("/v1/requests/{id}");
+    for m in ["bo", "ana"] {
+        let (s, v) = w.web(&t, m, "GET", &path, None).await;
+        assert_eq!(
+            (s, v["state"].as_str()),
+            (StatusCode::OK, Some("done")),
+            "{m}"
+        );
+        assert_eq!(
+            v["answer"],
+            json!({ "text": ANSWER, "audience": "asker", "by": "ana" }),
+            "{m}"
+        );
+    }
+    let (_, sent) = w.web(&t, "bo", "GET", "/v1/requests?box=sent", None).await;
+    assert_eq!(sent["requests"][0]["answer"]["text"], ANSWER);
+    assert_eq!(
+        w.web(&t, "cy", "GET", &path, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+#[ignore]
 async fn only_the_requester_cancels_and_the_asker_reads_only_their_own_items() {
     let w = world().await;
     let t = tenant_named("t");
