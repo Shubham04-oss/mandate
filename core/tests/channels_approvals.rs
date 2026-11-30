@@ -300,6 +300,7 @@ async fn deliver(s: &Store, t: &TenantId, ty: &str, c: &mandate::events::Consume
             tenant: t.clone(),
             occurred_at: at,
             data,
+            traceparent: None,
         };
         let raw = serde_json::to_vec(&signer.sign(env).unwrap()).unwrap();
         out.push(c.process(s, &keys, &raw, OffsetDateTime::now_utc()).await);
@@ -1099,6 +1100,7 @@ async fn notify_handles_only_core_events() {
         tenant: t.clone(),
         occurred_at: OffsetDateTime::now_utc(),
         data: json!({ "approval": id, "agent": "ann-bot" }),
+        traceparent: None,
     };
     let mut tx = s.begin(&t).await.unwrap();
     ApprovalNotify(r.cards.clone())

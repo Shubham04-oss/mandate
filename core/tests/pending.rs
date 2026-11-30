@@ -400,6 +400,7 @@ impl World {
                     tenant: t.clone(),
                     occurred_at: at,
                     data,
+                    traceparent: None,
                 };
                 serde_json::to_vec(&self.signer.sign(env).unwrap()).unwrap()
             })
@@ -1005,6 +1006,7 @@ async fn a_draft_eve_could_not_start_is_started_by_the_redelivered_event_once() 
         tenant: t.clone(),
         occurred_at: at,
         data,
+        traceparent: None,
     };
     let mut tx = w.store.begin(&t).await.unwrap();
     w.notify().handle(&mut tx, &env).await.unwrap();
@@ -1803,6 +1805,7 @@ async fn a_wake_redelivered_after_its_commit_failed_writes_one_notice() {
         tenant: t.clone(),
         occurred_at: at,
         data,
+        traceparent: None,
     };
     // The handler runs, then its transaction (and the inbox row) never commits.
     let mut tx = w.store.begin(&t).await.unwrap();

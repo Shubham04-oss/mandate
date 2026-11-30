@@ -1466,6 +1466,7 @@ async fn deliver_from(h: &Harness, t: &TenantId, source: Source) -> Vec<Outcome>
             tenant: t.clone(),
             occurred_at: at,
             data,
+            traceparent: None,
         };
         let raw = serde_json::to_vec(&signer.sign(env).unwrap()).unwrap();
         out.push(

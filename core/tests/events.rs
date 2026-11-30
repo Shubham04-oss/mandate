@@ -64,6 +64,7 @@ fn signed(signer: &Signer, t: &TenantId, e: &Event) -> Vec<u8> {
         tenant: t.clone(),
         occurred_at: OffsetDateTime::now_utc(),
         data: e.data(),
+        traceparent: None,
     };
     serde_json::to_vec(&signer.sign(env).unwrap()).unwrap()
 }
@@ -362,6 +363,80 @@ async fn in_process_delivery_reaches_the_handler() {
     assert_eq!(Event::from_envelope(mine[0]).unwrap(), started(5));
 }
 
+/// One trace from the request that publishes to the handler that reacts (ORY-117).
+#[tokio::test]
+#[ignore]
+async fn the_trace_runs_from_the_publishing_span_to_the_handler() {
+    use opentelemetry::trace::{TraceContextExt, TracerProvider as _};
+    use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
+    use tracing::Instrument;
+    use tracing_opentelemetry::OpenTelemetrySpanExt;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let _one = PUBLISHER.lock().await;
+    let exporter = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    let _traced = tracing::subscriber::set_default(
+        tracing_subscriber::Registry::default()
+            .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test"))),
+    );
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    let t = tenant();
+    let request = tracing::info_span!("request");
+    publish_one(&store, &t, started(10))
+        .instrument(request.clone())
+        .await;
+    let parent = request.context().span().span_context().clone();
+    publish_one(&store, &t, started(11)).await;
+
+    // Sent outside any span: the traceparent comes from the outbox row, not the publisher.
+    let sent = Recording::default();
+    drain(&store, &signer, &sent).await;
+    let mine: Vec<SignedEnvelope> = sent
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.envelope.tenant == t)
+        .cloned()
+        .collect();
+    let [traced, untraced] = mine.as_slice() else {
+        panic!("{mine:?}")
+    };
+    assert_eq!(
+        traced.envelope.traceparent.as_ref().map(|t| t.as_str()),
+        Some(format!("00-{}-{}-01", parent.trace_id(), parent.span_id()).as_str())
+    );
+    assert_eq!(untraced.envelope.traceparent, None);
+
+    let name = unique("traced");
+    let c = consumer(name, Counting::default());
+    for s in &mine {
+        let raw = serde_json::to_vec(s).unwrap();
+        let out = c
+            .process(&store, &keys_for(&signer), &raw, OffsetDateTime::now_utc())
+            .await;
+        assert_eq!(out, Outcome::Handled);
+    }
+    provider.force_flush().unwrap();
+    let handled: Vec<_> = exporter
+        .get_finished_spans()
+        .unwrap()
+        .into_iter()
+        .filter(|x| x.name == format!("{name} conversation.started.v1"))
+        .collect();
+    let [child, root] = handled.as_slice() else {
+        panic!("{handled:?}")
+    };
+    assert_eq!(child.span_context.trace_id(), parent.trace_id());
+    assert_eq!(child.parent_span_id, parent.span_id());
+    assert_ne!(root.span_context.trace_id(), parent.trace_id());
+    assert_eq!(root.parent_span_id, opentelemetry::trace::SpanId::INVALID);
+}
+
 #[tokio::test]
 #[ignore]
 async fn replayed_event_is_skipped() {
@@ -522,6 +597,7 @@ async fn bus_round_trip() {
         tenant: t.clone(),
         occurred_at: OffsetDateTime::now_utc(),
         data: started(9).data(),
+        traceparent: None,
     };
     mandate::events::publisher::BusSink::new(&cfg, bus)
         .send(&[signer.sign(env.clone()).unwrap()])

@@ -168,6 +168,7 @@ impl Rig {
             tenant: t.clone(),
             occurred_at: OffsetDateTime::now_utc(),
             data: e.data(),
+            traceparent: None,
         };
         serde_json::to_vec(&self.signer.sign(env).unwrap()).unwrap()
     }

@@ -54,6 +54,7 @@ async fn reinstall_then_clean(reinstall_token: Secret) -> (Vec<String>, bool, bo
         tenant: t.clone(),
         occurred_at: OffsetDateTime::now_utc(),
         data,
+        traceparent: None,
     };
     let cleanup = Cleanup {
         creds: creds.clone(),

@@ -1314,6 +1314,7 @@ fn envelope(t: &TenantId, e: &Event) -> Envelope {
         tenant: t.clone(),
         occurred_at: OffsetDateTime::now_utc(),
         data: e.data(),
+        traceparent: None,
     }
 }
 
