@@ -148,6 +148,15 @@ describe("describeApproval", () => {
 		).toBe("Read a page");
 	});
 
+	it("names the agent tools the core added, in a sentence and on an ask", () => {
+		expect(
+			activityRow(entry({ decision: "run", tool: "web.search" })).title,
+		).toContain("searched the web");
+		expect(describeApproval(approval("memory.forget", {}))).toBe(
+			"Forget something",
+		);
+	});
+
 	it("copes with what the core sends as null: a removed tool and a deleted agent", () => {
 		const gone: Approval = {
 			id: "apv_1",

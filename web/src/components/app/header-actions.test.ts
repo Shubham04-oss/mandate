@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ApprovalsAction, HeaderAction } from "./header-actions.tsx";
+import { HeaderAction, NeedsYouAction } from "./header-actions.tsx";
 
 describe("a header action", () => {
 	it("starts as an icon with its count, its panel shut to keyboards and readers", () => {
@@ -28,7 +28,7 @@ describe("a header action", () => {
 
 	it("is not there at all when nothing waits", () => {
 		expect(
-			renderToStaticMarkup(createElement(ApprovalsAction, { waiting: [] })),
+			renderToStaticMarkup(createElement(NeedsYouAction, { waiting: [] })),
 		).toBe("");
 	});
 });

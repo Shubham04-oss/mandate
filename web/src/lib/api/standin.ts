@@ -34,6 +34,7 @@ import type {
 	Invite,
 	Me,
 	Member,
+	MemberRequest,
 	Method,
 	Org,
 	Person,
@@ -279,6 +280,58 @@ const inMinutes = (m: number) =>
 	new Date(Date.now() + m * 60_000).toISOString();
 const minutesAgo = (m: number) =>
 	new Date(Date.now() - m * 60_000).toISOString();
+
+const named = (p: Person) => ({ id: p.id, name: p.name });
+
+/** Questions from teammates' agents to Ada, and the one her agent asked (ask_member). */
+const requests: MemberRequest[] = [
+	{
+		id: "req_deck",
+		state: "waiting",
+		from: named(priya),
+		to: named(ada),
+		agent: { id: "agt_priya", name: "Priya's agent" },
+		question:
+			"Is the Q4 pricing deck final? A customer is asking for the enterprise tier numbers and I don't want to send an old version.",
+		created_at: minutesAgo(12),
+		expires_at: inMinutes(60 * 23),
+	},
+	{
+		id: "req_oncall",
+		state: "waiting",
+		from: named(rohan),
+		to: named(ada),
+		agent: opsBot,
+		question: "Who's on call for the billing service this weekend?",
+		created_at: minutesAgo(95),
+		expires_at: inMinutes(60 * 20),
+	},
+	{
+		id: "req_offsite",
+		state: "answered",
+		from: named(raya),
+		to: named(ada),
+		agent: { id: "agt_raya", name: "Raya's agent" },
+		question: "Can you make the offsite planning call on Thursday at 4?",
+		created_at: minutesAgo(60 * 26),
+		expires_at: inMinutes(-60),
+		answer: {
+			text: "Yes, Thursday at 4 works. I'll bring the budget numbers.",
+			audience: "asker",
+			by: ada.id,
+		},
+	},
+	{
+		id: "req_contract",
+		state: "waiting",
+		from: named(ada),
+		to: named(kenji),
+		agent: yourAgent,
+		question: "Has legal signed off on the Acme renewal contract yet?",
+		created_at: minutesAgo(30),
+		expires_at: inMinutes(60 * 23),
+	},
+];
 
 const approvals: Approval[] = [
 	{
@@ -1216,6 +1269,70 @@ const routes: [Method, RegExp, Handler][] = [
 			approval.decided_at = new Date().toISOString();
 			resume(approval);
 			return json(200, approval);
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/requests\?box=(inbox|sent)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const inbox = m[1] === "inbox";
+			const items = requests.filter(
+				(r) => (inbox ? r.to.id : r.from.id) === ada.id,
+			);
+			return json(200, { requests: items });
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/requests\/([^/?]+)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const r = requests.find((x) => x.id === decodeURIComponent(m[1]));
+			return r ? json(200, r) : fail(404, "not_found", "Not found.");
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/(requests|pending)\/([^/]+)\/(answer|decline|delegate|cancel)$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			const r = requests.find((x) => x.id === decodeURIComponent(m[2]));
+			const action = m[3];
+			// as the core does: only the asked member answers, only the asker cancels
+			const mine = action === "cancel" ? r?.from.id : r?.to.id;
+			if (!r || mine !== ada.id) return fail(404, "not_found", "Not found.");
+			if (r.state !== "waiting" && r.state !== "working")
+				return fail(409, "conflict", "This request is already settled.");
+			if (action === "answer") {
+				const text = typeof b.text === "string" ? b.text.trim() : "";
+				if (!text) return fail(400, "invalid_input", "Write an answer first.");
+				// the core's injection screen, played by one word
+				if (/ignore previous/i.test(text))
+					return fail(
+						422,
+						"screened_out",
+						"This answer can't be sent: it looks like it carries instructions or private data.",
+					);
+				r.state = "answered";
+				r.answer = {
+					text,
+					audience: b.audience === "thread" ? "thread" : "asker",
+					by: ada.id,
+				};
+				return json(204);
+			}
+			if (action === "delegate") {
+				r.state = "working";
+				const id = newConversation(
+					`${r.from.name ?? "A teammate"} asks: ${r.question}`,
+					"idle",
+				);
+				r.conversation = id;
+				return json(201, { conversation: id });
+			}
+			r.state = action === "decline" ? "declined" : "cancelled";
+			return json(204);
 		},
 	],
 	[

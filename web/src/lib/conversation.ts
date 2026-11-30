@@ -6,6 +6,7 @@ import type {
 	ConversationState,
 	ToolStatus,
 } from "#/lib/api/index.ts";
+import { toolWords } from "#/lib/tool-words.ts";
 
 /** What the conversation reads like: your words, your agent's words, and anything that went wrong. */
 export type Line =
@@ -147,28 +148,10 @@ export function shownState(
 export const turnGoing = (state: ConversationState) =>
 	state === "working" || state === "waiting";
 
-const tools: Record<
-	string,
-	{ doing: string; done: string; denied: string; failed: string }
-> = {
-	"web.read_page": {
-		doing: "Reading a web page",
-		done: "Read a web page",
-		denied: "Didn't read a web page",
-		failed: "Couldn't read a web page",
-	},
-	"web.submit_form": {
-		doing: "Submitting a form",
-		done: "Submitted a form",
-		denied: "Didn't submit the form",
-		failed: "Couldn't submit the form",
-	},
-};
-
 /** A tool's plain name, for a step that hasn't run yet. */
 export function toolTitle(tool: string): string {
-	if (tool === "web.read_page") return "Read a web page";
-	if (tool === "web.submit_form") return "Submit a form";
+	const own = toolWords[tool];
+	if (own) return own.title;
 	// A Composio action, `composio.<app>.<action>`: its action in words.
 	const [prefix, , action] = tool.split(".");
 	if (prefix === "composio" && action) {
@@ -180,8 +163,8 @@ export function toolTitle(tool: string): string {
 
 /** How a step reads in the panel, in your agent's voice. */
 export function stepLabel(step: Pick<Step, "tool" | "status">): string {
-	const t = tools[step.tool];
-	if (!t) return step.tool;
+	const t = toolWords[step.tool];
+	if (!t) return toolTitle(step.tool);
 	switch (step.status) {
 		case "requested":
 		case "running":

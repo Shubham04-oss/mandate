@@ -125,6 +125,34 @@ export type Activity = {
 };
 export type Page<T> = { items: T[]; next: string | null };
 
+/** Where a teammate's question stands (core/src/pending/mod.rs); `waiting` and `working` are open. */
+export type RequestState =
+	| "waiting"
+	| "working"
+	| "answered"
+	| "declined"
+	| "done"
+	| "failed"
+	| "expired"
+	| "cancelled";
+/** Who an answer is shown to: the asker alone, or the whole thread it was asked in. */
+export type AnswerAudience = "asker" | "thread";
+type Named = { id: string; name: string | null };
+/** A question one member's agent asked another member (ask_member, core/src/api/requests.rs). */
+export type MemberRequest = {
+	id: string;
+	state: RequestState;
+	from: Named;
+	to: Named;
+	agent: Named;
+	question: string;
+	created_at: string;
+	expires_at: string;
+	/** The asked member's drafting chat, once they handed the question to their agent. */
+	conversation?: string;
+	answer?: { text: string; audience: AnswerAudience; by: string };
+};
+
 /** A conversation with the person's own agent (core/src/api/conversations.rs). */
 /** `expired`: it waited for an OK nobody gave in time; Stop ends it. */
 export type ConversationState =
@@ -605,6 +633,34 @@ export const api = {
 			call<Approval>("POST", `/v1/approvals/${encodeURIComponent(id)}/approve`),
 		deny: (id: string) =>
 			call<Approval>("POST", `/v1/approvals/${encodeURIComponent(id)}/deny`),
+	},
+	/** Questions from teammates' agents (`inbox`), and the ones your agent asked (`sent`). */
+	requests: {
+		list: (box: "inbox" | "sent") =>
+			call<{ requests: MemberRequest[] }>(
+				"GET",
+				`/v1/requests${query({ box })}`,
+			),
+		/** 404 `not_found` unless you asked it or were asked it. */
+		get: (id: string) =>
+			call<MemberRequest>("GET", `/v1/requests/${encodeURIComponent(id)}`),
+		/** 409 `conflict` once settled; 422 `screened_out` when the answer looks like instructions. */
+		answer: (id: string, text: string, audience: AnswerAudience) =>
+			call<void>("POST", `/v1/requests/${encodeURIComponent(id)}/answer`, {
+				text,
+				audience,
+			}),
+		decline: (id: string) =>
+			call<void>("POST", `/v1/requests/${encodeURIComponent(id)}/decline`),
+		/** Hands it to your own agent, which drafts an answer you approve in a new chat. */
+		delegate: (id: string) =>
+			call<{ conversation: string }>(
+				"POST",
+				`/v1/requests/${encodeURIComponent(id)}/delegate`,
+			),
+		/** The asker takes back a question that's still open. */
+		cancel: (id: string) =>
+			call<void>("POST", `/v1/pending/${encodeURIComponent(id)}/cancel`),
 	},
 	activity: (cursor?: string) =>
 		call<Page<Activity>>("GET", `/v1/activity${query({ cursor })}`),

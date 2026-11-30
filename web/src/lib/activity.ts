@@ -1,5 +1,6 @@
 import type { Activity, Approval } from "#/lib/api/index.ts";
 import { type Clock, formatWhen } from "#/lib/preferences.ts";
+import { lower, toolWords } from "#/lib/tool-words.ts";
 
 /** How a tool reads in a sentence, for what happened and for what was only tried. */
 const phrases: Record<
@@ -26,13 +27,23 @@ const phrases: Record<
 	},
 };
 
-const phrase = (tool: string) =>
-	phrases[tool] ?? {
+const phrase = (tool: string) => {
+	const w = toolWords[tool];
+	if (phrases[tool]) return phrases[tool];
+	if (w)
+		return {
+			did: lower(w.done),
+			tried: `tried to ${lower(w.title)}`,
+			asked: `asked to ${lower(w.title)}`,
+			wants: w.title,
+		};
+	return {
 		did: `used ${tool}`,
 		tried: `tried to use ${tool}`,
 		asked: `asked to use ${tool}`,
 		wants: `Use ${tool}`,
 	};
+};
 
 /** An agent's name, or a plain one when the core only has its id (an unnamed or deleted agent). */
 export function agentName(a: Activity["agent"]): string {
