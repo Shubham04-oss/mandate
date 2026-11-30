@@ -3,6 +3,7 @@ import {
 	type Role,
 	type Team,
 	type TeamApprovals,
+	type TeamMember,
 	type TeamRole,
 } from "#/lib/api/index.ts";
 import { manages, waitFor } from "#/lib/people.ts";
@@ -99,4 +100,27 @@ export function addError(e: unknown, who: string): string {
 	if (e.status === 409 && /already/i.test(e.message))
 		return `${who} is already in this team.`;
 	return changeError(e);
+}
+
+/**
+ * Who stops approving when an approver is chosen on an any-member team (the core then makes the
+ * team approvers-only): everyone else who isn't already an approver, named for the confirm.
+ */
+export function othersLose(
+	members: Pick<TeamMember, "id" | "name" | "approver">[],
+	chosen: string,
+): string {
+	const names = members
+		.filter((m) => m.id !== chosen && !m.approver)
+		.map((m) => m.name);
+	if (names.length === 0) return "No one else loses the right to approve.";
+	const shown =
+		names.length <= 3
+			? names
+			: [...names.slice(0, 2), `${names.length - 2} others`];
+	const list =
+		shown.length === 1
+			? shown[0]
+			: `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}`;
+	return `${list} will no longer be able to approve.`;
 }

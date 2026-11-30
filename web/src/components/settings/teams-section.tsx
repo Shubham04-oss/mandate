@@ -69,6 +69,7 @@ import {
 	deleteError,
 	losesTeam,
 	nameError,
+	othersLose,
 	teamRoleLabel,
 } from "#/lib/teams.ts";
 
@@ -407,7 +408,10 @@ function TeamPage({
 					>
 						{(
 							[
-								["any_member", "Except the person asking."],
+								[
+									"any_member",
+									"Except the person asking. Marking anyone Approver switches the team to approvers only.",
+								],
 								["approvers", "Only the people marked Approver below."],
 							] as const
 						).map(([value, about]) => (
@@ -524,7 +528,8 @@ function TeamPage({
 				}}
 			>
 				Its bots are disabled, and their grants and unanswered approvals go with
-				them. The people in it stay in the organization.
+				them. Access granted to the team goes too. The people in it stay in the
+				organization.
 			</Confirm>
 
 			<Confirm
@@ -578,7 +583,10 @@ function TeamMemberRow({
 	const [error, setError] = useState<string | null>(null);
 	// Stepping down as a team admin, waiting on the confirm.
 	const [stepping, setStepping] = useState(false);
+	// Making an approver on an any-member team, which the core turns approvers-only: waiting on the confirm.
+	const [narrowing, setNarrowing] = useState(false);
 	const trigger = useRef<HTMLButtonElement>(null);
+	const approverSwitch = useRef<HTMLButtonElement>(null);
 	const roles = canSetRoles(team);
 
 	const set = async (
@@ -595,6 +603,18 @@ function TeamMemberRow({
 		} finally {
 			setBusy(false);
 		}
+	};
+
+	const makeApprover = (on: boolean) => {
+		if (busy) return;
+		if (on && team.approvals === "any_member") setNarrowing(true);
+		else
+			void set(
+				{ approver: on },
+				on
+					? `${member.name} can now approve for ${team.name}'s bots.`
+					: `${member.name} is no longer an approver.`,
+			);
 	};
 
 	const pickRole = (to: TeamRole) => {
@@ -693,17 +713,11 @@ function TeamMemberRow({
 						{/* biome-ignore lint/a11y/noLabelWithoutControl: the switch inside is the control */}
 						<label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-soft-foreground">
 							<Switch
+								ref={approverSwitch}
 								aria-label={`Approver: ${member.name}`}
 								checked={member.approver}
 								disabled={busy}
-								onCheckedChange={(on) =>
-									void set(
-										{ approver: on },
-										on
-											? `${member.name} can now approve for ${team.name}'s bots.`
-											: `${member.name} is no longer an approver.`,
-									)
-								}
+								onCheckedChange={makeApprover}
 							/>
 							Approver
 						</label>
@@ -729,6 +743,40 @@ function TeamMemberRow({
 				<p id={errorId} role="alert" className={alert}>
 					{error}
 				</p>
+			) : null}
+			{narrowing ? (
+				<AlertDialog
+					open
+					onOpenChange={(open) => {
+						if (!open) setNarrowing(false);
+					}}
+				>
+					<AlertDialogContent className="w-[420px]" finalFocus={approverSwitch}>
+						<AlertDialogHeader>
+							<AlertDialogTitle>
+								Make {member.name} an approver?
+							</AlertDialogTitle>
+							<AlertDialogDescription>
+								Only approvers will approve for {team.name}'s bots.{" "}
+								{othersLose(team.members, member.id)}
+							</AlertDialogDescription>
+						</AlertDialogHeader>
+						<AlertDialogFooter>
+							<AlertDialogCancel>Keep it open to all</AlertDialogCancel>
+							<AlertDialogAction
+								onClick={() => {
+									setNarrowing(false);
+									void set(
+										{ approver: true },
+										`${member.name} is an approver. Only approvers approve for ${team.name}'s bots now.`,
+									);
+								}}
+							>
+								Only approvers
+							</AlertDialogAction>
+						</AlertDialogFooter>
+					</AlertDialogContent>
+				</AlertDialog>
 			) : null}
 			{stepping ? (
 				<AlertDialog
@@ -961,6 +1009,9 @@ function AddDialog({
 }) {
 	const [query, setQuery] = useState("");
 	const [people, setPeople] = useState<Member[] | null>(null);
+	// More people than the first page: the list says to search rather than "no one".
+	const [more, setMore] = useState(false);
+	const [loadError, setLoadError] = useState<string | null>(null);
 	const [picked, setPicked] = useState("");
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -971,9 +1022,15 @@ function AddDialog({
 		const t = setTimeout(async () => {
 			try {
 				const page = await api.org.members(query.trim() || undefined);
-				if (live) setPeople(page.items);
+				if (!live) return;
+				setPeople(page.items);
+				setMore(page.next !== null);
+				setLoadError(null);
 			} catch (e) {
-				if (live) setError(message(e));
+				if (!live) return;
+				setPeople([]);
+				setMore(false);
+				setLoadError(message(e));
 			}
 		}, 200);
 		return () => {
@@ -1046,11 +1103,18 @@ function AddDialog({
 							onValueChange={(v) => setPicked(String(v))}
 							className="max-h-56 gap-0.5 overflow-y-auto rounded-[14px] p-1 shadow-[inset_0_0_0_1px_var(--border-quiet)]"
 						>
-							{people === null ? (
+							{loadError ? (
+								<p
+									role="alert"
+									className="m-0 px-2.5 py-2 text-[12.5px] text-danger-foreground"
+								>
+									{loadError}
+								</p>
+							) : people === null ? (
 								<p className="m-0 px-2.5 py-2 text-[12.5px] text-muted-foreground">
 									Loading…
 								</p>
-							) : shown.length === 0 ? (
+							) : shown.length === 0 && !more ? (
 								<p className="m-0 px-2.5 py-2 text-[12.5px] text-muted-foreground">
 									No one else matches.
 								</p>
@@ -1071,6 +1135,11 @@ function AddDialog({
 								</label>
 							))}
 						</RadioGroup>
+						{more ? (
+							<p className="m-0 text-[12px] text-muted-foreground">
+								Showing the first people only. Search to find more people.
+							</p>
+						) : null}
 						{error ? (
 							<p
 								role="alert"

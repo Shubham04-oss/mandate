@@ -10,6 +10,7 @@ import {
 	deleteError,
 	losesTeam,
 	nameError,
+	othersLose,
 } from "#/lib/teams.ts";
 
 const err = (status: number, code: ErrorCode, message = "", retry?: number) =>
@@ -142,6 +143,36 @@ describe("change refusals", () => {
 	it("falls back for anything that isn't the core's answer", () => {
 		expect(changeError(new Error("boom"))).toBe(
 			"Something went wrong. Try again.",
+		);
+	});
+});
+
+describe("othersLose", () => {
+	const m = (id: string, approver = false) => ({
+		id,
+		name: id.toUpperCase(),
+		approver,
+	});
+
+	it("names everyone else who isn't already an approver", () => {
+		expect(othersLose([m("a"), m("b"), m("c")], "c")).toBe(
+			"A and B will no longer be able to approve.",
+		);
+		expect(othersLose([m("a"), m("b", true), m("c")], "c")).toBe(
+			"A will no longer be able to approve.",
+		);
+	});
+
+	it("shortens a long list", () => {
+		const team = ["a", "b", "c", "d", "e", "f"].map((id) => m(id));
+		expect(othersLose(team, "f")).toBe(
+			"A, B and 3 others will no longer be able to approve.",
+		);
+	});
+
+	it("says when no one loses anything", () => {
+		expect(othersLose([m("a")], "a")).toBe(
+			"No one else loses the right to approve.",
 		);
 	});
 });

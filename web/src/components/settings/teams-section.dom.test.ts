@@ -242,19 +242,80 @@ describe("controls per viewer", () => {
 });
 
 describe("approver and role controls", () => {
-	it("turns Cy into an approver, reloads the team and says so", async () => {
+	it("adds an approver on an approvers-only team without asking", async () => {
+		api.get.mockResolvedValue(team({ approvals: "approvers" }));
 		api.setMember.mockResolvedValue(person("cy", "member", true));
 		await render("admin");
 		await openTeam("eng");
 		const cy = host.querySelector<HTMLElement>('[aria-label="Approver: Cy"]');
 		await act(async () => cy?.click());
 		await settle();
+		expect(document.querySelector("[role=alertdialog]")).toBeNull();
 		expect(api.setMember).toHaveBeenCalledWith("eng", "cy", {
 			approver: true,
 		});
 		expect(api.get).toHaveBeenCalledTimes(2);
 		expect(host.querySelector("output")?.textContent).toBe(
 			"Cy can now approve for Engineering's bots.",
+		);
+	});
+
+	it("warns before the first approver makes an any-member team approvers-only", async () => {
+		const narrowed = team({
+			approvals: "approvers",
+			members: [
+				person("ann", "admin"),
+				person("bob"),
+				person("cy", "member", true),
+			],
+		});
+		api.get.mockResolvedValueOnce(eng).mockResolvedValue(narrowed);
+		api.setMember.mockResolvedValue(person("cy", "member", true));
+		await render("admin");
+		await openTeam("eng");
+		const cy = host.querySelector<HTMLElement>('[aria-label="Approver: Cy"]');
+		await act(async () => cy?.click());
+		await settle();
+		// nothing changes until they agree
+		expect(api.setMember).not.toHaveBeenCalled();
+		const dialog = document.querySelector("[role=alertdialog]");
+		expect(dialog?.textContent).toContain("Make Cy an approver?");
+		expect(dialog?.textContent).toContain(
+			"Only approvers will approve for Engineering's bots. Ann and Bob will no longer be able to approve.",
+		);
+
+		await act(async () => dialogButton("Only approvers")?.click());
+		await settle();
+		expect(api.setMember).toHaveBeenCalledWith("eng", "cy", {
+			approver: true,
+		});
+		// the reloaded team shows what the core did: approvers only
+		const checked = host.querySelector('[role=radio][aria-checked="true"]');
+		expect(checked?.closest("label")?.textContent).toContain(
+			"Only approvers approve",
+		);
+		expect(host.querySelector("output")?.textContent).toBe(
+			"Cy is an approver. Only approvers approve for Engineering's bots now.",
+		);
+	});
+
+	it("changes nothing when the warning is turned down", async () => {
+		await render("admin");
+		await openTeam("eng");
+		const cy = host.querySelector<HTMLElement>('[aria-label="Approver: Cy"]');
+		await act(async () => cy?.click());
+		await settle();
+		await act(async () => dialogButton("Keep it open to all")?.click());
+		await settle();
+		expect(api.setMember).not.toHaveBeenCalled();
+		expect(cy?.getAttribute("aria-checked")).toBe("false");
+	});
+
+	it("says in the any-member option that an approver narrows it", async () => {
+		await render("admin");
+		await openTeam("eng");
+		expect(host.textContent).toContain(
+			"Marking anyone Approver switches the team to approvers only.",
 		);
 	});
 
@@ -332,7 +393,9 @@ describe("delete", () => {
 		await settle();
 		const dialog = document.querySelector("[role=alertdialog]");
 		expect(dialog?.textContent).toContain("Delete Engineering?");
-		expect(dialog?.textContent).toContain("Its bots are disabled");
+		expect(dialog?.textContent).toContain(
+			"Its bots are disabled, and their grants and unanswered approvals go with them. Access granted to the team goes too. The people in it stay in the organization.",
+		);
 		api.teams.mockResolvedValue({ items: [summary(ops)] });
 		await act(async () => dialogButton("Delete team")?.click());
 		await settle();
@@ -385,6 +448,43 @@ describe("create", () => {
 		expect(api.create).toHaveBeenCalledWith("Engineering");
 		expect(document.getElementById("team-name-error")?.textContent).toBe(
 			"Another team is already called “Engineering”.",
+		);
+	});
+});
+
+describe("add people", () => {
+	const longSettle = () =>
+		act(async () => {
+			await new Promise((r) => setTimeout(r, 300));
+		});
+
+	it("says to search when the org has more people than the first page", async () => {
+		api.members.mockResolvedValue({
+			items: [person("ann"), person("bob"), person("cy")],
+			next: "cy",
+		});
+		await render("admin");
+		await openTeam("eng");
+		await act(async () => buttons(/^Add people$/)[0].click());
+		await longSettle();
+		const dialog = document.querySelector("[role=dialog]");
+		// everyone on the first page is already in the team, but more people exist
+		expect(dialog?.textContent).not.toContain("No one else matches");
+		expect(dialog?.textContent).toContain("Search to find more people.");
+	});
+
+	it("shows a failed search instead of Loading", async () => {
+		api.members.mockRejectedValue(
+			new ApiError("internal", "Something went wrong. Try again.", 500),
+		);
+		await render("admin");
+		await openTeam("eng");
+		await act(async () => buttons(/^Add people$/)[0].click());
+		await longSettle();
+		const dialog = document.querySelector("[role=dialog]");
+		expect(dialog?.textContent).not.toContain("Loading");
+		expect(dialog?.querySelector("[role=alert]")?.textContent).toBe(
+			"Something went wrong. Try again.",
 		);
 	});
 });
