@@ -1494,7 +1494,7 @@ Results over 32 KiB are cut and marked `truncated`. Tool results are not screene
 
 ### 18.3 Data
 
-`0034_composio.sql`, every table tenant-scoped with RLS forced:
+`0035_composio.sql`, every table tenant-scoped with RLS forced:
 
 - `tool_apps (tenant_id, app, mode in ('member','org'), enabled_by, enabled_at)`: a row is an
   enabled app.
