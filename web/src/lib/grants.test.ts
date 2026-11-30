@@ -85,7 +85,17 @@ describe("searching who to allow", () => {
 			{ id: "m1", name: "Ada Brennan", email: "ada@northstar.io" },
 			{ id: "m2", name: "m2", email: null },
 		],
-		[{ id: "t1", name: "Platform", members: 3, is_admin: false }],
+		[
+			{
+				id: "t1",
+				name: "Platform",
+				source: "manual",
+				members: 3,
+				approvals: "any_member",
+				is_admin: false,
+				can_manage: false,
+			},
+		],
 		[],
 	);
 	const names = (q: string, picked = "") =>
