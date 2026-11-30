@@ -275,9 +275,6 @@ impl AuthProvider for Workos {
     async fn set_role(&self, _: &str, _: &str, _: Role) -> Result<(), AuthError> {
         unfaked()
     }
-    async fn remove_membership(&self, _: &str, _: &str) -> Result<(), AuthError> {
-        unfaked()
-    }
     async fn active_owners(&self, _: &str) -> Result<Vec<String>, AuthError> {
         unfaked()
     }
