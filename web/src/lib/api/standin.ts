@@ -37,6 +37,9 @@ import type {
 	Person,
 	SignInOutcome,
 	Team,
+	ToolAction,
+	ToolApp,
+	ToolAppMode,
 } from "#/lib/api/index.ts";
 import type { EventSourceLike } from "#/lib/conversation-stream.ts";
 
@@ -643,6 +646,130 @@ const principalExists = (kind: unknown, id: unknown) =>
 const forbidden = () =>
 	fail(403, "forbidden", "Only your organization's admins can do this.");
 
+// ── Composio apps (docs/tools.md 18) ─────────────────────────────────────────────────────────────
+
+type StandInApp = Omit<ToolApp, "state">;
+const appCatalogue: StandInApp[] = [
+	["gmail", "Gmail", "Read, draft and send email", 42],
+	["googlecalendar", "Google Calendar", "See and book time", 28],
+	["github", "GitHub", "Issues and pull requests", 186],
+	["notion", "Notion", "Read and update pages", 46],
+	["slack", "Slack", "Read and reply in channels", 152],
+	["linear", "Linear", "Issues and projects", 34],
+	["jira", "Jira", "Issues and boards", 96],
+	["hubspot", "HubSpot", "Contacts and deals", 214],
+	["googledrive", "Google Drive", "Find and read files", 51],
+	["salesforce", "Salesforce", "Accounts and opportunities", 120],
+].map(([slug, name, description, actions]) => ({
+	slug: String(slug),
+	name: String(name),
+	logo: `https://logos.composio.dev/api/${slug}`,
+	description: String(description),
+	actions: Number(actions),
+	connectable: true,
+}));
+const gmailActions: [string, ToolAction["column"]][] = [
+	["fetch_emails", "read"],
+	["get_thread", "read"],
+	["list_labels", "read"],
+	["search_people", "read"],
+	["get_attachment", "read"],
+	["get_profile", "read"],
+	["create_draft", "write"],
+	["send_email", "write"],
+	["reply_to_thread", "write"],
+	["add_label", "write"],
+	["forward_message", "write"],
+	["delete_message", "destructive"],
+	["move_to_trash", "destructive"],
+];
+const words = (s: string) =>
+	s.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase());
+const actionsOf = (slug: string): ToolAction[] =>
+	(slug === "gmail"
+		? gmailActions
+		: ([
+				["list_items", "read"],
+				["get_item", "read"],
+				["create_item", "write"],
+				["update_item", "write"],
+				["delete_item", "destructive"],
+			] as [string, ToolAction["column"]][])
+	).map(([a, column]) => ({
+		id: `composio.${slug}.${a}`,
+		name: words(a),
+		description: `${words(a)} in ${slug}.`,
+		column,
+	}));
+const appModes = new Map<string, ToolAppMode>([
+	["gmail", "member"],
+	["googlecalendar", "member"],
+	["github", "org"],
+]);
+const appAllowed = new Map<string, Set<string>>([
+	[
+		"gmail",
+		new Set([
+			"composio.gmail.fetch_emails",
+			"composio.gmail.get_thread",
+			"composio.gmail.create_draft",
+		]),
+	],
+]);
+type StandInConnection = {
+	id: string;
+	app: string;
+	owner: string | null;
+	active: boolean;
+	since: string;
+};
+const appConnections: StandInConnection[] = [
+	{
+		id: "con_gmail_ada",
+		app: "gmail",
+		owner: "mem_ada",
+		active: true,
+		since: daysFromNow(-18),
+	},
+	{
+		id: "con_github_org",
+		app: "github",
+		owner: null,
+		active: true,
+		since: daysFromNow(-40),
+	},
+];
+// The stand-in viewer is always Ada; signing in "as a member" only takes away admin.
+const viewer = () => "mem_ada";
+const connectionFor = (slug: string, mode: ToolAppMode | undefined) =>
+	appConnections.find(
+		(c) =>
+			c.app === slug &&
+			c.active &&
+			(mode === "org" ? c.owner === null : c.owner === viewer()),
+	);
+const appState = (a: StandInApp): ToolApp => {
+	const mode = appModes.get(a.slug);
+	return {
+		...a,
+		state: mode
+			? { mode, connected: Boolean(connectionFor(a.slug, mode)) }
+			: null,
+	};
+};
+const appBySlug = (slug: string) => appCatalogue.find((a) => a.slug === slug);
+const composioGrantable = (tool: string) => {
+	const [prefix, slug, action, extra] = tool.split(".");
+	if (
+		prefix !== "composio" ||
+		!slug ||
+		extra !== undefined ||
+		!appModes.has(slug)
+	)
+		return false;
+	return action === undefined || actionsOf(slug).some((a) => a.id === tool);
+};
+
 type Body = Record<string, unknown>;
 type Handler = (
 	match: RegExpMatchArray,
@@ -962,7 +1089,9 @@ const routes: [Method, RegExp, Handler][] = [
 			const at = Date.parse(expires);
 			if (
 				!principalExists(p.kind, p.id) ||
-				!catalog.includes(String(b.tool)) ||
+				!(
+					catalog.includes(String(b.tool)) || composioGrantable(String(b.tool))
+				) ||
 				!(at > now && at <= now + 90 * 86_400_000)
 			)
 				return fail(400, "invalid_input", "Check the grant and try again.");
@@ -1002,6 +1131,167 @@ const routes: [Method, RegExp, Handler][] = [
 			const i = grants.findIndex((g) => g.id === decodeURIComponent(m[1]));
 			if (i < 0) return fail(404, "not_found", "Not found.");
 			grants.splice(i, 1);
+			return json(204);
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/tools\/apps(\?.*)?$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const q = new URLSearchParams(m[1] ?? "");
+			const search = (q.get("search") ?? "").toLowerCase();
+			const page = Number(q.get("cursor") ?? "0") || 0;
+			const found = appCatalogue.filter(
+				(a) => !search || a.name.toLowerCase().includes(search),
+			);
+			const size = 8;
+			return json(200, {
+				enabled: appCatalogue.filter((a) => appModes.has(a.slug)).map(appState),
+				items: found.slice(page * size, page * size + size).map(appState),
+				next_cursor: (page + 1) * size < found.length ? String(page + 1) : null,
+				total: found.length,
+			});
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/tools\/apps\/([^/?]+)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const slug = decodeURIComponent(m[1]);
+			const app = appBySlug(slug);
+			if (!app) return fail(404, "not_found", "Not found.");
+			const mode = appModes.get(slug) ?? null;
+			const own = connectionFor(slug, "member");
+			const org = connectionFor(slug, "org");
+			return json(200, {
+				app,
+				mode,
+				actions: actionsOf(slug),
+				allowed: [...(appAllowed.get(slug) ?? [])].sort(),
+				connection: own ? { id: own.id, since: own.since } : null,
+				org_connection: org ? { id: org.id, since: org.since } : null,
+			});
+		},
+	],
+	[
+		"PUT",
+		/^\/v1\/tools\/apps\/([^/?]+)$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const slug = decodeURIComponent(m[1]);
+			if (!appBySlug(slug) || (b.mode !== "member" && b.mode !== "org"))
+				return fail(400, "invalid_input", "Please check what you entered.");
+			const before = appModes.get(slug);
+			if (before && before !== b.mode)
+				for (const c of appConnections.filter(
+					(c) => c.app === slug && (before === "org") === (c.owner === null),
+				))
+					appConnections.splice(appConnections.indexOf(c), 1);
+			appModes.set(slug, b.mode);
+			return json(200, { app: slug, mode: b.mode });
+		},
+	],
+	[
+		"DELETE",
+		/^\/v1\/tools\/apps\/([^/?]+)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const slug = decodeURIComponent(m[1]);
+			if (!appModes.delete(slug)) return fail(404, "not_found", "Not found.");
+			appAllowed.delete(slug);
+			for (const c of appConnections.filter((c) => c.app === slug))
+				appConnections.splice(appConnections.indexOf(c), 1);
+			return json(204);
+		},
+	],
+	[
+		"PUT",
+		/^\/v1\/tools\/apps\/([^/?]+)\/allowed$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const slug = decodeURIComponent(m[1]);
+			if (!appModes.has(slug)) return fail(404, "not_found", "Not found.");
+			const tools = Array.isArray(b.tools) ? b.tools.map(String) : [];
+			const ok = new Set(
+				actionsOf(slug)
+					.filter((a) => a.column !== "destructive")
+					.map((a) => a.id),
+			);
+			if (!tools.every((t) => ok.has(t)))
+				return fail(400, "invalid_input", "Please check what you entered.");
+			appAllowed.set(slug, new Set(tools));
+			return json(200, { allowed: [...tools].sort() });
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/tools\/apps\/([^/?]+)\/connect$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const slug = decodeURIComponent(m[1]);
+			const mode = appModes.get(slug);
+			if (!mode) return fail(404, "not_found", "Not found.");
+			if (mode === "org" && isMember()) return forbidden();
+			const id = `con_${Math.random().toString(36).slice(2, 8)}`;
+			appConnections.push({
+				id,
+				app: slug,
+				owner: mode === "org" ? null : viewer(),
+				active: false,
+				since: new Date().toISOString(),
+			});
+			// The redirect reloads the page and this module with it; the pending one waits in storage.
+			store()?.setItem(`mandate.standin.connect.${id}`, slug);
+			// Here the "sign-in page" is the app itself, coming straight back as Composio would.
+			return json(201, {
+				connection: id,
+				redirect_url: here(`/?settings=tools&connection=${id}`),
+			});
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/tools\/connections\/([^/?]+)\/confirm$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const id = decodeURIComponent(m[1]);
+			const waiting = store()?.getItem(`mandate.standin.connect.${id}`);
+			store()?.removeItem(`mandate.standin.connect.${id}`);
+			if (waiting && !appConnections.some((c) => c.id === id))
+				appConnections.push({
+					id,
+					app: waiting,
+					owner: appModes.get(waiting) === "org" ? null : viewer(),
+					active: false,
+					since: new Date().toISOString(),
+				});
+			const c = appConnections.find((c) => c.id === id);
+			if (!c) return fail(404, "not_found", "Not found.");
+			for (const old of appConnections.filter(
+				(o) => o !== c && o.app === c.app && o.owner === c.owner,
+			))
+				appConnections.splice(appConnections.indexOf(old), 1);
+			c.active = true;
+			return json(200, { connection: id, status: "active" });
+		},
+	],
+	[
+		"DELETE",
+		/^\/v1\/tools\/connections\/([^/?]+)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const i = appConnections.findIndex(
+				(c) => c.id === decodeURIComponent(m[1]),
+			);
+			if (i < 0) return fail(404, "not_found", "Not found.");
+			if (appConnections[i].owner !== viewer() && isMember())
+				return forbidden();
+			appConnections.splice(i, 1);
 			return json(204);
 		},
 	],
