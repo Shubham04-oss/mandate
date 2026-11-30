@@ -549,20 +549,36 @@ impl Conversations {
         facts: &[Fact],
         calls: &mut HashMap<String, (ToolId, Value)>,
     ) -> Result<(), ConversationError> {
-        let speakers = speakers(&self.app.store, tenant, c, facts).await?;
-        let whos: Vec<Assertion> = facts
+        let newest = newest_turn(&self.app.store, tenant, c).await?;
+        // `None`: the fact names no current turn, so it decides nothing (ORY-100); its `who` is
+        // only who is accountable for a denial or an audit row: the run, else the starter.
+        // A run turn outside a run conversation names no one: never the starter's grants.
+        let speakers: Vec<Option<Speaker>> = facts
             .iter()
-            .map(|f| match (speakers.of(f), c.run) {
-                (Some(m), _) => self.who(tenant, m, &c.agent, c.at(), Purpose::Turn),
+            .map(|f| match newest.of(f) {
+                Some(Speaker::Run) if c.run.is_none() => None,
+                s => s,
+            })
+            .collect();
+        let whos: Vec<Assertion> = speakers
+            .iter()
+            .map(|s| match (s, c.run) {
+                (Some(Speaker::Member(m)), _) => {
+                    self.who(tenant, m, &c.agent, c.at(), Purpose::Turn)
+                }
                 // The run's own turn decides and asks as the run (tools.md 4.3).
-                (None, Some(run)) => self.run_who(tenant, c, run, Purpose::Turn),
-                (None, None) => self.who(tenant, &c.member, &c.agent, c.at(), Purpose::Turn),
+                (Some(Speaker::Run) | None, Some(run)) => {
+                    self.run_who(tenant, c, run, Purpose::Turn)
+                }
+                (Some(Speaker::Run) | None, None) => {
+                    self.who(tenant, &c.member, &c.agent, c.at(), Purpose::Turn)
+                }
             })
             .collect();
         // Network and policy work first, outside the transaction that holds the row lock.
         let mut prepared = Vec::with_capacity(facts.len());
-        for (f, who) in facts.iter().zip(&whos) {
-            prepared.push(self.prepare(who, id, f, calls).await?);
+        for ((f, who), s) in facts.iter().zip(&whos).zip(&speakers) {
+            prepared.push(self.prepare(who, s.is_some(), id, f, calls).await?);
         }
         let mut answers = Vec::new();
         let mut tx = self.app.store.begin(tenant).await?;
@@ -570,14 +586,22 @@ impl Conversations {
         if lock(&mut tx, id).await? != Some(index as i64) {
             return Ok(());
         }
-        for ((f, p), who) in facts.iter().zip(prepared).zip(&whos) {
-            // Accountable: the speaker, or the run's creator.
-            let speaker = speakers.of(f).unwrap_or(&c.member);
+        for (((f, p), who), s) in facts.iter().zip(prepared).zip(&whos).zip(&speakers) {
+            // Accountable: the speaker, else the run's creator or the starter.
+            let speaker = match s {
+                Some(Speaker::Member(m)) => m,
+                _ => &c.member,
+            };
             apply(&mut tx, id, (who, speaker), f, p, &mut answers).await?;
             if f.kind == "delivery.consumed" && c.space.is_some() {
                 // A channel conversation's member messages never pass `send`: log them here.
                 if let Some(text) = consumed_text(&f.data) {
-                    let ev = json!({ "role": "user", "text": text });
+                    // Whose words these are, so a handoff never carries someone else's as the caller's.
+                    let member = match s {
+                        Some(Speaker::Member(m)) => Value::from(m.as_str()),
+                        _ => Value::Null,
+                    };
+                    let ev = json!({ "role": "user", "text": text, "member": member });
                     push(&mut tx, id, "message", ev).await?;
                 }
             }
@@ -601,10 +625,11 @@ impl Conversations {
     }
 
     /// What a fact needs decided before it is written: tool calls are remembered, approval
-    /// prompts are put to the policy.
+    /// prompts are put to the policy, only for a fact of the current turn (`current`).
     async fn prepare(
         &self,
         who: &Assertion,
+        current: bool,
         id: Uuid,
         f: &Fact,
         calls: &mut HashMap<String, (ToolId, Value)>,
@@ -634,6 +659,10 @@ impl Conversations {
                 None => Prepared::Call(None),
             },
             "interaction.opened" if f.data["request"]["kind"] == "approval" => {
+                // eve named no current turn: no one's grants decide it; the prompt is denied.
+                if !current {
+                    return Ok(Prepared::Approval(None));
+                }
                 let Some(call) = call_id(&f.data["subject"]["callId"]) else {
                     return Ok(Prepared::Approval(None));
                 };
@@ -1056,66 +1085,51 @@ fn turn_of(f: &Fact) -> Option<&str> {
         .or_else(|| f.data["turnId"].as_str())
 }
 
-/// Who the relay acts for on each fact of a line.
-struct Speakers {
-    /// `None`: the turn of the conversation's scheduled run.
-    by_turn: HashMap<String, Option<MemberId>>,
-    /// For a fact whose turn is unknown: the newest turn's member (settled or not, so a turn eve
-    /// never settled cannot claim later lines), or the starter when eve reported no turn (a web
-    /// conversation before the registry); `None` for the run of a run's conversation.
-    newest: Option<MemberId>,
+/// Whose turn a fact speaks for.
+enum Speaker {
+    Member(MemberId),
+    /// The scheduled run's own turn.
+    Run,
 }
 
-impl Speakers {
-    /// The member a fact's turn speaks for; `None` for a scheduled run's own turn.
-    fn of(&self, f: &Fact) -> Option<&MemberId> {
-        turn_of(f)
-            .and_then(|t| self.by_turn.get(t))
-            .unwrap_or(&self.newest)
-            .as_ref()
+/// The conversation's newest turn the registry recorded (settled or not): the only turn eve
+/// holds a token for, since a turn token is minted per turn and eve keeps only the latest.
+struct Newest(Option<(String, Option<MemberId>)>);
+
+impl Newest {
+    /// The speaker of a fact naming the newest turn; `None` for any other turn or none at all,
+    /// so eve's tag can never pick an older participant, and no fact falls back to anyone.
+    fn of(&self, f: &Fact) -> Option<Speaker> {
+        let (turn, member) = self.0.as_ref()?;
+        if turn_of(f)? != turn {
+            return None;
+        }
+        Some(match member {
+            Some(m) => Speaker::Member(m.clone()),
+            None => Speaker::Run,
+        })
     }
 }
 
-async fn speakers(
+async fn newest_turn(
     store: &store::Store,
     tenant: &TenantId,
     c: &Conv,
-    facts: &[Fact],
-) -> Result<Speakers, StoreError> {
-    let turns: Vec<String> = facts
-        .iter()
-        .filter_map(|f| turn_of(f).map(str::to_owned))
-        .collect();
+) -> Result<Newest, StoreError> {
     let mut tx = store.begin(tenant).await?;
-    // The line's own turns, then the newest turn (`turn_id` null) for facts naming none.
     // A run's own turns (`principal_kind = 'agent'`, no member) exist only in its conversation.
-    let rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
         "select turn_id, member from conversation_turns \
-           where tenant_id = current_setting('mandate.tenant', true) and conversation = $1 \
-           and turn_id = any($2) \
-         union all (select null, member from conversation_turns \
-           where tenant_id = current_setting('mandate.tenant', true) and conversation = $1 \
-           order by started_at desc limit 1)",
+         where tenant_id = current_setting('mandate.tenant', true) and conversation = $1 \
+         order by started_at desc, turn_id desc limit 1",
     )
     .bind(c.id)
-    .bind(&turns)
-    .fetch_all(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
-    let mut s = Speakers {
-        by_turn: HashMap::new(),
-        // A run's conversation is started by the run itself.
-        newest: c.run.is_none().then(|| c.member.clone()),
-    };
-    for (turn, member) in rows {
-        let member = member.as_deref().map(MemberId::parse).transpose()?;
-        match turn {
-            Some(t) => {
-                s.by_turn.insert(t, member);
-            }
-            None => s.newest = member,
-        }
-    }
-    Ok(s)
+    Ok(Newest(match row {
+        Some((turn, member)) => Some((turn, member.as_deref().map(MemberId::parse).transpose()?)),
+        None => None,
+    }))
 }
 
 /// The text a member sent, from eve's `delivery.consumed` parts, capped like a web message.
@@ -1719,13 +1733,38 @@ fn channel_name(k: ChannelKind) -> &'static str {
 
 /// The note that opens a handoff: the source's id and channel, and a summary of its stored, guarded
 /// log (member messages and the assistant text the relay let through, never tool calls, approvals
-/// or anything of the provider's), screened again as a whole.
+/// or anything of the provider's), screened again as a whole. The note runs as the caller's own
+/// turn, so the log is carried only when the caller started the source and no one else spoke in
+/// it (ORY-100): the stored log does not say who wrote each line, and the agent's replies there
+/// answered everyone.
 async fn handoff_note(
     guard: &dyn Guard,
     tx: &mut Tx,
     source: Uuid,
     channel: ChannelKind,
+    caller: &MemberId,
 ) -> Result<String, sqlx::Error> {
+    let head = format!(
+        "Continued from a {} conversation ({source}).",
+        channel_name(channel)
+    );
+    // A run's own turns are its creator's, the conversation's member.
+    let others: bool = sqlx::query_scalar(
+        "select c.member <> $2 or exists (select 1 from conversation_turns t \
+           where t.tenant_id = c.tenant_id and t.conversation = c.id \
+           and t.principal_kind = 'member' and t.member <> $2) \
+         from conversations c where c.tenant_id = current_setting('mandate.tenant', true) and c.id = $1",
+    )
+    .bind(source)
+    .bind(caller.as_str())
+    .fetch_optional(&mut **tx)
+    .await?
+    .unwrap_or(true);
+    if others {
+        return Ok(format!(
+            "{head} Other people took part in it, so its messages were not carried over."
+        ));
+    }
     let rows: Vec<sqlx::types::Json<Value>> = sqlx::query_scalar(
         "select data from conversation_events where tenant_id = current_setting('mandate.tenant', true) \
          and conversation = $1 and kind = 'message' order by seq desc limit $2",
@@ -1734,6 +1773,15 @@ async fn handoff_note(
     .bind(HANDOFF_MESSAGES)
     .fetch_all(&mut **tx)
     .await?;
+    // A user line that isn't provably the caller's (another member, no recorded turn, or an
+    // older row without `member`) means others' words: carry nothing over.
+    if rows.iter().any(|d| {
+        d.0["role"].as_str() == Some("user") && d.0["member"].as_str() != Some(caller.as_str())
+    }) {
+        return Ok(format!(
+            "{head} Other people took part in it, so its messages were not carried over."
+        ));
+    }
     // Newest first, so the budget keeps the end of the conversation.
     let mut lines = Vec::new();
     let mut used = 0;
@@ -1766,10 +1814,6 @@ async fn handoff_note(
         lines.push(line);
     }
     lines.reverse();
-    let head = format!(
-        "Continued from a {} conversation ({source}).",
-        channel_name(channel)
-    );
     if lines.is_empty() {
         return Ok(format!("{head} Nothing from it could be carried over."));
     }
@@ -1832,7 +1876,7 @@ async fn continue_on(
 
     // The note is read and guarded before the new row's transaction, which never waits on the guard.
     let mut tx = api.store.begin(&session.tenant).await?;
-    let note = handoff_note(s.guard.as_ref(), &mut tx, source, from).await?;
+    let note = handoff_note(s.guard.as_ref(), &mut tx, source, from, &session.member).await?;
     drop(tx);
     let id = Uuid::new_v4();
     let title: String = match title.trim() {

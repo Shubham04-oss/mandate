@@ -373,6 +373,8 @@ resource "aws_ecs_service" "eve" {
   # bootstrap must run with the old one stopped (eve docs, self-hosted-operations "Upgrade").
   deployment_minimum_healthy_percent = 0
   deployment_maximum_percent         = 100
+  # AWS refuses a maximum of 100% while AZ rebalancing is on; with one task it rebalances nothing.
+  availability_zone_rebalancing = "DISABLED"
   deployment_circuit_breaker {
     enable   = true
     rollback = true

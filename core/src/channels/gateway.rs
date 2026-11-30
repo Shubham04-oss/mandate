@@ -263,23 +263,25 @@ impl Gateway {
             tx.commit().await?;
             return Ok(("ignored", ok()));
         }
-        // Only the thread's starter is forwarded where the space says so.
-        let starter = match &bound {
+        // Only the thread's starter is forwarded where the space says so; `Some(None)` (starter
+        // unknown) forwards no one.
+        let only = match &bound {
             Some(b)
                 if settings::multiplayer(&mut tx, Some(&b.space)).await?
                     == Multiplayer::StarterOnly =>
             {
-                b.starter.clone()
+                Some(b.starter.clone())
             }
             _ => None,
         };
         let linked = identity::member_for(&mut tx, user).await?;
         let unlinked = linked.is_none();
-        let Some(member) = linked.filter(|who| starter.as_ref().is_none_or(|s| s == who)) else {
+        let allowed = |who: &MemberId| only.as_ref().is_none_or(|s| s.as_ref() == Some(who));
+        let Some(member) = linked.filter(allowed) else {
             record(&mut tx, inst.id, m.event_id.as_deref()).await?;
             tx.commit().await?;
             // An unlinked sender is prompted only where linking would get the message forwarded.
-            if unlinked && starter.is_none() {
+            if unlinked && only.is_none() {
                 let res = self.prompt(adapter, Some(&inst), user).await;
                 return Ok(("unlinked", res));
             }
@@ -299,7 +301,7 @@ impl Gateway {
             return Ok(("ignored", ok()));
         };
         let (thread, conversation) =
-            bind_thread(&mut tx, inst.id, &space, &m.thread, &agent).await?;
+            bind_thread(&mut tx, inst.id, &space, &m.thread, &agent, &member).await?;
         // Committed before forwarding, so the registry and proxy see the binding.
         tx.commit().await?;
 
@@ -476,7 +478,8 @@ async fn record(tx: &mut Tx, installation: Uuid, event: Option<&str>) -> Result<
 struct Bound {
     agent: AgentId,
     space: SpaceId,
-    /// Who started the thread's conversation, once eve reported it.
+    /// Who opened the thread (`channel_threads.opener`), else who started its conversation once
+    /// eve reported it; `None` when neither is known.
     starter: Option<MemberId>,
 }
 
@@ -486,7 +489,7 @@ async fn bound_thread(
     key: &ThreadKey,
 ) -> Result<Option<Bound>, StoreError> {
     let row: Option<(String, String, Option<String>)> = sqlx::query_as(
-        "select t.agent, t.space, c.member from channel_threads t \
+        "select t.agent, t.space, coalesce(t.opener, c.member) from channel_threads t \
          left join conversations c on c.tenant_id = t.tenant_id and c.id = t.conversation \
          where t.tenant_id = current_setting('mandate.tenant', true) \
            and t.installation = $1 and t.thread_key = $2",
@@ -542,17 +545,18 @@ async fn upsert_space(
     Ok(SpaceId::parse(&id)?)
 }
 
-/// The thread's row (made with `agent` if new, its own agent kept otherwise), touched now.
+/// The thread's row (made with `agent` and its `opener` if new, its own kept otherwise), touched now.
 async fn bind_thread(
     tx: &mut Tx,
     installation: Uuid,
     space: &SpaceId,
     key: &ThreadKey,
     agent: &AgentId,
+    opener: &MemberId,
 ) -> Result<(Uuid, Option<Uuid>), StoreError> {
     Ok(sqlx::query_as(
-        "insert into channel_threads (tenant_id, id, installation, space, thread_key, agent) \
-         values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5) \
+        "insert into channel_threads (tenant_id, id, installation, space, thread_key, agent, opener) \
+         values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5, $6) \
          on conflict (tenant_id, installation, thread_key) do update set last_inbound_at = now() \
          returning id, conversation",
     )
@@ -561,6 +565,7 @@ async fn bind_thread(
     .bind(space.as_str())
     .bind(key.as_str())
     .bind(agent.as_str())
+    .bind(opener.as_str())
     .fetch_one(&mut **tx)
     .await?)
 }
