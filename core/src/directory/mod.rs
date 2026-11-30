@@ -140,8 +140,12 @@ fn matches(name: &str, mention: &Mention) -> Option<Match> {
         .split_whitespace()
         .map(|w| Some(w.to_lowercase()))
         .collect();
+    // Longest first: a shorter token fits every word a longer one fits, or none of them, so no
+    // token's first fit can leave a later token without a word.
+    let mut tokens: Vec<&str> = mention.tokens().collect();
+    tokens.sort_by_key(|t| std::cmp::Reverse(t.len()));
     let mut exact = true;
-    for token in mention.tokens() {
+    for token in tokens {
         let whole = words.iter().position(|w| w.as_deref() == Some(token));
         let i = match whole {
             Some(i) => i,
@@ -837,17 +841,12 @@ pub async fn choose(
         return Ok(None);
     }
     let me = asker.member.as_str();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "delete from directory_edges where tenant_id = {TENANT} and kind = 'confirmed' \
-         and src_kind = 'member' and src_id = $1 and label = $2"
-    )))
-    .bind(me)
-    .bind(mention.label())
-    .execute(&mut **tx)
-    .await?;
+    // One statement on a unique index: a concurrent choose for this mention waits, then replaces it.
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "insert into directory_edges (tenant_id, kind, src_kind, src_id, label, dst_kind, dst_id) \
-         values ({TENANT}, 'confirmed', 'member', $1, $2, $3, $4)"
+         values ({TENANT}, 'confirmed', 'member', $1, $2, $3, $4) \
+         on conflict (tenant_id, src_id, label) where kind = 'confirmed' \
+         do update set dst_kind = excluded.dst_kind, dst_id = excluded.dst_id, at = now()"
     )))
     .bind(me)
     .bind(mention.label())
@@ -1062,6 +1061,11 @@ mod tests {
         assert_eq!(matches("Ana Shah", &m("shah ana")), Some(Match::Exact));
         assert_eq!(matches("Ana Shah", &m("ana s")), Some(Match::Prefix));
         assert_eq!(matches("Anand Rao", &m("ana")), Some(Match::Prefix));
+        // Fitted together, not first come first served: "a" must leave Anna to "an".
+        assert_eq!(matches("Anna Al", &m("a an")), Some(Match::Prefix));
+        assert_eq!(matches("Ab Ac", &m("a ab")), Some(Match::Prefix));
+        assert_eq!(matches("Al Alan", &m("al alan")), Some(Match::Exact));
+        assert_eq!(matches("Anna Al", &m("an an")), None);
         assert_eq!(matches("Ana Shah", &m("ana ana")), None);
         assert_eq!(matches("Ana Shah", &m("bo")), None);
         assert_eq!(matches("", &m("ana")), None);
