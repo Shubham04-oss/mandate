@@ -7,7 +7,8 @@ use uuid::Uuid;
 
 pub const TTL_SECS: i64 = 300;
 /// How long past expiry the registry and renewal still accept a token: a turn can wait an hour
-/// on an approval, and a queued turn can start long after its forward token was minted.
+/// on an approval, and a queued turn may start up to 2 h after its forward token was minted, at
+/// most once (the registry spends each forward token on one turn).
 pub const RENEW_GRACE: i64 = 2 * 60 * 60;
 const MAX_TOKEN_LEN: usize = 4096;
 

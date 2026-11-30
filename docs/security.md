@@ -263,7 +263,9 @@ The core is in front of every channel and behind it ([channels.md](channels.md) 
 - **Each token has one purpose and one acceptor:** `forward` (gateway to eve; the registry trades
   it for a turn token), `turn` (`/mcp`, the registry, renewal), `answer` (eve's HTTP channel). The
   registry accepts a report only for the thread, agent, space, tenant and eve channel the token
-  names, and never moves a session from one conversation to another.
+  names, and never moves a session from one conversation to another. A forward token starts at
+  most one turn, and a thread's turns start only with forward tokens, never a held turn token
+  (ORY-104).
 - **Out, through the proxy only.** eve holds a dummy bot token that only selects the installation,
   plus one proxy key per environment (constant-time compared; not per turn until eve can show the
   turn, so a compromised eve can post guarded text into any channel with a live thread). Every call

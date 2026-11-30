@@ -1935,10 +1935,11 @@ async fn the_registry_mirrors_a_runs_thread_and_a_member_replying_runs_as_themse
     assert_eq!(runs[0].0, Some(conv));
     let turn_token = principal_of(&started_);
     assert_eq!(turn_token.principal(), Some(Principal::Agent { run }));
-    // The run's turn: an agent turn, answered with a run token the gate accepts.
+    // The run's turn, reported (as eve does) with the run's forward token: an agent turn,
+    // answered with a run token the gate accepts.
     let t1 = reg
         .report(
-            started_["assertion"].as_str().unwrap(),
+            &fwd_token,
             &report(
                 ReportEvent::TurnStarted,
                 "sess_r",
@@ -2011,10 +2012,14 @@ async fn the_registry_mirrors_a_runs_thread_and_a_member_replying_runs_as_themse
         call(&s, &run_token, "docs.read", Effect::Read, json!({})).await,
         REFUSE_RUN
     );
-    // A run that may no longer act starts nothing more.
+    // A run that may no longer act starts nothing more, even with a fresh forward token.
+    let fresh = Assertion {
+        body: Some(assertion::BodyHash::of(b"later")),
+        ..fwd.clone()
+    };
     let r = reg
         .report(
-            t1["assertion"].as_str().unwrap(),
+            &assertion::sign(&fresh, &key()),
             &report(
                 ReportEvent::TurnStarted,
                 "sess_r",

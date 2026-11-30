@@ -207,10 +207,15 @@ Every new field is optional, so tokens minted today still parse.
 **Renewal.** A turn longer than 5 minutes keeps its tools: eve renews a turn token through
 `POST /private/v1/assertions/renew` (section 6.3). The registry and renewal accept a token up to
 **2 hours past expiry** (`RENEW_GRACE`), because a turn can wait an hour on an approval and a queued
-turn can start long after its forward token was minted. Renewal needs a live conversation, a matching
+turn may start up to 2 hours after its forward token was minted, at most once. Renewal needs a live conversation, a matching
 eve session and an open turn by that member, so a leaked token cannot outlive its turn. *As built:*
-a `turn` token reporting `session.started` or `turn.started` must itself be live (no grace), since
-each answer is a fresh turn token and the two could otherwise re-mint each other forever; a
+a `turn` token reporting `session.started` or `turn.started` must itself be live (no grace),
+since each answer is a fresh turn token and the two could otherwise re-mint each other forever;
+on a conversation bound to a thread it starts nothing at all (403), so a thread's turns start only
+with forward tokens. A `forward` token keeps the grace but starts at most one turn (ORY-104:
+`forward_token_uses`, its SHA-256, kept until past the grace; eve retrying the same turn id is not
+a reuse, a second turn is 403; `session.started` spends nothing), so an old one cannot be replayed
+as a new turn; a
 `session.ended` report takes any signed token for its own session (it mints nothing). The registry
 and renewal run whenever conversations do, channels or not: an approval's answer does not refresh
 eve's held identity (section 17, item 2), so a web turn that waits more than about 4.5 minutes on
@@ -347,7 +352,7 @@ mounted whenever the conversations are (`MANDATE_EVE_URL`), channels or not (sec
 
 | Method and path | Auth | Request | Response | Errors |
 | --- | --- | --- | --- | --- |
-| `POST /private/v1/sessions/report` | Bearer `forward` or `turn` token, up to 2 h past expiry (a `turn` token on a started event: live; `session.ended`: any expiry) | `{ "event": "session.started" \| "turn.started" \| "turn.settled" \| "session.ended", "session_id", "channel": "<eve channel kind>", "continuation_token"?, "turn_id"?, "predecessor"? }` | started events: `{ "conversation", "assertion", "expires_at" }` (a turn token for this turn's speaker); others: `{}` | 401; 403 binding mismatch; 409 session belongs to another conversation; 422 |
+| `POST /private/v1/sessions/report` | Bearer `forward` or `turn` token, up to 2 h past expiry (on a started event a `turn` token must be live and a `forward` token starts one turn; `session.ended`: any expiry) | `{ "event": "session.started" \| "turn.started" \| "turn.settled" \| "session.ended", "session_id", "channel": "<eve channel kind>", "continuation_token"?, "turn_id"?, "predecessor"? }` | started events: `{ "conversation", "assertion", "expires_at" }` (a turn token for this turn's speaker); others: `{}` | 401; 403 binding mismatch; 409 session belongs to another conversation; 422 |
 | `POST /private/v1/assertions/renew` | Bearer `turn` token, up to 2 h past expiry | `{ "session_id" }` | `{ "assertion", "expires_at" }` | 401; 403 no open turn by this member, or conversation finished; 409 session mismatch |
 | `POST /private/v1/channels/slack/api/{method}` | `x-mandate-proxy-key` + dummy bot token `xoxb-mandate-<team>` | Slack Web API body (form or JSON) | Slack's response, rewritten (`upload_url`) | Slack-shaped `200 { "ok": false, "error": "mandate_<reason>" }`: `unauthorized`, `not_installed`, `method_not_allowed`, `channel_not_bound`, `invalid`, `withheld` |
 | `GET /private/v1/channels/slack/files/{*path}` | proxy key + dummy token | — | the file, streamed (at most 25 MiB) | 401; 403 not this team's file; 413 |

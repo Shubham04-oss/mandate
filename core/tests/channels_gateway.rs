@@ -25,7 +25,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use time::OffsetDateTime;
 use tower::ServiceExt;
-use tower_http::timeout::TimeoutLayer;
 use url::Url;
 use uuid::Uuid;
 
@@ -377,37 +376,40 @@ async fn failing_once_eve(delay: Duration) -> (Url, Arc<AtomicUsize>) {
 #[ignore]
 async fn a_cancelled_request_still_releases_a_forward_eve_refused() {
     let mut e = env().await;
-    let (eve, seen) = failing_once_eve(Duration::from_secs(1)).await;
-    let gateway = router_to(&e, eve).await;
-    // Only the first request is cut off; the provider's retry comes later, on its own clock.
-    e.router = gateway.clone().layer(TimeoutLayer::with_status_code(
-        StatusCode::SERVICE_UNAVAILABLE,
-        Duration::from_millis(300),
-    ));
-    assert_eq!(
-        event(&e, mention("UANN", "15.1"), "EvCancel").await,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    // The cancelled request's forward is refused once the request is long gone; its claim goes.
-    let pool = common::admin_pool().await;
-    let mut released = false;
-    for _ in 0..100 {
+    let (eve, seen) = failing_once_eve(Duration::from_millis(500)).await;
+    e.router = router_to(&e, eve).await;
+    // Dropped as soon as eve has it, as when Slack hangs up: the cut always lands mid-forward,
+    // however slow the runner.
+    tokio::select! {
+        _ = event(&e, mention("UANN", "15.1"), "EvCancel") => {
+            panic!("the request outlived eve's slow refusal")
+        }
+        _ = async {
+            while seen.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        } => {}
+    }
+    // The refusal arrives after the request is gone; wait for its claim to be released.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let mut tx = e.s.begin(&e.t).await.unwrap();
         let claimed: bool = sqlx::query_scalar(
-            "select exists (select 1 from channel_inbound where installation = $1 \
-             and event_id = 'EvCancel')",
+            "select exists (select 1 from channel_inbound where event_id = 'EvCancel')",
         )
-        .bind(e.inst)
-        .fetch_one(&pool)
+        .fetch_one(&mut *tx)
         .await
         .unwrap();
-        if seen.load(Ordering::SeqCst) == 1 && !claimed {
-            released = true;
+        tx.commit().await.unwrap();
+        if !claimed {
             break;
         }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the refused forward's claim was never released"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(released, "the refused forward's claim was released");
-    e.router = gateway;
     assert_eq!(
         event(&e, mention("UANN", "15.1"), "EvCancel").await,
         StatusCode::OK
