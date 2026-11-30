@@ -400,8 +400,9 @@ export function AppShell({ children }: { children: ReactNode }) {
 
 	return (
 		<TooltipProvider>
-			{/* exactly the window's height: the page inside scrolls, never the shell around it */}
-			<div className="flex h-dvh overflow-hidden bg-background text-foreground">
+			{/* exactly the window's height: the page inside scrolls, never the shell around it. Clear
+			    of a notch and the home bar, which the surround colour fills. */}
+			<div className="flex h-dvh overflow-hidden bg-background pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] text-foreground">
 				<nav
 					aria-label="Main"
 					className={`hidden flex-none flex-col gap-1 overflow-hidden px-1 pt-1 pb-3 transition-[width] duration-200 ease-out split:flex ${expanded ? "w-56" : "w-12"}`}
@@ -492,7 +493,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 							/>
 						</div>
 					</header>
-					<main className="relative mx-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto rounded-t-[17px] bg-canvas shadow-[inset_0_0_0_1px_var(--canvas-edge)] split:ml-0">
+					<main className="relative mx-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto rounded-t-[17px] bg-canvas pb-[env(safe-area-inset-bottom)] shadow-[inset_0_0_0_1px_var(--canvas-edge)] split:ml-0">
 						{children}
 					</main>
 				</div>

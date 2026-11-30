@@ -3,7 +3,8 @@ mod common;
 use async_trait::async_trait;
 use common::app_store;
 use ed25519_dalek::SigningKey;
-use mandate::events::consume::Outcome;
+use mandate::events::consume::{Consumer, Outcome};
+use mandate::events::posthog::Posthog;
 use mandate::events::publisher::{InProcessSink, Sink, SinkError, publish_pending};
 use mandate::events::sign::{Keyring, SignedEnvelope, Signer};
 use mandate::events::{
@@ -11,7 +12,7 @@ use mandate::events::{
 };
 use mandate::ids::{AgentId, MemberId, TenantId};
 use mandate::store::{Store, Tx};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -562,6 +563,118 @@ async fn handler_failure_retries() {
     assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Handled);
     assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Skipped);
     assert_eq!(h.calls.load(Ordering::SeqCst), 1);
+}
+
+// ---- posthog ----
+
+/// A local PostHog `/batch/` endpoint: keeps every body it is sent and answers `status`.
+struct FakePosthog {
+    url: url::Url,
+    got: Arc<Mutex<Vec<serde_json::Value>>>,
+    status: Arc<AtomicU16>,
+}
+
+async fn fake_posthog() -> FakePosthog {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let status = Arc::new(AtomicU16::new(200));
+    let (seen, answer) = (got.clone(), status.clone());
+    let app = axum::Router::new().route(
+        "/batch/",
+        axum::routing::post(move |axum::Json(v): axum::Json<serde_json::Value>| {
+            let (seen, answer) = (seen.clone(), answer.clone());
+            async move {
+                seen.lock().unwrap().push(v);
+                axum::http::StatusCode::from_u16(answer.load(Ordering::SeqCst)).unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    FakePosthog {
+        url: format!("http://{addr}/batch/").parse().unwrap(),
+        got,
+        status,
+    }
+}
+
+impl FakePosthog {
+    fn consumer(&self) -> Consumer {
+        consumer(
+            "posthog",
+            Posthog::at(self.url.clone(), "phc_test".into()).unwrap(),
+        )
+    }
+
+    /// The PostHog event uuid of each batch received, in order.
+    fn uuids(&self) -> Vec<String> {
+        self.got
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|b| b["batch"][0]["uuid"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+/// The id of a signed delivery.
+fn id_of(raw: &[u8]) -> String {
+    let v: serde_json::Value = serde_json::from_slice(raw).unwrap();
+    v["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+#[ignore]
+async fn posthog_sends_a_redelivered_event_once() {
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    let keys = keys_for(&signer);
+    let ph = fake_posthog().await;
+    let c = ph.consumer();
+    let raw = signed(&signer, &tenant(), &started(1));
+    let now = OffsetDateTime::now_utc();
+    assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Handled);
+    assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Skipped);
+    assert_eq!(ph.uuids(), vec![id_of(&raw)]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn posthog_never_sends_a_forged_or_stale_event() {
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    let keys = keys_for(&signer);
+    let ph = fake_posthog().await;
+    let c = ph.consumer();
+    let raw = signed(&signer, &tenant(), &started(1));
+    common::untrusted_copies_are_quarantined(&c, &store, &keys, &raw).await;
+    assert!(ph.uuids().is_empty());
+    // No copy marked the event handled: the genuine delivery is still sent.
+    let now = OffsetDateTime::now_utc();
+    assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Handled);
+    assert_eq!(ph.uuids(), vec![id_of(&raw)]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn posthog_leaves_a_failed_send_for_redelivery() {
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    let keys = keys_for(&signer);
+    let ph = fake_posthog().await;
+    let c = ph.consumer();
+    let raw = signed(&signer, &tenant(), &started(1));
+    let now = OffsetDateTime::now_utc();
+    ph.status.store(503, Ordering::SeqCst);
+    // Not acked: every delivery fails while PostHog does, so the queue retries, then dead-letters.
+    for _ in 0..2 {
+        assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Failed);
+    }
+    ph.status.store(200, Ordering::SeqCst);
+    assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Handled);
+    assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Skipped);
+    // Three attempts, one event: PostHog drops a repeated uuid, so it counts once.
+    assert_eq!(ph.uuids(), vec![id_of(&raw); 3]);
 }
 
 /// The dev bus and its test queue; `None` (skipped) without them or without AWS credentials.

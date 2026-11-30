@@ -295,6 +295,25 @@
 }
 
 /*
+ * A finger needs about 44px. On a touch screen a smaller control reaches that far, centred on it,
+ * without looking any bigger. The control must be positioned (relative or absolute), and an
+ * ancestor that clips overflow cuts the reach short.
+ */
+@utility tap-target {
+	@media (pointer: coarse) {
+		&::after {
+			content: "";
+			position: absolute;
+			top: 50%;
+			left: 50%;
+			width: max(100%, 44px);
+			height: max(100%, 44px);
+			transform: translate(-50%, -50%);
+		}
+	}
+}
+
+/*
  * Calm motion: when the device asks, or when the person turns it on in Settings (.reduce-motion on
  * <html>). Things still change, they just don't travel.
  */
@@ -473,7 +492,14 @@
 @layer components {
 	/* Home's galaxy card: the bright core at the middle, its violet arms framing the panel */
 	.galaxy-card {
-		background: #04050f url(/scenes/galaxy-tilted-close-2048.webp) center 50% / cover no-repeat;
+		background: #04050f url("./assets/scenes/galaxy-tilted-close-2048.webp") center 50% / cover no-repeat;
+	}
+
+	/* below the split the card is at most a tablet wide, so the smaller plate is enough */
+	@media (width < 800px) {
+		.galaxy-card {
+			background-image: url("./assets/scenes/galaxy-tilted-close-1280.webp");
+		}
 	}
 
 	/* an auth frame's ground while its picture is chosen and loading: the scenes' near-black sky */
