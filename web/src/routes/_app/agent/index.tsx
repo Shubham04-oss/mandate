@@ -112,7 +112,7 @@ function NewConversation() {
 								key={c.id}
 								to="/agent/$conversationId"
 								params={{ conversationId: c.id }}
-								className="flex h-8 max-w-[220px] items-center gap-2 rounded-full bg-raised px-3 text-[12.5px] text-soft-foreground no-underline shadow-[inset_0_0_0_1px_var(--field)] transition-colors duration-150 hover:bg-hover hover:text-foreground"
+								className="tap-target relative flex h-8 max-w-[220px] items-center gap-2 rounded-full bg-raised px-3 text-[12.5px] text-soft-foreground no-underline shadow-[inset_0_0_0_1px_var(--field)] transition-colors duration-150 hover:bg-hover hover:text-foreground"
 							>
 								<StateMark state={c.state} />
 								<span className="truncate">{c.title}</span>
@@ -120,7 +120,7 @@ function NewConversation() {
 						))}
 						<Link
 							to="/agent/chats"
-							className="ml-auto flex items-center gap-1 text-[12px] text-muted-foreground no-underline hover:text-foreground"
+							className="tap-target relative ml-auto flex items-center gap-1 text-[12px] text-muted-foreground no-underline hover:text-foreground"
 						>
 							All chats
 							<Icon name="chevron-right" size={13} />

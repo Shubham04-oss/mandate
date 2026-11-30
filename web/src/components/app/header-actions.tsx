@@ -74,7 +74,7 @@ export function HeaderAction({
 					setOpen((o) => !o);
 					setOpened(true);
 				}}
-				className={`relative grid size-8 cursor-pointer place-items-center rounded-full border-0 text-muted-foreground transition-colors duration-150 hover:bg-hover hover:text-foreground ${open ? "bg-active text-foreground" : "bg-transparent"}`}
+				className={`tap-target relative grid size-8 cursor-pointer place-items-center rounded-full border-0 text-muted-foreground transition-colors duration-150 hover:bg-hover hover:text-foreground ${open ? "bg-active text-foreground" : "bg-transparent"}`}
 			>
 				<Icon name={icon} size={18} strokeWidth={1.8} />
 				<span
@@ -88,7 +88,7 @@ export function HeaderAction({
 			{/* grows from the icon: rows 0fr to 1fr reach the panel's own height without measuring it.
 			    Below the split the icon sits inset from the edge, so the panel spans the screen instead. */}
 			<div
-				className={`fixed top-14 right-3 left-3 z-30 grid origin-top-right split:absolute split:top-[calc(100%+8px)] split:right-0 split:left-auto split:w-[380px] rounded-[20px] bg-background rim-glass transition-[grid-template-rows,opacity,scale] duration-200 ease-out ${open ? "grid-rows-[1fr] opacity-100" : "pointer-events-none scale-95 grid-rows-[0fr] opacity-0"}`}
+				className={`fixed top-[calc(3.5rem+env(safe-area-inset-top))] right-[calc(0.75rem+env(safe-area-inset-right))] left-[calc(0.75rem+env(safe-area-inset-left))] z-30 grid origin-top-right split:absolute split:top-[calc(100%+8px)] split:right-0 split:left-auto split:w-[380px] rounded-[20px] bg-background rim-glass transition-[grid-template-rows,opacity,scale] duration-200 ease-out ${open ? "grid-rows-[1fr] opacity-100" : "pointer-events-none scale-95 grid-rows-[0fr] opacity-0"}`}
 			>
 				<section
 					id={panelId}
@@ -174,7 +174,7 @@ export function ApprovalsAction({ waiting }: { waiting: Approval[] }) {
 			</ul>
 			<Link
 				to="/approvals"
-				className="flex items-center gap-1 border-border border-t pt-3 text-[12px] text-muted-foreground no-underline hover:text-foreground"
+				className="tap-target relative flex items-center gap-1 border-border border-t pt-3 text-[12px] text-muted-foreground no-underline hover:text-foreground"
 			>
 				{waiting.length > PANEL_ASKS
 					? `${waiting.length - PANEL_ASKS} more in Approvals`

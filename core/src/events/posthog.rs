@@ -46,6 +46,7 @@ impl Posthog {
     }
 
     /// No scheme check: `new` is the way in; tests point this at a local fake.
+    #[doc(hidden)]
     pub fn at(batch: Url, key: String) -> Result<Self, PosthogError> {
         let http = reqwest::Client::builder()
             .timeout(TIMEOUT)
