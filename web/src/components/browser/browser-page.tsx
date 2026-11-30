@@ -1,5 +1,5 @@
 import { useRouter } from "@tanstack/react-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { ApiError, api, type BrowserSession } from "#/lib/api/index.ts";
@@ -8,6 +8,15 @@ import { LiveView } from "./live-view.tsx";
 
 /** How often the page checks whether the agent closed the browser or handed it over. */
 const REFRESH_MS = 10_000;
+
+/**
+ * How long to wait before reconnecting after `failures` drops in a row, or null to stop and let the
+ * person try again: each attempt mints a new live view address, so a stream that can't connect
+ * mustn't loop.
+ */
+export function retryDelay(failures: number): number | null {
+	return failures >= 1 && failures <= 3 ? 1000 * 2 ** (failures - 1) : null;
+}
 
 /** Who's at the wheel, as the page's one line. */
 export function browserLine(state: BrowserSession["state"]): string {
@@ -58,6 +67,28 @@ export function BrowserPage({
 	useEffect(() => {
 		if (!ended) void connect();
 	}, [ended, connect]);
+
+	// a drop reconnects after a growing pause, and stops after a few so a broken stream can't loop
+	const failures = useRef(0);
+	const [stalled, setStalled] = useState(false);
+	const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	useEffect(() => () => clearTimeout(retry.current), []);
+	const lost = useCallback(() => {
+		failures.current += 1;
+		const wait = retryDelay(failures.current);
+		setUrl(null);
+		if (wait === null) {
+			setStalled(true);
+			return;
+		}
+		retry.current = setTimeout(() => void connect(), wait);
+	}, [connect]);
+	const tryAgain = () => {
+		failures.current = 0;
+		setStalled(false);
+		setProblem(null);
+		void connect();
+	};
 
 	// the agent may close the browser or hand it over while the page is open
 	useEffect(() => {
@@ -118,10 +149,32 @@ export function BrowserPage({
 					the chat it came from.
 				</p>
 			) : url ? (
-				<LiveView url={url} onLost={connect} />
+				<LiveView
+					url={url}
+					onLost={lost}
+					onLive={() => {
+						failures.current = 0;
+					}}
+				/>
 			) : (
-				<div className="grid aspect-video w-full place-items-center rounded-[14px] bg-[#0b0b0b] text-[13px] text-muted-foreground shadow-[inset_0_0_0_1px_var(--border-quiet)]">
-					{problem ?? "Getting the live view…"}
+				<div
+					role={stalled || problem ? "alert" : undefined}
+					aria-live="polite"
+					className="flex aspect-video w-full flex-col items-center justify-center gap-3 rounded-[14px] bg-[#0b0b0b] px-4 text-center text-[13px] text-muted-foreground shadow-[inset_0_0_0_1px_var(--border-quiet)]"
+				>
+					<span>
+						{stalled
+							? "The live view keeps dropping. Your agent carries on; try again in a moment."
+							: (problem ??
+								(failures.current
+									? "The live view dropped. Reconnecting…"
+									: "Getting the live view…"))}
+					</span>
+					{stalled || problem ? (
+						<Button size="sm" onClick={tryAgain}>
+							Try again
+						</Button>
+					) : null}
 				</div>
 			)}
 

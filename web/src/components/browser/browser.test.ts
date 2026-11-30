@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { slackOutcome } from "#/lib/slack.ts";
-import { browserLine } from "./browser-page.tsx";
+import { browserLine, retryDelay } from "./browser-page.tsx";
 import { fitScreen } from "./live-view.tsx";
 
 describe("the live browser view", () => {
@@ -35,5 +35,13 @@ describe("coming back from Slack", () => {
 		expect(slackOutcome({ error: "team" })).toMatchObject({ ok: false });
 		expect(slackOutcome({ error: "something else" })).toBeNull();
 		expect(slackOutcome({})).toBeNull();
+	});
+});
+
+describe("reconnecting the live view", () => {
+	it("waits longer after each drop, then stops so a broken stream can't loop", () => {
+		expect([1, 2, 3].map(retryDelay)).toEqual([1000, 2000, 4000]);
+		expect(retryDelay(4)).toBeNull();
+		expect(retryDelay(0)).toBeNull();
 	});
 });

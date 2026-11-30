@@ -28,12 +28,23 @@ type Status = "connecting" | "live" | "lost";
  * 5-minute credential: it's used once to connect and kept nowhere. When the stream drops, `onLost`
  * asks the page for a fresh address.
  */
-export function LiveView({ url, onLost }: { url: string; onLost: () => void }) {
+export function LiveView({
+	url,
+	onLost,
+	onLive,
+}: {
+	url: string;
+	onLost: () => void;
+	/** The first frame arrived: the stream works. */
+	onLive?: () => void;
+}) {
 	const divId = `dcv-${useId().replaceAll(":", "")}`;
 	const box = useRef<HTMLDivElement>(null);
 	const [status, setStatus] = useState<Status>("connecting");
 	const lost = useRef(onLost);
 	lost.current = onLost;
+	const live = useRef(onLive);
+	live.current = onLive;
 
 	useEffect(() => {
 		let connection: DcvConnection | null = null;
@@ -66,7 +77,9 @@ export function LiveView({ url, onLost }: { url: string; onLost: () => void }) {
 							observers: { httpExtraSearchParams: params },
 							callbacks: {
 								firstFrame: () => {
-									if (!gone) setStatus("live");
+									if (gone) return;
+									setStatus("live");
+									live.current?.();
 								},
 								disconnect: fail,
 							},
