@@ -20,9 +20,13 @@ use mandate::ids::{MemberId, TenantId};
 use mandate::store::Store;
 use serde_json::{Value, json};
 use sha2::Sha256;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use time::OffsetDateTime;
 use tower::ServiceExt;
+use tower_http::timeout::TimeoutLayer;
+use url::Url;
 use uuid::Uuid;
 
 const SIGNING_SECRET: &str = "slack-signing-secret";
@@ -272,12 +276,8 @@ async fn a_replayed_event_id_reaches_eve_once() {
     assert_eq!(forwarded(&e).len(), 1);
 }
 
-#[tokio::test]
-#[ignore]
-async fn a_failed_forward_is_503_and_its_retry_is_forwarded() {
-    let s = app_store().await;
-    let mut e = env().await;
-    let (down, seen) = fake_eve(500).await;
+/// The same gateway as `e`'s, forwarding to `eve` instead.
+async fn router_to(e: &Env, eve: Url) -> axum::Router {
     let creds = Arc::new(MemoryStore::default());
     let adapter = Arc::new(SlackAdapter::new(
         Secret::new(SIGNING_SECRET.into()),
@@ -286,16 +286,147 @@ async fn a_failed_forward_is_503_and_its_retry_is_forwarded() {
         creds,
     ));
     let gw = Gateway::new(
-        s,
+        app_store().await,
         signing(),
-        down,
+        eve,
         e.actions.clone(),
         vec![adapter],
         "https://api.example".into(),
         "https://app.example",
     )
     .unwrap();
-    let healthy = std::mem::replace(&mut e.router, public_routes(gw));
+    public_routes(gw)
+}
+
+/// An eve that counts each request on arrival and answers 200 after `delay`.
+async fn slow_eve(delay: Duration) -> (Url, Arc<AtomicUsize>) {
+    let seen = Arc::new(AtomicUsize::new(0));
+    let count = seen.clone();
+    let app = axum::Router::new().fallback(move || {
+        let count = count.clone();
+        async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(delay).await;
+            axum::Json(json!({ "ok": true }))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (Url::parse(&format!("http://{addr}")).unwrap(), seen)
+}
+
+/// ORY-114: the event id is claimed before the forward, so a concurrent copy is a duplicate.
+#[tokio::test]
+#[ignore]
+async fn two_concurrent_deliveries_of_one_event_forward_once() {
+    let mut e = env().await;
+    let (eve, seen) = slow_eve(Duration::from_millis(300)).await;
+    e.router = router_to(&e, eve).await;
+    let (a, b) = tokio::join!(
+        event(&e, mention("UANN", "11.1"), "EvTwin"),
+        event(&e, mention("UANN", "11.1"), "EvTwin"),
+    );
+    assert_eq!((a, b), (StatusCode::OK, StatusCode::OK));
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+}
+
+/// ORY-114: a forward eve takes but answers too slowly keeps its claim, so Slack's retry (during
+/// or after it) is not forwarded again.
+#[tokio::test]
+#[ignore]
+async fn a_slow_forward_and_its_retry_forward_once() {
+    let mut e = env().await;
+    let (eve, seen) = slow_eve(Duration::from_secs(4)).await;
+    e.router = router_to(&e, eve).await;
+    let first = event(&e, mention("UANN", "12.1"), "EvSlow");
+    let retry = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        event(&e, mention("UANN", "12.1"), "EvSlow").await
+    };
+    let (_, during) = tokio::join!(first, retry);
+    assert_eq!(during, StatusCode::OK, "a duplicate is acknowledged");
+    let after = event(&e, mention("UANN", "12.1"), "EvSlow").await;
+    assert_eq!(after, StatusCode::OK);
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+}
+
+/// An eve whose first request fails with 500 after `delay`; later ones answer 200 at once.
+async fn failing_once_eve(delay: Duration) -> (Url, Arc<AtomicUsize>) {
+    let seen = Arc::new(AtomicUsize::new(0));
+    let count = seen.clone();
+    let app = axum::Router::new().fallback(move || {
+        let count = count.clone();
+        async move {
+            if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                tokio::time::sleep(delay).await;
+                return StatusCode::INTERNAL_SERVER_ERROR;
+            }
+            StatusCode::OK
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (Url::parse(&format!("http://{addr}")).unwrap(), seen)
+}
+
+/// ORY-114: a request dropped mid-forward (Slack gave up, or the timeout layer fired) still
+/// settles its claim; a forward eve refused is released, so the provider's retry is delivered.
+#[tokio::test]
+#[ignore]
+async fn a_cancelled_request_still_releases_a_forward_eve_refused() {
+    let mut e = env().await;
+    let (eve, seen) = failing_once_eve(Duration::from_millis(1500)).await;
+    let plain = router_to(&e, eve).await;
+    e.router = plain.clone().layer(TimeoutLayer::with_status_code(
+        StatusCode::SERVICE_UNAVAILABLE,
+        // Long enough for a slow runner to reach the forward, short of eve's 1.5 s answer; and
+        // that stays under the 2.5 s forward timeout, past which a claim is rightly kept.
+        Duration::from_millis(750),
+    ));
+    assert_eq!(
+        event(&e, mention("UANN", "15.1"), "EvCancel").await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    // The cancelled request's forward is refused once the request is long gone; wait for its
+    // claim to be released rather than a fixed sleep, so a slow runner can't race it.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let mut tx = e.s.begin(&e.t).await.unwrap();
+        let claimed: bool = sqlx::query_scalar(
+            "select exists (select 1 from channel_inbound where event_id = 'EvCancel')",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        if !claimed && seen.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the refused forward's claim was never released (claimed: {claimed}, eve saw {})",
+            seen.load(Ordering::SeqCst)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The retry goes without the short timeout: only the release is under test.
+    e.router = plain;
+    assert_eq!(
+        event(&e, mention("UANN", "15.1"), "EvCancel").await,
+        StatusCode::OK
+    );
+    assert_eq!(seen.load(Ordering::SeqCst), 2, "the retry reached eve");
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_failed_forward_is_503_and_its_retry_is_forwarded() {
+    let mut e = env().await;
+    let (down, seen) = fake_eve(500).await;
+    let down = router_to(&e, down).await;
+    let healthy = std::mem::replace(&mut e.router, down);
     assert_eq!(
         event(&e, mention("UANN", "2.1"), "EvRetry").await,
         StatusCode::SERVICE_UNAVAILABLE
@@ -538,6 +669,168 @@ async fn starter_only_holds_before_eve_reports_and_fails_closed_without_an_opene
     );
     assert_eq!(event(&e, reply("UCY", "8.5"), "Ev8e").await, StatusCode::OK);
     assert_eq!(forwarded(&e).len(), 2, "no opener: nobody is forwarded");
+}
+
+/// The speaker of the forward assertion on one request eve received.
+fn speaker(r: &Received) -> String {
+    let token = r.headers["authorization"]
+        .to_str()
+        .unwrap()
+        .strip_prefix("Bearer ")
+        .unwrap();
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let a = verify_with_grace(token, &signing().verifying_key(), now, 0).unwrap();
+    a.speaker().unwrap().to_string()
+}
+
+/// ORY-115: Ann and Cy mention the bot in one unbound thread at once, under an org-wide
+/// `starter_only`. Both read the thread as unbound; only the opener's message reaches eve.
+#[tokio::test]
+#[ignore]
+async fn concurrent_first_mentions_under_starter_only_forward_only_the_openers() {
+    let e = env().await;
+    add_member(&e.s, &e.t, "cy", "Cy", false).await;
+    link(&e.s, &e.t, "cy", &format!("{}:UCY", e.team)).await;
+    let pool = common::admin_pool().await;
+    sqlx::query(
+        "insert into settings (tenant_id, scope, scope_id, name, value, updated_by) \
+         values ($1, 'org', '', 'threads.multiplayer', '\"starter_only\"', 'ann')",
+    )
+    .bind(e.t.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    // Holding the space's row uncommitted parks both requests after they read the thread as
+    // unbound, so they race to bind it.
+    let mut hold = pool.begin().await.unwrap();
+    let holder: i32 = sqlx::query_scalar("select pg_backend_pid()")
+        .fetch_one(&mut *hold)
+        .await
+        .unwrap();
+    sqlx::query(
+        "insert into channel_spaces (tenant_id, id, installation, external_id, kind) \
+         values ($1, 'sp-held', $2, 'C1', 'shared')",
+    )
+    .bind(e.t.as_str())
+    .bind(e.inst)
+    .execute(&mut *hold)
+    .await
+    .unwrap();
+    let cy = json!({ "type": "app_mention", "user": "UCY", "channel": "C1", "ts": "13.2",
+                     "thread_ts": "13.1", "text": "<@UBOT> me" });
+    let race = async {
+        tokio::join!(
+            event(&e, mention("UANN", "13.1"), "Ev13a"),
+            event(&e, cy, "Ev13b"),
+        )
+    };
+    let release = async {
+        for _ in 0..100 {
+            let parked: i64 = sqlx::query_scalar(
+                "select count(*) from pg_stat_activity where $1 = any(pg_blocking_pids(pid))",
+            )
+            .bind(holder)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if parked == 2 {
+                hold.rollback().await.unwrap();
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("both mentions never reached the space insert");
+    };
+    let ((a, c), ()) = tokio::join!(race, release);
+    assert_eq!((a, c), (StatusCode::OK, StatusCode::OK));
+    let opener: String = sqlx::query_scalar(
+        "select opener from channel_threads where installation = $1 and thread_key = 'slack:C1:13.1'",
+    )
+    .bind(e.inst)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let got = forwarded(&e);
+    assert_eq!(got.len(), 1, "only the opener's mention");
+    assert_eq!(speaker(&got[0]), opener);
+}
+
+/// ORY-115: after eve's idle end, a replacement conversation binds to the thread; its starter,
+/// not the first conversation's, is the thread's opener.
+#[tokio::test]
+#[ignore]
+async fn after_a_replacement_conversation_its_starter_is_the_opener() {
+    let e = env().await;
+    add_member(&e.s, &e.t, "cy", "Cy", false).await;
+    link(&e.s, &e.t, "cy", &format!("{}:UCY", e.team)).await;
+    assert_eq!(
+        event(&e, mention("UANN", "14.1"), "Ev14a").await,
+        StatusCode::OK
+    );
+    // As the registry does: Ann's conversation ends, Cy's replaces it on the same thread.
+    let mut tx = e.s.begin(&e.t).await.unwrap();
+    let (thread, agent, space): (Uuid, String, String) =
+        sqlx::query_as("select id, agent, space from channel_threads where installation = $1")
+            .bind(e.inst)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+    for (id, member, session, from) in [
+        (first, "ann", "s1", None),
+        (second, "cy", "s2", Some(first)),
+    ] {
+        sqlx::query(
+            "insert into conversations (tenant_id, id, member, agent, eve_session, title, state, \
+               channel, thread, space, handoff_from) \
+             values ($1, $2, $3, $4, $5, '', 'working', 'slack', $6, $7, $8)",
+        )
+        .bind(e.t.as_str())
+        .bind(id)
+        .bind(member)
+        .bind(&agent)
+        .bind(session)
+        .bind(thread)
+        .bind(&space)
+        .bind(from)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query("update channel_threads set conversation = $1 where id = $2")
+            .bind(id)
+            .bind(thread)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "insert into settings (tenant_id, scope, scope_id, name, value, updated_by) \
+         values ($1, 'space', $2, 'threads.multiplayer', '\"starter_only\"', 'ann')",
+    )
+    .bind(e.t.as_str())
+    .bind(&space)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let reply = |user: &str, ts: &str| {
+        json!({ "type": "message", "user": user, "channel": "C1", "channel_type": "channel",
+                "ts": ts, "thread_ts": "14.1", "text": "again" })
+    };
+    assert_eq!(
+        event(&e, reply("UCY", "14.2"), "Ev14b").await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        forwarded(&e).len(),
+        2,
+        "Cy started the current conversation"
+    );
+    assert_eq!(
+        event(&e, reply("UANN", "14.3"), "Ev14c").await,
+        StatusCode::OK
+    );
+    assert_eq!(forwarded(&e).len(), 2, "Ann's conversation is over");
 }
 
 fn interaction(team: &str, action: &str, value: &str) -> Vec<u8> {

@@ -103,7 +103,6 @@ async fn the_app_role_cannot_rewrite_what_the_contract_keeps_fixed() {
         "update channel_messages set approval = null where tenant_id = $1",
         "update conversation_turns set member = 'mallory' where tenant_id = $1",
         "delete from conversation_turns where tenant_id = $1",
-        "delete from channel_inbound where tenant_id = $1",
         "update settings set scope = 'org' where tenant_id = $1",
     ] {
         let mut tx = s.begin(&t).await.unwrap();
@@ -114,6 +113,42 @@ async fn the_app_role_cannot_rewrite_what_the_contract_keeps_fixed() {
             .unwrap_err();
         assert!(err.to_string().contains("permission denied"), "{q}: {err}");
     }
+}
+
+/// ORY-114: the gateway releases a claim eve never took; a handled event older than a minute
+/// stays, so a replay of it is still caught.
+#[tokio::test]
+#[ignore]
+async fn the_app_role_can_release_only_a_fresh_inbound_claim() {
+    let s = app_store().await;
+    let t = tenant();
+    let inst = Uuid::new_v4();
+    let pool = admin_pool().await;
+    sqlx::query(
+        "insert into channel_inbound (tenant_id, installation, event_id, at) \
+         values ($1, $2, 'old', now() - interval '2 minutes'), ($1, $2, 'fresh', now())",
+    )
+    .bind(t.as_str())
+    .bind(inst)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut tx = s.begin(&t).await.unwrap();
+    let gone = sqlx::query("delete from channel_inbound where installation = $1")
+        .bind(inst)
+        .execute(&mut *tx)
+        .await
+        .unwrap()
+        .rows_affected();
+    tx.commit().await.unwrap();
+    assert_eq!(gone, 1);
+    let left: Vec<String> =
+        sqlx::query_scalar("select event_id from channel_inbound where installation = $1")
+            .bind(inst)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(left, vec!["old".to_string()]);
 }
 
 #[tokio::test]

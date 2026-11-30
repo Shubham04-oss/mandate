@@ -73,7 +73,9 @@ grant select, insert on channel_installations to :"role";
 grant update (agent, credential_ref, disabled_at) on channel_installations to :"role";
 grant select, insert, delete on channel_identities, channel_links to :"role";
 grant update (attempts) on channel_links to :"role";
-grant select, insert on channel_spaces, channel_inbound to :"role";
+grant select, insert on channel_spaces to :"role";
+-- A claim eve never took is deleted so the retry is delivered; RLS limits it to fresh claims.
+grant select, insert, delete on channel_inbound to :"role";
 grant select, insert on channel_threads to :"role";
 grant update (conversation, last_inbound_at) on channel_threads to :"role";
 grant select, insert, delete on channel_messages to :"role";

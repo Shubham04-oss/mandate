@@ -104,7 +104,7 @@ impl Gateway {
 
     /// One provider webhook, start to finish, in a `channel.inbound` span.
     pub async fn inbound(
-        &self,
+        self: &Arc<Self>,
         kind: ChannelKind,
         path: &str,
         headers: &HeaderMap,
@@ -132,7 +132,7 @@ impl Gateway {
     }
 
     async fn run(
-        &self,
+        self: &Arc<Self>,
         kind: ChannelKind,
         path: &str,
         headers: &HeaderMap,
@@ -202,8 +202,7 @@ impl Gateway {
                     event_id,
                     opens,
                 };
-                self.message(adapter.as_ref(), kind, headers, &body, m)
-                    .await
+                self.message(adapter, kind, headers, body, m).await
             }
         }
     }
@@ -221,11 +220,11 @@ impl Gateway {
     }
 
     async fn message(
-        &self,
-        adapter: &dyn Adapter,
+        self: &Arc<Self>,
+        adapter: Arc<dyn Adapter>,
         kind: ChannelKind,
         headers: &HeaderMap,
-        body: &[u8],
+        body: Bytes,
         m: Message,
     ) -> Result<(Outcome, Response), StoreError> {
         let user = match &m.sender {
@@ -237,31 +236,77 @@ impl Gateway {
             // linked one whose org has the channel off is refused.
             return Ok(match (&m.install, user) {
                 (InstallKey::Shared, Some(u)) if !routed(&self.store, u).await? => {
-                    ("unlinked", self.prompt(adapter, None, u).await)
+                    ("unlinked", self.prompt(adapter.as_ref(), None, u).await)
                 }
                 (InstallKey::Shared, _) => ("refused", StatusCode::FORBIDDEN.into_response()),
                 _ => ("refused", StatusCode::NOT_FOUND.into_response()),
             });
         };
         crate::telemetry::record_tenant(inst.tenant.as_str());
-        let ok = || StatusCode::OK.into_response();
-        let mut tx = self.store.begin(&inst.tenant).await?;
-        if let Some(e) = &m.event_id
-            && seen(&mut tx, inst.id, e).await?
-        {
-            return Ok(("duplicate", ok()));
-        }
-        let Some(user) = user else {
-            record(&mut tx, inst.id, m.event_id.as_deref()).await?;
-            tx.commit().await?;
-            return Ok(("ignored", ok()));
+        // In its own task, so a request the provider gives up on (or the timeout layer drops)
+        // still forwards and keeps or releases its claim: none is left behind by a cancel.
+        let gw = Arc::clone(self);
+        let headers = headers.clone();
+        let task = async move {
+            gw.claimed(adapter.as_ref(), &headers, &body, &inst, &m)
+                .await
         };
+        match tokio::spawn(task.in_current_span()).await {
+            Ok(res) => res,
+            Err(e) => {
+                tracing::error!(error = %e, "inbound delivery task failed");
+                Ok(("error", StatusCode::SERVICE_UNAVAILABLE.into_response()))
+            }
+        }
+    }
+
+    /// Claims the event, delivers it, and gives the claim back if eve never took it.
+    async fn claimed(
+        &self,
+        adapter: &dyn Adapter,
+        headers: &HeaderMap,
+        body: &[u8],
+        inst: &Installation,
+        m: &Message,
+    ) -> Result<(Outcome, Response), StoreError> {
+        // Claimed before anything else, in its own transaction, so a concurrent copy or a retry
+        // during a slow forward is a duplicate (ORY-114).
+        if let Some(e) = &m.event_id
+            && !claim(&self.store, &inst.tenant, inst.id, e).await?
+        {
+            return Ok(("duplicate", StatusCode::OK.into_response()));
+        }
+        let res = self.deliver(adapter, headers, body, inst, m).await;
+        // eve never took it: the claim is given back so the provider's retry is delivered.
+        let release = matches!(res, Err(_) | Ok((_, _, Delivery::Undelivered)));
+        if release
+            && let Some(e) = &m.event_id
+            && let Err(err) = unclaim(&self.store, &inst.tenant, inst.id, e).await
+        {
+            tracing::error!(error = %err, "could not release an inbound claim");
+        }
+        let (outcome, res, _) = res?;
+        Ok((outcome, res))
+    }
+
+    /// One claimed message: dropped, prompted or forwarded.
+    async fn deliver(
+        &self,
+        adapter: &dyn Adapter,
+        headers: &HeaderMap,
+        body: &[u8],
+        inst: &Installation,
+        m: &Message,
+    ) -> Result<(Outcome, Response, Delivery), StoreError> {
+        let user = match &m.sender {
+            Sender::User(u) => u,
+            Sender::Bot => return Ok(dropped()),
+        };
+        let mut tx = self.store.begin(&inst.tenant).await?;
         // Outside a mention, a DM and a bound thread, nothing is forwarded (nor anyone prompted).
         let bound = bound_thread(&mut tx, inst.id, &m.thread).await?;
         if bound.is_none() && !m.opens {
-            record(&mut tx, inst.id, m.event_id.as_deref()).await?;
-            tx.commit().await?;
-            return Ok(("ignored", ok()));
+            return Ok(dropped());
         }
         // Only the thread's starter is forwarded where the space says so; `Some(None)` (starter
         // unknown) forwards no one.
@@ -278,14 +323,13 @@ impl Gateway {
         let unlinked = linked.is_none();
         let allowed = |who: &MemberId| only.as_ref().is_none_or(|s| s.as_ref() == Some(who));
         let Some(member) = linked.filter(allowed) else {
-            record(&mut tx, inst.id, m.event_id.as_deref()).await?;
-            tx.commit().await?;
+            drop(tx);
             // An unlinked sender is prompted only where linking would get the message forwarded.
             if unlinked && only.is_none() {
-                let res = self.prompt(adapter, Some(&inst), user).await;
-                return Ok(("unlinked", res));
+                let res = self.prompt(adapter, Some(inst), user).await;
+                return Ok(("unlinked", res, Delivery::Handled));
             }
-            return Ok(("ignored", ok()));
+            return Ok(dropped());
         };
         let space = upsert_space(&mut tx, inst.id, &m.space.0, m.space.1).await?;
         let agent = match bound.as_ref().map(|b| b.agent.clone()) {
@@ -296,17 +340,23 @@ impl Gateway {
             },
         };
         let Some(agent) = agent else {
-            record(&mut tx, inst.id, m.event_id.as_deref()).await?;
-            tx.commit().await?;
-            return Ok(("ignored", ok()));
+            return Ok(dropped());
         };
-        let (thread, conversation) =
+        let (thread, conversation, opener) =
             bind_thread(&mut tx, inst.id, &space, &m.thread, &agent, &member).await?;
+        // Two first messages can both find the thread unbound; under starter_only, the one whose
+        // sender lost the bind is not its opener and is dropped (ORY-115).
+        if bound.is_none()
+            && opener.as_ref() != Some(&member)
+            && settings::multiplayer(&mut tx, Some(&space)).await? == Multiplayer::StarterOnly
+        {
+            return Ok(dropped());
+        }
         // Committed before forwarding, so the registry and proxy see the binding.
         tx.commit().await?;
 
         let Ok(forwarded) = adapter.rewrite_inbound(body) else {
-            return Ok(("ignored", ok()));
+            return Ok(dropped());
         };
         let a = Assertion {
             tenant: inst.tenant.clone(),
@@ -321,17 +371,23 @@ impl Gateway {
             purpose: Some(Purpose::Forward),
             expires_at: OffsetDateTime::now_utc().unix_timestamp() + TTL_SECS,
         };
-        let res = self
+        let sent = self
             .forward(adapter, headers, &sign(&a, &self.signing), forwarded)
             .await;
-        if res.status().is_success() {
-            // Recorded only once eve has it, so a failed forward is retried by the provider.
-            let mut tx = self.store.begin(&inst.tenant).await?;
-            record(&mut tx, inst.id, m.event_id.as_deref()).await?;
-            tx.commit().await?;
-            return Ok(("forwarded", res));
-        }
-        Ok(("refused", res))
+        Ok(match sent {
+            Forwarded::Answered(res) => ("forwarded", res, Delivery::Handled),
+            // eve has it but answered too slowly: kept, so the provider's retry is a duplicate.
+            Forwarded::Unanswered => (
+                "unanswered",
+                StatusCode::OK.into_response(),
+                Delivery::Handled,
+            ),
+            Forwarded::Refused => (
+                "refused",
+                StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                Delivery::Undelivered,
+            ),
+        })
     }
 
     /// POSTs to eve's channel route with the forward assertion; no provider header goes along.
@@ -341,18 +397,17 @@ impl Gateway {
         headers: &HeaderMap,
         token: &str,
         body: Vec<u8>,
-    ) -> Response {
+    ) -> Forwarded {
         let span = tracing::info_span!(
             "channel.forward",
             channel.kind = adapter.kind().as_str(),
             eve.status = Empty
         );
-        let unavailable = || StatusCode::SERVICE_UNAVAILABLE.into_response();
         let Ok(url) = self.eve.join(adapter.eve_route()) else {
-            return unavailable();
+            return Forwarded::Refused;
         };
         let Ok(mut out) = adapter.forward_headers(&body) else {
-            return unavailable();
+            return Forwarded::Refused;
         };
         if let Some(ct) = headers.get(header::CONTENT_TYPE) {
             out.insert(header::CONTENT_TYPE, ct.clone());
@@ -370,18 +425,26 @@ impl Gateway {
             .send()
             .instrument(span.clone())
             .await;
-        let Ok(res) = sent else {
-            tracing::warn!(parent: &span, "eve did not answer a forward");
-            return unavailable();
+        let res = match sent {
+            Ok(res) => res,
+            // Sent, but no answer in time: eve may well have it.
+            Err(e) if e.is_timeout() && !e.is_connect() => {
+                tracing::warn!(parent: &span, "eve did not answer a forward in time");
+                return Forwarded::Unanswered;
+            }
+            Err(_) => {
+                tracing::warn!(parent: &span, "eve did not take a forward");
+                return Forwarded::Refused;
+            }
         };
         let status = res.status();
         span.record("eve.status", status.as_u16());
         if !status.is_success() {
-            return unavailable();
+            return Forwarded::Refused;
         }
         let content_type = res.headers().get(header::CONTENT_TYPE).cloned();
         let Ok(bytes) = res.bytes().await else {
-            return unavailable();
+            return Forwarded::Unanswered;
         };
         let mut r = (
             StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::OK),
@@ -391,7 +454,7 @@ impl Gateway {
         if let Some(ct) = content_type {
             r.headers_mut().insert(header::CONTENT_TYPE, ct);
         }
-        r
+        Forwarded::Answered(r)
     }
 
     /// At most one link prompt per sender per hour; the provider's answer, or a plain 200.
@@ -425,6 +488,28 @@ impl Gateway {
     }
 }
 
+/// What became of a claimed message.
+enum Delivery {
+    /// Dropped, prompted or forwarded: a retry of it is a duplicate.
+    Handled,
+    /// eve never took it: the claim is released.
+    Undelivered,
+}
+
+fn dropped() -> (Outcome, Response, Delivery) {
+    ("ignored", StatusCode::OK.into_response(), Delivery::Handled)
+}
+
+/// eve's side of a forward.
+enum Forwarded {
+    /// 2xx, with eve's answer for the provider.
+    Answered(Response),
+    /// Sent, but eve did not answer in time (or its answer was cut off).
+    Unanswered,
+    /// eve never took it: not sent, refused, or answered non-2xx.
+    Refused,
+}
+
 struct Message {
     install: InstallKey,
     sender: Sender,
@@ -448,30 +533,51 @@ async fn routed(store: &Store, user: &ExternalUser) -> Result<bool, StoreError> 
     Ok(found)
 }
 
-async fn seen(tx: &mut Tx, installation: Uuid, event: &str) -> Result<bool, StoreError> {
-    Ok(sqlx::query_scalar(
-        "select exists (select 1 from channel_inbound where tenant_id = current_setting('mandate.tenant', true) \
-         and installation = $1 and event_id = $2)",
-    )
-    .bind(installation)
-    .bind(event)
-    .fetch_one(&mut **tx)
-    .await?)
-}
-
-/// Marks a provider event as handled, so a retry of it is a no-op.
-async fn record(tx: &mut Tx, installation: Uuid, event: Option<&str>) -> Result<(), StoreError> {
-    let Some(event) = event else {
-        return Ok(());
-    };
-    sqlx::query(
+/// Claims a provider event, committed at once; false when it is already claimed (a duplicate).
+// ponytail: a core that dies mid-forward leaves its claim, and the provider's retries are dropped.
+async fn claim(
+    store: &Store,
+    tenant: &TenantId,
+    installation: Uuid,
+    event: &str,
+) -> Result<bool, StoreError> {
+    let mut tx = store.begin(tenant).await?;
+    let claimed = sqlx::query(
         "insert into channel_inbound (tenant_id, installation, event_id) \
          values (current_setting('mandate.tenant'), $1, $2) on conflict do nothing",
     )
     .bind(installation)
     .bind(event)
-    .execute(&mut **tx)
-    .await?;
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    tx.commit().await?;
+    Ok(claimed)
+}
+
+/// Gives a claim back, so the provider's retry of an event eve never took is delivered.
+async fn unclaim(
+    store: &Store,
+    tenant: &TenantId,
+    installation: Uuid,
+    event: &str,
+) -> Result<(), StoreError> {
+    let mut tx = store.begin(tenant).await?;
+    let released = sqlx::query(
+        "delete from channel_inbound where tenant_id = current_setting('mandate.tenant', true) \
+         and installation = $1 and event_id = $2",
+    )
+    .bind(installation)
+    .bind(event)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    if released == 0 {
+        // Past the release window (or already gone): the provider's retry will be a duplicate.
+        tracing::error!("an inbound claim eve never took could not be released");
+    }
     Ok(())
 }
 
@@ -545,7 +651,8 @@ async fn upsert_space(
     Ok(SpaceId::parse(&id)?)
 }
 
-/// The thread's row (made with `agent` and its `opener` if new, its own kept otherwise), touched now.
+/// The thread's row (made with `agent` and its `opener` if new, its own kept otherwise), touched
+/// now: its id, conversation and opener.
 async fn bind_thread(
     tx: &mut Tx,
     installation: Uuid,
@@ -553,12 +660,12 @@ async fn bind_thread(
     key: &ThreadKey,
     agent: &AgentId,
     opener: &MemberId,
-) -> Result<(Uuid, Option<Uuid>), StoreError> {
-    Ok(sqlx::query_as(
+) -> Result<(Uuid, Option<Uuid>, Option<MemberId>), StoreError> {
+    let (id, conversation, opener): (Uuid, Option<Uuid>, Option<String>) = sqlx::query_as(
         "insert into channel_threads (tenant_id, id, installation, space, thread_key, agent, opener) \
          values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5, $6) \
          on conflict (tenant_id, installation, thread_key) do update set last_inbound_at = now() \
-         returning id, conversation",
+         returning id, conversation, opener",
     )
     .bind(Uuid::new_v4())
     .bind(installation)
@@ -567,7 +674,9 @@ async fn bind_thread(
     .bind(agent.as_str())
     .bind(opener.as_str())
     .fetch_one(&mut **tx)
-    .await?)
+    .await?;
+    let opener = opener.map(|o| MemberId::parse(&o)).transpose()?;
+    Ok((id, conversation, opener))
 }
 
 /// The sender's personal operator, made if they have none; `None` if it is disabled.
