@@ -1,6 +1,6 @@
 use crate::assertion::Assertion;
 use crate::composio::{App, Composio};
-use crate::ids::{TenantId, ToolId};
+use crate::ids::{MemberId, TenantId, ToolId};
 use crate::policy::Effect;
 use crate::settings;
 use async_trait::async_trait;
@@ -67,6 +67,11 @@ pub trait Tool: Send + Sync {
     /// True only when the tool keys its side effect, so a repeated call changes nothing more.
     fn idempotent(&self) -> bool {
         false
+    }
+    /// The members this call acts on, so the server can confirm a guessed recipient before an
+    /// action (ORY-110); none by default.
+    fn recipients(&self, _args: &serde_json::Value) -> Vec<MemberId> {
+        Vec::new()
     }
     /// Checked before the gate, so malformed args never reach a decision, audit or approval.
     fn validate(&self, args: &serde_json::Value) -> Result<(), ToolError>;

@@ -853,6 +853,7 @@ fn signed(signer: &Signer, t: &TenantId, e: &Event) -> Vec<u8> {
         tenant: t.clone(),
         occurred_at: OffsetDateTime::now_utc(),
         data: e.data(),
+        traceparent: None,
     };
     serde_json::to_vec(&signer.sign(env).unwrap()).unwrap()
 }

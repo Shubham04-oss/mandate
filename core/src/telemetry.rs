@@ -15,10 +15,12 @@ use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{Sampler, SdkTracerProvider};
+use std::collections::HashMap;
 use tracing::field::Empty;
 use tracing::{Instrument, Span};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::{Identity, SubscriberExt};
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
@@ -60,24 +62,34 @@ pub fn init(
     let export = export && std::env::var_os(ENDPOINT).is_some();
     let traces = tracer_provider(export)?;
     let logs = export.then(logger_provider).transpose()?;
+    subscriber(&traces, logs.as_ref(), exceptions, std::io::stderr)
+        .try_init()
+        .map_err(|_| TelemetryError::Installed)?;
+    Ok(Telemetry { traces, logs })
+}
+
+/// The subscriber `init` installs: JSON logs to `writer`, spans to `traces`, warn+ logs to `logs`,
+/// errors to `exceptions`. Public so the privacy test (ORY-118) reads back exactly what leaves.
+pub fn subscriber<W>(
+    traces: &SdkTracerProvider,
+    logs: Option<&SdkLoggerProvider>,
+    exceptions: Option<crate::exceptions::ExceptionLayer>,
+    writer: W,
+) -> impl tracing::Subscriber + Send + Sync + 'static
+where
+    W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
+{
     tracing_subscriber::registry()
         .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
-        .with(
-            tracing_subscriber::fmt::layer()
-                .json()
-                .with_writer(std::io::stderr),
-        )
+        .with(tracing_subscriber::fmt::layer().json().with_writer(writer))
         .with(span_layer(traces.tracer(SERVICE)))
-        .with(logs.as_ref().map(log_layer))
+        .with(logs.map(log_layer))
         // Never an Option: tracing-subscriber's Option<Layer> drops on_register_dispatch, and
         // without the dispatch the layer can't read a span's trace id.
         .with(match exceptions {
             Some(layer) => layer.boxed(),
             None => Identity::new().boxed(),
         })
-        .try_init()
-        .map_err(|_| TelemetryError::Installed)?;
-    Ok(Telemetry { traces, logs })
 }
 
 fn resource() -> Resource {
@@ -148,6 +160,59 @@ fn incoming(headers: &HeaderMap) -> Option<opentelemetry::Context> {
 pub fn inject(headers: &mut HeaderMap) {
     TraceContextPropagator::new()
         .inject_context(&Span::current().context(), &mut HeaderInjector(headers));
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid traceparent")]
+pub struct InvalidTraceParent;
+
+/// A W3C `traceparent` in its canonical form (`00-<trace id>-<span id>-<flags>`): ids only, never
+/// `tracestate`, which can carry vendor text.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(transparent)]
+pub struct TraceParent(String);
+
+impl TraceParent {
+    /// Only the canonical form a propagator writes, so what is stored is exactly ids.
+    pub fn parse(s: &str) -> Result<TraceParent, InvalidTraceParent> {
+        Self::from_context(&Self::extract(s))
+            .filter(|t| t.0 == s)
+            .ok_or(InvalidTraceParent)
+    }
+
+    /// The current span's, if it is traced.
+    pub fn current() -> Option<TraceParent> {
+        Self::from_context(&Span::current().context())
+    }
+
+    fn from_context(cx: &opentelemetry::Context) -> Option<TraceParent> {
+        if !cx.span().span_context().is_valid() {
+            return None;
+        }
+        let mut carrier = HashMap::new();
+        TraceContextPropagator::new().inject_context(cx, &mut carrier);
+        carrier.remove("traceparent").map(TraceParent)
+    }
+
+    fn extract(s: &str) -> opentelemetry::Context {
+        let carrier = HashMap::from([("traceparent".to_owned(), s.to_owned())]);
+        TraceContextPropagator::new().extract(&carrier)
+    }
+
+    /// A context whose remote span is this one, for `Span::set_parent`.
+    pub fn context(&self) -> opentelemetry::Context {
+        Self::extract(&self.0)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for TraceParent {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        TraceParent::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
 }
 
 /// Records the caller's tenant on the request span, once it is authenticated.
@@ -349,6 +414,46 @@ mod tests {
         for l in &got {
             assert_eq!(l.record.trace_context().unwrap().trace_id, trace);
         }
+    }
+
+    #[test]
+    fn traceparent_takes_the_current_span_and_parses_only_its_canonical_form() {
+        let provider = SdkTracerProvider::builder().build();
+        let subscriber = Registry::default().with(span_layer(provider.tracer("test")));
+        assert_eq!(TraceParent::current(), None, "no span, no traceparent");
+        with_default(subscriber, || {
+            let span = tracing::info_span!("outer");
+            let _g = span.enter();
+            let tp = TraceParent::current().unwrap();
+            let sc = span.context().span().span_context().clone();
+            assert_eq!(
+                tp.as_str(),
+                format!("00-{}-{}-01", sc.trace_id(), sc.span_id())
+            );
+            assert_eq!(TraceParent::parse(tp.as_str()), Ok(tp.clone()));
+            let remote = tp.context().span().span_context().clone();
+            assert!(remote.is_remote());
+            assert_eq!(
+                (remote.trace_id(), remote.span_id()),
+                (sc.trace_id(), sc.span_id())
+            );
+        });
+        assert_eq!(TraceParent::parse(PARENT).unwrap().as_str(), PARENT);
+        for bad in [
+            "",
+            "00-not-a-trace-01",
+            "00-0AF7651916CD43DD8448EB211C80319C-B7AD6B7169203331-01",
+            "00-00000000000000000000000000000000-b7ad6b7169203331-01",
+            "00-0af7651916cd43dd8448eb211c80319c-0000000000000000-01",
+            "ff-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+            "01-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01-ann@example.com",
+            " 00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+        ] {
+            assert_eq!(TraceParent::parse(bad), Err(InvalidTraceParent), "{bad:?}");
+        }
+        let json = serde_json::to_string(&TraceParent::parse(PARENT).unwrap()).unwrap();
+        assert_eq!(json, format!("\"{PARENT}\""));
+        assert!(serde_json::from_str::<TraceParent>("\"00-x-y-01\"").is_err());
     }
 
     #[test]

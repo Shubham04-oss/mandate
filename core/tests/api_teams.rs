@@ -661,28 +661,49 @@ async fn bad_input_is_refused() {
     assert_eq!(team_events(&s, &t).await, []);
 }
 
+/// Sets the caller's team-change count for this clock minute and the next, as `ratelimit::hit`
+/// keys it, so a minute boundary passing mid-test finds the same count.
+async fn team_changes_this_minute(t: &TenantId, member: &str, count: &str) {
+    let key = format!("team-change:{t}:{member}");
+    admin_exec(
+        "insert into rate_limits (key, window_start, count) \
+         select sha256(convert_to($1, 'UTF8')), to_timestamp((floor(extract(epoch from now()) / 60) + m) * 60), $2::int \
+         from generate_series(0, 1) m \
+         on conflict (key, window_start) do update set count = excluded.count",
+        &[&key, count],
+    )
+    .await;
+}
+
 #[tokio::test]
 #[ignore]
 async fn team_changes_are_rate_limited() {
     let s = app_store().await;
     let t = org(&s).await;
     let app = app(s.clone());
-    let mut last = StatusCode::OK;
-    for i in 0..61 {
-        let approver = i % 2 == 0;
-        (last, _) = call(
-            &app,
-            "PATCH",
-            "/v1/org/teams/eng/members/bob",
-            Some((&t, "ann")),
-            Some(json!({ "approver": approver })),
-        )
-        .await;
-        if last == StatusCode::TOO_MANY_REQUESTS {
-            assert_eq!(i, 60);
-        }
-    }
-    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    // The 60th change this minute runs.
+    team_changes_this_minute(&t, "ann", "59").await;
+    let (st, v) = call(
+        &app,
+        "PATCH",
+        "/v1/org/teams/eng/members/bob",
+        Some((&t, "ann")),
+        Some(json!({ "approver": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    // The 61st waits.
+    team_changes_this_minute(&t, "ann", "60").await;
+    let (st, v) = call(
+        &app,
+        "PATCH",
+        "/v1/org/teams/eng/members/bob",
+        Some((&t, "ann")),
+        Some(json!({ "approver": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    assert_eq!(v["error"]["code"], json!("rate_limited"));
 }
 
 #[tokio::test]
@@ -725,4 +746,54 @@ async fn a_removal_racing_an_add_already_made_still_takes_the_team_row() {
     .await
     .unwrap();
     assert_eq!(rows, 0, "a removed member left a team row behind");
+}
+
+#[tokio::test]
+#[ignore]
+async fn adding_a_member_already_in_the_team_racing_their_removal_does_not_deadlock() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    // The add has checked Bob is still a member (its key share held) but not written its row yet
+    // when the removal starts.
+    let mut add = s.begin(&t).await.unwrap();
+    let eng = mandate::teams::lock(&mut add, &mandate::ids::TeamId::parse("eng").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query(
+        "select 1 from members where tenant_id = current_setting('mandate.tenant', true) \
+         and id = 'bob' for key share",
+    )
+    .execute(&mut *add)
+    .await
+    .unwrap();
+    let removal = tokio::spawn({
+        let (s, t) = (s.clone(), t.clone());
+        async move {
+            let mut tx = s.begin(&t).await?;
+            mandate::identity::remove_member(&mut tx, &member("bob"), Actor::System).await?;
+            tx.commit().await?;
+            Ok::<_, mandate::store::StoreError>(())
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let role = mandate::teams::TeamRole::Member;
+    let added =
+        mandate::teams::add_member(&mut add, &eng, &member("bob"), role, false, Actor::System)
+            .await;
+    assert!(
+        matches!(added, Ok(false)),
+        "Bob is already in eng: {added:?}"
+    );
+    add.commit().await.unwrap();
+    removal.await.unwrap().expect("the removal completes");
+    let mut tx = s.begin(&t).await.unwrap();
+    let rows: i64 = sqlx::query_scalar(
+        "select count(*) from team_members where tenant_id = $1 and member_id = 'bob'",
+    )
+    .bind(t.as_str())
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(rows, 0);
 }

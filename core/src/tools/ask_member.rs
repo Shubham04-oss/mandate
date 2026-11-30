@@ -1,6 +1,6 @@
-//! `ask_member`, `members.find` and `member_request.answer` (docs/tools.md 5.2). Asking is async:
-//! the tool answers `Pending` at once, and the asked member's consent is the gate. Questions and
-//! answers pass the injection screen and the output guard before they are stored.
+//! `ask_member` and `member_request.answer` (docs/tools.md 5.2). Asking is async: the tool answers
+//! `Pending` at once, and the asked member's consent is the gate. Questions and answers pass the
+//! injection screen and the output guard before they are stored.
 use super::browser::{reject_nul, tool_id};
 use super::{GrantRule, Standing, Tool, ToolError};
 use crate::assertion::Assertion;
@@ -23,10 +23,7 @@ use tracing::Instrument;
 use tracing::field::Empty;
 use uuid::Uuid;
 
-const MAX_QUERY_CHARS: usize = 64;
-const MAX_FOUND: i64 = 10;
-
-/// What the three tools share: the store, and the screen and guard every stored text passes.
+/// What the two tools share: the store, and the screen and guard every stored text passes.
 pub struct Asks {
     pub store: Store,
     pub screen: Arc<dyn Screen>,
@@ -45,12 +42,6 @@ fn parse<T: serde::de::DeserializeOwned>(args: &Value) -> Result<T, ToolError> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FindArgs {
-    query: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct AskArgs {
     member: String,
     question: String,
@@ -63,17 +54,6 @@ struct AnswerArgs {
     text: String,
     #[serde(default)]
     audience: Option<Audience>,
-}
-
-fn find_args(args: &Value) -> Result<FindArgs, ToolError> {
-    let a: FindArgs = parse(args)?;
-    let n = a.query.trim().chars().count();
-    if n == 0 || n > MAX_QUERY_CHARS {
-        return Err(ToolError::InvalidArgs(
-            "query must be 1 to 64 characters".into(),
-        ));
-    }
-    Ok(a)
 }
 
 fn ask_args(args: &Value) -> Result<(MemberId, String), ToolError> {
@@ -99,25 +79,8 @@ fn answer_args(args: &Value) -> Result<AnswerArgs, ToolError> {
     Ok(a)
 }
 
-/// `%`, `_` and `\` match themselves in a name search.
-fn like_pattern(q: &str) -> String {
-    let mut s = String::from("%");
-    for c in q.trim().chars() {
-        if matches!(c, '%' | '_' | '\\') {
-            s.push('\\');
-        }
-        s.push(c);
-    }
-    s.push('%');
-    s
-}
-
 pub fn tools(asks: Arc<Asks>) -> Vec<Arc<dyn Tool>> {
     vec![
-        Arc::new(Find {
-            id: tool_id("members.find"),
-            asks: asks.clone(),
-        }),
         Arc::new(AskMember {
             id: tool_id("ask_member"),
             asks: asks.clone(),
@@ -127,11 +90,6 @@ pub fn tools(asks: Arc<Asks>) -> Vec<Arc<dyn Tool>> {
             asks,
         }),
     ]
-}
-
-pub struct Find {
-    id: ToolId,
-    asks: Arc<Asks>,
 }
 
 pub struct AskMember {
@@ -145,61 +103,14 @@ pub struct AnswerTool {
 }
 
 #[async_trait]
-impl Tool for Find {
-    fn id(&self) -> &ToolId {
-        &self.id
-    }
-    fn description(&self) -> &'static str {
-        "Find a colleague's member id by name, to ask them something with ask_member. Returns \
-         names and ids only."
-    }
-    fn effect(&self, _: &Value) -> Effect {
-        Effect::Read
-    }
-    fn input_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": { "query": { "type": "string", "minLength": 1, "maxLength": MAX_QUERY_CHARS } },
-            "required": ["query"],
-            "additionalProperties": false
-        })
-    }
-    fn grant(&self) -> GrantRule {
-        GrantRule::Builtin(settings::Name::ToolsAskMember, Standing::Never)
-    }
-    fn validate(&self, args: &Value) -> Result<(), ToolError> {
-        find_args(args).map(drop)
-    }
-    async fn call(&self, who: &Assertion, args: Value) -> Result<Value, ToolError> {
-        let a = find_args(&args)?;
-        let mut tx = self.asks.store.begin(&who.tenant).await.map_err(db)?;
-        // Names only, from this tenant (RLS); never an email.
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "select id, name from members where tenant_id = current_setting('mandate.tenant', true) \
-             and name ilike $1 order by name, id limit $2",
-        )
-        .bind(like_pattern(&a.query))
-        .bind(MAX_FOUND)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(db)?;
-        let members: Vec<Value> = rows
-            .into_iter()
-            .map(|(id, name)| json!({ "id": id, "name": name }))
-            .collect();
-        Ok(json!({ "members": members }))
-    }
-}
-
-#[async_trait]
 impl Tool for AskMember {
     fn id(&self) -> &ToolId {
         &self.id
     }
     fn description(&self) -> &'static str {
-        "Ask a colleague something (find their id with members.find). They answer later, on their \
-         own terms: this returns pending at once, so tell the person you are waiting and stop. \
-         Never put someone else's private information in a question."
+        "Ask a colleague something (find their id with directory.resolve). They answer later, on \
+         their own terms: this returns pending at once, so tell the person you are waiting and \
+         stop. Never put someone else's private information in a question."
     }
     fn effect(&self, _: &Value) -> Effect {
         Effect::Write
@@ -217,6 +128,9 @@ impl Tool for AskMember {
     }
     fn grant(&self) -> GrantRule {
         GrantRule::Builtin(settings::Name::ToolsAskMember, Standing::Always)
+    }
+    fn recipients(&self, args: &Value) -> Vec<MemberId> {
+        ask_args(args).map(|(m, _)| vec![m]).unwrap_or_default()
     }
     fn validate(&self, args: &Value) -> Result<(), ToolError> {
         ask_args(args).map(drop)
@@ -431,12 +345,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_name_search_matches_wildcards_literally() {
-        assert_eq!(like_pattern(" ana "), "%ana%");
-        assert_eq!(like_pattern("100%_a\\b"), "%100\\%\\_a\\\\b%");
-    }
-
-    #[test]
     fn arguments_are_closed_and_capped() {
         assert!(ask_args(&json!({ "member": "ana", "question": "Ready?" })).is_ok());
         assert!(ask_args(&json!({ "member": "Ana!", "question": "Ready?" })).is_err());
@@ -448,7 +356,5 @@ mod tests {
         let r = Uuid::nil();
         assert!(answer_args(&json!({ "request": r, "text": "Yes", "audience": "thread" })).is_ok());
         assert!(answer_args(&json!({ "request": r, "text": "Yes", "audience": "all" })).is_err());
-        assert!(find_args(&json!({ "query": "" })).is_err());
-        assert!(find_args(&json!({ "query": "a".repeat(65) })).is_err());
     }
 }

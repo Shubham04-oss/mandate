@@ -7,6 +7,7 @@ pub mod auth;
 pub mod browser;
 pub mod conversations;
 pub mod debug;
+pub mod directory;
 pub mod grants;
 pub mod invites;
 pub mod memory;
@@ -231,6 +232,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .merge(grants::routes())
         .merge(tools::routes())
         .merge(org::routes())
+        .merge(directory::routes())
         .merge(teams::routes())
         .merge(invites::routes());
     with_routes(routes, state)

@@ -95,10 +95,10 @@
 ## Removal
 
 - A member leaves one way, whatever noticed it (a directory event, a WorkOS membership event in the
-  60-second sync, or the session re-check), in one transaction: grants to them and to their personal agent, their unspent
+  60-second sync, the session re-check, or an owner or admin in Settings), in one transaction: grants to them and to their personal agent, their unspent
   approvals (asked for or given), their team rows and sessions go, their personal agent is disabled,
-  their linked channel accounts are unlinked, their Composio app connections are deleted, and
-  `member.removed.v1` is published. A turn token
+  their linked channel accounts are unlinked, their Composio app connections are deleted, their
+  directory node, edges and picks are deleted, and `member.removed.v1` is published. A turn token
   for a removed member is neither renewed nor re-minted, and the gate refuses its next tool call. Removal needs WorkOS's current answer for that user in that
   org: an old event for someone active again, or an outage, removes no one.
 - A user deleted outright in WorkOS (`user.deleted` in the sync, ORY-96) leaves every tenant
@@ -106,6 +106,13 @@
   never brings a deleted user id back, so this event is not re-checked. At the session re-check,
   WorkOS not knowing the user removes them only while it still knows the org; not knowing either
   (as a wrong environment's key gives) signs out and removes no one.
+- **From Settings** (`DELETE /v1/org/members/{id}`, ORY-112), decided on WorkOS's current roles as
+  role changes are: an owner removes anyone, an admin removes members and admins, a member no one,
+  and nobody removes themselves, so the last owner always stays. Someone the directory provisioned
+  leaves through the directory (409). WorkOS's membership is deleted first, so if that fails
+  nothing changes; if the commit after it fails, the sync or the session re-check finishes the
+  removal. It shares role changes' per-org lock and their 20-a-minute limit per person. The members
+  list's `can_remove` is only a hint, from stored roles.
 - Grants a member gave others stay after they leave (`granted_by` still names them), so teammates
   don't lose access without warning.
 - A deleted team loses its members and grants; its bots are disabled, with their grants and unspent
@@ -134,15 +141,37 @@
 Everything is off until the owner adds the PostHog key and sets `telemetry_enabled`; until then
 logs go to CloudWatch only, as before.
 
-- **What leaves:** spans (route pattern, method, status, tenant id, trace id, timings), warn and
-  error logs, product events, errors (`$exception`: type, file and line or stack frames, trace id,
-  never the message), model calls (`$ai_generation`: model, provider, token counts, latency,
-  outcome, tenant, agent and member ids), and in the browser page views by route pattern,
-  exceptions and Web Vitals. All of it goes to PostHog (EU). Info logs stay in CloudWatch.
+- **What leaves, exactly.** All of it goes to PostHog (EU); info logs stay in CloudWatch.
+  - *Core spans:* one per request, named `METHOD /route/{pattern}`, with the method, route pattern,
+    response status, error flag, tenant id, trace id and timings; its steps' spans (`gate.authorize`,
+    `tool.call`, `guard.screen`, `eve.*`, `workos.*` and so on) carry only tool ids, kinds and
+    outcomes. `/healthz` makes none.
+  - *Core warn and error logs:* the line's fixed message, its fields (ids, kinds, statuses) and
+    its trace.
+  - *Core product events* (the `posthog` subscriber): the event's name, uuid and time, the member id
+    who did it (or `organization:<tenant>`), the tenant, and that event's own ids and enums, each
+    picked by name in `core/src/events/posthog.rs`.
+  - *Core errors* (`$exception`): module, file and line, trace id and tenant; a panic by its
+    location.
+  - *eve:* spans with metadata only (no model inputs or outputs; URLs without query, fragment or
+    credentials; proxy file and Twilio paths cut to their route), warn and error logs as the
+    logger's name and eve's error id, `$exception` as the error's type and code frames, and model
+    calls (`$ai_generation`: model, provider, token counts, cost, latency, stop reason, outcome,
+    tenant, agent and member ids).
+  - *Browser:* page views by route pattern, exceptions and Web Vitals.
 - **What never leaves:** emails, names, message text, prompts, model inputs and outputs, tool
-  arguments, codes, tokens, raw URLs and IP addresses. The core builds every PostHog property field
-  by field from typed ids and enums; spans are named by route pattern, never the raw path; the
-  web app's `/ingest` proxy forwards no cookies or client IP.
+  arguments and results, sign-in codes, passwords, tokens and keys (session cookies, assertions,
+  provider and API keys), raw paths, URLs and query strings, IP addresses, error messages and panic
+  payloads. The core builds every PostHog property field by field from typed ids and enums; the
+  web app's `/ingest` proxy forwards no cookies or client IP. The JSON log lines CloudWatch keeps
+  follow the same rule.
+- **Proven by test (ORY-118).** `core/tests/telemetry_privacy.rs` signs a canary person in with a
+  magic code, starts a conversation, makes a tool call with arguments and approves it through the
+  core's real routes, with WorkOS and eve failing once on the way; it fails if the canary email,
+  name, 6-digit code, bearer token, client IP, session cookie or turn token appears in any span,
+  JSON log line, warn+ log, `$exception`, PostHog product event or event envelope.
+  `agents/test/privacy.test.ts` does the same for eve's builders and its posts to PostHog. How to
+  run them: [deploy.md](deploy.md), Telemetry.
 - **One funnel:** the core and eve send OTLP only to the collector, which drops attributes not on
   its allowlist and redacts anything shaped like an email, code or token before export. That is a
   backstop, not the control: each sender keeps to ids at the source. PostHog's product events,
@@ -163,8 +192,10 @@ logs go to CloudWatch only, as before.
   logs must keep prompt and response bodies off.
 - **Trace context is not trust.** The web app starts a new trace on each state-changing call; a
   browser's `traceparent` is recorded as a link on a new trace,
-  never as the parent; only eve's calls to `/mcp` over the private network may parent a span. The
-  core keeps every span and the collector samples, so no caller decides what is sampled.
+  never as the parent; only eve's calls to `/mcp` over the private network may parent a span, and,
+  for a subscriber's span, a signed event's `traceparent` (the core set it when publishing, and the
+  signature covers it). The core keeps every span and the collector samples, so no caller decides
+  what is sampled.
 - **AI Gateway metadata** (`cf-aig-metadata`) carries ids only: tenant, agent, conversation, trace.
 
 ## Email (ORY-81)
@@ -377,6 +408,29 @@ key and Composio's account ids.
 - **Errors carry no Composio text.** Composio's statuses reach the agent as fixed reasons and the
   operator log by status only; an app's own refusal reaches the agent cut to 500 characters. Results
   are cut at 32 KiB. Tool results are not screened for injection in this phase.
+
+## Directory (ORY-110)
+
+The identity resolver ([design](superpowers/specs/2026-11-30-identity-resolver-design.md)) decides
+who a name means, never access: every call it leads to still goes through the gate.
+
+- **Tenant on everything.** Nodes, edges and picks carry `tenant_id` with forced RLS, and every query
+  also filters by the transaction's tenant; ids are parsed before SQL. Another tenant's id reads as
+  not found, and can't be chosen.
+- **Name, role and team only.** Every result, to agents and the web, carries ids, names, the org
+  role and teams (an agent's kind and owner); never an email, a WorkOS id, a channel account or
+  availability.
+- **Gone with the person.** Triggers on `members`, `agents` and `teams` keep the nodes; deleting a
+  member or a team deletes their node, edges and picks in the same statement, so in the removal's
+  transaction. Disabled agents are never returned.
+- **Learning is per asker and bounded.** A confirmed pick is the asker's own (decision 6), and only a
+  node the mention matches for that asker can be chosen, so an agent can't teach the graph a name.
+- **Sharing lends nothing.** A `shared` edge is data the resolver shows; the gate never reads it.
+  Using a shared agent (ORY-111) will run as the user, never with the owner's grants or credentials.
+- **Never guess on an action.** A call that is not a read and names a member (`ask_member`) whom the
+  speaker's agent was only given as a medium-confidence pick, in this conversation in the last day,
+  answers `confirm_recipient` and does not run. This guards against mistakes, not a compromised eve
+  (which could confirm on its own); the gate decides the call either way.
 
 ## What a compromise of each part can do
 

@@ -30,26 +30,17 @@ pub async fn app_store() -> Store {
         .join("\n")
         .replace(":\"role\"", "mandate_app");
     let mut c = PgConnection::connect(&url).await.unwrap();
-    // Serialise role changes across parallel tests.
-    sqlx::query("select pg_advisory_lock(4242)")
-        .execute(&mut c)
-        .await
-        .unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "do $$ begin if not exists (select from pg_roles where rolname = 'mandate_app') then \
-         create role mandate_app login password '{APP_PASSWORD}'; end if; end $$"
+    // One transaction under the lock every test's DDL takes, so role changes, grants and test
+    // triggers never interleave across parallel test binaries (ORY-121).
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "begin; select pg_advisory_xact_lock(4242); \
+         do $$ begin if not exists (select from pg_roles where rolname = 'mandate_app') then \
+         create role mandate_app login password '{APP_PASSWORD}'; end if; end $$; \
+         {grants}\ncommit;"
     )))
     .execute(&mut c)
     .await
     .unwrap();
-    sqlx::raw_sql(sqlx::AssertSqlSafe(grants))
-        .execute(&mut c)
-        .await
-        .unwrap();
-    sqlx::query("select pg_advisory_unlock(4242)")
-        .execute(&mut c)
-        .await
-        .unwrap();
     let host = url.split_once('@').unwrap().1;
     Store::connect(&format!("postgres://mandate_app:{APP_PASSWORD}@{host}"))
         .await

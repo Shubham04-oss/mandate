@@ -43,6 +43,7 @@ import {
 } from "#/lib/api/index.ts";
 import {
 	approvalsById,
+	type ChatMessage,
 	type ChatPart,
 	toMessages,
 } from "#/lib/chat-messages.ts";
@@ -168,25 +169,13 @@ export function ConversationView({
 				{/* only the messages scroll; the switcher and the composer stay put */}
 				<ChatScroll>
 					<ConversationContent className="mx-auto max-w-[620px] px-3 pt-8 pb-7 sm:box-content sm:px-7 sm:pt-10">
-						{messages.map((m) => (
-							<Message
-								key={m.id}
-								from={m.role === "user" ? "user" : "assistant"}
-							>
-								{m.parts.map((part, i) => (
-									<MessagePart
-										// biome-ignore lint/suspicious/noArrayIndexKey: parts only append, so a part's place never changes
-										key={`${m.id}:${i}`}
-										part={part}
-										from={m.role}
-										failed={failed}
-										live={isLive(`${m.id}:${i}`)}
-										going={turnGoing(state)}
-										approvals={approvals}
-									/>
-								))}
-							</Message>
-						))}
+						<ChatMessages
+							messages={messages}
+							going={turnGoing(state)}
+							failed={failed}
+							isLive={isLive}
+							approvals={approvals}
+						/>
 						{state === "working" ? (
 							<Thinking label={thinkingLabel(view.steps)} />
 						) : null}
@@ -236,6 +225,40 @@ export function ConversationView({
 			</section>
 		</div>
 	);
+}
+
+/** The chat's messages, each with its parts. */
+export function ChatMessages({
+	messages,
+	going,
+	failed,
+	isLive,
+	approvals,
+}: {
+	messages: ChatMessage[];
+	/** The current turn is still going. */
+	going: boolean;
+	failed: boolean;
+	isLive: (key: string) => boolean;
+	approvals: Map<string, Approval>;
+}) {
+	return messages.map((m, n) => (
+		<Message key={m.id} from={m.role === "user" ? "user" : "assistant"}>
+			{m.parts.map((part, i) => (
+				<MessagePart
+					// biome-ignore lint/suspicious/noArrayIndexKey: parts only append, so a part's place never changes
+					key={`${m.id}:${i}`}
+					part={part}
+					from={m.role}
+					failed={failed}
+					live={isLive(`${m.id}:${i}`)}
+					// only the last message is the current turn; an earlier turn's open step really died
+					going={going && n === messages.length - 1}
+					approvals={approvals}
+				/>
+			))}
+		</Message>
+	));
 }
 
 /** One part of a message: words, something your agent did, an ask for your OK, or a failure. */

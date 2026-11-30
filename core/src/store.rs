@@ -281,6 +281,9 @@ pub async fn ensure_personal_agent(tx: &mut Tx, member: &MemberId) -> Result<(),
 pub async fn remove_member(tx: &mut Tx, member: &MemberId) -> Result<(), StoreError> {
     let t = "current_setting('mandate.tenant', true)";
     for q in [
+        // The member row first (its team rows go with it, by cascade): adding to a team locks the
+        // member before its team row too, so the two never wait on each other in a cycle.
+        format!("delete from members where tenant_id = {t} and id = $1"),
         format!(
             "delete from approvals where tenant_id = {t} and used_at is null \
              and (requested_by = $1 or approved_by = $1)"
@@ -300,9 +303,9 @@ pub async fn remove_member(tx: &mut Tx, member: &MemberId) -> Result<(), StoreEr
             "delete from tool_connections where tenant_id = {t} \
              and owner_kind = 'member' and owner_id = $1"
         ),
+        // Also team rows with no member row, left from before the foreign key (NOT VALID).
         format!("delete from team_members where tenant_id = {t} and member_id = $1"),
         format!("delete from sessions where tenant_id = {t} and member = $1"),
-        format!("delete from members where tenant_id = {t} and id = $1"),
         format!(
             // An admin's earlier disable keeps its reason, so a return does not undo it.
             "update agents set disabled = true, \

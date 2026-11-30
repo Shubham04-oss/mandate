@@ -237,6 +237,15 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             };
             (name, actor_member(actor, &mut props))
         }
+        Event::DirectoryPickConfirmed {
+            asker,
+            target_kind,
+            target,
+        } => {
+            props.insert("target_kind".into(), target_kind.as_str().into());
+            props.insert("target_id".into(), target.as_str().into());
+            ("directory_pick_confirmed", Some(asker.as_str()))
+        }
         Event::MemberRoleChanged {
             member,
             role,
@@ -576,6 +585,7 @@ pub(crate) mod tests {
             tenant: TenantId::parse("acme").unwrap(),
             occurred_at: OffsetDateTime::UNIX_EPOCH,
             data: event.data(),
+            traceparent: None,
         }
     }
 

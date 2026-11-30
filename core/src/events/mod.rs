@@ -16,6 +16,7 @@ use crate::composio::{App, Mode};
 use crate::ids::{AgentId, InvitationId, MemberId, SpaceId, TeamId, TenantId};
 pub use crate::policy::RunMode;
 use crate::store::{StoreError, Tx};
+pub use crate::telemetry::TraceParent;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt;
@@ -115,6 +116,10 @@ pub struct Envelope {
     #[serde(with = "time::serde::rfc3339")]
     pub occurred_at: OffsetDateTime,
     pub data: serde_json::Value,
+    /// The publishing span, so a subscriber's span joins its trace. Left out when absent, so an
+    /// envelope without one signs and verifies exactly as before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traceparent: Option<TraceParent>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -701,6 +706,14 @@ pub enum Event {
         invitation: InvitationId,
         actor: Actor,
     },
+    /// `asker` said a mention means this node (ORY-110); the mention itself never leaves.
+    #[serde(rename = "directory.pick_confirmed.v1")]
+    DirectoryPickConfirmed {
+        #[schemars(with = "String")]
+        asker: MemberId,
+        target_kind: crate::directory::Kind,
+        target: String,
+    },
     #[serde(rename = "team.created.v1")]
     TeamCreated {
         #[schemars(with = "String")]
@@ -801,6 +814,7 @@ impl Event {
             Event::InviteSent { .. } => "invite.sent.v1",
             Event::InviteResent { .. } => "invite.resent.v1",
             Event::InviteRevoked { .. } => "invite.revoked.v1",
+            Event::DirectoryPickConfirmed { .. } => "directory.pick_confirmed.v1",
             Event::TeamCreated { .. } => "team.created.v1",
             Event::TeamUpdated { .. } => "team.updated.v1",
             Event::TeamDeleted { .. } => "team.deleted.v1",
@@ -845,16 +859,18 @@ impl Event {
 
 /// Writes the event to the outbox (and a lifecycle event to `lifecycle_log`) in the caller's
 /// transaction, so it is published exactly when the change commits. The tenant is the
-/// transaction's; a transaction without one fails.
+/// transaction's; a transaction without one fails. The current span's `traceparent` goes with it.
 pub async fn publish(tx: &mut Tx, event: Event) -> Result<(), StoreError> {
     let id = Uuid::new_v4();
+    let traceparent = TraceParent::current();
     sqlx::query(
-        "insert into outbox (tenant_id, id, type, data) \
-         values (nullif(current_setting('mandate.tenant', true), ''), $1, $2, $3)",
+        "insert into outbox (tenant_id, id, type, data, traceparent) \
+         values (nullif(current_setting('mandate.tenant', true), ''), $1, $2, $3, $4)",
     )
     .bind(id)
     .bind(event.event_type())
     .bind(sqlx::types::Json(event.data()))
+    .bind(traceparent.as_ref().map(TraceParent::as_str))
     .execute(&mut **tx)
     .await?;
     if let Some((member, actor)) = event.lifecycle() {
@@ -894,6 +910,9 @@ struct Wire {
     /// Ed25519 over the canonical JSON (sorted keys, no whitespace) of every other field,
     /// base64url without padding.
     signature: String,
+    /// W3C `traceparent` of the span that published the event (ids only); absent on events
+    /// published outside a trace and on events from before it existed.
+    traceparent: Option<String>,
     #[serde(flatten)]
     event: Event,
 }
@@ -1120,6 +1139,11 @@ pub(crate) fn samples() -> Vec<Event> {
             invitation: InvitationId::parse("invitation_01HXYZ").unwrap(),
             actor: Actor::Member(m.clone()),
         },
+        Event::DirectoryPickConfirmed {
+            asker: m.clone(),
+            target_kind: crate::directory::Kind::Member,
+            target: "m2".into(),
+        },
         Event::TeamCreated {
             team: TeamId::parse("eng").unwrap(),
             source: TeamSource::Manual,
@@ -1155,7 +1179,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 55, "add every new variant to samples()");
+        assert_eq!(all.len(), 56, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1239,6 +1263,10 @@ mod tests {
             "app",
             "mode",
             "connection",
+            // The identity resolver (ORY-110): who confirmed a pick, and the node's kind and id.
+            "asker",
+            "target_kind",
+            "target",
             // Teams (ORY-93 step 4): the team id and where it comes from.
             "team",
             "source",
@@ -1276,6 +1304,7 @@ mod tests {
                 tenant: TenantId::parse("t1").unwrap(),
                 occurred_at: OffsetDateTime::UNIX_EPOCH,
                 data: e.data(),
+                traceparent: None,
             };
             assert_eq!(Event::from_envelope(&env).unwrap(), e);
         }
@@ -1306,6 +1335,7 @@ mod tests {
                 tenant: TenantId::parse("t1").unwrap(),
                 occurred_at: OffsetDateTime::UNIX_EPOCH,
                 data: data.clone(),
+                traceparent: None,
             };
             let e = Event::from_envelope(&env).unwrap();
             // Absent optional fields stay absent on the way back out.
