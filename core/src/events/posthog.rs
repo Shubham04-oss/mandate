@@ -193,6 +193,38 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             props.insert("grant_id".into(), id(grant));
             ("grant_revoked", None)
         }
+        Event::ToolAppEnabled { app, mode, actor } => {
+            props.insert("app".into(), app.as_str().into());
+            props.insert("mode".into(), mode.as_str().into());
+            ("tool_app_enabled", Some(actor.as_str()))
+        }
+        Event::ToolAppUpdated { app, actor } | Event::ToolAppDisabled { app, actor } => {
+            props.insert("app".into(), app.as_str().into());
+            let name = match event {
+                Event::ToolAppUpdated { .. } => "tool_app_updated",
+                _ => "tool_app_disabled",
+            };
+            (name, Some(actor.as_str()))
+        }
+        Event::ToolConnectionCreated {
+            connection,
+            app,
+            member,
+        }
+        | Event::ToolConnectionRemoved {
+            connection,
+            app,
+            member,
+        } => {
+            props.insert("connection_id".into(), id(connection));
+            props.insert("app".into(), app.as_str().into());
+            props.insert("shared".into(), member.is_none().into());
+            let name = match event {
+                Event::ToolConnectionCreated { .. } => "tool_connection_created",
+                _ => "tool_connection_removed",
+            };
+            (name, member.as_ref().map(|m| m.as_str()))
+        }
         Event::MemberCreated { member, actor }
         | Event::MemberUpdated { member, actor }
         | Event::MemberRemoved { member, actor } => {

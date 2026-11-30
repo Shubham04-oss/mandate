@@ -23,7 +23,7 @@ pub struct Store {
     pool: PgPool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GrantState {
     pub granted: bool,
     pub standing: bool,
@@ -280,6 +280,11 @@ pub async fn remove_member(tx: &mut Tx, member: &MemberId) -> Result<(), StoreEr
              and principal_id in (select id from agents where tenant_id = {t} \
                and kind = 'personal' and owner_member = $1)"
         ),
+        // Their app connections end with them (docs/tools.md 18.4); the account at Composio stays.
+        format!(
+            "delete from tool_connections where tenant_id = {t} \
+             and owner_kind = 'member' and owner_id = $1"
+        ),
         format!("delete from team_members where tenant_id = {t} and member_id = $1"),
         format!("delete from sessions where tenant_id = {t} and member = $1"),
         format!("delete from members where tenant_id = {t} and id = $1"),
@@ -424,14 +429,8 @@ pub async fn agent_parents(
     Ok(Some(parents))
 }
 
-/// A grant to the agent or to any parent counts; `now == expires_at` is already expired.
-pub async fn live_grant(
-    tx: &mut Tx,
-    agent: &AgentId,
-    parents: &[Parent],
-    tool: &ToolId,
-    now: OffsetDateTime,
-) -> Result<GrantState, StoreError> {
+/// The agent and its parents as `(principal_kind, principal_id)` columns, for matching grants.
+pub fn principals(agent: &AgentId, parents: &[Parent]) -> (Vec<String>, Vec<String>) {
     let mut kinds = vec!["agent".to_owned()];
     let mut ids = vec![agent.to_string()];
     for p in parents {
@@ -442,6 +441,18 @@ pub async fn live_grant(
         kinds.push(k.to_owned());
         ids.push(id);
     }
+    (kinds, ids)
+}
+
+/// A grant to the agent or to any parent counts; `now == expires_at` is already expired.
+pub async fn live_grant(
+    tx: &mut Tx,
+    agent: &AgentId,
+    parents: &[Parent],
+    tool: &ToolId,
+    now: OffsetDateTime,
+) -> Result<GrantState, StoreError> {
+    let (kinds, ids) = principals(agent, parents);
     let row = sqlx::query(
         "select count(*) as n, coalesce(bool_or(standing), false) as standing from grants \
          where tool = $1 and expires_at > $2 and tenant_id = current_setting('mandate.tenant', true) \

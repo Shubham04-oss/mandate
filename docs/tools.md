@@ -1431,3 +1431,120 @@ Each with the recommended default, which this contract assumes.
 8. **`memory.forget`** always asks (it is a Delete); members delete their own memories directly on
    the web. Automatic recall at the start of each turn (an eve memory provider) comes later.
    *Recommended: yes.*
+
+## 18. Composio app tools (ORY-102)
+
+Date: 2026-11-30. Linear: ORY-102. Composio gives agents the long tail of apps (Gmail, Calendar,
+GitHub, Notion and the rest of its catalogue) without Mandate writing a tool per app. It holds the
+people's app credentials, so its tools are labelled "credentials held by a third party"
+(design.md 8.5). Composio facts below were read from its v3.1 OpenAPI spec and docs on 2026-11-29.
+
+### 18.1 What the owner decided (2026-11-29)
+
+- **The whole catalogue.** Any app Composio offers with Composio-managed auth (or no auth) can be
+  enabled; there is no curated list.
+- **Off by default, per app.** An org has no Composio tools until an admin enables an app, and
+  chooses for it: **each member connects their own account** (`member`) or **one shared org account**
+  (`org`).
+- **Ask by default.** Every Composio action asks. Each app has an **allow list**: an admin ticks
+  actions, shown in a Read and a Write column, that run without asking.
+- **Composio's hint tags only make things stricter.** `readOnlyHint` and friends are inferred by
+  Composio on a best-effort basis, so they never make a call run unasked: they place an action in
+  the Read or Write column, and a `destructiveHint` action is a `Delete`, which always asks even
+  when ticked.
+- **Your own connection works for your own agent.** In `member` mode, a member who connects lets
+  their own personal agent use the app, asking each time. Team bots, other agents and every `org`
+  connection need an explicit grant.
+- **Grants name an app or an action:** `composio.gmail` or `composio.gmail.send_email`.
+
+### 18.2 Tools and effects
+
+Each Composio action is one core tool, `composio.<app>.<action>`: `<app>` is the toolkit slug and
+`<action>` the tool slug, lower-cased, without its `<APP>_` prefix (`GMAIL_SEND_EMAIL` is
+`composio.gmail.send_email`). An id over 64 bytes keeps its first bytes and ends in `_` and 8 hex
+characters of the slug's SHA-256, so every id is unique and stable.
+
+| Composio tags | Column | Effect | Runs unasked when |
+|---|---|---|---|
+| `destructiveHint` | Write | `Delete` | never |
+| `readOnlyHint` (and not destructive) | Read | `Write` | ticked, or a standing grant |
+| anything else | Write | `Write` | ticked, or a standing grant |
+
+No Composio action is ever `Read`: under Cedar a granted `Read` runs unasked, and a tag must not
+decide that.
+
+**Grant rule `GrantRule::Composio(app)`**, decided in the gate's transaction:
+
+- refused (not granted) unless the app is enabled for the tenant;
+- **granted** by a live grant naming the action or the app, or, in `member` mode, when the agent
+  is a member's personal agent and that member has an active connection;
+- **standing** when a standing grant names the action or the app, or the action is on the app's
+  allow list.
+
+**Listing** shows an app's actions only where a connection applies: the agent owner's own in
+`member` mode, the org's in `org` mode. The listing prefetches the caller's Composio grants and
+the allow lists once, so a large app does not cost a query per action.
+
+**Calls** use the connection the core looks up, never one from the agent: in `member` mode the
+agent's owner's, in `org` mode the org's. A team bot in `member` mode has no connection and is
+refused (`not_connected`). The core passes Composio its own `connected_account_id` and `user_id`;
+Composio does not check that one belongs to the other, so the tenant-scoped lookup is the boundary.
+Results over 32 KiB are cut and marked `truncated`. Tool results are not screened in this phase
+(section 3.5).
+
+### 18.3 Data
+
+`0035_composio.sql`, every table tenant-scoped with RLS forced:
+
+- `tool_apps (tenant_id, app, mode in ('member','org'), enabled_by, enabled_at)`: a row is an
+  enabled app.
+- `tool_app_allowed (tenant_id, app, tool, allowed_by, allowed_at)`: the allow list.
+- `tool_connections (tenant_id, id, app, owner_kind in ('member','org'), owner_id, account,
+  status in ('pending','active'), created_by, created_at, expires_at)`: `account` is Composio's
+  `ca_…` id. At most one active connection per owner and app; a pending one expires after 10
+  minutes, as Composio's link does.
+
+Composio's `user_id` for a connection is `mandate:<tenant>:<member>` (or `mandate:<tenant>:org`):
+ids only, never an email.
+
+### 18.4 Routes
+
+All under `/v1/tools`, signed-in web session, tenant from the session:
+
+| Route | Who | What |
+|---|---|---|
+| `GET /apps?search=&cursor=` | member | Composio's catalogue, each app with its tenant state and the caller's connection |
+| `GET /apps/{app}` | member | One app: mode, actions with column and effect, allow list, connections |
+| `PUT /apps/{app}` `{mode}` | admin | Enable, or change mode (removes connections of the other mode) |
+| `DELETE /apps/{app}` | admin | Disable: removes the allow list and every connection |
+| `PUT /apps/{app}/allowed` `{tools}` | admin | Replace the allow list; destructive actions are refused |
+| `POST /apps/{app}/connect` | member (`member` mode), admin (`org` mode) | A pending connection and Composio's link |
+| `POST /connections/{id}/confirm` | who started it | Checks with Composio that it is `ACTIVE`, then makes it active |
+| `DELETE /connections/{id}` | its member, or an admin | Removes it here, then at Composio |
+
+The link's `callback_url` is `<MANDATE_WEB_ORIGIN>/?settings=tools&connection=<id>` (the
+settings pop-up lives in the address). Composio's
+callback parameters are hints only: the web calls `confirm`, and the core asks Composio.
+
+Removing access (disable, mode change, disconnect, a member's removal) deletes the rows in the
+transaction, so access ends at once. Deleting the account at Composio follows after commit, best
+effort. *ponytail:* an account whose deletion failed stays at Composio, unused, until removed
+there.
+
+### 18.5 Events
+
+`tool_app.enabled.v1`, `tool_app.updated.v1` (mode or allow list), `tool_app.disabled.v1`,
+`tool_connection.created.v1`, `tool_connection.removed.v1`: ids and the app slug only.
+
+### 18.6 Egress, secrets and config
+
+- The core calls only `https://backend.composio.dev/api/v3.1` with its project key (`x-api-key`):
+  a pinned resolver allows that host only and refuses internal addresses, no redirects, HTTPS only,
+  10 s timeout. The browser goes to `connect.composio.dev` for the link, never through the core.
+- `MANDATE_COMPOSIO_API_KEY` from Secrets Manager `core/composio-api-key`, wired while the tofu
+  variable `composio_enabled` is on. Unset, Composio is off: no tools, and the routes answer 503.
+- The link the browser is sent to must be HTTPS on `connect.composio.dev` (or
+  `backend.composio.dev`); any other answer is refused before it reaches the browser.
+- The catalogue (apps, and each app's actions with their versions) is cached in the core for an
+  hour. *ponytail:* per process; an action Composio adds shows up within the hour.
+- An action runs at the version it was listed with, so a schema the agent saw is the one executed.

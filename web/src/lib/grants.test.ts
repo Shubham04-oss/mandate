@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 import { ApiError, type Grant } from "./api/index.ts";
 import {
 	accessRows,
+	actionColumns,
+	actionWords,
 	agentGrants,
+	appGrants,
+	composioApp,
 	expiresAt,
 	forTool,
 	grantChoices,
@@ -10,6 +14,7 @@ import {
 	logoUrl,
 	principalName,
 	searchChoices,
+	toggled,
 	toolTitle,
 } from "./grants.ts";
 
@@ -229,5 +234,60 @@ describe("app logos", () => {
 	it("come from Composio's CDN, with the slug made safe for a path", () => {
 		expect(logoUrl("slack")).toBe("https://logos.composio.dev/api/slack");
 		expect(logoUrl("a/b?c")).toBe("https://logos.composio.dev/api/a%2Fb%3Fc");
+	});
+});
+
+describe("Composio apps", () => {
+	it("reads the app of an app or action id, and nothing else", () => {
+		expect(composioApp("composio.gmail")).toBe("gmail");
+		expect(composioApp("composio.gmail.send_email")).toBe("gmail");
+		for (const not of [
+			"web.read_page",
+			"composio",
+			"composio.",
+			"composio.gmail.",
+			"composio.gmail.a.b",
+		])
+			expect(composioApp(not), not).toBe(null);
+	});
+
+	it("names an action in words, and a Composio grant by app and action", () => {
+		expect(actionWords("composio.gmail.send_email")).toBe("Send email");
+		expect(toolTitle("composio.gmail.send_email")).toBe("gmail · Send email");
+		expect(toolTitle("composio.gmail")).toBe("All of gmail");
+	});
+
+	it("finds the grants for one app only", () => {
+		const g = (id: string, tool: string) => ({ id, tool }) as unknown as Grant;
+		const grants = [
+			g("a", "composio.gmail"),
+			g("b", "composio.gmail.send_email"),
+			g("c", "composio.gmailx.send"),
+			g("d", "web.read_page"),
+		];
+		expect(appGrants(grants, "gmail").map((x) => x.id)).toEqual(["a", "b"]);
+	});
+
+	it("puts reads in one column and writes in the other, destructive ones last", () => {
+		const a = (name: string, column: string) => ({ name, column });
+		const cols = actionColumns([
+			a("Delete message", "destructive"),
+			a("Fetch emails", "read"),
+			a("Send email", "write"),
+		]);
+		expect(cols.read.map((x) => x.name)).toEqual(["Fetch emails"]);
+		expect(cols.write.map((x) => x.name)).toEqual([
+			"Send email",
+			"Delete message",
+		]);
+		expect(actionColumns([a("Send email", "write")], "fetch").write).toEqual(
+			[],
+		);
+	});
+
+	it("ticks and unticks an action, keeping the list sorted", () => {
+		expect(toggled(["b"], "a", true)).toEqual(["a", "b"]);
+		expect(toggled(["a", "b"], "a", false)).toEqual(["b"]);
+		expect(toggled(["a"], "a", true)).toEqual(["a"]);
 	});
 });

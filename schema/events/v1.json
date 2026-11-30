@@ -562,6 +562,167 @@
       ]
     },
     {
+      "description": "An admin enabled a Composio app (docs/tools.md 18.5).",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "tool_app.enabled.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "app": {
+              "type": "string"
+            },
+            "mode": {
+              "$ref": "#/$defs/Mode"
+            },
+            "actor": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "app",
+            "mode",
+            "actor"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "An admin changed an enabled app's mode or allow list.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "tool_app.updated.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "app": {
+              "type": "string"
+            },
+            "actor": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "app",
+            "actor"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "tool_app.disabled.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "app": {
+              "type": "string"
+            },
+            "actor": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "app",
+            "actor"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "A connection became active; `member` is its owner, `None` for the org's.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "tool_connection.created.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "app": {
+              "type": "string"
+            },
+            "member": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "connection",
+            "app"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "tool_connection.removed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "app": {
+              "type": "string"
+            },
+            "member": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "connection",
+            "app"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
       "type": "object",
       "properties": {
         "type": {
@@ -1575,6 +1736,20 @@
       "enum": [
         "guard_blocked",
         "guard_error"
+      ]
+    },
+    "Mode": {
+      "oneOf": [
+        {
+          "description": "Each member connects their own account.",
+          "type": "string",
+          "const": "member"
+        },
+        {
+          "description": "One shared account for the org.",
+          "type": "string",
+          "const": "org"
+        }
       ]
     },
     "Role": {

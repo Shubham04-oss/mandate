@@ -139,6 +139,49 @@ export type NewGrant = {
 	expires_at: string;
 	reason?: string;
 };
+/** How an enabled Composio app connects (core/src/api/tools.rs). */
+export type ToolAppMode = "member" | "org";
+/** One app in Composio's catalogue, with this org's state and the viewer's connection. */
+export type ToolApp = {
+	slug: string;
+	name: string;
+	logo: string | null;
+	description: string | null;
+	/** How many actions Composio lists for it. */
+	actions: number;
+	/** Connectable without an OAuth app of our own; only these can be turned on. */
+	connectable: boolean;
+	/** `null` while the app is off. */
+	state: { mode: ToolAppMode; connected: boolean } | null;
+};
+export type ToolAppPage = {
+	/** Every app this org turned on, first. */
+	enabled: ToolApp[];
+	items: ToolApp[];
+	next_cursor: string | null;
+	total: number;
+};
+/** Where an action sits: tags only ever make it stricter; `destructive` always asks. */
+export type ToolActionColumn = "read" | "write" | "destructive";
+export type ToolAction = {
+	/** `composio.<app>.<action>`, what a grant or the allow list names. */
+	id: string;
+	name: string;
+	description: string;
+	column: ToolActionColumn;
+};
+export type ToolConnection = { id: string; since: string };
+export type ToolAppDetail = {
+	app: Omit<ToolApp, "state">;
+	mode: ToolAppMode | null;
+	actions: ToolAction[];
+	/** Action ids that run without asking. */
+	allowed: string[];
+	/** The viewer's own connection (member mode). */
+	connection: ToolConnection | null;
+	/** The org's shared connection (org mode). */
+	org_connection: ToolConnection | null;
+};
 /** `inviter` is null when no one is named on the invitation (core/src/api/auth.rs). */
 export type Invitation = { org: Org; inviter: Person | null; email: string };
 export type MfaSetup = { qr_svg: string; secret: string; challenge: string };
@@ -181,6 +224,8 @@ export type ErrorCode =
 	| "not_found"
 	| "conflict"
 	| "internal"
+	// Apps aren't set up, or Composio could not be reached (core/src/api/tools.rs).
+	| "unavailable"
 	// Not a contract code: the request never reached the core.
 	| "unreachable";
 
@@ -199,6 +244,7 @@ const contractCodes = new Set<string>([
 	"not_found",
 	"conflict",
 	"internal",
+	"unavailable",
 ]);
 
 export class ApiError extends Error {
@@ -296,7 +342,7 @@ export const apiBaseUrl = (import.meta.env.VITE_MANDATE_API_URL ?? "")
 	.trim()
 	.replace(/\/+$/, "");
 
-export type Method = "GET" | "POST" | "DELETE";
+export type Method = "GET" | "POST" | "PUT" | "DELETE";
 
 /** A W3C `traceparent` with fresh random ids, sampled. */
 export function traceparent(): string {
@@ -472,6 +518,44 @@ export const api = {
 			),
 		cancel: (id: string) =>
 			call<void>("POST", `/v1/conversations/${encodeURIComponent(id)}/cancel`),
+	},
+	/** Composio apps (docs/tools.md 18.4). 503 `unavailable` when apps aren't set up. */
+	tools: {
+		apps: (search?: string, cursor?: string) =>
+			call<ToolAppPage>("GET", `/v1/tools/apps${query({ search, cursor })}`),
+		app: (slug: string) =>
+			call<ToolAppDetail>("GET", `/v1/tools/apps/${encodeURIComponent(slug)}`),
+		/** Admins: turns an app on, or changes how it connects. */
+		enable: (slug: string, mode: ToolAppMode) =>
+			call<{ app: string; mode: ToolAppMode }>(
+				"PUT",
+				`/v1/tools/apps/${encodeURIComponent(slug)}`,
+				{ mode },
+			),
+		/** Admins: turns an app off, removing its allow list and every connection. */
+		disable: (slug: string) =>
+			call<void>("DELETE", `/v1/tools/apps/${encodeURIComponent(slug)}`),
+		/** Admins: replaces the actions that run without asking. */
+		setAllowed: (slug: string, tools: string[]) =>
+			call<{ allowed: string[] }>(
+				"PUT",
+				`/v1/tools/apps/${encodeURIComponent(slug)}/allowed`,
+				{ tools },
+			),
+		/** A pending connection and Composio's sign-in page to send the browser to. */
+		connect: (slug: string) =>
+			call<{ connection: string; redirect_url: string }>(
+				"POST",
+				`/v1/tools/apps/${encodeURIComponent(slug)}/connect`,
+			),
+		/** 409 `conflict` while Composio hasn't finished connecting. */
+		confirm: (id: string) =>
+			call<{ connection: string; status: "active" }>(
+				"POST",
+				`/v1/tools/connections/${encodeURIComponent(id)}/confirm`,
+			),
+		disconnect: (id: string) =>
+			call<void>("DELETE", `/v1/tools/connections/${encodeURIComponent(id)}`),
 	},
 	/** Org admins only: anyone else gets 403 `forbidden`. */
 	grants: {

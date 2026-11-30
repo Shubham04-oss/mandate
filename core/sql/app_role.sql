@@ -104,3 +104,8 @@ grant select, insert on pending_items, member_requests, tool_tasks to :"role";
 grant update (state, settled_at, resumed_at) on pending_items to :"role";
 grant update (answer, answer_audience, answered_by, answered_via, delegated_conversation)
   on member_requests to :"role";
+-- Composio app tools (docs/tools.md 18.3): admins enable and disable apps and edit allow lists;
+-- a connection is made pending, activated once, and deleted to end it.
+grant select, insert, update, delete on tool_apps, tool_app_allowed to :"role";
+grant select, insert, delete on tool_connections to :"role";
+grant update (status, expires_at) on tool_connections to :"role";

@@ -7,8 +7,9 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { Icon, type IconName } from "#/components/icons/icon.tsx";
+import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
+import { AppsSection } from "#/components/settings/apps-section.tsx";
 import { SettingsHeader } from "#/components/settings/parts.tsx";
 import {
 	AlertDialog,
@@ -38,11 +39,12 @@ import {
 	api,
 	type Grant,
 	type GrantPrincipal,
+	type ToolAppDetail,
 } from "#/lib/api/index.ts";
 import {
+	appGrants,
 	type Choice,
 	catalog,
-	comingApps,
 	type Directory,
 	expiresAt,
 	expiryChoices,
@@ -50,16 +52,54 @@ import {
 	grantChoices,
 	grantsAccess,
 	kindLabel,
-	logoUrl,
 	principalKey,
 	principalName,
 	searchChoices,
+	toolTitle,
 } from "#/lib/grants.ts";
 import { scrollBehavior } from "#/lib/preferences.ts";
 
 const appRoute = getRouteApi("/_app");
 
 type Tool = (typeof catalog)[number];
+
+/** What a grant can name: one of our own tools, or a Composio app with its actions as options. */
+type Subject = {
+	/** The id a grant names when no option is chosen. */
+	id: string;
+	title: string;
+	/** What the agent may do, after "Allow someone to". */
+	verb: string;
+	/** What still asks, in the Allow dialog. */
+	note: string;
+	/** For an app: the whole app first, then each action. */
+	options?: { id: string; title: string }[];
+};
+
+const toolSubject = (tool: Tool): Subject => ({
+	id: tool.id,
+	title: tool.title,
+	verb: tool.title.toLowerCase(),
+	note:
+		tool.id === "web.submit_form"
+			? "It still asks first each time."
+			: "Pages off your allowed sites still ask first.",
+});
+
+const appSubject = (d: ToolAppDetail): Subject => ({
+	id: `composio.${d.app.slug}`,
+	title: d.app.name,
+	verb: `use ${d.app.name}`,
+	note: "Each action still asks first unless it's ticked to run without asking.",
+	options: [
+		{ id: `composio.${d.app.slug}`, title: `All of ${d.app.name}` },
+		...d.actions.map((a) => ({ id: a.id, title: a.name })),
+	],
+});
+
+/** What a grant covers within an app, for its row. */
+const covers = (s: Subject, tool: string) =>
+	s.options?.find((o) => o.id === tool)?.title ?? toolTitle(tool);
 
 type Loaded = { grants: Grant[]; names: Directory; choices: Choice[] };
 
@@ -119,11 +159,14 @@ export function ToolsSection() {
 		<div className="flex flex-col gap-6">
 			<SettingsHeader eyebrow="Connections" title="Tools">
 				{access === "manage"
-					? "Choose which people, teams and agents may use each tool, and for how long."
-					: "Your organization's admins choose which tools agents may use, and for whom."}
+					? "Choose which apps agents may use, which actions run without asking, and who may use each one."
+					: "Connect your own apps, and see which tools your organization's agents may use."}
 			</SettingsHeader>
 			{access === "not_admin" ? (
-				<NotAdmin org={me.org.name} />
+				<>
+					<NotAdmin org={me.org.name} />
+					<AppsSection admin={false} whoCanUse={() => null} />
+				</>
 			) : error ? (
 				<div className="rim flex flex-wrap items-center gap-3 rounded-window bg-raised px-5 py-4">
 					<StatusMark mark="error" size={18} />
@@ -163,6 +206,17 @@ export function ToolsSection() {
 							/>
 						}
 					/>
+					<AppsSection
+						admin
+						whoCanUse={(d) => (
+							<AppGrants
+								subject={appSubject(d)}
+								grants={appGrants(data.grants, d.app.slug)}
+								data={data}
+								onChanged={refresh}
+							/>
+						)}
+					/>
 					<p className="m-0 text-[12px] text-muted-foreground leading-normal">
 						A grant lasts 90 days at most; allow it again when it ends. Removing
 						one stops it at once.
@@ -188,39 +242,7 @@ function ToolTile({ tool }: { tool: Tool }) {
 	);
 }
 
-/** An app's logo from Composio's CDN on a light tile, or the tool's own icon if it won't load. */
-function AppLogo({ slug, fallback }: { slug: string; fallback: IconName }) {
-	const [failed, setFailed] = useState(false);
-	return (
-		<span className="grid size-10 flex-none place-items-center overflow-hidden rounded-[12px] bg-white shadow-[inset_0_0_0_1px_rgb(0_0_0/0.06)]">
-			{failed ? (
-				<Icon
-					name={fallback}
-					size={20}
-					strokeWidth={1.8}
-					className="text-[#111111]"
-				/>
-			) : (
-				<img
-					src={logoUrl(slug)}
-					alt=""
-					width={26}
-					height={26}
-					loading="lazy"
-					// the CDN needn't learn which page asked
-					referrerPolicy="no-referrer"
-					onError={() => setFailed(true)}
-					className="size-[26px] object-contain"
-				/>
-			)}
-		</span>
-	);
-}
-
-/**
- * Every app as a card: the tools ready now, the chosen one's grants right under them, then the
- * apps still coming, which can't be chosen yet.
- */
+/** Our own tools as cards, with the chosen one's grants right under them. */
 function Catalog({
 	grants,
 	chosen,
@@ -282,30 +304,6 @@ function Catalog({
 				</ul>
 			</section>
 			{panel}
-			<section aria-labelledby="coming-h" className="flex flex-col gap-2.5">
-				<h4 id="coming-h" className={label}>
-					Coming soon
-				</h4>
-				<ul className={grid}>
-					{comingApps.map((app) => (
-						<li key={app.logo}>
-							<div className="flex items-center rounded-[18px] bg-raised p-3.5 opacity-80 shadow-[inset_0_0_0_1px_var(--border-quiet)]">
-								<span className="flex items-center gap-3">
-									<AppLogo slug={app.logo} fallback="link" />
-									<span className="flex min-w-0 flex-col">
-										<span className="truncate font-semibold text-[13.5px] text-soft-foreground">
-											{app.name}
-										</span>
-										<span className="truncate text-[11.5px] text-muted-foreground">
-											{app.about}
-										</span>
-									</span>
-								</span>
-							</div>
-						</li>
-					))}
-				</ul>
-			</section>
 		</div>
 	);
 }
@@ -350,14 +348,96 @@ function ToolCard({
 				behavior: scrollBehavior(),
 			});
 	}, []);
+	const headingId = `${tool.id}-h`;
+	return (
+		<section
+			ref={box}
+			aria-labelledby={headingId}
+			className="rim overflow-hidden rounded-window bg-raised"
+		>
+			<GrantList
+				subject={toolSubject(tool)}
+				grants={grants}
+				data={data}
+				onChanged={onChanged}
+				empty="No one yet, so no agent can use it."
+				header={(allow) => (
+					<div className="flex flex-wrap items-center gap-3 p-4">
+						<ToolTile tool={tool} />
+						<div className="flex min-w-[200px] flex-1 flex-col gap-0.5">
+							<h4 id={headingId} className="m-0 font-semibold text-[14px]">
+								{tool.title}
+							</h4>
+							<span className="text-[12px] text-muted-foreground leading-normal">
+								{tool.about}
+							</span>
+						</div>
+						<Button variant="outline" onClick={allow}>
+							Allow someone
+						</Button>
+					</div>
+				)}
+			/>
+		</section>
+	);
+}
+
+/** An app's grants inside its panel: to the whole app or to single actions. */
+function AppGrants({
+	subject,
+	grants,
+	data,
+	onChanged,
+}: {
+	subject: Subject;
+	grants: Grant[];
+	data: Loaded;
+	onChanged: () => Promise<void>;
+}) {
+	return (
+		<div className="-mx-4 -mb-4 mt-3">
+			<GrantList
+				subject={subject}
+				grants={grants}
+				data={data}
+				onChanged={onChanged}
+				empty="No grants yet."
+				header={(allow) => (
+					<div className="flex justify-end px-4 pb-3">
+						<Button variant="outline" size="sm" onClick={allow}>
+							Allow…
+						</Button>
+					</div>
+				)}
+			/>
+		</div>
+	);
+}
+
+/** Who may use a subject: its grant rows, and the dialogs that allow and remove them. */
+function GrantList({
+	subject,
+	grants,
+	data,
+	onChanged,
+	empty,
+	header,
+}: {
+	subject: Subject;
+	grants: Grant[];
+	data: Loaded;
+	onChanged: () => Promise<void>;
+	empty: string;
+	header: (allow: () => void) => ReactNode;
+}) {
 	// Opens with nobody chosen, or with whoever's grant ended.
 	const [allowing, setAllowing] = useState<{
 		prefill?: GrantPrincipal;
+		tool?: string;
 	} | null>(null);
 	const [removing, setRemoving] = useState<Grant | null>(null);
 	const [removeError, setRemoveError] = useState<string | null>(null);
 	const [removeBusy, setRemoveBusy] = useState(false);
-	const headingId = `${tool.id}-h`;
 
 	const remove = async () => {
 		if (!removing || removeBusy) return;
@@ -374,28 +454,11 @@ function ToolCard({
 	};
 
 	return (
-		<section
-			ref={box}
-			aria-labelledby={headingId}
-			className="rim overflow-hidden rounded-window bg-raised"
-		>
-			<div className="flex flex-wrap items-center gap-3 p-4">
-				<ToolTile tool={tool} />
-				<div className="flex min-w-[200px] flex-1 flex-col gap-0.5">
-					<h4 id={headingId} className="m-0 font-semibold text-[14px]">
-						{tool.title}
-					</h4>
-					<span className="text-[12px] text-muted-foreground leading-normal">
-						{tool.about}
-					</span>
-				</div>
-				<Button variant="outline" onClick={() => setAllowing({})}>
-					Allow someone
-				</Button>
-			</div>
+		<>
+			{header(() => setAllowing({}))}
 			{grants.length === 0 ? (
 				<p className="m-0 border-border border-t px-4 py-3.5 text-[12.5px] text-muted-foreground">
-					No one yet, so no agent can use it.
+					{empty}
 				</p>
 			) : (
 				<ul className="m-0 list-none p-0">
@@ -404,8 +467,10 @@ function ToolCard({
 							key={g.id}
 							grant={g}
 							name={principalName(g.principal, data.names)}
-							tool={tool}
-							onAllowAgain={() => setAllowing({ prefill: g.principal })}
+							subject={subject}
+							onAllowAgain={() =>
+								setAllowing({ prefill: g.principal, tool: g.tool })
+							}
 							onRemove={() => {
 								setRemoveError(null);
 								setRemoving(g);
@@ -417,8 +482,9 @@ function ToolCard({
 
 			{allowing ? (
 				<AllowDialog
-					tool={tool}
+					subject={subject}
 					prefill={allowing.prefill}
+					prefillTool={allowing.tool}
 					choices={data.choices}
 					onClose={() => setAllowing(null)}
 					onAllowed={async () => {
@@ -441,8 +507,8 @@ function ToolCard({
 							{removing ? principalName(removing.principal, data.names) : ""}?
 						</AlertDialogTitle>
 						<AlertDialogDescription>
-							Their agent stops being able to {tool.title.toLowerCase()} at
-							once. You can allow them again later.
+							Their agent stops being able to {subject.verb} at once. You can
+							allow them again later.
 						</AlertDialogDescription>
 					</AlertDialogHeader>
 					{removeError ? (
@@ -465,20 +531,20 @@ function ToolCard({
 					</AlertDialogFooter>
 				</AlertDialogContent>
 			</AlertDialog>
-		</section>
+		</>
 	);
 }
 
 function GrantRow({
 	grant,
 	name,
-	tool,
+	subject,
 	onAllowAgain,
 	onRemove,
 }: {
 	grant: Grant;
 	name: string;
-	tool: Tool;
+	subject: Subject;
 	onAllowAgain: () => void;
 	onRemove: () => void;
 }) {
@@ -506,7 +572,9 @@ function GrantRow({
 					{name}
 				</b>
 				<span className="truncate text-[11.5px] text-muted-foreground">
-					{kindLabel[grant.principal.kind]} · allowed by {grant.granted_by.name}
+					{kindLabel[grant.principal.kind]}
+					{subject.options ? ` · ${covers(subject, grant.tool)}` : ""} · allowed
+					by {grant.granted_by.name}
 					{grant.reason ? ` · “${grant.reason}”` : ""}
 				</span>
 			</span>
@@ -523,7 +591,7 @@ function GrantRow({
 				<Button
 					variant="ghost"
 					size="sm"
-					aria-label={`Remove ${name} from ${tool.title}`}
+					aria-label={`Remove ${name} from ${subject.title}`}
 					onClick={onRemove}
 				>
 					Remove
@@ -535,20 +603,31 @@ function GrantRow({
 
 /** Who may use a tool, for how long, and whether without asking. */
 function AllowDialog({
-	tool,
+	subject,
 	prefill,
+	prefillTool,
 	choices,
 	onClose,
 	onAllowed,
 }: {
-	tool: Tool;
+	subject: Subject;
 	prefill?: GrantPrincipal;
+	/** For an app: the option an earlier grant named. */
+	prefillTool?: string;
 	choices: Choice[];
 	onClose: () => void;
 	onAllowed: () => Promise<void>;
 }) {
 	const [query, setQuery] = useState("");
 	const [picked, setPicked] = useState(prefill ? principalKey(prefill) : "");
+	const [what, setWhat] = useState(prefillTool ?? subject.id);
+	const [whatQuery, setWhatQuery] = useState("");
+	const whatShown = (subject.options ?? []).filter(
+		(o, i) =>
+			i === 0 ||
+			o.id === what ||
+			o.title.toLowerCase().includes(whatQuery.trim().toLowerCase()),
+	);
 	const [days, setDays] = useState("30");
 	const [reason, setReason] = useState("");
 	const [error, setError] = useState<string | null>(null);
@@ -573,7 +652,7 @@ function AllowDialog({
 		try {
 			await api.grants.create({
 				principal: choice.principal,
-				tool: tool.id,
+				tool: what,
 				// ponytail: both v1 tools are external or plain reads, which the policy never runs
 				// unattended, so a standing grant would change nothing; noted for the lead.
 				standing: false,
@@ -585,7 +664,7 @@ function AllowDialog({
 			setBusy(false);
 			setError(
 				err instanceof ApiError && err.code === "conflict"
-					? `${choice.name} can already ${tool.title.toLowerCase()}.`
+					? `${choice.name} can already ${subject.verb}.`
 					: message(err),
 			);
 		}
@@ -601,14 +680,9 @@ function AllowDialog({
 			<DialogContent className="w-[460px]">
 				<DialogBody>
 					<DialogHeader>
-						<DialogTitle>
-							Allow someone to {tool.title.toLowerCase()}
-						</DialogTitle>
+						<DialogTitle>Allow someone to {subject.verb}</DialogTitle>
 						<DialogDescription>
-							Their agent may use it until the grant ends.{" "}
-							{tool.id === "web.submit_form"
-								? "It still asks first each time."
-								: "Pages off your allowed sites still ask first."}
+							Their agent may use it until the grant ends. {subject.note}
 						</DialogDescription>
 					</DialogHeader>
 
@@ -660,6 +734,41 @@ function AllowDialog({
 								})}
 							</RadioGroup>
 						</div>
+
+						{subject.options ? (
+							<div className="flex flex-col gap-2">
+								<label
+									htmlFor="grant-what"
+									className="font-semibold text-[12.5px]"
+								>
+									What
+								</label>
+								<Input
+									id="grant-what"
+									placeholder="Search actions"
+									value={whatQuery}
+									onChange={(e) => setWhatQuery(e.target.value)}
+									className="h-10"
+								/>
+								<RadioGroup
+									aria-label="What"
+									value={what}
+									onValueChange={(v) => setWhat(String(v))}
+									className="max-h-44 gap-0.5 overflow-y-auto rounded-[14px] p-1 shadow-[inset_0_0_0_1px_var(--border-quiet)]"
+								>
+									{whatShown.map((o) => (
+										// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
+										<label
+											key={o.id}
+											className="flex cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-[13px] hover:bg-hover has-data-checked:bg-hover"
+										>
+											<RadioGroupItem value={o.id} />
+											<span className="min-w-0 flex-1 truncate">{o.title}</span>
+										</label>
+									))}
+								</RadioGroup>
+							</div>
+						) : null}
 
 						<div className="flex flex-col gap-2">
 							<span id="grant-days" className="font-semibold text-[12.5px]">

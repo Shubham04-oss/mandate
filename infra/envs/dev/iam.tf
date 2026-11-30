@@ -22,6 +22,7 @@ locals {
     "core/slack-signing-secret" = var.channels_enabled
     "core/decision-key"         = var.channels_enabled
     "core/twilio-auth-token"    = local.twilio_enabled
+    "core/composio-api-key"     = var.composio_enabled
   }
   twilio_enabled = var.channels_enabled && var.twilio_account_sid != ""
 }

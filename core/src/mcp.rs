@@ -8,7 +8,7 @@ use crate::identity::{Workos, exchange};
 use crate::ids::ToolId;
 use crate::policy::{Decision, Effect, Policy};
 use crate::store::{Store, StoreError};
-use crate::tools::{Catalog, GrantRule, ToolError};
+use crate::tools::{Catalog, GrantRule, Tool, ToolError};
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{Request, State};
 use axum::middleware::{self, Next};
@@ -26,6 +26,7 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -99,15 +100,20 @@ impl ServerHandler for Mcp {
     ) -> Result<ListToolsResult, ErrorData> {
         let who = caller(&ctx)?;
         let s = &self.0;
-        // No args at listing time; Null gives each tool its most conservative effect.
-        let catalog: Vec<(ToolId, Effect, GrantRule)> = s
+        // The core's own tools, then the Composio actions whose app and connection apply.
+        let mut served: Vec<Arc<dyn Tool>> = s
             .catalog
             .ids()
-            .into_iter()
-            .filter_map(|id| {
-                let t = s.catalog.get(&id)?;
-                Some((id, t.effect(&Value::Null), t.grant()))
-            })
+            .iter()
+            .filter_map(|id| s.catalog.get(id))
+            .collect();
+        if let Some(c) = s.catalog.composio() {
+            served.extend(c.listing(&who).await);
+        }
+        // No args at listing time; Null gives each tool its most conservative effect.
+        let catalog: Vec<(ToolId, Effect, GrantRule)> = served
+            .iter()
+            .map(|t| (t.id().clone(), t.effect(&Value::Null), t.grant()))
             .collect();
         let allowed = list_tools(
             &s.store,
@@ -117,15 +123,17 @@ impl ServerHandler for Mcp {
             OffsetDateTime::now_utc(),
         )
         .await;
+        let by_id: HashMap<&str, &Arc<dyn Tool>> =
+            served.iter().map(|t| (t.id().as_str(), t)).collect();
         let tools = allowed
             .into_iter()
             .filter_map(|(id, d)| {
-                let t = s.catalog.get(&id)?;
+                let t = by_id.get(id.as_str())?;
                 let Value::Object(schema) = t.input_schema() else {
                     return None;
                 };
                 Some(
-                    McpTool::new(id.to_string(), t.description(), schema)
+                    McpTool::new(id.to_string(), t.description().to_owned(), schema)
                         .with_annotations(annotations(t.effect(&Value::Null), t.idempotent()))
                         .with_meta(decision_meta(d)),
                 )
@@ -150,7 +158,7 @@ impl ServerHandler for Mcp {
         }
         let unknown = || ErrorData::invalid_params("unknown tool", None);
         let id = ToolId::parse(&req.name).map_err(|_| unknown())?;
-        let tool = s.catalog.get(&id).ok_or_else(unknown)?;
+        let tool = s.catalog.find(&who.tenant, &id).await.ok_or_else(unknown)?;
         tool.validate(&args)
             .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
         // The effect of these exact args: the same tool can be Read for one call and External for another.

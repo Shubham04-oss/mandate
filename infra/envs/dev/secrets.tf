@@ -22,6 +22,8 @@ locals {
     "core/twilio-auth-token"    = "Twilio auth token: verifies Twilio's webhooks and calls Twilio's API"
     "channel-proxy-key"         = "32 random bytes, base64url: eve's key to the core's channel proxy (core and eve)"
     "twilio-resign-key"         = "32 random bytes, base64url: the core re-signs Twilio webhooks it forwards to eve (core and eve)"
+    # Composio app tools (docs/tools.md 18.6): wired only while composio_enabled is on.
+    "core/composio-api-key" = "Composio project API key: the core's only key to Composio"
   }
 }
 
