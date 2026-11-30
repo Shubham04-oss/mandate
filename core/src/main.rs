@@ -254,7 +254,10 @@ async fn serve() -> Result<()> {
     });
     tools.extend(mandate::tools::ask_member::tools(asks.clone()));
     tools.extend(mandate::tools::pending::tools(store.clone()));
-    let catalog = Catalog::new(tools);
+    let mut catalog = Catalog::new(tools);
+    if let Some(c) = composio(&store)? {
+        catalog = catalog.with_composio(c);
+    }
 
     let workos = match (env("WORKOS_API_KEY"), env("WORKOS_CLIENT_ID")) {
         (Ok(key), Ok(client_id)) => Some((workos::Client::new(key), client_id)),
@@ -439,6 +442,19 @@ fn memory(store: &Store, aws: &aws_config::SdkConfig) -> Option<Arc<Memory>> {
         screen,
         guard: output_guard(aws),
     }))
+}
+
+/// Composio app tools (docs/tools.md 18); off unless `MANDATE_COMPOSIO_API_KEY` is set.
+fn composio(store: &Store) -> Result<Option<Arc<mandate::composio::Composio>>> {
+    let Ok(key) = env("MANDATE_COMPOSIO_API_KEY") else {
+        tracing::info!("MANDATE_COMPOSIO_API_KEY not set: Composio apps are off");
+        return Ok(None);
+    };
+    let api = mandate::composio::ComposioHttp::new(key)?;
+    Ok(Some(Arc::new(mandate::composio::Composio::new(
+        api,
+        store.clone(),
+    ))))
 }
 
 /// `web.search` on AgentCore Web Search in its own region; off unless `MANDATE_WEB_SEARCH_REGION`

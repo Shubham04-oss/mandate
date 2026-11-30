@@ -111,6 +111,10 @@ override_resource {
   values = { arn = "arn:aws:secretsmanager:ap-south-1:000000000000:secret:mandate-dev/core/twilio-auth-token" }
 }
 override_resource {
+  target = aws_secretsmanager_secret.this["core/composio-api-key"]
+  values = { arn = "arn:aws:secretsmanager:ap-south-1:000000000000:secret:mandate-dev/core/composio-api-key" }
+}
+override_resource {
   target = aws_secretsmanager_secret.this["channel-proxy-key"]
   values = { arn = "arn:aws:secretsmanager:ap-south-1:000000000000:secret:mandate-dev/channel-proxy-key" }
 }
@@ -483,7 +487,7 @@ run "secrets_are_containers_under_the_cmk" {
       "core/assertion-private-key", "core/event-signing-key", "core/event-public-key",
       "eve/database-url", "eve/ai-gateway-key", "eve/assertion-public-key", "posthog-key",
       "core/slack-client-secret", "core/slack-signing-secret", "core/decision-key", "core/twilio-auth-token",
-      "channel-proxy-key", "twilio-resign-key",
+      "channel-proxy-key", "twilio-resign-key", "core/composio-api-key",
     ])
     error_message = "one secret per value a task needs, named by who reads it (posthog-key, channel-proxy-key, twilio-resign-key: more than one task)"
   }
@@ -629,9 +633,9 @@ run "each_task_reads_only_its_own_secrets" {
   assert {
     condition = toset([for s in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].secrets : s.valueFrom]) == toset([
       for k, s in aws_secretsmanager_secret.this : s.arn
-      if startswith(k, "core/") && !contains(["core/slack-client-secret", "core/slack-signing-secret", "core/decision-key", "core/twilio-auth-token"], k)
+      if startswith(k, "core/") && !contains(["core/slack-client-secret", "core/slack-signing-secret", "core/decision-key", "core/twilio-auth-token", "core/composio-api-key"], k)
     ])
-    error_message = "the core gets exactly the core secrets (the channel ones only while channels are on)"
+    error_message = "the core gets exactly the core secrets (the channel and Composio ones only while they are on)"
   }
   assert {
     condition = toset([for s in jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].secrets : s.valueFrom]) == toset([
@@ -2019,6 +2023,26 @@ run "web_search_reaches_one_tool_in_us_east_1_only" {
   assert {
     condition     = length(aws_bedrockagentcore_memory.main) == 0 && length(aws_scheduler_schedule_group.main) == 0
     error_message = "web search turns on nothing else"
+  }
+}
+
+run "composio_wires_only_the_cores_key" {
+  command = apply
+  variables {
+    composio_enabled = true
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].secrets : s.valueFrom if s.name == "MANDATE_COMPOSIO_API_KEY"
+    ] == [aws_secretsmanager_secret.this["core/composio-api-key"].arn]
+    error_message = "the core gets the Composio key while composio_enabled is on"
+  }
+  assert {
+    condition = !contains([
+      for s in jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].secrets : s.valueFrom
+    ], aws_secretsmanager_secret.this["core/composio-api-key"].arn)
+    error_message = "eve never sees the Composio key"
   }
 }
 

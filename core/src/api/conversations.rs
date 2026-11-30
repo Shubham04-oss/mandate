@@ -616,11 +616,14 @@ impl Conversations {
                     return Ok(Prepared::Call(None));
                 };
                 // Only a tool the core serves; anything else eve names is not shown.
-                if let Some(tool) = name
+                let tool = name
                     .strip_prefix(TOOL_PREFIX)
-                    .and_then(|t| ToolId::parse(t).ok())
-                    .filter(|t| self.app.catalog.get(t).is_some())
-                {
+                    .and_then(|t| ToolId::parse(t).ok());
+                let served = match &tool {
+                    Some(t) => self.app.catalog.find(&who.tenant, t).await.is_some(),
+                    None => false,
+                };
+                if let (Some(tool), true) = (tool, served) {
                     let input = f.data.get("input").cloned().unwrap_or(Value::Null);
                     calls.insert(call.to_owned(), (tool, input));
                 }
@@ -637,7 +640,7 @@ impl Conversations {
                 let Some((tool, args)) = self.call(who, id, call, calls).await? else {
                     return Ok(Prepared::Approval(None));
                 };
-                let Some(t) = self.app.catalog.get(&tool) else {
+                let Some(t) = self.app.catalog.find(&who.tenant, &tool).await else {
                     return Ok(Prepared::Approval(None));
                 };
                 if t.validate(&args).is_err() {

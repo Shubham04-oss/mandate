@@ -179,7 +179,12 @@ async fn create(
     if !valid_id || !principal_exists(&mut tx, g.principal.kind, &g.principal.id).await? {
         return Err(ApiError::invalid_input());
     }
-    if s.catalog.get(&g.tool).is_none() {
+    let served = s.catalog.get(&g.tool).is_some()
+        || match s.catalog.composio() {
+            Some(c) => c.grantable(&mut tx, &g.tool).await?,
+            None => false,
+        };
+    if !served {
         return Err(ApiError::invalid_input());
     }
     let now = OffsetDateTime::now_utc();

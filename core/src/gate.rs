@@ -1,5 +1,6 @@
 //! The gate: the one place a tool call is decided (run, ask, or refuse), audited, failing closed.
 use crate::assertion::{Assertion, Principal};
+use crate::composio::{self, Access};
 use crate::ids::{AgentId, MemberId, ToolId};
 use crate::policy::{Decision, Effect, Parent, Policy, PolicyInput, RunMode};
 use crate::schedules;
@@ -118,7 +119,8 @@ async fn stands(
     })
 }
 
-/// The tool's grant under its rule (tools.md 2.1), as Cedar's `granted` and `standing`.
+/// The tool's grant under its rule (tools.md 2.1), as Cedar's `granted` and `standing`. `memo`
+/// keeps the agent's Composio access for the rest of a listing.
 async fn grant_state(
     tx: &mut Tx,
     agent: &AgentId,
@@ -126,8 +128,20 @@ async fn grant_state(
     tool: &ToolId,
     rule: &GrantRule,
     now: OffsetDateTime,
+    memo: &mut Option<Access>,
 ) -> Result<GrantState, StoreError> {
     match rule {
+        GrantRule::Composio(app) => {
+            // The rule's app must be the tool's own, so a tool cannot borrow another app's grants.
+            if composio::app_of(tool).as_ref() != Some(app) {
+                return Ok(GrantState::default());
+            }
+            let access = match memo {
+                Some(a) => a,
+                None => memo.insert(Access::load(tx, agent, parents, now).await?),
+            };
+            Ok(access.grant(app, tool))
+        }
         GrantRule::Own => store::live_grant(tx, agent, parents, tool, now).await,
         GrantRule::Via(named, standing) => {
             let via = store::live_grant(tx, agent, parents, named, now).await?;
@@ -149,6 +163,40 @@ async fn grant_state(
     }
 }
 
+/// Who is asking, read once per call or listing: the agent's parents and whether the speaker is
+/// a guest. `Err` is a refusal of every tool, with the parents known so far.
+struct Subject {
+    parents: Vec<Parent>,
+    guest: bool,
+}
+
+async fn subject(
+    tx: &mut Tx,
+    who: &Assertion,
+    caller: &Caller,
+) -> Result<Result<Subject, (&'static str, Vec<Parent>)>, StoreError> {
+    let Some(parents) = store::agent_parents(tx, &who.agent).await? else {
+        return Ok(Err(("unknown_agent", vec![])));
+    };
+    let member = &caller.member;
+    // A run's creator was checked by `caller`; a run is never a guest.
+    let guest = caller.run.is_none() && !store::may_use_agent(tx, member, &who.agent).await?;
+    if guest {
+        // A guest is a member of this org speaking in a channel space; anywhere else (the web, a
+        // direct client) someone who may not use the agent is refused as before.
+        let Some(space) = &who.space else {
+            return Ok(Err(("not_member", parents)));
+        };
+        if !store::is_member(tx, member).await? {
+            return Ok(Err(("not_member", parents)));
+        }
+        if store::guests_refused(tx, space).await? {
+            return Ok(Err(("guest_refused", parents)));
+        }
+    }
+    Ok(Ok(Subject { parents, guest }))
+}
+
 /// Everything the audit row needs, decided inside the transaction, for the accountable member.
 #[allow(clippy::too_many_arguments)]
 async fn decide(
@@ -156,10 +204,12 @@ async fn decide(
     policy: &Policy,
     who: &Assertion,
     caller: &Caller,
+    subject: &Result<Subject, (&'static str, Vec<Parent>)>,
     tool: &ToolId,
     rule: &GrantRule,
     effect: Effect,
     now: OffsetDateTime,
+    memo: &mut Option<Access>,
 ) -> Result<(Decision, Option<&'static str>, PolicyInput), StoreError> {
     let (scheduled, run_mode) = match caller.run {
         Some((_, mode)) => (true, mode),
@@ -179,34 +229,18 @@ async fn decide(
         scheduled,
         run_mode,
     };
-    let refuse = |reason, parents| {
-        Ok((
-            Decision::Refuse,
-            Some(reason),
-            input(parents, false, false, false),
-        ))
-    };
-    let Some(parents) = store::agent_parents(tx, &who.agent).await? else {
-        return refuse("unknown_agent", vec![]);
-    };
-    let member = &caller.member;
-    // A run's creator was checked by `caller`; a run is never a guest.
-    let guest = caller.run.is_none() && !store::may_use_agent(tx, member, &who.agent).await?;
-    if guest {
-        // A guest is a member of this org speaking in a channel space; anywhere else (the web, a
-        // direct client) someone who may not use the agent is refused as before.
-        let Some(space) = &who.space else {
-            return refuse("not_member", parents);
-        };
-        if !store::is_member(tx, member).await? {
-            return refuse("not_member", parents);
+    let s = match subject {
+        Ok(s) => s,
+        Err((reason, parents)) => {
+            return Ok((
+                Decision::Refuse,
+                Some(*reason),
+                input(parents.clone(), false, false, false),
+            ));
         }
-        if store::guests_refused(tx, space).await? {
-            return refuse("guest_refused", parents);
-        }
-    }
-    let g = grant_state(tx, &who.agent, &parents, tool, rule, now).await?;
-    let input = input(parents, g.granted, g.standing, guest);
+    };
+    let g = grant_state(tx, &who.agent, &s.parents, tool, rule, now, memo).await?;
+    let input = input(s.parents.clone(), g.granted, g.standing, s.guest);
     let d = policy.decide(&input);
     let reason = match (d, scheduled, g.granted) {
         (Decision::Refuse, true, true) => Some("run_mode"),
@@ -264,7 +298,11 @@ async fn run_in_tx(
     };
     let run = c.run.map(|(r, _)| r);
     let member = &c.member;
-    let (mut d, reason, mut input) = decide(tx, policy, who, &c, tool, rule, effect, now).await?;
+    let subject = subject(tx, who, &c).await?;
+    let (mut d, reason, mut input) = decide(
+        tx, policy, who, &c, &subject, tool, rule, effect, now, &mut None,
+    )
+    .await?;
     let mut spent = None;
     if d == Decision::Ask {
         // Spent in this transaction, so the run and the spend commit together or not at all.
@@ -431,9 +469,21 @@ pub async fn list_tools(
     let Ok(Ok(c)) = caller(&mut tx, who, now).await else {
         return vec![];
     };
+    // Read once for the whole listing; a refusal of the subject refuses every tool.
+    let Ok(subject) = subject(&mut tx, who, &c).await else {
+        return vec![];
+    };
+    if subject.is_err() {
+        return vec![];
+    }
+    let mut memo = None;
     let mut out = Vec::new();
     for (tool, effect, rule) in catalog {
-        match decide(&mut tx, policy, who, &c, tool, rule, *effect, now).await {
+        match decide(
+            &mut tx, policy, who, &c, &subject, tool, rule, *effect, now, &mut memo,
+        )
+        .await
+        {
             Ok((Decision::Refuse, ..)) | Err(_) => {}
             Ok((d, ..)) => out.push((tool.clone(), d)),
         }

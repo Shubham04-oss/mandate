@@ -433,8 +433,7 @@ fn view(s: &ApiState, r: &sqlx::postgres::PgRow, now: OffsetDateTime) -> Result<
     // The effect of these exact args, as the gate judged them; `null` for a tool no longer served.
     let effect = ToolId::parse(&tool)
         .ok()
-        .and_then(|t| s.catalog.get(&t))
-        .map(|t| t.effect(&args));
+        .and_then(|t| s.catalog.cached_effect(&t, &args));
     let requested_by: String = r.try_get("requested_by").map_err(row)?;
     let decided_by: Option<String> = r
         .try_get::<Option<String>, _>("approved_by")

@@ -79,6 +79,7 @@ locals {
     "core/twilio-auth-token"    = "MANDATE_TWILIO_AUTH_TOKEN"
     "channel-proxy-key"         = "MANDATE_CHANNEL_PROXY_KEY" # the core's and eve's
     "twilio-resign-key"         = "MANDATE_TWILIO_RESIGN_KEY" # the core's and eve's
+    "core/composio-api-key"     = "MANDATE_COMPOSIO_API_KEY"  # only while composio_enabled is on
   }
   # The core's channel env (docs/channels.md 13): Slack's client id, the credential store's prefix
   # and key, one queue per channel consumer, and its own private origin (the base of the file and
