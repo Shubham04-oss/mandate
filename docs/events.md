@@ -77,6 +77,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `invite.sent.v1` | `invitation`, `role`, `actor` | `api::invites` (send), once WorkOS has the invitation | `posthog` |
 | `invite.resent.v1` | `invitation`, `actor` | `api::invites` (resend) | `posthog` |
 | `invite.revoked.v1` | `invitation`, `actor` | `api::invites` (revoke) | `posthog` |
+| `directory.pick_confirmed.v1` | `asker`, `target_kind`, `target` | `directory::choose` (an asker said who a mention means) | `posthog` |
 | `team.created.v1` | `team`, `source`, `actor` | `teams` (`api::teams` create; the directory sync, on a new group) | `posthog` |
 | `team.updated.v1` | `team`, `actor`, + optional `member` | `teams`: renamed or approvals rule changed; with `member`, that member's team role or approver flag | `posthog` |
 | `team.deleted.v1` | `team`, `actor` | `teams` (`api::teams` delete; the directory sync, on a deleted group) | `posthog` |

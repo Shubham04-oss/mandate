@@ -706,6 +706,14 @@ pub enum Event {
         invitation: InvitationId,
         actor: Actor,
     },
+    /// `asker` said a mention means this node (ORY-110); the mention itself never leaves.
+    #[serde(rename = "directory.pick_confirmed.v1")]
+    DirectoryPickConfirmed {
+        #[schemars(with = "String")]
+        asker: MemberId,
+        target_kind: crate::directory::Kind,
+        target: String,
+    },
     #[serde(rename = "team.created.v1")]
     TeamCreated {
         #[schemars(with = "String")]
@@ -806,6 +814,7 @@ impl Event {
             Event::InviteSent { .. } => "invite.sent.v1",
             Event::InviteResent { .. } => "invite.resent.v1",
             Event::InviteRevoked { .. } => "invite.revoked.v1",
+            Event::DirectoryPickConfirmed { .. } => "directory.pick_confirmed.v1",
             Event::TeamCreated { .. } => "team.created.v1",
             Event::TeamUpdated { .. } => "team.updated.v1",
             Event::TeamDeleted { .. } => "team.deleted.v1",
@@ -1130,6 +1139,11 @@ pub(crate) fn samples() -> Vec<Event> {
             invitation: InvitationId::parse("invitation_01HXYZ").unwrap(),
             actor: Actor::Member(m.clone()),
         },
+        Event::DirectoryPickConfirmed {
+            asker: m.clone(),
+            target_kind: crate::directory::Kind::Member,
+            target: "m2".into(),
+        },
         Event::TeamCreated {
             team: TeamId::parse("eng").unwrap(),
             source: TeamSource::Manual,
@@ -1165,7 +1179,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 55, "add every new variant to samples()");
+        assert_eq!(all.len(), 56, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1249,6 +1263,10 @@ mod tests {
             "app",
             "mode",
             "connection",
+            // The identity resolver (ORY-110): who confirmed a pick, and the node's kind and id.
+            "asker",
+            "target_kind",
+            "target",
             // Teams (ORY-93 step 4): the team id and where it comes from.
             "team",
             "source",
