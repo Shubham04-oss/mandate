@@ -17,7 +17,9 @@ export function ApprovalDetails({ approval }: { approval: Approval }) {
 			{approvalRows(approval, timeFormat).map(([k, v]) => (
 				<div key={k} className="contents">
 					<dt className="text-muted-foreground">{k}</dt>
-					<dd className="m-0 [overflow-wrap:anywhere]">{v}</dd>
+					<dd className="m-0 whitespace-pre-line [overflow-wrap:anywhere]">
+						{v}
+					</dd>
 				</div>
 			))}
 		</dl>

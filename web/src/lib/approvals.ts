@@ -120,6 +120,19 @@ function scheduleRow(
 
 const scheduleOrder = ["Title", "When", "May do", "Task", "Schedule"];
 
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+	typeof v === "object" && v !== null && !Array.isArray(v);
+
+// A line break inside a name or value would draw a line that looks like another field.
+const oneLine = (s: string) =>
+	s.replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, " ↵ ");
+
+/** A form's fields as "name: value", one per line, so an approver reads exactly what is sent. */
+const fieldLines = (fields: Record<string, unknown>) =>
+	Object.entries(fields)
+		.map(([k, v]) => `${oneLine(k)}: ${oneLine(shown(v))}`)
+		.join("\n");
+
 /**
  * An ask's arguments as label and value rows: the page first, without its scheme; a schedule in
  * Settings' words; anything else as the core sent it.
@@ -150,7 +163,11 @@ export function approvalRows(
 	const page = (v: unknown) =>
 		typeof v === "string" ? v.replace(/^https?:\/\//, "") : shown(v);
 	const rows = Object.entries(a.args).map(([k, v]): [string, string] =>
-		k === "url" ? ["Page", page(v)] : [k, shown(v)],
+		k === "url"
+			? ["Page", page(v)]
+			: a.tool === "web.submit_form" && k === "fields" && isRecord(v)
+				? ["Fields", fieldLines(v)]
+				: [k, shown(v)],
 	);
 	return rows.sort(([x], [y]) => (x === "Page" ? -1 : y === "Page" ? 1 : 0));
 }

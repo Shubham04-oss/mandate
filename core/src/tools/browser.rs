@@ -209,7 +209,12 @@ impl Tool for SubmitForm {
         &self.id
     }
     fn description(&self) -> &'static str {
-        "Fill the named fields of the form on an https page and submit it."
+        "Fill the named fields of the form on an https page and submit it. `fields` maps each \
+         field's name attribute to a string: the text for a text field; the chosen option's \
+         value or label for a radio group or a select, e.g. {\"size\": \"small\"}; the value or \
+         label of the box to tick for a checkbox, e.g. {\"topping\": \"cheese\"}, or \"true\" or \
+         \"false\" for a lone checkbox. A field or option the page lacks fails the call and \
+         nothing is submitted."
     }
     fn effect(&self, _: &Value) -> Effect {
         Effect::External
