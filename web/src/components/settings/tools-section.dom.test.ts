@@ -2,15 +2,16 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Grant, NewGrant } from "#/lib/api/index.ts";
+import type { DirectoryNode, Grant, NewGrant } from "#/lib/api/index.ts";
 
 const api = vi.hoisted(() => ({
 	list: vi.fn(),
 	create: vi.fn(),
 	revoke: vi.fn(),
-	members: vi.fn(),
 	teams: vi.fn(),
 	agents: vi.fn(),
+	search: vi.fn(),
+	byId: vi.fn(),
 }));
 
 vi.mock("#/lib/api/index.ts", async (real) => {
@@ -19,8 +20,9 @@ vi.mock("#/lib/api/index.ts", async (real) => {
 		...mod,
 		api: {
 			grants: { list: api.list, create: api.create, revoke: api.revoke },
-			org: { members: api.members, teams: api.teams },
+			org: { teams: api.teams },
 			agents: api.agents,
+			directory: { search: api.search, byId: api.byId },
 		},
 	};
 });
@@ -62,15 +64,34 @@ const grant = (id: string, agent: string, tool: string): Grant => ({
 	reason: null,
 });
 
+const everyone: DirectoryNode[] = [
+	{ kind: "member", id: "ann", name: "Ann", role: "owner", teams: [] },
+	// past the members list's first page
+	{ kind: "member", id: "zed", name: "Zed Far", role: "member", teams: [] },
+	{
+		kind: "agent",
+		id: "agt_ops",
+		name: "Ops bot",
+		agent_kind: "team",
+		owner: { kind: "team", id: "team_platform", name: "Platform" },
+	},
+];
+
 let host: HTMLElement;
 let root: Root;
 
 beforeEach(() => {
 	for (const f of Object.values(api)) f.mockReset();
 	api.list.mockResolvedValue({ items: [] });
-	api.members.mockResolvedValue({
-		items: [{ id: "ann", name: "Ann", email: "ann@example.com" }],
-		next: null,
+	// the directory finds anyone in the org, not only the lists' first pages
+	api.search.mockImplementation(async (q: string) => ({
+		items: everyone.filter((n) =>
+			n.name.toLowerCase().includes(q.toLowerCase()),
+		),
+	}));
+	api.byId.mockImplementation(async (kind: string, id: string) => {
+		const pick = everyone.find((n) => n.kind === kind && n.id === id);
+		return pick ? { status: "resolved", pick } : { status: "none" };
 	});
 	api.teams.mockResolvedValue({ items: [] });
 	api.agents.mockResolvedValue({
@@ -132,11 +153,25 @@ async function openBrowserTile() {
 async function allow(who: string) {
 	await act(async () => buttons(/^Allow someone$/)[0].click());
 	await settle();
-	const label = [
-		...document.querySelectorAll<HTMLElement>("[role=dialog] label"),
-	].find((l) => l.textContent?.includes(who));
-	const radio = label?.querySelector<HTMLElement>("[role=radio]");
-	await act(async () => radio?.click());
+	await act(async () => {
+		const input = document.querySelector<HTMLInputElement>(
+			"[role=dialog] [role=combobox]",
+		);
+		if (!input) throw new Error("no search box");
+		Object.getOwnPropertyDescriptor(
+			HTMLInputElement.prototype,
+			"value",
+		)?.set?.call(input, who);
+		input.dispatchEvent(new Event("input", { bubbles: true }));
+	});
+	await act(async () => {
+		await new Promise((r) => setTimeout(r, 300));
+	});
+	const option = [
+		...document.querySelectorAll<HTMLElement>("[role=dialog] [role=option]"),
+	].find((o) => o.textContent?.includes(who));
+	expect(option).toBeDefined();
+	await act(async () => option?.click());
 	await act(async () => dialogButton("Allow")?.click());
 	await settle();
 }
@@ -232,5 +267,41 @@ describe("Use a browser", () => {
 		await act(async () => dialogButton("Remove")?.click());
 		await settle();
 		expect(api.revoke.mock.calls).toEqual([["old_open"]]);
+	});
+});
+
+describe("who to allow", () => {
+	it("finds someone past the first page through the directory, and names their row", async () => {
+		await render();
+		await openBrowserTile();
+		await allow("Zed Far");
+		expect(api.search).toHaveBeenCalledWith("Zed Far", undefined);
+		for (const [g] of api.create.mock.calls)
+			expect((g as NewGrant).principal).toEqual({ kind: "member", id: "zed" });
+
+		api.list.mockResolvedValue({
+			items: SESSION.map((t, i) => ({
+				...grant(`zed_${i}`, "zed", t),
+				principal: { kind: "member", id: "zed" },
+			})),
+		});
+		await act(async () => root.unmount());
+		await render();
+		await openBrowserTile();
+		expect(buttons(/^Remove Zed Far from Use a browser$/)).toHaveLength(1);
+		// looked up once, though five grants name them
+		expect(api.byId.mock.calls).toEqual([["member", "zed"]]);
+	});
+
+	it("says to choose someone before allowing", async () => {
+		await render();
+		await openBrowserTile();
+		await act(async () => buttons(/^Allow someone$/)[0].click());
+		await settle();
+		await act(async () => dialogButton("Allow")?.click());
+		expect(
+			document.querySelector("[role=dialog] [role=alert]")?.textContent,
+		).toBe("Choose who to allow.");
+		expect(api.create).not.toHaveBeenCalled();
 	});
 });

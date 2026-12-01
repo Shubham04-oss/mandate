@@ -1138,6 +1138,7 @@ As built (T5), differences from the above:
 | `memory.save`, `memory.recall`, `memory.forget` | `scope`, `outcome` (`saved`, `duplicate`, `screened_out`, `refused`, `error`), `count` (recall: returned, dropped) |
 | `search.query` | `outcome`, `count` |
 | `screen.input` | `outcome` (`pass`, `block`, `error`) |
+| `guard.screen` | `outcome` (`pass`, `mask`, `block`, `error`) |
 | `schedule.fire` | `outcome` (`started`, `skipped_overlap`, `skipped_inactive`, `stale`, `duplicate`, `invalid`) |
 | `schedule.sync` | `op` (`upsert`, `delete`), `outcome` |
 | `schedule.run` | `target` (`web`, `slack`), `outcome` |

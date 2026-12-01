@@ -70,6 +70,33 @@ impl Guard for Blocks {
     }
 }
 
+/// Masks `ann@example.com` as `{EMAIL}`, passes the rest.
+struct Masks;
+
+#[async_trait]
+impl Guard for Masks {
+    async fn check(&self, text: &str) -> Result<Verdict, GuardError> {
+        Ok(match text.contains("ann@example.com") {
+            true => Verdict::Mask(text.replace("ann@example.com", "{EMAIL}")),
+            false => Verdict::Pass,
+        })
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_masked_query_is_sent_only_masked() {
+    let store = app_store().await;
+    let t = tenant();
+    seed(&t).await;
+    let backend = Arc::new(FakeSearch::default());
+    let tool = WebSearch::new(store, backend.clone(), Arc::new(Masks));
+    tool.call(&who(&t), json!({ "query": "mail from ann@example.com" }))
+        .await
+        .unwrap();
+    assert_eq!(*backend.queries.lock().unwrap(), vec!["mail from {EMAIL}"]);
+}
+
 fn tenant() -> TenantId {
     TenantId::parse(&format!("t-{}", Uuid::new_v4().simple())).unwrap()
 }

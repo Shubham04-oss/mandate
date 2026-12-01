@@ -88,3 +88,83 @@ describe("stand-in grants", () => {
 		}
 	});
 });
+
+describe("stand-in directory", () => {
+	const signIn = () =>
+		standIn("POST", "/v1/auth/password", {
+			email: "ada@northstar.io",
+			password: "anything",
+		});
+	const search = async (q: string, kind?: string) => {
+		const params = new URLSearchParams({ q, ...(kind ? { kind } : {}) });
+		const res = await standIn("GET", `/v1/directory/search?${params}`);
+		return { status: res.status, body: await res.json() };
+	};
+
+	it("finds people, teams and agents by the start of any word of their name", async () => {
+		await signIn();
+		const { status, body } = await search("s");
+		expect(status).toBe(200);
+		const found = body.items.map(
+			(n: { kind: string; name: string }) => `${n.kind}:${n.name}`,
+		);
+		expect(found).toEqual(
+			expect.arrayContaining([
+				"member:Priya Shah",
+				"member:Kenji Sato",
+				"team:Support",
+				"agent:Support bot",
+				"agent:Sales bot",
+			]),
+		);
+		expect(found).not.toContain("member:Ada Brennan");
+	});
+
+	it("sends teams and owners as hints, never an email", async () => {
+		await signIn();
+		const { body } = await search("priya shah");
+		expect(body.items).toEqual([
+			{
+				kind: "member",
+				id: "mem_priya",
+				name: "Priya Shah",
+				role: "admin",
+				teams: [{ id: "team_support", name: "Support" }],
+			},
+		]);
+		const bots = await search("ops", "agent");
+		expect(bots.body.items).toEqual([
+			{
+				kind: "agent",
+				id: "agt_ops",
+				name: "Ops bot",
+				agent_kind: "team",
+				owner: { kind: "team", id: "team_platform", name: "Platform" },
+			},
+		]);
+	});
+
+	it("answers nothing for no match, and refuses an empty search", async () => {
+		await signIn();
+		expect((await search("zzz")).body.items).toEqual([]);
+		expect((await search("   ")).status).toBe(400);
+		expect((await search("a".repeat(65))).status).toBe(400);
+	});
+
+	it("resolves one node by id, and none for an unknown one", async () => {
+		await signIn();
+		const one = await standIn(
+			"GET",
+			"/v1/directory/resolve?mention=team%3Ateam_platform&kind=team",
+		);
+		expect(await one.json()).toMatchObject({
+			status: "resolved",
+			pick: { kind: "team", id: "team_platform", name: "Platform" },
+		});
+		const gone = await standIn(
+			"GET",
+			"/v1/directory/resolve?mention=member%3Amem_gone&kind=member",
+		);
+		expect(await gone.json()).toEqual({ status: "none" });
+	});
+});

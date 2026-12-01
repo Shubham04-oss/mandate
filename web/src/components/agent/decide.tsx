@@ -3,32 +3,18 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "#/components/ui/button.tsx";
 import { track, waitedMs } from "#/lib/analytics.ts";
 import { ApiError, type Approval, api } from "#/lib/api/index.ts";
+import { approvalRows } from "#/lib/approvals.ts";
+import { clock, usePref } from "#/lib/preferences.ts";
 
 // Each approval counts as shown once per page load, however often its card re-renders or remounts.
 const shownApprovals = new Set<string>();
 
-/** An approval's arguments as plain text; the page first, under a name people use. */
-function details(args: Record<string, unknown>): [string, string][] {
-	const shown = (v: unknown) =>
-		typeof v === "string"
-			? v
-			: typeof v === "object"
-				? JSON.stringify(v)
-				: String(v);
-	// A page reads better as help.acme.com/upgrade than with its scheme in front.
-	const page = (v: unknown) =>
-		typeof v === "string" ? v.replace(/^https?:\/\//, "") : shown(v);
-	const rows = Object.entries(args).map(([k, v]): [string, string] =>
-		k === "url" ? ["Page", page(v)] : [k, shown(v)],
-	);
-	return rows.sort(([a], [b]) => (a === "Page" ? -1 : b === "Page" ? 1 : 0));
-}
-
-/** An ask's arguments as a two-column list: the page first, then the rest as the core sent them. */
+/** An ask's arguments as a two-column list, in plain words where the tool has them. */
 export function ApprovalDetails({ approval }: { approval: Approval }) {
+	const timeFormat = usePref(clock);
 	return (
 		<dl className="m-0 grid grid-cols-[76px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[12.5px] leading-normal">
-			{details(approval.args).map(([k, v]) => (
+			{approvalRows(approval, timeFormat).map(([k, v]) => (
 				<div key={k} className="contents">
 					<dt className="text-muted-foreground">{k}</dt>
 					<dd className="m-0 [overflow-wrap:anywhere]">{v}</dd>

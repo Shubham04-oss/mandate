@@ -136,7 +136,11 @@ impl SlackApi for FakeSlack {
     }
 }
 
-/// Blocks any text containing `SECRET`, fails on `GUARDFAIL`, passes the rest; records each text.
+/// The address `FakeGuard` masks.
+pub const EMAIL: &str = "ann@example.com";
+
+/// Blocks any text containing `SECRET`, fails on `GUARDFAIL`, masks `ann@example.com` as
+/// `{EMAIL}`, passes the rest; records each text.
 #[derive(Default)]
 pub struct FakeGuard(pub Mutex<Vec<String>>);
 
@@ -149,6 +153,8 @@ impl Guard for FakeGuard {
         }
         Ok(if text.contains("SECRET") {
             Verdict::Block
+        } else if text.contains(EMAIL) {
+            Verdict::Mask(text.replace(EMAIL, "{EMAIL}"))
         } else {
             Verdict::Pass
         })

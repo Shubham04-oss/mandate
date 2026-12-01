@@ -8,7 +8,9 @@ use api_support::{add_member, personal_agent, sign_in, tenant};
 use async_trait::async_trait;
 use axum::body::{Body, Bytes};
 use axum::extract::connect_info::MockConnectInfo;
-use channels_support::{FakeGuard, FakeSlack, Received, eve_peer, fake_eve, outbox, signing};
+use channels_support::{
+    EMAIL, FakeGuard, FakeSlack, Received, eve_peer, fake_eve, outbox, signing,
+};
 use common::app_store;
 use http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
@@ -718,6 +720,38 @@ async fn a_guarded_body_is_withheld_audited_and_replaced_by_the_notice() {
     let all = serde_json::to_string(&outbox(&e.s, &e.t).await).unwrap();
     assert!(
         !all.contains(&e.ann[1..]) && !all.contains("SECRET"),
+        "{all}"
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_masked_body_is_sent_masked_and_audited() {
+    let e = env().await;
+    let m = whatsapp(&e.ann, "hi", &msg_sid());
+    assert_eq!(
+        webhook(&e, &pairs(&m), Some(AUTH_TOKEN)).await.0,
+        StatusCode::OK
+    );
+    let to = format!("whatsapp:{}", e.ann);
+    let text = format!("Ann wrote from {EMAIL}");
+    let f = [("To", to.as_str()), ("Body", text.as_str())];
+    let (status, _, _) = proxy(&e, "POST", &messages(), Some(PROXY_KEY), eve_peer(), &f).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let posts = e.api.posts();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(field(&posts[0].1, "Body"), Some("Ann wrote from {EMAIL}"));
+    let mut tx = e.s.begin(&e.t).await.unwrap();
+    let audited: Vec<(String, Option<String>)> =
+        sqlx::query_as("select decision, reason from audit where tool = 'guard.output'")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    drop(tx);
+    assert_eq!(audited, vec![("masked".into(), None)]);
+    let all = serde_json::to_string(&outbox(&e.s, &e.t).await).unwrap();
+    assert!(
+        !all.contains("message.withheld.v1") && !all.contains(EMAIL),
         "{all}"
     );
 }

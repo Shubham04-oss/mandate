@@ -1,11 +1,14 @@
-import type {
-	Approval,
-	ApprovalState,
-	Conversation,
-	ConversationEvent,
-	ConversationState,
-	ToolStatus,
+import {
+	ApiError,
+	type Approval,
+	type ApprovalState,
+	type ChannelKind,
+	type Conversation,
+	type ConversationEvent,
+	type ConversationState,
+	type ToolStatus,
 } from "#/lib/api/index.ts";
+import { waitFor } from "#/lib/people.ts";
 import { toolWords } from "#/lib/tool-words.ts";
 
 /** What the conversation reads like: your words, your agent's words, and anything that went wrong. */
@@ -264,4 +267,93 @@ export function chatGroups(
 			chats: sorted.filter((c) => at(c) < yesterday),
 		},
 	].filter((g) => g.chats.length > 0);
+}
+
+/** Why a conversation offers Continue here instead of a reply. */
+export type ContinueReason = "channel" | "ended" | "expired";
+
+/**
+ * Whether to offer Continue here: for a conversation in another channel (the core refuses a reply
+ * from the web to it), one the core said has ended, or one whose ask ran out. Whether the person
+ * may is the core's to say when they press it.
+ */
+export function continueReason(
+	channel: ChannelKind,
+	state: ConversationState,
+	ended: boolean,
+): ContinueReason | null {
+	if (channel !== "web") return "channel";
+	// one that never started has Start again instead
+	if (state === "failed") return null;
+	if (ended) return "ended";
+	return state === "expired" ? "expired" : null;
+}
+
+/** The core's sentence for a conversation that takes no more replies (conversations.rs `ENDED`). */
+const endedText = "This conversation has ended.";
+
+/** Whether a refused reply means the conversation has ended. */
+export function replyEnded(e: unknown): boolean {
+	return (
+		e instanceof ApiError &&
+		e.status === 409 &&
+		e.code === "conflict" &&
+		e.message === endedText
+	);
+}
+
+export type ContinueFailure = {
+	text: string;
+	/** The core won't let this person continue it: there's nothing to retry. */
+	unavailable: boolean;
+};
+
+/** Why a conversation couldn't be continued, in plain words, from `continue`'s answers. */
+export function continueError(e: unknown): ContinueFailure {
+	const retry = (text: string) => ({ text, unavailable: false });
+	const no = (text: string) => ({ text, unavailable: true });
+	if (!(e instanceof ApiError))
+		return retry("Something went wrong. Try again.");
+	if (e.status === 404)
+		return no(
+			"You can't continue this one. Only the person who started it, or someone who took part in it in a shared channel, can.",
+		);
+	if (e.status === 403)
+		return no(
+			e.code === "no_access"
+				? "You don't have an agent yet, so there's no one to continue it with."
+				: "You can't continue this one.",
+		);
+	if (e.code === "handoff_unavailable")
+		return no("It can only be continued on the web for now.");
+	if (e.status === 429)
+		return retry(
+			`Too many new chats at once. Try again ${waitFor(e.retryAfter)}.`,
+		);
+	// the new chat was made, but the agent refused to start it
+	if (e.status === 409)
+		return retry("Your agent couldn't start on it. Try again.");
+	if (e.status === 503)
+		return retry(
+			"Your agent isn't available right now. Try again in a moment.",
+		);
+	if (e.code === "unreachable") return retry(e.message);
+	return retry("Something went wrong. Try again.");
+}
+
+const channelNames: Record<Exclude<ChannelKind, "web">, string> = {
+	slack: "Slack",
+	whatsapp: "WhatsApp",
+	sms: "SMS",
+};
+
+/** A channel's name in a sentence. */
+export const channelName = (channel: Exclude<ChannelKind, "web">) =>
+	channelNames[channel];
+
+/** The link back to the conversation a chat continues. */
+export function continuedFrom(channel: ChannelKind): string {
+	return channel === "web"
+		? "Continued from an earlier chat"
+		: `Continued from ${channelNames[channel]}`;
 }
