@@ -3,7 +3,8 @@ import {
 	clock,
 	desktopNotifications,
 	formatTime,
-	homeView,
+	homeScope,
+	lastVisit,
 	motionScript,
 	readPref,
 	reduceMotion,
@@ -121,12 +122,22 @@ describe("formatTime", () => {
 	});
 });
 
-describe("Home's panel view", () => {
-	it("keeps a known view and falls back to agents for anything else", () => {
-		expect(homeView.parse("feed")).toBe("feed");
-		expect(homeView.parse("access")).toBe("access");
-		expect(homeView.parse(null)).toBe("agents");
-		expect(homeView.parse("planets")).toBe("agents");
+describe("Home's scope", () => {
+	it("is the whole org only when that was chosen, and you otherwise", () => {
+		expect(homeScope.parse("org")).toBe("org");
+		expect(homeScope.parse("me")).toBe("me");
+		expect(homeScope.parse(null)).toBe("me");
+		expect(homeScope.parse("team_platform")).toBe("me");
+	});
+});
+
+describe("Home's last visit", () => {
+	it("keeps a time it can read and forgets anything else", () => {
+		const at = "2026-12-01T09:40:00.000Z";
+		expect(lastVisit.parse(lastVisit.store(at))).toBe(at);
+		expect(lastVisit.parse(null)).toBeNull();
+		expect(lastVisit.parse("")).toBeNull();
+		expect(lastVisit.parse("yesterday-ish")).toBeNull();
 	});
 });
 

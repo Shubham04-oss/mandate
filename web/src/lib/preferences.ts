@@ -68,14 +68,20 @@ export const activityOpen: Pref<boolean> = {
 	store: (v) => (v ? "1" : "0"),
 };
 
-/** Which view the panel on Home's planet card shows. */
-export const homeViews = ["agents", "feed", "conversations", "access"] as const;
-export type HomeView = (typeof homeViews)[number];
+/** Whose day Home shows: the person's own, or the whole org's (owners and admins only). */
+export type HomeScope = "me" | "org";
 
-export const homeView: Pref<HomeView> = {
-	key: "mandate.home-view",
-	parse: (v) => homeViews.find((view) => view === v) ?? "agents",
+export const homeScope: Pref<HomeScope> = {
+	key: "mandate.home-scope",
+	parse: (v) => (v === "org" ? "org" : "me"),
 	store: (v) => v,
+};
+
+/** When Home was last opened on this device, for "While you were away"; null before the first. */
+export const lastVisit: Pref<string | null> = {
+	key: "mandate.last-visit",
+	parse: (v) => (v && Number.isFinite(Date.parse(v)) ? v : null),
+	store: (v) => v ?? "",
 };
 
 export const desktopNotifications: Pref<boolean> = {

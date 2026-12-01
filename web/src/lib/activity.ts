@@ -38,7 +38,7 @@ function composioTitle(tool: string): string | null {
 	return `${app[0].toUpperCase()}${app.slice(1)}: ${actionWords(tool)}`;
 }
 
-const phrase = (tool: string) => {
+export const phrase = (tool: string) => {
 	const w = toolWords[tool];
 	if (phrases[tool]) return phrases[tool];
 	if (w)
