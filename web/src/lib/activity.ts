@@ -73,11 +73,25 @@ export type ActivityRow = {
 };
 
 /** One activity entry as a row on Home's "Recent" panel, its time in the person's chosen format. */
+/** What started an unattended run's call, for its row. */
+const startedBy = {
+	schedule: "Started by a schedule",
+	trigger: "Started by a trigger",
+};
+
 export function activityRow(
 	a: Activity,
 	clock: Clock = "system",
 	now = new Date(),
 ): ActivityRow {
+	const row = baseRow(a, clock, now);
+	const origin = a.started_by ? startedBy[a.started_by] : null;
+	return origin
+		? { ...row, detail: row.detail ? `${row.detail} · ${origin}` : origin }
+		: row;
+}
+
+function baseRow(a: Activity, clock: Clock, now: Date): ActivityRow {
 	const p = phrase(a.tool);
 	const name = agentName(a.agent);
 	// the time today, the date before that, as Activity shows it

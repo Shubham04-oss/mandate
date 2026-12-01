@@ -366,6 +366,13 @@ function Switcher({
 					))}
 				</DropdownMenuContent>
 			</DropdownMenu>
+			{current.started_by ? (
+				<span className="truncate text-[11.5px] text-muted-foreground">
+					{current.started_by === "trigger"
+						? "Started by a trigger"
+						: "Started by a schedule"}
+				</span>
+			) : null}
 			{/* A link, not a button: it goes somewhere. */}
 			<Link
 				to="/agent"
