@@ -46,6 +46,8 @@ fn item(r: &PgRow) -> Result<Value, sqlx::Error> {
             None => Value::Null,
         },
         "outcome": r.try_get::<Option<String>, _>("outcome")?,
+        // An unattended run's call: started by a schedule or a Composio trigger.
+        "started_by": r.try_get::<Option<String>, _>("started_by")?,
     }))
 }
 
@@ -69,8 +71,10 @@ async fn list(
          m.name as m_name, m.email as m_email, ab.name as ab_name, ab.email as ab_email, {AGENT_COLS}, \
          case when u.decision = 'ask' and a.id is not null then case \
            when a.denied_by is not null then 'denied' when a.approved_by is not null then 'approved' \
-           when a.expires_at <= now() then 'expired' else 'pending' end end as outcome \
+           when a.expires_at <= now() then 'expired' else 'pending' end end as outcome, \
+         case when sr.trigger is not null then 'trigger' when sr.schedule is not null then 'schedule' end as started_by \
          from audit u \
+         left join schedule_runs sr on sr.tenant_id = u.tenant_id and sr.id = u.run \
          left join agents g on g.tenant_id = u.tenant_id and g.id = u.agent {AGENT_JOINS} \
          left join members m on m.tenant_id = u.tenant_id and m.id = u.member \
          left join members ab on ab.tenant_id = u.tenant_id and ab.id = u.approved_by \

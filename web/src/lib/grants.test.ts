@@ -9,6 +9,8 @@ import {
 	appGrants,
 	catalog,
 	composioApp,
+	configFields,
+	configSummary,
 	expiresAt,
 	grantsAccess,
 	knownNames,
@@ -494,5 +496,37 @@ describe("Composio apps", () => {
 		expect(toggled(["b"], "a", true)).toEqual(["a", "b"]);
 		expect(toggled(["a", "b"], "a", false)).toEqual(["b"]);
 		expect(toggled(["a"], "a", true)).toEqual(["a"]);
+	});
+});
+
+describe("trigger config", () => {
+	it("reads the simple fields of a schema, required first", () => {
+		const fields = configFields({
+			type: "object",
+			properties: {
+				query: { type: "string", description: "Search" },
+				labelIds: { type: "string", title: "Label" },
+				interval: { type: "integer" },
+				nested: { type: "object" },
+				flag: { type: "boolean" },
+			},
+			required: ["labelIds"],
+		});
+		expect(fields.map((f) => [f.name, f.kind, f.required])).toEqual([
+			["labelIds", "text", true],
+			["query", "text", false],
+			["interval", "number", false],
+			["flag", "boolean", false],
+		]);
+		expect(fields[0].title).toBe("Label");
+		expect(configFields(null)).toEqual([]);
+		expect(configFields({ properties: "nope" })).toEqual([]);
+	});
+
+	it("sums a config up in one bounded line", () => {
+		expect(
+			configSummary({ labelIds: "INBOX", query: "", n: 2, o: { x: 1 } }),
+		).toBe("labelIds INBOX, n 2");
+		expect(configSummary({ q: "x".repeat(200) }).length).toBe(80);
 	});
 });

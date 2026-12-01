@@ -25,6 +25,7 @@ locals {
       "member_request.cancelled.v1", "tool_task.created.v1", "tool_task.completed.v1",
       "tool_app.enabled.v1", "tool_app.updated.v1", "tool_app.disabled.v1",
       "tool_connection.created.v1", "tool_connection.removed.v1",
+      "tool_trigger.created.v1", "tool_trigger.removed.v1", "tool_trigger.fired.v1",
       "directory.pick_confirmed.v1",
     ]
     # Tells the asked member, and the asker, as a request moves (docs/tools.md 5.2). ask_member has no switch.
@@ -43,7 +44,9 @@ locals {
     var.schedules_enabled ? {
       "schedule-sync" = ["schedule.created.v1", "schedule.updated.v1", "schedule.removed.v1"]
       "schedule-run"  = ["schedule.fired.v1"]
-  } : {})
+    } : {},
+    # Starts each Composio trigger's run (docs/tools.md 18.8).
+  var.composio_enabled ? { "trigger-run" = ["tool_trigger.fired.v1"] } : {})
   # Receives before the dead-letter queue: PostHog, SES, Slack, Twilio, Scheduler and AgentCore are
   # outside services, so ride out about 50 and 20 minutes of outage (60 s visibility each) instead of 5.
   receive_limits = merge(

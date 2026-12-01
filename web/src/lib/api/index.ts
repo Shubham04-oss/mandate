@@ -122,6 +122,8 @@ export type Activity = {
 	approved_by?: Person;
 	/** How an ask's approval ended; null for runs, refusals and asks from before it was recorded. */
 	outcome?: "approved" | "denied" | "expired" | "pending" | null;
+	/** An unattended run's call: started by a schedule or a Composio trigger. */
+	started_by?: "schedule" | "trigger" | null;
 };
 export type Page<T> = { items: T[]; next: string | null };
 
@@ -240,6 +242,8 @@ export type Conversation = {
 	channel: ChannelKind;
 	/** The conversation this one continues, or null. */
 	continued_from: { id: string; channel: ChannelKind } | null;
+	/** A run nobody typed: started by a schedule or a Composio trigger. */
+	started_by?: "schedule" | "trigger" | null;
 	created_at: string;
 	updated_at: string;
 };
@@ -351,6 +355,28 @@ export type ToolAppDetail = {
 	connection: ToolConnection | null;
 	/** The org's shared connection (org mode). */
 	org_connection: ToolConnection | null;
+};
+/** One trigger type an app offers; `config` is its JSON Schema (core/src/api/triggers.rs). */
+export type ToolTriggerType = {
+	slug: string;
+	name: string;
+	description: string;
+	config: unknown;
+	/** Admins allowed it, so members may set it. */
+	allowed: boolean;
+};
+export type ToolTrigger = {
+	id: string;
+	type: string;
+	name: string;
+	/** The agent its runs start. */
+	agent: string;
+	state: "active" | "paused";
+	run_mode: "read_only" | "writes_ask" | "read_write";
+	config: Record<string, unknown>;
+	/** On the org's shared account rather than its setter's own. */
+	shared: boolean;
+	created_by: string;
 };
 /** `inviter` is null when no one is named on the invitation (core/src/api/auth.rs). */
 export type Invitation = { org: Org; inviter: Person | null; email: string };
@@ -955,6 +981,35 @@ export const api = {
 			),
 		disconnect: (id: string) =>
 			call<void>("DELETE", `/v1/tools/connections/${encodeURIComponent(id)}`),
+		/** The app's trigger types and the triggers the viewer may see (all of them for admins). */
+		triggers: (slug: string) =>
+			call<{ types: ToolTriggerType[]; triggers: ToolTrigger[] }>(
+				"GET",
+				`/v1/tools/apps/${encodeURIComponent(slug)}/triggers`,
+			),
+		/** Admins: replaces the allowed types; triggers of a type no longer allowed end. */
+		setAllowedTriggers: (slug: string, types: string[]) =>
+			call<{ allowed: string[] }>(
+				"PUT",
+				`/v1/tools/apps/${encodeURIComponent(slug)}/triggers/allowed`,
+				{ types },
+			),
+		/** 409 `conflict` when the app isn't connected yet, or the trigger is already set. */
+		addTrigger: (
+			slug: string,
+			input: { type: string; config: Record<string, unknown>; agent?: string },
+		) =>
+			call<ToolTrigger>(
+				"POST",
+				`/v1/tools/apps/${encodeURIComponent(slug)}/triggers`,
+				input,
+			),
+		setTriggerState: (id: string, state: "active" | "paused") =>
+			call<void>("PATCH", `/v1/tools/triggers/${encodeURIComponent(id)}`, {
+				state,
+			}),
+		removeTrigger: (id: string) =>
+			call<void>("DELETE", `/v1/tools/triggers/${encodeURIComponent(id)}`),
 	},
 	/** Org admins only: anyone else gets 403 `forbidden`. */
 	grants: {

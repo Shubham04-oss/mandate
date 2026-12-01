@@ -55,6 +55,7 @@ import type {
 	ToolAction,
 	ToolApp,
 	ToolAppMode,
+	ToolTrigger,
 } from "#/lib/api/index.ts";
 import type { EventSourceLike } from "#/lib/conversation-stream.ts";
 
@@ -1223,6 +1224,54 @@ const appState = (a: StandInApp): ToolApp => {
 	};
 };
 const appBySlug = (slug: string) => appCatalogue.find((a) => a.slug === slug);
+// Triggers (docs/tools.md 18.8): two Gmail types; the new-message one allowed, and Ada's set.
+const triggerTypesOf = (slug: string) =>
+	slug === "gmail"
+		? [
+				{
+					slug: "GMAIL_NEW_GMAIL_MESSAGE",
+					name: "New email",
+					description: "A new email arrives in the inbox.",
+					config: {
+						type: "object",
+						properties: {
+							labelIds: {
+								type: "string",
+								description: "Label to watch, such as INBOX",
+							},
+							query: {
+								type: "string",
+								description: "Only emails matching this search",
+							},
+						},
+					},
+				},
+				{
+					slug: "GMAIL_NEW_LABEL",
+					name: "New label",
+					description: "A label is created.",
+					config: { type: "object", properties: {} },
+				},
+			]
+		: [];
+const triggerAllowed = new Map<string, Set<string>>([
+	["gmail", new Set(["GMAIL_NEW_GMAIL_MESSAGE"])],
+]);
+const appTriggers: (ToolTrigger & { app: string })[] = [
+	{
+		id: "trg_ada_mail",
+		app: "gmail",
+		type: "GMAIL_NEW_GMAIL_MESSAGE",
+		name: "New email",
+		agent: "agt_ada",
+		state: "active",
+		run_mode: "read_only",
+		config: { labelIds: "INBOX", query: "from:clients" },
+		shared: false,
+		created_by: "mem_ada",
+	},
+];
+
 const composioGrantable = (tool: string) => {
 	const [prefix, slug, action, extra] = tool.split(".");
 	if (
@@ -2372,6 +2421,102 @@ const routes: [Method, RegExp, Handler][] = [
 			if (appConnections[i].owner !== viewer() && isMember())
 				return forbidden();
 			appConnections.splice(i, 1);
+			return json(204);
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/tools\/apps\/([^/?]+)\/triggers$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const slug = decodeURIComponent(m[1]);
+			const allowed = triggerAllowed.get(slug) ?? new Set();
+			return json(200, {
+				types: triggerTypesOf(slug).map((t) => ({
+					...t,
+					allowed: allowed.has(t.slug),
+				})),
+				triggers: appTriggers
+					.filter(
+						(t) => t.app === slug && (!isMember() || t.created_by === viewer()),
+					)
+					.map(({ app: _, ...t }) => t),
+			});
+		},
+	],
+	[
+		"PUT",
+		/^\/v1\/tools\/apps\/([^/?]+)\/triggers\/allowed$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const slug = decodeURIComponent(m[1]);
+			const types = Array.isArray(b.types) ? b.types.map(String) : [];
+			const known = new Set(triggerTypesOf(slug).map((t) => t.slug));
+			if (!appModes.has(slug) || !types.every((t) => known.has(t)))
+				return fail(400, "invalid_input", "Please check what you entered.");
+			triggerAllowed.set(slug, new Set(types));
+			for (const t of appTriggers.filter(
+				(t) => t.app === slug && !types.includes(t.type),
+			))
+				appTriggers.splice(appTriggers.indexOf(t), 1);
+			return json(200, { allowed: [...types].sort() });
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/tools\/apps\/([^/?]+)\/triggers$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			const slug = decodeURIComponent(m[1]);
+			const mode = appModes.get(slug);
+			const type = triggerTypesOf(slug).find((t) => t.slug === b.type);
+			if (!mode || !type || !triggerAllowed.get(slug)?.has(type.slug))
+				return fail(400, "invalid_input", "Please check what you entered.");
+			if (mode === "org" && isMember()) return forbidden();
+			if (!connectionFor(slug, mode))
+				return fail(409, "conflict", "Connect the app first.");
+			const t = {
+				id: `trg_${Math.random().toString(36).slice(2, 8)}`,
+				app: slug,
+				type: type.slug,
+				name: type.name,
+				agent: mode === "org" ? String(b.agent ?? "") : "agt_ada",
+				state: "active" as const,
+				run_mode: "read_only" as const,
+				config: (b.config ?? {}) as Record<string, unknown>,
+				shared: mode === "org",
+				created_by: viewer(),
+			};
+			if (mode === "org" && !t.agent)
+				return fail(400, "invalid_input", "Please check what you entered.");
+			appTriggers.push(t);
+			const { app: _, ...view } = t;
+			return json(201, view);
+		},
+	],
+	[
+		"PATCH",
+		/^\/v1\/tools\/triggers\/([^/?]+)$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			const t = appTriggers.find((t) => t.id === decodeURIComponent(m[1]));
+			if (!t) return fail(404, "not_found", "Not found.");
+			if (t.created_by !== viewer() && isMember()) return forbidden();
+			t.state = b.state === "paused" ? "paused" : "active";
+			return json(204);
+		},
+	],
+	[
+		"DELETE",
+		/^\/v1\/tools\/triggers\/([^/?]+)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const i = appTriggers.findIndex((t) => t.id === decodeURIComponent(m[1]));
+			if (i < 0) return fail(404, "not_found", "Not found.");
+			if (appTriggers[i].created_by !== viewer() && isMember())
+				return forbidden();
+			appTriggers.splice(i, 1);
 			return json(204);
 		},
 	],

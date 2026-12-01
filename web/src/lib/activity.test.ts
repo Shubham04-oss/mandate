@@ -22,6 +22,22 @@ const entry = (over: Partial<Activity>): Activity => ({
 });
 
 describe("activityRow", () => {
+	it("says when a trigger or a schedule started the call", () => {
+		expect(activityRow(entry({ started_by: "trigger" })).detail).toBe(
+			"For Ada · Started by a trigger",
+		);
+		expect(
+			activityRow(
+				entry({
+					decision: "refuse",
+					reason: "no_grant",
+					started_by: "schedule",
+				}),
+			).detail,
+		).toBe("no_grant · Started by a schedule");
+		expect(activityRow(entry({ started_by: null })).detail).toBe("For Ada");
+	});
+
 	it("describes a run as done, for the member", () => {
 		expect(activityRow(entry({}))).toMatchObject({
 			kind: "done",

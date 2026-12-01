@@ -330,3 +330,60 @@ export const kindLabel: Record<GrantPrincipal["kind"], string> = {
 	team: "Team",
 	agent: "Agent",
 };
+
+/** One field of a trigger's config form, read from the type's JSON Schema. */
+export type ConfigField = {
+	name: string;
+	title: string;
+	description: string;
+	kind: "text" | "number" | "boolean";
+	required: boolean;
+};
+
+/**
+ * The simple fields of a trigger type's config schema: text, numbers and yes/no, required ones
+ * first. Anything nested is left out; Composio checks the config when the trigger is set.
+ */
+export function configFields(schema: unknown): ConfigField[] {
+	if (!schema || typeof schema !== "object") return [];
+	const s = schema as { properties?: unknown; required?: unknown };
+	const props =
+		s.properties && typeof s.properties === "object"
+			? (s.properties as Record<string, Record<string, unknown>>)
+			: {};
+	const required = new Set(
+		Array.isArray(s.required) ? s.required.map(String) : [],
+	);
+	const out: ConfigField[] = [];
+	for (const [name, p] of Object.entries(props)) {
+		const type = p && typeof p === "object" ? p.type : undefined;
+		const kind =
+			type === "string"
+				? "text"
+				: type === "number" || type === "integer"
+					? "number"
+					: type === "boolean"
+						? "boolean"
+						: null;
+		if (!kind) continue;
+		out.push({
+			name,
+			title: typeof p.title === "string" ? p.title : name,
+			description: typeof p.description === "string" ? p.description : "",
+			kind,
+			required: required.has(name),
+		});
+	}
+	return out.sort((a, b) => Number(b.required) - Number(a.required));
+}
+
+/** A trigger's config in one short line: `labelIds INBOX, query from:clients`. */
+export function configSummary(config: Record<string, unknown>): string {
+	const line = Object.entries(config)
+		.filter(
+			([, v]) => ["string", "number", "boolean"].includes(typeof v) && v !== "",
+		)
+		.map(([k, v]) => `${k} ${String(v)}`)
+		.join(", ");
+	return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+}
