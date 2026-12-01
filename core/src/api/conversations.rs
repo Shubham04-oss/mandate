@@ -1208,10 +1208,13 @@ async fn conversation_json(tx: &mut Tx, id: Uuid) -> Result<Value, sqlx::Error> 
            'channel', c.channel, \
            'continued_from', case when h.id is null then null \
              else json_build_object('id', h.id, 'channel', h.channel) end, \
+           'started_by', case when r.trigger is not null then 'trigger' \
+             when r.schedule is not null then 'schedule' end, \
            'created_at', to_char(c.created_at at time zone 'utc', {TS}), \
            'updated_at', to_char(c.updated_at at time zone 'utc', {TS})) \
          from conversations c left join conversations h \
            on h.tenant_id = c.tenant_id and h.id = c.handoff_from \
+         left join schedule_runs r on r.tenant_id = c.tenant_id and r.id = c.schedule_run \
          where c.tenant_id = current_setting('mandate.tenant', true) and c.id = $1"
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(q))
