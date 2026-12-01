@@ -215,10 +215,16 @@ export type ConversationState =
 	| "expired"
 	| "idle"
 	| "failed";
+/** Where a conversation happens (core/src/channels `ChannelKind`). */
+export type ChannelKind = "web" | "slack" | "whatsapp" | "sms";
 export type Conversation = {
 	id: string;
 	title: string;
 	state: ConversationState;
+	/** The web replies only to its own; one in another channel is continued here instead. */
+	channel: ChannelKind;
+	/** The conversation this one continues, or null. */
+	continued_from: { id: string; channel: ChannelKind } | null;
 	created_at: string;
 	updated_at: string;
 };
@@ -355,6 +361,10 @@ export type ErrorCode =
 	| "internal"
 	// Apps aren't set up, or Composio could not be reached (core/src/api/tools.rs).
 	| "unavailable"
+	// A reply from the web to another channel's conversation; continuing it to a channel that isn't
+	// built yet (core/src/api/conversations.rs).
+	| "other_channel"
+	| "handoff_unavailable"
 	// Not a contract code: the request never reached the core.
 	| "unreachable";
 
@@ -374,6 +384,8 @@ const contractCodes = new Set<string>([
 	"conflict",
 	"internal",
 	"unavailable",
+	"other_channel",
+	"handoff_unavailable",
 ]);
 
 export class ApiError extends Error {
@@ -840,6 +852,17 @@ export const api = {
 			),
 		cancel: (id: string) =>
 			call<void>("POST", `/v1/conversations/${encodeURIComponent(id)}/cancel`),
+		/**
+		 * A new web conversation with your own agent that carries this one on, linked back to it.
+		 * 404 `not_found` unless you started it, or took part in it in a shared channel; 403
+		 * `no_access` with no agent yet.
+		 */
+		continue: (id: string) =>
+			call<{ conversation: string }>(
+				"POST",
+				`/v1/conversations/${encodeURIComponent(id)}/continue`,
+				{ channel: "web" },
+			),
 	},
 	/** Composio apps (docs/tools.md 18.4). 503 `unavailable` when apps aren't set up. */
 	tools: {

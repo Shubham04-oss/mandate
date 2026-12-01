@@ -29,6 +29,8 @@ const long: Conversation = {
 	title:
 		"Search the web: what is the latest status of the launch and who owns it",
 	state: "idle",
+	channel: "web",
+	continued_from: null,
 	created_at: "2026-12-01T10:00:00Z",
 	updated_at: "2026-12-01T10:00:00Z",
 };
