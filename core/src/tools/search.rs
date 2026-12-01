@@ -105,13 +105,17 @@ impl WebSearch {
             span.record("outcome", "limit");
             return Err(ToolError::Refused("limit"));
         }
-        // No credentials or personal data leave in a query; a block sends nothing.
-        if guard::screen(self.guard.as_ref(), &a.query).await.is_err() {
-            span.record("outcome", "guard_blocked");
-            return Err(ToolError::Refused("guard_blocked"));
-        }
+        // No credentials or personal data leave in a query: a block sends nothing, a mask sends
+        // only the masked query.
+        let query = match guard::screen(self.guard.as_ref(), &a.query).await {
+            Ok(masked) => masked.unwrap_or(a.query),
+            Err(_) => {
+                span.record("outcome", "guard_blocked");
+                return Err(ToolError::Refused("guard_blocked"));
+            }
+        };
         let max = a.max_results.unwrap_or(DEFAULT_RESULTS);
-        let found = self.backend.search(&a.query, max).await.inspect_err(|_| {
+        let found = self.backend.search(&query, max).await.inspect_err(|_| {
             span.record("outcome", "error");
         })?;
         let results: Vec<Value> = found

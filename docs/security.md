@@ -24,7 +24,7 @@
 6. **Grants expire.** Time-boxed access is a grant with an expiry evaluated at decision time.
 7. **Everything decided is audited.** Allowed, asked, refused, approved by whom, with the grant used.
 8. **Guard what leaves.** Answers and agent-to-agent messages pass the output guard before they are
-   posted or sent.
+   posted or sent. Where the guardrail only masked personal data, only its masked copy leaves.
 9. **Policy changes are proven.** Cedar SymCC checks every change to policies in CI; a change that
    widens access needs explicit approval from the policy's owner.
 10. **Outbound HTTP** from the core only to allowlisted hosts, with resolved addresses checked
@@ -277,7 +277,9 @@ The core is in front of every channel and behind it ([channels.md](channels.md) 
   types are refused, not passed) passes the output guard; a stream or an edited message is guarded
   whole, at most once a second. A block or a guard error withholds it (fail closed): the guard's
   notice takes its place, nothing more of it is sent, and the withholding is audited and published
-  in one transaction.
+  in one transaction. Where the guardrail only masked (every match `ANONYMIZED`, no block, no topic,
+  one masked text back; anything else is a block), only the masked copy is sent, never the
+  original, and audited `masked` by hash (ORY-143).
 - **Tokens.** Each workspace's bot token lives in Secrets Manager under the environment's prefix and
   KMS key, is cached at most 5 minutes, and is used for one call at a time; `Secret` prints
   `[redacted]`. Uninstalling or removing an installation turns it off in the transaction that
@@ -329,7 +331,7 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   in a shared space with `memory.spaces` on.
 - **Memory writes are screened, fail closed.** Every saved text passes the injection screen (the
   `PROMPT_ATTACK` guardrail, source `INPUT`) and the output guard (credentials, personal data); a
-  block, an error or a timeout writes nothing. Recalled memory reaches eve only as a tool result,
+  block, a mask, an error or a timeout writes nothing. Recalled memory reaches eve only as a tool result,
   marked as information.
 - **Forgetting asks and is immediate.** `memory.forget` is a Delete, so it always asks, even under a
   standing grant. Recall stops at the commit that publishes `memory.removed.v1`; `memory-purge`
@@ -365,7 +367,7 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   speaker, a scheduled run, a member who turned requests off, a third hop, a repeat and an eleventh
   ask in an hour are refused before anything is stored.
 - **Questions and answers are screened, fail closed.** Both pass the injection screen and the
-  output guard before they are stored; a block or an error stores nothing. A card's preview and the
+  output guard before they are stored; a block, a mask or an error stores nothing. A card's preview and the
   email name only who asked; the question shows on the asked member's own DM card and on the web.
 - **Answers go to the asker.** An answer reaches the asker alone unless the asked member chose the
   thread; in a shared space the wake carries no `asker` answer text, and `pending.get` withholds it

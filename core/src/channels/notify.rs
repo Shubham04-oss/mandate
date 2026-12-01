@@ -229,7 +229,11 @@ impl Cards {
         if a.args.to_string().chars().count() > SUMMARY_CHARS {
             summary.push('…');
         }
-        screen(self.guard.as_ref(), &summary).await.ok()?;
+        // A masked summary shows only the masked copy.
+        let summary = screen(self.guard.as_ref(), &summary)
+            .await
+            .ok()?
+            .unwrap_or(summary);
         Some(CardDetail {
             tool: a.tool.to_string(),
             args_summary: summary,

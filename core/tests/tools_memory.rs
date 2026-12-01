@@ -133,14 +133,14 @@ struct Fixed(Result<Verdict, ()>);
 #[async_trait]
 impl Screen for Fixed {
     async fn check(&self, _: &str) -> Result<Verdict, GuardError> {
-        self.0.map_err(|_| GuardError("down".into()))
+        self.0.clone().map_err(|_| GuardError("down".into()))
     }
 }
 
 #[async_trait]
 impl Guard for Fixed {
     async fn check(&self, _: &str) -> Result<Verdict, GuardError> {
-        self.0.map_err(|_| GuardError("down".into()))
+        self.0.clone().map_err(|_| GuardError("down".into()))
     }
 }
 

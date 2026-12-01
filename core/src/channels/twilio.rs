@@ -1031,12 +1031,20 @@ impl TwilioProxy {
             ("Body".to_owned(), text.clone()),
         ];
         let mut outcome = "sent";
-        if !text.trim().is_empty()
-            && let Err(reason) = screen(self.guard.as_ref(), &text).await
-        {
-            self.withhold(kind, &live, reason, &text).await?;
-            form[2].1 = NOTICE.to_owned();
-            outcome = "withheld";
+        if !text.trim().is_empty() {
+            match screen(self.guard.as_ref(), &text).await {
+                Ok(None) => {}
+                Ok(Some(masked)) => {
+                    self.audit(kind, &live, None, &text).await?;
+                    form[2].1 = masked;
+                    outcome = "masked";
+                }
+                Err(reason) => {
+                    self.withhold(kind, &live, reason, &text).await?;
+                    form[2].1 = NOTICE.to_owned();
+                    outcome = "withheld";
+                }
+            }
         }
         let path = messages_path(&self.twilio.config);
         let (status, answer) = self.twilio.api.post(&path, &form).await?;
@@ -1067,26 +1075,45 @@ impl TwilioProxy {
             "guard_blocked" => WithheldReason::GuardBlocked,
             _ => WithheldReason::GuardError,
         };
+        self.audit(kind, live, Some(reason), text).await
+    }
+
+    /// The guard's audit row, by the text's hash only: withheld with `reason` (and
+    /// `message.withheld.v1` in the same transaction), or masked if `None`.
+    async fn audit(
+        &self,
+        kind: ChannelKind,
+        live: &LiveThread,
+        reason: Option<WithheldReason>,
+        text: &str,
+    ) -> Result<(), StoreError> {
         let mut tx = self.store.begin(&live.tenant).await?;
         let entry = AuditEntry {
             agent: live.agent.clone(),
             member: live.member.clone(),
             tool: ToolId::parse("guard.output")?,
             args_hash: args_hash(&Value::String(text.to_owned())),
-            decision: "withheld".into(),
-            reason: Some(reason.as_str().to_owned()),
+            decision: if reason.is_some() {
+                "withheld"
+            } else {
+                "masked"
+            }
+            .into(),
+            reason: reason.map(|r| r.as_str().to_owned()),
             approval_id: None,
             approved_by: None,
         };
         store::audit_in(&mut tx, &entry, Some(&live.space)).await?;
-        let event = Event::MessageWithheld {
-            agent: live.agent.clone(),
-            kind,
-            reason,
-            member: Some(live.member.clone()),
-            conversation: live.conversation,
-        };
-        events::publish(&mut tx, event).await?;
+        if let Some(reason) = reason {
+            let event = Event::MessageWithheld {
+                agent: live.agent.clone(),
+                kind,
+                reason,
+                member: Some(live.member.clone()),
+                conversation: live.conversation,
+            };
+            events::publish(&mut tx, event).await?;
+        }
         tx.commit().await?;
         Ok(())
     }
