@@ -27,6 +27,7 @@ import {
 	HeaderActions,
 	NeedsYouAction,
 } from "#/components/app/header-actions.tsx";
+import { HeaderBar } from "#/components/app/header-bar.tsx";
 import { HeaderSlot } from "#/components/app/header-slot.tsx";
 import { useLiveRefresh } from "#/components/app/live-refresh.ts";
 import { PersonAvatar } from "#/components/auth/parts.tsx";
@@ -410,7 +411,9 @@ function PageTitle({
 }) {
 	if (!chat)
 		return (
-			<h1 className="m-0 font-label text-body text-foreground">{title}</h1>
+			<h1 className="m-0 truncate font-label text-body text-foreground">
+				{title}
+			</h1>
 		);
 	return (
 		<>
@@ -997,8 +1000,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 				</nav>
 
 				<div className="flex min-h-0 min-w-0 flex-1 flex-col">
-					<header className="relative flex h-12 flex-none items-center justify-center bg-background">
-						<div className="absolute top-2 left-2 split:hidden">
+					<HeaderBar
+						menu={
 							<HeaderMenu
 								me={me}
 								items={items}
@@ -1007,7 +1010,21 @@ export function AppShell({ children }: { children: ReactNode }) {
 								onApps={() => showSettings("tools")}
 								onSettings={() => setSettings(true)}
 							/>
-						</div>
+						}
+						actions={
+							<>
+								{/* what needs you sits at the top of the right sidebar; phones, without one, keep it here */}
+								<HeaderActions>
+									<NeedsYouAction
+										waiting={waiting}
+										requests={asking}
+										handoffs={handoffs}
+									/>
+								</HeaderActions>
+								<PersonAvatar person={me.person} className="size-7" />
+							</>
+						}
+					>
 						{panel ? (
 							// the chat's title over the chat, the panel's tabs over the panel
 							<div className="flex h-full w-full min-w-0 items-end pr-28 split:pl-2">
@@ -1029,23 +1046,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 						) : (
 							<PageTitle title={title} chat={inChat} slot={setSlot} />
 						)}
-						<div className="absolute top-2 right-3 flex items-center gap-2">
-							{/* what needs you sits at the top of the right sidebar; phones, without one, keep it here */}
-							<div className="split:hidden">
-								<HeaderActions>
-									<NeedsYouAction
-										waiting={waiting}
-										requests={asking}
-										handoffs={handoffs}
-									/>
-								</HeaderActions>
-							</div>
-							<PersonAvatar
-								person={me.person}
-								className="size-7 split:hidden"
-							/>
-						</div>
-					</header>
+					</HeaderBar>
 					<main
 						className={`relative mx-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto rounded-t-[17px] bg-canvas pb-[env(safe-area-inset-bottom)] shadow-[inset_0_0_0_1px_var(--canvas-edge)] split:mx-0`}
 					>
