@@ -5,12 +5,14 @@ import { RowItem } from "#/components/app/row-item.tsx";
 import type { Conversation } from "#/lib/api/index.ts";
 import {
 	applyEvent,
+	currentAsks,
 	elapsed,
 	emptyView,
 	shownState,
 } from "#/lib/conversation.ts";
 import { type Listening, listen } from "#/lib/conversation-stream.ts";
-import { stepWords, unwatchedRunning, workingCandidates } from "./briefing.ts";
+import { runLine, runState } from "#/lib/run-state.ts";
+import { unwatchedRunning, workingCandidates } from "./briefing.ts";
 import { CardNote, cardLink, HomeCard } from "./home-card.tsx";
 
 const running = (state: Conversation["state"]) =>
@@ -130,14 +132,18 @@ function WorkingRow({
 	const start = useTurnStart(c, view.lines, settled);
 	const now = useNow(on);
 	if (!on) return null;
+	const run = runState(state, {
+		steps: view.steps,
+		asks: currentAsks(view),
+	});
 	return (
 		<li>
 			<RowItem
 				row={{
 					id: c.id,
-					kind: state,
+					kind: run.state,
 					title: c.title,
-					detail: `${agent} · ${stepWords(state, view.steps)}`,
+					detail: `${agent} · ${runLine(run)}`,
 					when: elapsed(now - start),
 					conversationId: c.id,
 				}}
@@ -157,14 +163,15 @@ function ListedRow({
 	conversation: Conversation;
 	agent: string;
 }) {
+	const run = runState(c.state);
 	return (
 		<li>
 			<RowItem
 				row={{
 					id: c.id,
-					kind: c.state,
+					kind: run.state,
 					title: c.title,
-					detail: `${agent} · ${stepWords(c.state, [])}`,
+					detail: `${agent} · ${runLine(run)}`,
 					when: "",
 					conversationId: c.id,
 				}}

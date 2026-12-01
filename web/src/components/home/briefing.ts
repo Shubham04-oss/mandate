@@ -4,12 +4,7 @@ import {
 	foldActivity,
 	phrase,
 } from "#/lib/activity.ts";
-import type {
-	Activity,
-	Conversation,
-	ConversationState,
-} from "#/lib/api/index.ts";
-import { type Step, thinkingLabel } from "#/lib/conversation.ts";
+import type { Activity, Conversation } from "#/lib/api/index.ts";
 import type { HomeScope } from "#/lib/preferences.ts";
 
 /** Me is what agents did for you; Whole org is everything the core shows an owner or admin. */
@@ -213,12 +208,4 @@ export function unwatchedRunning(
 	return list
 		.filter((c) => !c.archived && running(c) && !watched.includes(c))
 		.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
-}
-
-/** What a running chat is doing, in the chat's own words. */
-export function stepWords(
-	state: ConversationState,
-	steps: Pick<Step, "tool" | "status">[],
-): string {
-	return state === "waiting" ? "Waiting for your OK" : thinkingLabel(steps);
 }

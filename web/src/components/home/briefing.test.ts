@@ -5,7 +5,6 @@ import {
 	greeting,
 	inScope,
 	orgWaiting,
-	stepWords,
 	todayCounts,
 	unwatchedRunning,
 	workingCandidates,
@@ -270,17 +269,5 @@ describe("Working now's chats", () => {
 			"w5",
 			"w4",
 		]);
-	});
-});
-
-describe("a running chat's line", () => {
-	it("says the step under way, or that it waits for your OK", () => {
-		expect(
-			stepWords("working", [{ tool: "web.read_page", status: "running" }]),
-		).toBe("Reading a web page");
-		expect(stepWords("working", [])).toBe("Thinking");
-		expect(
-			stepWords("waiting", [{ tool: "web.submit_form", status: "requested" }]),
-		).toBe("Waiting for your OK");
 	});
 });

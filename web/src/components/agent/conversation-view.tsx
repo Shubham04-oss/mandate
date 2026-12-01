@@ -30,6 +30,7 @@ import {
 import { Message, MessageContent } from "#/components/ai-elements/message.tsx";
 import { isOpenPart, Tool, ToolRun } from "#/components/ai-elements/tool.tsx";
 import { InHeader } from "#/components/app/header-slot.tsx";
+import { RunStateBadge } from "#/components/app/run-state-badge.tsx";
 import { AgentMark } from "#/components/icons/agent-mark.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
@@ -83,6 +84,7 @@ import {
 	toolsExpanded,
 	writePref,
 } from "#/lib/preferences.ts";
+import { type RunStatus, runState } from "#/lib/run-state.ts";
 import { sourcesOf } from "#/lib/sources.ts";
 
 /**
@@ -211,7 +213,14 @@ export function ConversationView({
 			>
 				{/* the chat's title and switcher sit in the app's header, so the chat is only the chat */}
 				<InHeader>
-					<Switcher current={conversation} conversations={conversations} />
+					<Switcher
+						current={conversation}
+						conversations={conversations}
+						status={runState(state, {
+							steps: view.steps,
+							asks: currentAsks(view),
+						})}
+					/>
 				</InHeader>
 				{/* only the messages scroll; the switcher and the composer stay put */}
 				<ChatScroll>
@@ -432,9 +441,12 @@ function MessagePart({
 export function Switcher({
 	current,
 	conversations,
+	status,
 }: {
 	current: Conversation;
 	conversations: Conversation[];
+	/** How this chat's run stands, in the words Home and Activity use. */
+	status?: RunStatus;
 }) {
 	const router = useRouter();
 	const [renaming, setRenaming] = useState(false);
@@ -517,6 +529,7 @@ export function Switcher({
 					</DropdownMenuContent>
 				</DropdownMenu>
 			)}
+			{status ? <RunStateBadge status={status} className="px-1" /> : null}
 			{current.started_by ? (
 				<span className="truncate text-meta text-muted-foreground">
 					{current.started_by === "trigger"

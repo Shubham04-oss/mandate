@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import type { ReactNode } from "react";
+import { runMarks } from "#/components/app/run-state-badge.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import {
 	Item,
@@ -10,6 +10,7 @@ import {
 	ItemMedia,
 	ItemTitle,
 } from "#/components/ui/item.tsx";
+import { type RunState, runStateWords } from "#/lib/run-state.ts";
 
 export type Row = {
 	id: string;
@@ -23,15 +24,28 @@ export type Row = {
 	approvalId?: string;
 };
 
-// Bare status marks, nothing behind them: how each row stands, in its own colour.
-const marks: Record<string, ReactNode> = {
-	working: <StatusMark mark="working" size={18} />,
-	waiting: <StatusMark mark="needs-you" size={18} />,
-	asked: <StatusMark mark="idle" size={18} />,
-	done: <StatusMark mark="done" size={18} />,
-	approved: <StatusMark mark="done" size={18} />,
-	refused: <StatusMark mark="failed" size={18} />,
+// Each row kind as a run state, so a row's mark says the same word as the chat and Home.
+const rowStates: Record<string, RunState> = {
+	running: "running",
+	"waiting-you": "waiting-you",
+	"waiting-others": "waiting-others",
+	done: "done",
+	failed: "failed",
+	stopped: "stopped",
+	// Activity's kinds
+	approved: "done",
+	refused: "failed",
+	waiting: "waiting-you",
 };
+
+/** A row's bare status mark, named with its run-state word; an old ask of unknown outcome stays quiet. */
+function RowMark({ kind }: { kind: string }) {
+	if (kind === "asked") return <StatusMark mark="idle" size={18} />;
+	const s = rowStates[kind];
+	return s ? (
+		<StatusMark mark={runMarks[s]} label={runStateWords[s]} size={18} />
+	) : null;
+}
 
 /** One line of what happened: a link when it opens a conversation or an approval, otherwise a row. */
 export function RowItem({ row }: { row: Row }) {
@@ -57,7 +71,9 @@ export function RowItem({ row }: { row: Row }) {
 					"transition-[background-color] duration-140 ease-finish hover:bg-state-hover",
 			)}
 		>
-			<ItemMedia>{marks[row.kind]}</ItemMedia>
+			<ItemMedia>
+				<RowMark kind={row.kind} />
+			</ItemMedia>
 			<ItemContent className="min-w-0 gap-0.5">
 				<ItemTitle className="block w-full truncate font-label text-foreground text-ui">
 					{row.title}
