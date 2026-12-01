@@ -435,13 +435,17 @@ mediates every call; eve holds no AWS credentials and calls none of these.
 
 - **Who may start one.** `POST /v1/conversations` with an `agent` id starts a chat with that agent
   only if the caller may use it now, by the rule the gate applies (`store::may_use_agent`): a bot of
-  a team they belong to (or their own operator), read in the request's transaction. Another
-  tenant's agent or a malformed id is 404; a disabled (paused) one is 403 `agent_paused`; anyone
-  else's is 403 `no_access`. A refusal creates nothing and calls eve for nothing. Without `agent`
-  the chat speaks to the caller's personal operator, as before.
+  a team they belong to (or their own operator), read in the request's transaction. Anything else
+  (another member's or team's agent, another tenant's, a missing or malformed id, a paused bot of a
+  team they are not in) is the same 403 `no_access`, so a probe learns nothing; only someone who
+  could use a paused bot gets 403 `agent_paused`. A refusal creates nothing and calls eve for
+  nothing. Without `agent` the chat speaks to the caller's personal operator, as before.
 - **The chat keeps its agent.** Every turn speaks as the conversation's stored agent, never one a
   message names. Each new message re-checks the rule in the transaction that logs it, so a member
   who left the team, or a bot paused since, gets the same 403 and nothing is logged or sent to eve.
+- **Continuing keeps the agent.** `continue` on a web chat opens the new chat with the same agent,
+  under the same rule in the transaction that writes it: a bot chat's note never reaches the
+  member's own operator, and someone who left the team is refused with nothing opened.
 - **Nothing new decides.** The bot's turns use the bot's and its team's grants, record the speaker
   per turn, and ask the team's approvers, never the requester, exactly as for a Slack thread: the
   gate, `ask` and the `decider!` rule are unchanged. Reads add the agent's id and display name.

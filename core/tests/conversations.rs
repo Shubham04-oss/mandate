@@ -4084,8 +4084,8 @@ async fn a_bot_chat_is_refused_to_anyone_who_may_not_use_the_bot() {
     for (tenant, member, agent, want, code) in [
         (&t, "bob", "eng-bot", StatusCode::FORBIDDEN, "no_access"),
         (&t, "bob", "ann-op", StatusCode::FORBIDDEN, "no_access"),
-        (&other, "ann", "eng-bot", StatusCode::NOT_FOUND, "not_found"),
-        (&t, "ann", "../x", StatusCode::NOT_FOUND, "not_found"),
+        (&other, "ann", "eng-bot", StatusCode::FORBIDDEN, "no_access"),
+        (&t, "ann", "../x", StatusCode::FORBIDDEN, "no_access"),
     ] {
         let (status, body) = start_with(&h, tenant, member, agent).await;
         assert_eq!(
@@ -4257,4 +4257,101 @@ async fn a_bot_chat_keeps_its_bot_and_refuses_a_member_who_left_or_a_paused_bot(
     assert_eq!(body["error"]["code"], "agent_paused");
     assert_eq!((h.event_count(&t).await, commands(&h)), (events, sent));
     assert_eq!(h.state(&t, &id).await, "idle");
+}
+
+/// The agent a conversation speaks to, read from its row.
+async fn agent_of(h: &Harness, t: &TenantId, id: &str) -> String {
+    let mut tx = h.store.begin(t).await.unwrap();
+    sqlx::query_scalar("select agent from conversations where id = $1::uuid")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn continuing_a_bot_chat_keeps_the_bot_and_refuses_a_member_who_left() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    team_bot(&t, &["ann"]).await;
+    turn(&h.fake, 0, "hi bot", "Secret team plan");
+    let (_, body) = start_with(&h, &t, "ann", "eng-bot").await;
+    let source = Uuid::parse_str(body["id"].as_str().unwrap()).unwrap();
+    h.settle(&t, &source.to_string()).await;
+    let web = json!({ "channel": "web" });
+
+    // Still in the team: the new chat speaks to the bot, never to her own operator.
+    let before = h.fake.seen().len();
+    let (status, body) = continue_on(&h, &t, "ann", source, web.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["conversation"].as_str().unwrap().to_owned();
+    assert_eq!(agent_of(&h, &t, &id).await, "eng-bot");
+    for s in &h.fake.seen()[before..] {
+        assert_eq!(assertion_of(s).agent.as_str(), "eng-bot");
+    }
+    h.settle(&t, &id).await;
+
+    // Left the team: refused, nothing opened, eve never called, no note anywhere.
+    sqlx::query("delete from team_members where tenant_id = $1 and member_id = 'ann'")
+        .bind(t.as_str())
+        .execute(&common::admin_pool().await)
+        .await
+        .unwrap();
+    let (count, sent) = (conversation_count(&h, &t).await, commands(&h));
+    let (status, body) = continue_on(&h, &t, "ann", source, web).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], "no_access");
+    assert_eq!(
+        (conversation_count(&h, &t).await, commands(&h)),
+        (count, sent)
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn probing_a_bot_you_may_not_use_reads_like_a_missing_one() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    team_bot(&t, &["ann"]).await;
+    sqlx::query("update agents set disabled = true where tenant_id = $1 and id = 'eng-bot'")
+        .bind(t.as_str())
+        .execute(&common::admin_pool().await)
+        .await
+        .unwrap();
+    let paused = start_with(&h, &t, "bob", "eng-bot").await;
+    let missing = start_with(&h, &t, "bob", "no-such-bot").await;
+    assert_eq!(paused.0, StatusCode::FORBIDDEN);
+    assert_eq!(paused.1["error"]["code"], "no_access");
+    assert_eq!(paused, missing);
+    // Only someone who may use it learns it is paused.
+    let (status, body) = start_with(&h, &t, "ann", "eng-bot").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], "agent_paused");
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_bot_chat_stays_private_to_the_member_who_started_it() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    team_bot(&t, &["ann", "bob"]).await;
+    turn(&h.fake, 0, "hi bot", "Hello from Eng");
+    let (_, body) = start_with(&h, &t, "ann", "eng-bot").await;
+    let id = body["id"].as_str().unwrap().to_owned();
+    h.settle(&t, &id).await;
+    let bob = h.app(&t, "bob").await;
+    let (status, list) = call(&bob, "GET", "/v1/conversations", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["items"], json!([]));
+    for path in [
+        format!("/v1/conversations/{id}"),
+        format!("/v1/conversations/{id}/events"),
+    ] {
+        let (status, _) = call(&bob, "GET", &path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
 }

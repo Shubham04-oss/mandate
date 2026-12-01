@@ -1552,7 +1552,7 @@ async fn start(
     let agent = match &body.agent {
         None => personal_agent(&mut tx, &session.member).await?,
         Some(raw) => {
-            let agent = AgentId::parse(raw).map_err(|_| ApiError::not_found())?;
+            let agent = AgentId::parse(raw).map_err(|_| NOT_YOUR_AGENT)?;
             usable(&mut tx, &session.member, &agent).await?;
             agent
         }
@@ -1610,21 +1610,25 @@ async fn personal_agent(tx: &mut Tx, member: &MemberId) -> Result<AgentId, ApiEr
 }
 
 /// The caller may speak to `agent` now: their own operator or a bot of a team they belong to, the
-/// rule the gate applies (`store::may_use_agent`). Another tenant's is 404; a disabled one
-/// `agent_paused`, anyone else's `no_access`.
+/// rule the gate applies (`store::may_use_agent`). Anything else, in this tenant or not, is
+/// `no_access` alike; only someone who could use it learns it is paused (`agent_paused`).
 async fn usable(tx: &mut Tx, member: &MemberId, agent: &AgentId) -> Result<(), ApiError> {
-    let disabled: Option<bool> = sqlx::query_scalar(
-        "select disabled from agents where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+    if store::may_use_agent(tx, member, agent).await? {
+        return Ok(());
+    }
+    // The same rule without `not disabled`: told apart only for the agent's own people.
+    let paused: bool = sqlx::query_scalar(
+        "select exists (select 1 from agents g where g.id = $1 and g.disabled \
+           and g.tenant_id = current_setting('mandate.tenant', true) \
+           and (g.owner_member = $2 or exists (select 1 from team_members tm \
+             where tm.tenant_id = current_setting('mandate.tenant', true) \
+             and tm.team_id = g.owner_team and tm.member_id = $2)))",
     )
     .bind(agent.as_str())
-    .fetch_optional(&mut **tx)
+    .bind(member.as_str())
+    .fetch_one(&mut **tx)
     .await?;
-    match disabled {
-        None => Err(ApiError::not_found()),
-        Some(true) => Err(AGENT_PAUSED),
-        Some(false) if store::may_use_agent(tx, member, agent).await? => Ok(()),
-        Some(false) => Err(NOT_YOUR_AGENT),
-    }
+    Err(if paused { AGENT_PAUSED } else { NOT_YOUR_AGENT })
 }
 
 /// Opens eve's session for a web conversation already committed (row, first message at `seq`,
@@ -1953,8 +1957,10 @@ async fn handoff_note(
 }
 
 /// `continue`: the source's owner, or a participant in its channel space, continues it in a new
-/// conversation. Only the web is a target so far: a new web conversation with the member's own
-/// operator, opened like `start` with a note that summarizes the source, linked by `handoff_from`.
+/// conversation. Only the web is a target so far: a new web conversation, opened like `start` with
+/// a note that summarizes the source, linked by `handoff_from`. A web source keeps its agent, so a
+/// team bot's chat never lands with the member's own operator (ORY-194); another channel's goes to
+/// the member's own operator.
 async fn continue_on(
     State(api): State<Arc<ApiState>>,
     Extension(s): Extension<Arc<Conversations>>,
@@ -1964,8 +1970,8 @@ async fn continue_on(
 ) -> Result<Response, ApiError> {
     let source = conversation_id(&raw)?;
     let mut tx = api.store.begin(&session.tenant).await?;
-    let row: Option<(String, String)> = sqlx::query_as(
-        "select c.channel, c.title from conversations c \
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        "select c.channel, c.title, c.agent from conversations c \
          where c.tenant_id = current_setting('mandate.tenant', true) and c.id = $1 \
          and (c.member = $2 or (c.space is not null and exists (select 1 from conversation_turns t \
            where t.tenant_id = c.tenant_id and t.conversation = c.id and t.member = $2)))",
@@ -1974,7 +1980,7 @@ async fn continue_on(
     .bind(session.member.as_str())
     .fetch_optional(&mut *tx)
     .await?;
-    let (from, title) = row.ok_or(ApiError::not_found())?;
+    let (from, title, source_agent) = row.ok_or(ApiError::not_found())?;
     let from = match from.as_str() {
         "web" => ChannelKind::Web,
         "slack" => ChannelKind::Slack,
@@ -1985,7 +1991,13 @@ async fn continue_on(
     if body.channel != ChannelKind::Web {
         return Err(HANDOFF_UNAVAILABLE);
     }
-    let agent = personal_agent(&mut tx, &session.member).await?;
+    let agent = if from == ChannelKind::Web {
+        let agent = AgentId::parse(&source_agent).map_err(|_| ApiError::internal())?;
+        usable(&mut tx, &session.member, &agent).await?;
+        agent
+    } else {
+        personal_agent(&mut tx, &session.member).await?
+    };
     drop(tx);
     let key = format!("conversation-start:{}:{}", session.tenant, session.member);
     if let Some(secs) = ratelimit::hit(
@@ -2009,6 +2021,8 @@ async fn continue_on(
         t => t.chars().take(80).collect(),
     };
     let mut tx = api.store.begin(&session.tenant).await?;
+    // Checked again where the row is written: someone removed meanwhile opens nothing.
+    usable(&mut tx, &session.member, &agent).await?;
     sqlx::query(
         "insert into conversations (tenant_id, id, member, agent, eve_session, title, state, handoff_from) \
          values (current_setting('mandate.tenant'), $1, $2, $3, '', $4, 'working', $5)",
