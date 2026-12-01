@@ -1,6 +1,6 @@
 import type { Activity, Approval } from "#/lib/api/index.ts";
 import { actionWords, composioApp } from "#/lib/grants.ts";
-import { type Clock, formatWhen } from "#/lib/preferences.ts";
+import { type Clock, formatTime, formatWhen } from "#/lib/preferences.ts";
 import { lower, toolWords } from "#/lib/tool-words.ts";
 
 /** How a tool reads in a sentence, for what happened and for what was only tried. */
@@ -96,15 +96,22 @@ export function activityRow(
 	a: Activity,
 	clock: Clock = "system",
 	now = new Date(),
+	/** The viewer's member id, so their own approval reads "You approved". */
+	me?: string,
 ): ActivityRow {
-	const row = baseRow(a, clock, now);
+	const row = baseRow(a, clock, now, me);
 	const origin = a.started_by ? startedBy[a.started_by] : null;
 	return origin
 		? { ...row, detail: row.detail ? `${row.detail} · ${origin}` : origin }
 		: row;
 }
 
-function baseRow(a: Activity, clock: Clock, now: Date): ActivityRow {
+function baseRow(
+	a: Activity,
+	clock: Clock,
+	now: Date,
+	me?: string,
+): ActivityRow {
 	const p = phrase(a.tool);
 	const name = agentName(a.agent);
 	// the time today, the date before that, as Activity shows it
@@ -141,11 +148,209 @@ function baseRow(a: Activity, clock: Clock, now: Date): ActivityRow {
 		kind: a.approved_by ? "approved" : "done",
 		title: `${name} ${p.did}`,
 		detail: a.approved_by
-			? `Approved by ${a.approved_by.name}`
-			: `For ${a.member.name}`,
+			? a.approved_by.id === me
+				? "You approved"
+				: `Approved by ${a.approved_by.name}`
+			: a.member.id === me
+				? "For you"
+				: `For ${a.member.name}`,
 		when,
 	};
 }
+
+/** One row of the feed: an ask and the run it allowed, folded together, or one step on its own. */
+export type FeedEntry = {
+	/** Its newest step's id. */
+	id: string;
+	/** The step the row tells: the run when there is one, otherwise the newest step. */
+	main: Activity;
+	/** Every step folded in, newest first. */
+	steps: Activity[];
+};
+
+// An approval lasts an hour (core/src/store.rs APPROVAL_TTL), so its run follows its ask within one.
+const ASK_WINDOW_MS = 60 * 60 * 1000;
+
+/** Whether `ask`, which names no approval, is the one that let `e`'s approved run happen. */
+function allowed(e: FeedEntry, ask: Activity): boolean {
+	const run = e.main;
+	const gap = Date.parse(run.at) - Date.parse(ask.at);
+	return (
+		run.decision === "run" &&
+		!!run.approved_by &&
+		!e.steps.some((s) => s.decision === "ask") &&
+		run.agent.id === ask.agent.id &&
+		run.tool === ask.tool &&
+		run.member.id === ask.member.id &&
+		gap >= 0 &&
+		gap <= ASK_WINDOW_MS
+	);
+}
+
+/**
+ * One row per ask: every step naming the same approval folds into one, and an ask from before
+ * asks named their approval folds into the approved run of the same agent, tool and person that
+ * followed it within the hour. Expects the core's order, newest first.
+ */
+export function foldActivity(items: Activity[]): FeedEntry[] {
+	const feed: FeedEntry[] = [];
+	const byApproval = new Map<string, FeedEntry>();
+	for (const a of items) {
+		let into = a.approval_id ? byApproval.get(a.approval_id) : undefined;
+		if (!into && !a.approval_id && a.decision === "ask") {
+			// the closest run after it: the oldest of the newer entries that match
+			for (let i = feed.length - 1; i >= 0 && !into; i--)
+				if (allowed(feed[i], a)) into = feed[i];
+		}
+		if (into) {
+			into.steps.push(a);
+			if (a.decision === "run" && into.main.decision !== "run") into.main = a;
+			continue;
+		}
+		const e: FeedEntry = { id: a.id, main: a, steps: [a] };
+		feed.push(e);
+		if (a.approval_id) byApproval.set(a.approval_id, e);
+	}
+	return feed;
+}
+
+/** Every step as its own row, for "Show every step". */
+export const everyStep = (items: Activity[]): FeedEntry[] =>
+	items.map((a) => ({ id: a.id, main: a, steps: [a] }));
+
+/** How a feed row ended, as the outcome filter sorts it. */
+export type FeedOutcome = "done" | "needs-you" | "denied" | "other";
+
+export function feedOutcome(e: FeedEntry): FeedOutcome {
+	const a = e.main;
+	if (a.decision === "run") return "done";
+	// a refusal, and a reply the safety check withheld
+	if (a.decision === "refuse") return "denied";
+	switch (a.outcome) {
+		// approved, its run not on this page
+		case "approved":
+			return "done";
+		case "pending":
+			return "needs-you";
+		case "denied":
+		case "expired":
+			return "denied";
+		default:
+			return "other";
+	}
+}
+
+export type FeedRow = ActivityRow & {
+	/** The conversation it happened in, when the core says the viewer can open it. */
+	conversationId?: string;
+	/** Otherwise the approval it asked for. */
+	approvalId?: string;
+};
+
+/** A feed row: what happened and how it ended, with only the time, as the day heads its group. */
+export function feedRow(
+	e: FeedEntry,
+	me: string,
+	clock: Clock = "system",
+	now = new Date(),
+): FeedRow {
+	const row = activityRow(e.main, clock, now, me);
+	const conversationId =
+		e.steps.find((s) => s.conversation)?.conversation ?? undefined;
+	const approvalId = conversationId
+		? undefined
+		: e.steps.find((s) => s.approval_id)?.approval_id;
+	return {
+		...row,
+		id: e.id,
+		when: formatTime(e.main.at, clock),
+		conversationId,
+		approvalId,
+	};
+}
+
+/** Rows under a day: "Today", "Yesterday", then the date. */
+export type FeedDay = { key: string; label: string; entries: FeedEntry[] };
+
+export function groupByDay(entries: FeedEntry[], now = new Date()): FeedDay[] {
+	const yesterday = new Date(now);
+	yesterday.setDate(now.getDate() - 1);
+	const days: FeedDay[] = [];
+	for (const e of entries) {
+		const at = new Date(e.main.at);
+		const key = at.toDateString();
+		let day = days.at(-1);
+		if (day?.key !== key) {
+			const label =
+				key === now.toDateString()
+					? "Today"
+					: key === yesterday.toDateString()
+						? "Yesterday"
+						: at.toLocaleDateString([], {
+								weekday: "short",
+								day: "numeric",
+								month: "short",
+								...(at.getFullYear() === now.getFullYear()
+									? {}
+									: { year: "numeric" }),
+							});
+			day = { key, label, entries: [] };
+			days.push(day);
+		}
+		day.entries.push(e);
+	}
+	return days;
+}
+
+/** The feed's filters, as kept in the address. */
+export type ActivitySearch = {
+	agent?: string;
+	outcome?: Exclude<FeedOutcome, "other">;
+	person?: string;
+	/** Show every step instead of one row per ask. */
+	steps?: true;
+};
+
+const outcomes: ActivitySearch["outcome"][] = ["done", "needs-you", "denied"];
+// an id from the address, only ever compared with the core's ids
+const id = (v: unknown) =>
+	typeof v === "string" && v.length > 0 && v.length <= 128 ? v : undefined;
+
+export function readActivitySearch(
+	search: Record<string, unknown>,
+): ActivitySearch {
+	const out: ActivitySearch = {};
+	const agent = id(search.agent);
+	const person = id(search.person);
+	if (agent) out.agent = agent;
+	if (outcomes.includes(search.outcome as ActivitySearch["outcome"]))
+		out.outcome = search.outcome as ActivitySearch["outcome"];
+	if (person) out.person = person;
+	if (search.steps === true) out.steps = true;
+	return out;
+}
+
+export function filterFeed(
+	entries: FeedEntry[],
+	f: Omit<ActivitySearch, "steps">,
+): FeedEntry[] {
+	return entries.filter(
+		(e) =>
+			(!f.agent || e.main.agent.id === f.agent) &&
+			(!f.outcome || feedOutcome(e) === f.outcome) &&
+			(!f.person || e.main.member.id === f.person),
+	);
+}
+
+/** Each agent in the feed once, in order of appearance, for the agent filter. */
+export const feedAgents = (entries: FeedEntry[]): Activity["agent"][] => [
+	...new Map(entries.map((e) => [e.main.agent.id, e.main.agent])).values(),
+];
+
+/** Each person the feed's calls were for, once, for the person filter. */
+export const feedPeople = (entries: FeedEntry[]): Activity["member"][] => [
+	...new Map(entries.map((e) => [e.main.member.id, e.main.member])).values(),
+];
 
 /** How many actions agents carried out today, refusals left out. */
 export function handledToday(items: Activity[], now = new Date()): number {

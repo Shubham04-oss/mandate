@@ -124,6 +124,8 @@ export type Activity = {
 	outcome?: "approved" | "denied" | "expired" | "pending" | null;
 	/** An unattended run's call: started by a schedule or a Composio trigger. */
 	started_by?: "schedule" | "trigger" | null;
+	/** Where it happened: set only when the viewer may open that conversation. */
+	conversation?: string | null;
 };
 export type Page<T> = { items: T[]; next: string | null };
 
