@@ -3,19 +3,32 @@ import {
 	Link,
 	useMatches,
 	useNavigate,
+	useParams,
 	useRouter,
 	useSearch,
 } from "@tanstack/react-router";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { toast } from "sonner";
+import {
+	ActivityView,
+	type ChatActivity,
+	ChatActivityContext,
+} from "#/components/agent/chat-activity.tsx";
+import {
+	AgentPanel,
+	BrowserTabs,
+	useBrowserSessions,
+} from "#/components/agent/panels.tsx";
 import {
 	HeaderActions,
 	NeedsYouAction,
 } from "#/components/app/header-actions.tsx";
+import { HeaderSlot } from "#/components/app/header-slot.tsx";
 import { useLiveRefresh } from "#/components/app/live-refresh.ts";
 import { PersonAvatar } from "#/components/auth/parts.tsx";
 import { OrbitMark, Wordmark } from "#/components/brand/logo.tsx";
 import { Icon, type IconName } from "#/components/icons/icon.tsx";
+import { AppLogo } from "#/components/settings/apps-section.tsx";
 import {
 	SettingsDialog,
 	type SettingsSection,
@@ -42,8 +55,27 @@ import {
 	TooltipTrigger,
 } from "#/components/ui/tooltip.tsx";
 import { signedOut } from "#/lib/analytics.ts";
-import { type Approval, api, type Me, type Person } from "#/lib/api/index.ts";
-import { sidebarExpanded, usePref, writePref } from "#/lib/preferences.ts";
+import {
+	type Approval,
+	api,
+	type Me,
+	type Person,
+	type ToolApp,
+} from "#/lib/api/index.ts";
+import {
+	openBrowser,
+	type Panel,
+	type PanelSearch,
+	readPanelSearch,
+	togglePanel,
+} from "#/lib/panels.ts";
+import {
+	agentSidebarExpanded,
+	sidebarExpanded,
+	toolsExpanded,
+	usePref,
+	writePref,
+} from "#/lib/preferences.ts";
 import { shortcutLabel, useShortcut } from "#/lib/shortcuts.ts";
 import { signOut } from "#/lib/sign-out.ts";
 import {
@@ -70,6 +102,15 @@ type RailItem = {
 	onClick?: () => void;
 	/** Shown in the tooltip, so the shortcut can be found. */
 	shortcut?: string;
+	disabled?: boolean;
+	/** An app's own logo in place of the icon (a connected app in the right rail). */
+	logo?: { slug: string; name: string };
+	/** Mirrors the icon, for the right rail's toggle. */
+	flip?: boolean;
+	/** A button that's on, marked as the current place is. */
+	active?: boolean;
+	/** What the tooltip says instead of the label, e.g. why it's off. */
+	hint?: string;
 };
 
 /** A page in the menu; every one is a link. */
@@ -98,18 +139,34 @@ const decidable = (pending: Approval[]) => pending.filter((a) => a.can_decide);
 const railLabel = (expanded: boolean) =>
 	`min-w-0 truncate transition-opacity duration-200 ${expanded ? "opacity-100" : "opacity-0"}`;
 
-function RailButton({ item, expanded }: { item: RailItem; expanded: boolean }) {
+function RailButton({
+	item,
+	expanded,
+	side = "right",
+}: {
+	item: RailItem;
+	expanded: boolean;
+	/** Where the tooltip opens: away from the window's edge the rail sits on. */
+	side?: "left" | "right";
+}) {
 	const label = item.count
 		? `${item.label}, ${item.count} waiting`
 		: item.label;
 	const content = (
 		<>
-			<Icon
-				name={item.icon}
-				size={18}
-				strokeWidth={1.8}
-				className="flex-none"
-			/>
+			{item.logo ? (
+				<span className="grid size-[18px] flex-none place-items-center">
+					<AppLogo slug={item.logo.slug} name={item.logo.name} size={18} />
+				</span>
+			) : (
+				<Icon
+					name={item.icon}
+					size={18}
+					strokeWidth={1.8}
+					// 18px exactly: the icon button would shrink it to 16 and pull it off centre
+					className={`size-[18px] flex-none ${item.flip ? "-scale-x-100" : ""}`}
+				/>
+			)}
 			<span
 				aria-hidden="true"
 				className={`flex-1 text-left ${railLabel(expanded)}`}
@@ -169,6 +226,9 @@ function RailButton({ item, expanded }: { item: RailItem; expanded: boolean }) {
 							size="icon"
 							aria-label={label}
 							className={look}
+							disabled={item.disabled}
+							aria-pressed={item.active}
+							data-status={item.active ? "active" : undefined}
 							onClick={item.onClick}
 						/>
 					)
@@ -176,13 +236,199 @@ function RailButton({ item, expanded }: { item: RailItem; expanded: boolean }) {
 			>
 				{content}
 			</TooltipTrigger>
-			<TooltipContent side="right">
-				{item.label}
+			<TooltipContent side={side}>
+				{item.hint ?? item.label}
 				{item.shortcut ? (
 					<span className="ml-2 text-muted-foreground">{item.shortcut}</span>
 				) : null}
 			</TooltipContent>
 		</Tooltip>
+	);
+}
+
+/** The page's title in the header; in a chat, the chat's own title and switcher take its place. */
+function PageTitle({
+	title,
+	chat,
+	slot,
+}: {
+	title: string | undefined;
+	chat: boolean;
+	slot: (node: HTMLElement | null) => void;
+}) {
+	if (!chat) return <h1 className="m-0 font-semibold text-[15px]">{title}</h1>;
+	return (
+		<>
+			<h1 className="sr-only">{title}</h1>
+			<div ref={slot} className="flex min-w-0 max-w-full items-center" />
+		</>
+	);
+}
+
+/**
+ * The right sidebar on every page, the left one's mirror: the same widths, rows and look, with the
+ * agent's tools for this chat instead of places. Only one of the two is open at a time.
+ */
+function ToolsRail({
+	open,
+	onToggle,
+	approvals,
+	search,
+	onSearch,
+	activity,
+	needsYou,
+}: {
+	open: boolean;
+	onToggle: () => void;
+	/** What's waiting, which names the browser an ask in this chat would act in. */
+	approvals: Approval[];
+	search: PanelSearch;
+	/** Opens or closes a panel beside the chat. */
+	onSearch: (next: PanelSearch) => void;
+	/** The open chat's activity, listed while the sidebar is expanded. */
+	activity: ChatActivity | null;
+	/** What needs the person, at the top: it moves here from the header on these pages. */
+	needsYou: ReactNode;
+}) {
+	const conversation = useParams({
+		strict: false,
+		select: (p) => p.conversationId,
+	});
+	// ponytail: the core has no list of a chat's browsers, so the rail knows one while an ask in
+	// this chat names it (web.session.act), or a handoff link opened it as a tab.
+	const known = approvals
+		.filter(
+			(a) =>
+				a.conversation === conversation &&
+				a.tool.startsWith("web.session.") &&
+				typeof a.args.session === "string",
+		)
+		.map((a) => a.args.session as string);
+	// the apps your agent can use for you, up to three, then a way to add more
+	const [enabled, setEnabled] = useState<ToolApp[]>([]);
+	const connected = enabled.filter((a) => a.state?.connected);
+	useEffect(() => {
+		// read again as the Apps panel closes, in case something was connected there
+		if (search.panel === "apps") return;
+		api.tools.apps().then(
+			(p) => setEnabled(p.enabled),
+			// Composio not set up, or a blip: the rail just shows no apps
+			() => setEnabled([]),
+		);
+	}, [search.panel]);
+	const openApps = () =>
+		onSearch(search.panel === "apps" ? search : togglePanel(search, "apps"));
+	const tools: (RailItem & { panel: Panel })[] = [
+		{
+			panel: "browser",
+			label: "Browser",
+			icon: "browser",
+			hint: "Your agent's browser, beside the chat",
+		},
+		{
+			panel: "apps",
+			label: "Apps",
+			icon: "link",
+			hint: "Connected apps, and connecting more",
+		},
+	];
+	return (
+		<nav
+			aria-label="Agent tools"
+			className={`hidden flex-none flex-col px-1 pt-1 pb-3 transition-[width] duration-200 ease-out split:flex ${open ? "w-56" : "w-12"}`}
+		>
+			{/* the header's row: what needs you, centred while narrow, at the end beside "Tools" when
+			    open. Outside the clipped list below, so its tray can open over the page. */}
+			<div
+				className={`relative z-20 flex h-10 flex-none items-center ${open ? "justify-end pr-1" : "justify-center"}`}
+			>
+				<span
+					aria-hidden="true"
+					className={`absolute left-[11px] font-semibold text-[13px] ${railLabel(open)}`}
+				>
+					Tools
+				</span>
+				{needsYou}
+			</div>
+			<div className="flex min-h-0 flex-1 flex-col gap-1 overflow-hidden">
+				<div
+					aria-hidden="true"
+					className="mx-[11px] my-2 h-px flex-none bg-[var(--border-quiet)]"
+				/>
+				{tools.map((t) => (
+					<RailButton
+						key={t.panel}
+						expanded={open}
+						side="left"
+						item={{
+							...t,
+							active: search.panel === t.panel,
+							onClick: () =>
+								onSearch(
+									search.panel === t.panel
+										? togglePanel(search, t.panel)
+										: t.panel === "browser"
+											? openBrowser(search, known)
+											: togglePanel(search, t.panel),
+								),
+						}}
+					/>
+				))}
+				{connected.slice(0, 3).map((app) => (
+					<RailButton
+						key={app.slug}
+						expanded={open}
+						side="left"
+						item={{
+							label: app.name,
+							icon: "link",
+							logo: { slug: app.slug, name: app.name },
+							hint: `${app.name} · connected`,
+							onClick: openApps,
+						}}
+					/>
+				))}
+				<RailButton
+					expanded={open}
+					side="left"
+					item={{
+						label: "Connect apps",
+						icon: "plus",
+						hint: "Connect more apps",
+						onClick: openApps,
+					}}
+				/>
+				{open && activity ? (
+					<>
+						<div
+							aria-hidden="true"
+							className="mx-[11px] my-2 h-px flex-none bg-[var(--border-quiet)]"
+						/>
+						<ActivityView
+							activity={activity}
+							appNames={Object.fromEntries(
+								enabled.map((a) => [a.slug, a.name]),
+							)}
+						/>
+					</>
+				) : null}
+				<span className="flex-1" />
+				<div
+					aria-hidden="true"
+					className="mx-[11px] my-2 h-px flex-none bg-[var(--border-quiet)]"
+				/>
+				<RailButton
+					expanded={open}
+					side="left"
+					item={{
+						label: open ? "Collapse tools" : "Expand tools",
+						icon: "sidebar",
+						flip: true,
+						onClick: onToggle,
+					}}
+				/>
+			</div>
+		</nav>
 	);
 }
 
@@ -397,8 +643,61 @@ export function AppShell({ children }: { children: ReactNode }) {
 	const setSettings = (open: boolean) =>
 		showSettings(open ? "appearance" : undefined);
 	useShortcut(",", () => setSettings(true));
-	const expanded = usePref(sidebarExpanded);
-	const toggleSidebar = () => writePref(sidebarExpanded, !expanded);
+	const toolsOpen = usePref(toolsExpanded);
+	// the agent page has a sidebar on each side; only one is ever open, so the chat keeps its room
+	const route = useMatches({
+		select: (matches) =>
+			matches.some((m) => m.routeId.startsWith("/_app/agent"))
+				? "agent"
+				: matches.some((m) => m.routeId.startsWith("/_app/browser"))
+					? "browser"
+					: null,
+	});
+	const onAgent = route !== null;
+	// a chat puts its own title and switcher where the page title would be
+	const inChat = useMatches({
+		select: (matches) =>
+			matches.some((m) => m.routeId === "/_app/agent/$conversationId"),
+	});
+	const [slot, setSlot] = useState<HTMLElement | null>(null);
+	// the open chat's activity, which it sends up for the right sidebar
+	const [activity, setActivity] = useState<ChatActivity | null>(null);
+	// the agent page keeps its own left sidebar setting, collapsed until opened there
+	const leftPref = onAgent ? agentSidebarExpanded : sidebarExpanded;
+	const expanded = usePref(leftPref);
+	// never both open: settings kept from another page can't open the right over an open left
+	const rightOpen = toolsOpen && !expanded;
+	const search = useSearch({
+		strict: false,
+		select: (s) => readPanelSearch(s as Record<string, unknown>),
+	});
+	// a panel beside the chat: the chat moves left, both sidebars stay
+	const panel = route === "agent" ? search.panel : undefined;
+	const setPanel = (next: PanelSearch) =>
+		route === "agent"
+			? navigate({ to: ".", search: (prev) => ({ ...prev, ...next }) })
+			: // any other page: the panels sit beside a chat, so they open on the agent page
+				navigate({ to: "/agent", search: next });
+	const browserId = useParams({ strict: false, select: (p) => p.sessionId });
+	// what the right sidebar marks as open: the agent page's panel, the browser page's own browser,
+	// and nothing elsewhere
+	const railSearch: PanelSearch =
+		route === "agent"
+			? search
+			: route === "browser" && browserId
+				? openBrowser({}, [browserId], browserId)
+				: {};
+	const tabs = useBrowserSessions(
+		panel === "browser" ? (search.tabs ?? []) : [],
+	);
+	const toggleSidebar = () => {
+		writePref(leftPref, !expanded);
+		if (!expanded) writePref(toolsExpanded, false);
+	};
+	const toggleTools = () => {
+		writePref(toolsExpanded, !rightOpen);
+		if (!rightOpen) writePref(leftPref, false);
+	};
 	useShortcut("b", toggleSidebar);
 
 	return (
@@ -485,25 +784,84 @@ export function AppShell({ children }: { children: ReactNode }) {
 								onSettings={() => setSettings(true)}
 							/>
 						</div>
-						<h1 className="m-0 font-semibold text-[15px]">{title}</h1>
+						{panel ? (
+							// the chat's title over the chat, the panel's tabs over the panel
+							<div className="flex h-full w-full min-w-0 items-end pr-28 split:pl-2">
+								<div className="flex h-full w-[440px] flex-none items-center justify-center">
+									<PageTitle title={title} chat={inChat} slot={setSlot} />
+								</div>
+								{panel === "browser" ? (
+									<BrowserTabs
+										search={search}
+										sessions={tabs.sessions}
+										onChange={setPanel}
+									/>
+								) : (
+									<span className="flex h-full items-center px-3 font-semibold text-[13px] text-soft-foreground">
+										Apps
+									</span>
+								)}
+							</div>
+						) : (
+							<PageTitle title={title} chat={inChat} slot={setSlot} />
+						)}
 						<div className="absolute top-2 right-3 flex items-center gap-2">
-							<HeaderActions>
-								<NeedsYouAction
-									waiting={waiting}
-									requests={asking}
-									handoffs={handoffs}
-								/>
-							</HeaderActions>
+							{/* what needs you sits at the top of the right sidebar; phones, without one, keep it here */}
+							<div className="split:hidden">
+								<HeaderActions>
+									<NeedsYouAction
+										waiting={waiting}
+										requests={asking}
+										handoffs={handoffs}
+									/>
+								</HeaderActions>
+							</div>
 							<PersonAvatar
 								person={me.person}
 								className="size-7 split:hidden"
 							/>
 						</div>
 					</header>
-					<main className="relative mx-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto rounded-t-[17px] bg-canvas pb-[env(safe-area-inset-bottom)] shadow-[inset_0_0_0_1px_var(--canvas-edge)] split:ml-0">
-						{children}
+					<main
+						className={`relative mx-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto rounded-t-[17px] bg-canvas pb-[env(safe-area-inset-bottom)] shadow-[inset_0_0_0_1px_var(--canvas-edge)] split:mx-0`}
+					>
+						<ChatActivityContext.Provider value={setActivity}>
+							<HeaderSlot.Provider value={slot}>
+								{panel ? (
+									<div className="flex min-h-0 flex-1">
+										<div className="flex min-h-0 w-[440px] flex-none flex-col">
+											{children}
+										</div>
+										<AgentPanel
+											search={search}
+											sessions={tabs.sessions}
+											reload={tabs.reload}
+											onClose={() => setPanel({ panel: undefined })}
+										/>
+									</div>
+								) : (
+									children
+								)}
+							</HeaderSlot.Provider>
+						</ChatActivityContext.Provider>
 					</main>
 				</div>
+				{/* on every page, as the left one is: collapsed unless opened, never both open */}
+				<ToolsRail
+					open={rightOpen}
+					onToggle={toggleTools}
+					approvals={pending}
+					search={railSearch}
+					onSearch={setPanel}
+					activity={inChat ? activity : null}
+					needsYou={
+						<NeedsYouAction
+							waiting={waiting}
+							requests={asking}
+							handoffs={handoffs}
+						/>
+					}
+				/>
 			</div>
 			<SettingsDialog section={settings} onSection={showSettings} />
 		</TooltipProvider>

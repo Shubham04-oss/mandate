@@ -117,3 +117,35 @@ export function approvalsById(steps: Step[]): Map<string, Approval> {
 	for (const s of steps) if (s.approval) out.set(s.approval.id, s.approval);
 	return out;
 }
+
+/** A run of tool calls in a row, which the chat shows as one line: the latest step, the rest folded. */
+export type ToolRun = {
+	type: "tool-run";
+	at: number;
+	parts: DynamicToolUIPart[];
+};
+
+/**
+ * A message's parts with each run of tool calls gathered into one, so a new call takes the place
+ * of the one before rather than adding a line. An ask waiting for your OK stays on its own: it
+ * needs you, so it never folds away. `at` is where the run starts, a key that never moves.
+ */
+export function groupParts(
+	parts: ChatPart[],
+): ({ part: ChatPart; at: number } | ToolRun)[] {
+	const out: ({ part: ChatPart; at: number } | ToolRun)[] = [];
+	parts.forEach((part, at) => {
+		const last = out.at(-1);
+		if (part.type === "dynamic-tool" && part.state !== "approval-requested") {
+			if (last && "type" in last) last.parts.push(part);
+			else out.push({ type: "tool-run", at, parts: [part] });
+			return;
+		}
+		out.push({ part, at });
+	});
+	return out;
+}
+
+/** Everything an agent message said, for what it points to. */
+export const replyText = (m: ChatMessage) =>
+	m.parts.map((p) => (p.type === "text" ? p.text : "")).join("\n");
