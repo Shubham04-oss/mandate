@@ -35,7 +35,10 @@ async fn view(tx: &mut Tx, s: &Schedule, now: OffsetDateTime) -> Result<Value, S
     Ok(json!({
         "id": s.id.to_string(),
         "agent": s.agent.as_str(),
-        "created_by": s.created_by.as_str(),
+        "created_by": {
+            "id": s.created_by.as_str(),
+            "name": super::requests::name(tx, "members", s.created_by.as_str()).await?,
+        },
         "title": s.title,
         "prompt": s.prompt,
         "when": s.when.to_json(),

@@ -21,7 +21,7 @@ import { Button } from "#/components/ui/button.tsx";
 import { Switch } from "#/components/ui/switch.tsx";
 import { ApiError, api, type Memory, type Schedule } from "#/lib/api/index.ts";
 import { clock, formatWhen, usePref } from "#/lib/preferences.ts";
-import { creatorNames, runModeLabel, whenText } from "#/lib/schedules.ts";
+import { runModeLabel, whenText } from "#/lib/schedules.ts";
 
 const appRoute = getRouteApi("/_app");
 
@@ -31,8 +31,10 @@ export function AgentSection() {
 	return (
 		<div className="flex flex-col gap-8">
 			<SettingsHeader eyebrow="You" title="Your agent">
-				What your agent keeps about you and does on its own. Changes here are
-				yours alone.
+				What your agent keeps about you and does on its own.{" "}
+				{me.is_admin
+					? "As an admin, you also see and can change everyone's schedules in the org."
+					: "Changes here are yours alone."}
 			</SettingsHeader>
 			<AskMe />
 			<Remembers />
@@ -139,7 +141,6 @@ function Remembers() {
 export function Schedules({ viewer }: { viewer: string }) {
 	const timeFormat = usePref(clock);
 	const [load, setLoad] = useState<Load<Schedule>>(null);
-	const [names, setNames] = useState<Map<string, string>>(new Map());
 	const [problem, setProblem] = useState<string | null>(null);
 	// a change on its way: Pause and Remove wait for it, and for the list it brings back
 	const [busy, setBusy] = useState(false);
@@ -149,13 +150,6 @@ export function Schedules({ viewer }: { viewer: string }) {
 	const refresh = useCallback(async () => {
 		try {
 			const { schedules } = await api.schedules.list();
-			// ponytail: walks the members list on every refresh; the core could send each creator's name
-			const found = await creatorNames(
-				schedules.map((s) => s.created_by),
-				viewer,
-				(cursor) => api.org.members(undefined, cursor),
-			).catch(() => new Map<string, string>());
-			setNames(found);
 			setLoad({ rows: schedules });
 		} catch (e) {
 			// the core mounts schedules only where they're set up
@@ -165,7 +159,7 @@ export function Schedules({ viewer }: { viewer: string }) {
 					: { failed: true },
 			);
 		}
-	}, [viewer]);
+	}, []);
 	useEffect(() => {
 		void refresh();
 	}, [refresh]);
@@ -185,9 +179,9 @@ export function Schedules({ viewer }: { viewer: string }) {
 		setBusy(false);
 	};
 	const creator = (s: Schedule) =>
-		s.created_by === viewer
+		s.created_by.id === viewer
 			? null
-			: `Created by ${names.get(s.created_by) ?? "someone else"}`;
+			: `Created by ${s.created_by.name ?? "someone else"}`;
 	return (
 		<SettingsGroup id="schedules-h" title="Schedules">
 			<SettingsCard>

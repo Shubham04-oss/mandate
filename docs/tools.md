@@ -971,7 +971,7 @@ Errors use `{ "error": { "code", "message" } }`; messages never echo input. Web 
 | `POST /v1/browser/sessions/{id}/live` | same | `{}` | `{ "url", "expires_at" }` (300 s, `no-store`) | 404; 409 closed | T1 |
 | `POST /v1/browser/sessions/{id}/takeover` | opener | `{}` | 204 | 404; 409 | T1 |
 | `POST /v1/browser/sessions/{id}/release` | opener | `{}` | 204 (a waiting handoff becomes `done`) | 404; 409 | T1 |
-| `GET /v1/schedules` | member | — | `{ "schedules": [...] }`: theirs, and those of agents they decide for; admins: all | 401 | T2 |
+| `GET /v1/schedules` | member | — | `{ "schedules": [...] }`: theirs, and those of agents they decide for; admins: all. Each names its creator, `created_by: { id, name }` (`name` null once they left) | 401 | T2 |
 | `GET /v1/schedules/{id}` | creator, decider, admin | — | the schedule and its last 20 runs | 404 | T2 |
 | `PATCH /v1/schedules/{id}` | creator, decider, admin | `{ "state"?: "active" \| "paused", "run_mode"? }` | 204, `schedule.updated.v1` | 404; 422 a higher mode; 409 removed | T2 |
 | `DELETE /v1/schedules/{id}` | creator, decider, admin | — | 204, `schedule.removed.v1` | 404 | T2 |
