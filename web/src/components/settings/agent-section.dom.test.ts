@@ -15,6 +15,8 @@ const api = vi.hoisted(() => ({
 	rename: vi.fn(),
 }));
 const viewer = vi.hoisted(() => ({ is_admin: false }));
+const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
+vi.mock("sonner", () => ({ toast }));
 
 vi.mock("#/lib/api/index.ts", async (real) => {
 	const mod = await real<typeof import("#/lib/api/index.ts")>();
@@ -38,7 +40,7 @@ vi.mock("@tanstack/react-router", async (real) => ({
 	}),
 }));
 
-const { AgentName, AgentSection, Schedules } = await import(
+const { AgentName, AgentSection, Schedules, UNDO_MS } = await import(
 	"./agent-section.tsx"
 );
 
@@ -70,6 +72,7 @@ let root: Root;
 
 beforeEach(async () => {
 	for (const f of Object.values(api)) f.mockReset();
+	toast.mockReset();
 	api.list.mockResolvedValue({
 		schedules: [schedule("s1", "ann"), schedule("s2", "bob", "Bob")],
 	});
@@ -200,67 +203,113 @@ describe("removing a row", () => {
 		expect(api.remove).toHaveBeenCalledWith("s1");
 		expect(document.activeElement?.id).toBe("schedules-h");
 	});
+});
 
-	it("says Forgetting…, takes one press, then focuses the heading once forgotten", async () => {
-		const memory: Memory = {
-			id: "mem_1",
-			text: "I take tea, not coffee.",
-			saved_at: "2026-11-29T09:00:00Z",
-			agent: "agt_1",
-		};
-		api.memory.mockResolvedValue({ memories: [memory] });
+describe("forgetting a memory", () => {
+	const tea: Memory = {
+		id: "mem_1",
+		text: "I take tea, not coffee.",
+		saved_at: "2026-11-29T09:00:00Z",
+		agent: "agt_1",
+	};
+	const named = (text: string) =>
+		[...host.querySelectorAll("button")].find((b) => b.textContent === text);
+	// the real clock until the memory shows, then only Undo's timer is faked
+	async function showTea() {
+		api.memory.mockResolvedValue({ memories: [tea] });
+		await act(async () => root.render(createElement(AgentSection)));
+		await settle();
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	}
+	const wait = (ms: number) =>
+		act(async () => {
+			await vi.advanceTimersByTimeAsync(ms);
+		});
+	afterEach(() => vi.useRealTimers());
+
+	it("offers Undo for a few seconds, then forgets, says Forgetting… and focuses the heading", async () => {
 		let answer!: () => void;
 		api.forget.mockReturnValue(
 			new Promise<void>((r) => {
 				answer = r;
 			}),
 		);
-		await act(async () => root.render(createElement(AgentSection)));
-		await settle();
-		const forget = [...host.querySelectorAll("button")].find(
-			(b) => b.textContent === "Forget",
-		);
-		forget?.focus();
-		await act(async () => forget?.click());
-		expect(forget?.textContent).toBe("Forgetting…");
-		expect(forget?.getAttribute("aria-disabled")).toBe("true");
-		expect(document.activeElement).toBe(forget);
-		await act(async () => forget?.click());
+		await showTea();
+		const button = named("Forget");
+		button?.focus();
+		await act(async () => button?.click());
+		// the same button turns into Undo, so focus stays on it
+		expect(button?.textContent).toBe("Undo");
+		expect(document.activeElement).toBe(button);
+		expect(host.textContent).toContain("Forgotten");
+		await wait(UNDO_MS - 100);
+		expect(api.forget).not.toHaveBeenCalled();
+
+		await wait(100);
+		expect(api.forget).toHaveBeenCalledExactlyOnceWith("mem_1");
+		expect(button?.textContent).toBe("Forgetting…");
+		expect(button?.getAttribute("aria-disabled")).toBe("true");
+		await act(async () => button?.click());
 		expect(api.forget).toHaveBeenCalledTimes(1);
 
 		await act(async () => answer());
-		await settle();
 		expect(host.textContent).not.toContain("I take tea");
 		expect(document.activeElement?.id).toBe("memory-h");
 	});
 
-	it("keeps the memory and says why in the shared words when Forget fails", async () => {
+	it("keeps the memory and sends nothing on Undo", async () => {
+		await showTea();
+		await act(async () => named("Forget")?.click());
+		await act(async () => named("Undo")?.click());
+		await wait(UNDO_MS * 2);
+		expect(api.forget).not.toHaveBeenCalled();
+		expect(named("Forget")).toBeDefined();
+		expect(host.textContent).toContain("I take tea");
+		expect(host.textContent).not.toContain("Forgotten");
+	});
+
+	it("forgets one waiting at once when another is forgotten", async () => {
+		api.forget.mockResolvedValue(undefined);
 		api.memory.mockResolvedValue({
-			memories: [
-				{
-					id: "mem_1",
-					text: "I take tea.",
-					saved_at: "2026-11-29T09:00:00Z",
-					agent: "agt_1",
-				},
-			],
+			memories: [tea, { ...tea, id: "mem_2", text: "I live in Pune." }],
 		});
+		await act(async () => root.render(createElement(AgentSection)));
+		await settle();
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		await act(async () => named("Forget")?.click());
+		await act(async () => named("Forget")?.click());
+		expect(api.forget).toHaveBeenCalledExactlyOnceWith("mem_1");
+		expect(host.textContent).not.toContain("I take tea");
+		expect(named("Undo")).toBeDefined();
+	});
+
+	it("forgets at once when Settings closes before the time is up, and says so if that fails", async () => {
 		api.forget.mockRejectedValue(
 			new ApiError("internal", "Something went wrong. Please try again.", 500),
 		);
-		await act(async () => root.render(createElement(AgentSection)));
-		await settle();
-		const forget = [...host.querySelectorAll("button")].find(
-			(b) => b.textContent === "Forget",
+		await showTea();
+		await act(async () => named("Forget")?.click());
+		await act(async () => root.unmount());
+		expect(api.forget).toHaveBeenCalledExactlyOnceWith("mem_1");
+		await wait(0);
+		expect(toast).toHaveBeenCalledWith("Something went wrong. Try again.");
+		// afterEach unmounts it again
+		root = createRoot(host);
+	});
+
+	it("keeps the memory and says why in the shared words when Forget fails", async () => {
+		api.forget.mockRejectedValue(
+			new ApiError("internal", "Something went wrong. Please try again.", 500),
 		);
-		await act(async () => forget?.click());
-		await settle();
-		expect(host.textContent).toContain("I take tea.");
+		await showTea();
+		await act(async () => named("Forget")?.click());
+		await wait(UNDO_MS);
+		expect(host.textContent).toContain("I take tea");
 		expect(
 			host.querySelector("[aria-labelledby=memory-h] [role=alert]")
 				?.textContent,
 		).toBe("Something went wrong. Try again.");
-		expect(forget?.textContent).toBe("Forget");
+		expect(named("Forget")).toBeDefined();
 	});
 });
 

@@ -33,7 +33,6 @@ import { useLiveRefresh } from "#/components/app/live-refresh.ts";
 import { PersonAvatar } from "#/components/auth/parts.tsx";
 import { OrbitMark, Wordmark } from "#/components/brand/logo.tsx";
 import { Icon, type IconName } from "#/components/icons/icon.tsx";
-import { AppLogo } from "#/components/settings/apps-section.tsx";
 import {
 	SettingsDialog,
 	type SettingsSection,
@@ -129,8 +128,6 @@ type RailItem = {
 	/** Shown in the tooltip, so the shortcut can be found. */
 	shortcut?: string;
 	disabled?: boolean;
-	/** An app's own logo in place of the icon (a connected app in the right rail). */
-	logo?: { slug: string; name: string };
 	/** Mirrors the icon, for the right rail's toggle. */
 	flip?: boolean;
 	/** A button that's on, marked as the current place is. */
@@ -242,9 +239,7 @@ function RailButton({
 	const content = (
 		<>
 			<span className="relative grid size-[18px] flex-none place-items-center">
-				{item.logo ? (
-					<AppLogo slug={item.logo.slug} name={item.logo.name} size={18} />
-				) : item.initial ? (
+				{item.initial ? (
 					<span
 						aria-hidden="true"
 						className="grid size-[18px] place-items-center rounded-[5px] bg-selected font-label text-[11px] text-foreground leading-none shadow-ring"
@@ -444,7 +439,7 @@ export function railClick(
  * The right sidebar on every page, the left one's mirror: the same widths, rows and look, with the
  * agent's tools for this chat instead of places. Only one of the two is open at a time.
  */
-function ToolsRail({
+export function ToolsRail({
 	open,
 	onToggle,
 	approvals,
@@ -479,9 +474,8 @@ function ToolsRail({
 				typeof a.args.session === "string",
 		)
 		.map((a) => a.args.session as string);
-	// the apps your agent can use for you, up to three, then a way to add more
+	// the apps' names, for the chat's activity; the Apps panel lists them and connects more
 	const [enabled, setEnabled] = useState<ToolApp[]>([]);
-	const connected = enabled.filter((a) => a.state?.connected);
 	useEffect(() => {
 		// read again as the Apps panel closes, in case something was connected there
 		if (search.panel === "apps") return;
@@ -491,8 +485,6 @@ function ToolsRail({
 			() => setEnabled([]),
 		);
 	}, [search.panel]);
-	const openApps = () =>
-		onSearch(search.panel === "apps" ? search : togglePanel(search, "apps"));
 	const tools: (RailItem & { panel: Panel })[] = [
 		{
 			panel: "browser",
@@ -540,30 +532,6 @@ function ToolsRail({
 						}}
 					/>
 				))}
-				{connected.slice(0, 3).map((app) => (
-					<RailButton
-						key={app.slug}
-						expanded={open}
-						side="left"
-						item={{
-							label: app.name,
-							icon: "link",
-							logo: { slug: app.slug, name: app.name },
-							hint: `${app.name} · connected`,
-							onClick: openApps,
-						}}
-					/>
-				))}
-				<RailButton
-					expanded={open}
-					side="left"
-					item={{
-						label: "Connect apps",
-						icon: "plus",
-						hint: "Connect more apps",
-						onClick: openApps,
-					}}
-				/>
 				{open && activity ? (
 					<>
 						<div aria-hidden="true" className="h-2 flex-none" />

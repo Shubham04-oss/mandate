@@ -111,7 +111,7 @@ describe("Settings › WhatsApp and SMS when the channel list doesn't load", () 
 	it("says it isn't set up when the core has no channel routes (404)", async () => {
 		api.list.mockRejectedValue(new ApiError("not_found", "Not found.", 404));
 		const text = await shown();
-		expect(text).toContain("WhatsApp and SMS aren't set up for Mandate yet.");
+		expect(text).toContain("WhatsApp and SMS aren't set up for oryxa yet.");
 		expect(text).not.toContain("couldn't be loaded");
 	});
 
@@ -263,9 +263,7 @@ describe("Settings › WhatsApp and SMS linking a number", () => {
 		);
 		await shown();
 		await sendCode();
-		expect(host.textContent).toContain(
-			"WhatsApp isn't set up for Mandate yet.",
-		);
+		expect(host.textContent).toContain("WhatsApp isn't set up for oryxa yet.");
 		expect(phoneField()).toBeNull();
 	});
 

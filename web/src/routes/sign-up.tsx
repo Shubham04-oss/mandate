@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useState } from "react";
 import {
 	Aside,
@@ -24,7 +24,7 @@ import {
 	FieldSeparator,
 } from "#/components/ui/field.tsx";
 import { Input } from "#/components/ui/input.tsx";
-import { api } from "#/lib/api/index.ts";
+import { api, hasSession } from "#/lib/api/index.ts";
 import { brand } from "#/lib/brand.ts";
 import {
 	checkPassword,
@@ -35,6 +35,12 @@ import {
 
 export const Route = createFileRoute("/sign-up")({
 	head: () => ({ meta: [{ title: `Create an account · ${brand.name}` }] }),
+	// The session cookie belongs to the API host, so only the browser can tell who is signed in.
+	ssr: false,
+	// Someone already signed in has an account: Home, not the form.
+	beforeLoad: async () => {
+		if (await hasSession()) throw redirect({ to: "/", replace: true });
+	},
 	component: SignUp,
 });
 
