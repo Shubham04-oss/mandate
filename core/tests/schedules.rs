@@ -58,10 +58,12 @@ fn key() -> ed25519_dalek::SigningKey {
     ed25519_dalek::SigningKey::from_bytes(&[7; 32])
 }
 
-/// The top of the current hour: a time a `0 * * * *` schedule fires at, under an hour old.
-fn hour() -> OffsetDateTime {
+/// The top of the current hour (a time a `0 * * * *` schedule fires at) and now, from one clock
+/// read: read apart, a test crossing the hour sees its own firing as stale (ORY-192).
+fn hour() -> (OffsetDateTime, OffsetDateTime) {
     let now = OffsetDateTime::now_utc();
-    now.replace_time(time::Time::from_hms(now.hour(), 0, 0).unwrap())
+    let at = now.replace_time(time::Time::from_hms(now.hour(), 0, 0).unwrap());
+    (at, now)
 }
 
 async fn admin(sql: &str, t: &TenantId, binds: &[&str]) {
@@ -188,11 +190,17 @@ fn firing(t: &TenantId, schedule: Uuid, generation: i32, at: OffsetDateTime) -> 
 
 /// Fires `schedule` at the top of this hour; its run gets conversation `conv`.
 async fn started(s: &Store, t: &TenantId, schedule: Uuid) -> (Uuid, Uuid) {
-    let now = OffsetDateTime::now_utc();
-    let Fired::Started(run) = apply(s, &firing(t, schedule, 1, hour()), now)
-        .await
-        .unwrap()
-    else {
+    started_at(s, t, schedule, hour()).await
+}
+
+/// Fires `schedule` at `at`, arriving at `now`; its run gets conversation `conv`.
+async fn started_at(
+    s: &Store,
+    t: &TenantId,
+    schedule: Uuid,
+    (at, now): (OffsetDateTime, OffsetDateTime),
+) -> (Uuid, Uuid) {
+    let Fired::Started(run) = apply(s, &firing(t, schedule, 1, at), now).await.unwrap() else {
         panic!("not started");
     };
     let conv = Uuid::new_v4();
@@ -1050,8 +1058,7 @@ async fn a_firing_starts_one_run_and_only_for_a_live_occurrence() {
     let t = tenant();
     seed(&t).await;
     let sched = schedule(&t, "ann-op", "ann", "read_only", None, None).await;
-    let now = OffsetDateTime::now_utc();
-    let at = hour();
+    let (at, now) = hour();
     let fire = |f: Firing, now| {
         let s = s.clone();
         async move { apply(&s, &f, now).await.unwrap() }
@@ -1171,7 +1178,7 @@ async fn a_cancelled_or_removed_schedule_never_fires_and_its_run_stops() {
             reason: "schedule_inactive"
         }
     );
-    let next = hour() + Duration::hours(1);
+    let next = hour().0 + Duration::hours(1);
     let f = apply(&s, &firing(&t, sched, 1, next), next).await.unwrap();
     assert_eq!(f, Fired::Invalid, "removal bumped the generation");
     let f = apply(&s, &firing(&t, sched, 2, next), next).await.unwrap();
@@ -1185,9 +1192,9 @@ async fn a_one_time_schedule_is_removed_by_its_firing_and_its_run_goes_on() {
     let t = tenant();
     seed(&t).await;
     grant(&t, "ann-op", "docs.read", true).await;
-    let at = hour();
+    let (at, now) = hour();
     let sched = schedule(&t, "ann-op", "ann", "read_only", Some(at), None).await;
-    let (run, conv) = started(&s, &t, sched).await;
+    let (run, conv) = started_at(&s, &t, sched, (at, now)).await;
     assert_eq!(
         outbox(&s, &t).await,
         vec![
@@ -1213,8 +1220,9 @@ async fn cancelling_a_one_time_schedule_during_its_run_stops_the_run() {
     seed(&t).await;
     grant(&t, "ann-op", "docs.read", true).await;
     let tools = mandate::tools::schedule::tools(s.clone());
-    let sched = schedule(&t, "ann-op", "ann", "read_only", Some(hour()), None).await;
-    let (run, conv) = started(&s, &t, sched).await;
+    let (at, now) = hour();
+    let sched = schedule(&t, "ann-op", "ann", "read_only", Some(at), None).await;
+    let (run, conv) = started_at(&s, &t, sched, (at, now)).await;
     let w = run_who(&t, "ann-op", run, Some(conv));
     assert_eq!(
         call(&s, &w, "docs.read", Effect::Read, json!({})).await,
@@ -1251,12 +1259,10 @@ async fn a_skipped_one_time_firing_removes_its_schedule() {
     let s = app_store().await;
     let t = tenant();
     seed(&t).await;
-    let at = hour();
+    let (at, now) = hour();
     let sched = schedule(&t, "ann-op", "ann", "read_only", Some(at), None).await;
     set(&t, "org", "", "tools.schedules", json!("off")).await;
-    let f = apply(&s, &firing(&t, sched, 1, at), OffsetDateTime::now_utc())
-        .await
-        .unwrap();
+    let f = apply(&s, &firing(&t, sched, 1, at), now).await.unwrap();
     assert_eq!(f, Fired::SkippedInactive);
     // AWS deleted it after this firing: the row must not stay live (and count against the caps).
     let state: Vec<(String,)> = query(&s, &t, "select state from schedules").await;
@@ -1271,8 +1277,8 @@ async fn a_firing_ahead_of_its_time_is_invalid_and_takes_nothing() {
     let t = tenant();
     seed(&t).await;
     let sched = schedule(&t, "ann-op", "ann", "read_only", None, None).await;
-    let later = hour() + Duration::hours(2);
-    let now = OffsetDateTime::now_utc();
+    let (at, now) = hour();
+    let later = at + Duration::hours(2);
     let f = apply(&s, &firing(&t, sched, 1, later), now).await.unwrap();
     assert_eq!(f, Fired::Invalid);
     let runs: Vec<(Uuid,)> = query(&s, &t, "select id from schedule_runs").await;
@@ -1455,10 +1461,8 @@ async fn a_web_run_opens_one_conversation_for_its_creator() {
         slack: Arc::new(FakeStarter::default()),
     };
     let sched = schedule(&t, "ann-op", "ann", "read_only", None, None).await;
-    let Fired::Started(run) = apply(&s, &firing(&t, sched, 1, hour()), OffsetDateTime::now_utc())
-        .await
-        .unwrap()
-    else {
+    let (at, now) = hour();
+    let Fired::Started(run) = apply(&s, &firing(&t, sched, 1, at), now).await.unwrap() else {
         panic!("starts");
     };
     // The firing's transaction opened the creator's conversation for the run.
@@ -1524,10 +1528,8 @@ async fn a_refused_web_run_fails_its_conversation_too() {
         slack: Arc::new(FakeStarter::default()),
     };
     let sched = schedule(&t, "ann-op", "ann", "read_only", None, None).await;
-    let Fired::Started(run) = apply(&s, &firing(&t, sched, 1, hour()), OffsetDateTime::now_utc())
-        .await
-        .unwrap()
-    else {
+    let (at, now) = hour();
+    let Fired::Started(run) = apply(&s, &firing(&t, sched, 1, at), now).await.unwrap() else {
         panic!("starts");
     };
     // Paused after it fired: the run never starts, and its conversation is not left working.
@@ -1606,10 +1608,8 @@ async fn a_slack_run_binds_its_own_thread_and_starts_with_a_run_token() {
     seed(&t).await;
     let (_, team) = slack_space(&s, &t).await;
     let sched = schedule(&t, "eng-bot", "ann", "read_only", None, Some("sp-run")).await;
-    let Fired::Started(run) = apply(&s, &firing(&t, sched, 1, hour()), OffsetDateTime::now_utc())
-        .await
-        .unwrap()
-    else {
+    let (at, now) = hour();
+    let Fired::Started(run) = apply(&s, &firing(&t, sched, 1, at), now).await.unwrap() else {
         panic!("starts");
     };
     let (a, target) = slack_start(&s, &t, sched, run).await;
@@ -1776,10 +1776,8 @@ fn web_run(s: &Store, web: Arc<dyn WebRuns>) -> Run {
 async fn fired(s: &Store, t: &TenantId) -> Event {
     seed(t).await;
     let sched = schedule(t, "ann-op", "ann", "read_only", None, None).await;
-    let Fired::Started(run) = apply(s, &firing(t, sched, 1, hour()), OffsetDateTime::now_utc())
-        .await
-        .unwrap()
-    else {
+    let (at, now) = hour();
+    let Fired::Started(run) = apply(s, &firing(t, sched, 1, at), now).await.unwrap() else {
         panic!("starts");
     };
     Event::ScheduleFired {
@@ -1872,10 +1870,8 @@ async fn the_registry_mirrors_a_runs_thread_and_a_member_replying_runs_as_themse
     grant(&t, "eng-bot", "docs.read", true).await;
     let (inst, _) = slack_space(&s, &t).await;
     let sched = schedule(&t, "eng-bot", "ann", "read_only", None, Some("sp-run")).await;
-    let Fired::Started(run) = apply(&s, &firing(&t, sched, 1, hour()), OffsetDateTime::now_utc())
-        .await
-        .unwrap()
-    else {
+    let (at, now) = hour();
+    let Fired::Started(run) = apply(&s, &firing(&t, sched, 1, at), now).await.unwrap() else {
         panic!("starts");
     };
     let (fwd, _) = slack_start(&s, &t, sched, run).await;
@@ -2129,7 +2125,7 @@ async fn a_removed_creators_schedules_go_with_them_in_one_transaction() {
     let state = |id| rows.iter().find(|(i, _)| *i == id).unwrap().1.clone();
     assert_eq!((state(a), state(b)), ("removed".into(), "active".into()));
     assert_eq!(outbox(&s, &t).await, vec!["schedule.removed.v1"]);
-    let next = hour() + Duration::hours(1);
+    let next = hour().0 + Duration::hours(1);
     let f = apply(&s, &firing(&t, a, 2, next), next).await.unwrap();
     assert_eq!(f, Fired::SkippedInactive);
 }
@@ -2141,7 +2137,8 @@ async fn a_schedule_change_commits_with_its_event_or_not_at_all() {
     let s = app_store().await;
     let t = poisoned_tenant();
     seed(&t).await;
-    let sched = schedule(&t, "ann-op", "ann", "read_only", Some(hour()), None).await;
+    let (at, now) = hour();
+    let sched = schedule(&t, "ann-op", "ann", "read_only", Some(at), None).await;
     // Removal fails with its event...
     let mut tx = s.begin(&t).await.unwrap();
     assert!(
@@ -2151,11 +2148,7 @@ async fn a_schedule_change_commits_with_its_event_or_not_at_all() {
     );
     drop(tx);
     // ...and a firing records no run without schedule.fired.v1.
-    assert!(
-        apply(&s, &firing(&t, sched, 1, hour()), OffsetDateTime::now_utc())
-            .await
-            .is_err()
-    );
+    assert!(apply(&s, &firing(&t, sched, 1, at), now).await.is_err());
     let rows: Vec<(String,)> = query(&s, &t, "select state from schedules").await;
     assert_eq!(rows[0].0, "active");
     let runs: Vec<(Uuid,)> = query(&s, &t, "select id from schedule_runs").await;
