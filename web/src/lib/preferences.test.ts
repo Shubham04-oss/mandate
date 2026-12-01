@@ -9,6 +9,7 @@ import {
 	reduceMotion,
 	scrollBehavior,
 	sidebarExpanded,
+	sidebarGroupOpen,
 	writePref,
 } from "./preferences.ts";
 
@@ -71,6 +72,23 @@ describe("device settings", () => {
 			},
 		});
 		expect(readPref(clock)).toBe("system");
+	});
+});
+
+describe("the sidebar's groups", () => {
+	it("start open, and stay as each person left them on this device", () => {
+		const p = page();
+		const adaTeams = sidebarGroupOpen("teams", "mem_ada");
+		expect(readPref(adaTeams)).toBe(true);
+		expect(readPref(sidebarGroupOpen("agents", "mem_ada"))).toBe(true);
+		writePref(adaTeams, false);
+		expect(readPref(sidebarGroupOpen("teams", "mem_ada"))).toBe(false);
+		// another group, and another person on the same device, keep their own
+		expect(readPref(sidebarGroupOpen("agents", "mem_ada"))).toBe(true);
+		expect(readPref(sidebarGroupOpen("teams", "mem_rohan"))).toBe(true);
+		writePref(adaTeams, true);
+		expect(readPref(adaTeams)).toBe(true);
+		expect(p.store.size).toBe(1);
 	});
 });
 

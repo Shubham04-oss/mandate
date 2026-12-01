@@ -39,6 +39,8 @@ import { Route as AppBrowserSessionIdRouteImport } from './routes/_app/browser/$
 import { Route as AppRequestsIndexRouteImport } from './routes/_app/requests/index'
 import { Route as AppRequestsRequestIdRouteImport } from './routes/_app/requests/$requestId'
 import { Route as AppSettingsChannelsRouteImport } from './routes/_app/settings/channels'
+import { Route as AppTeamsIndexRouteImport } from './routes/_app/teams/index'
+import { Route as AppTeamsTeamIdRouteImport } from './routes/_app/teams/$teamId'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -189,6 +191,16 @@ const AppSettingsChannelsRoute = AppSettingsChannelsRouteImport.update({
   path: '/settings/channels',
   getParentRoute: () => AppRoute,
 } as any)
+const AppTeamsIndexRoute = AppTeamsIndexRouteImport.update({
+  id: '/teams/',
+  path: '/teams/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppTeamsTeamIdRoute = AppTeamsTeamIdRouteImport.update({
+  id: '/teams/$teamId',
+  path: '/teams/$teamId',
+  getParentRoute: () => AppRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
@@ -218,8 +230,10 @@ export interface FileRoutesByFullPath {
   '/browser/$sessionId': typeof AppBrowserSessionIdRoute
   '/requests/$requestId': typeof AppRequestsRequestIdRoute
   '/settings/channels': typeof AppSettingsChannelsRoute
+  '/teams/$teamId': typeof AppTeamsTeamIdRoute
   '/agent/': typeof AppAgentIndexRoute
   '/requests/': typeof AppRequestsIndexRoute
+  '/teams/': typeof AppTeamsIndexRoute
 }
 export interface FileRoutesByTo {
   '/choose-organization': typeof ChooseOrganizationRoute
@@ -249,8 +263,10 @@ export interface FileRoutesByTo {
   '/browser/$sessionId': typeof AppBrowserSessionIdRoute
   '/requests/$requestId': typeof AppRequestsRequestIdRoute
   '/settings/channels': typeof AppSettingsChannelsRoute
+  '/teams/$teamId': typeof AppTeamsTeamIdRoute
   '/agent': typeof AppAgentIndexRoute
   '/requests': typeof AppRequestsIndexRoute
+  '/teams': typeof AppTeamsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -282,8 +298,10 @@ export interface FileRoutesById {
   '/_app/browser/$sessionId': typeof AppBrowserSessionIdRoute
   '/_app/requests/$requestId': typeof AppRequestsRequestIdRoute
   '/_app/settings/channels': typeof AppSettingsChannelsRoute
+  '/_app/teams/$teamId': typeof AppTeamsTeamIdRoute
   '/_app/agent/': typeof AppAgentIndexRoute
   '/_app/requests/': typeof AppRequestsIndexRoute
+  '/_app/teams/': typeof AppTeamsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -315,8 +333,10 @@ export interface FileRouteTypes {
     | '/browser/$sessionId'
     | '/requests/$requestId'
     | '/settings/channels'
+    | '/teams/$teamId'
     | '/agent/'
     | '/requests/'
+    | '/teams/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/choose-organization'
@@ -346,8 +366,10 @@ export interface FileRouteTypes {
     | '/browser/$sessionId'
     | '/requests/$requestId'
     | '/settings/channels'
+    | '/teams/$teamId'
     | '/agent'
     | '/requests'
+    | '/teams'
   id:
     | '__root__'
     | '/_app'
@@ -378,8 +400,10 @@ export interface FileRouteTypes {
     | '/_app/browser/$sessionId'
     | '/_app/requests/$requestId'
     | '/_app/settings/channels'
+    | '/_app/teams/$teamId'
     | '/_app/agent/'
     | '/_app/requests/'
+    | '/_app/teams/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -614,6 +638,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSettingsChannelsRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/teams/': {
+      id: '/_app/teams/'
+      path: '/teams'
+      fullPath: '/teams/'
+      preLoaderRoute: typeof AppTeamsIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/teams/$teamId': {
+      id: '/_app/teams/$teamId'
+      path: '/teams/$teamId'
+      fullPath: '/teams/$teamId'
+      preLoaderRoute: typeof AppTeamsTeamIdRouteImport
+      parentRoute: typeof AppRoute
+    }
   }
 }
 
@@ -629,8 +667,10 @@ interface AppRouteChildren {
   AppBrowserSessionIdRoute: typeof AppBrowserSessionIdRoute
   AppRequestsRequestIdRoute: typeof AppRequestsRequestIdRoute
   AppSettingsChannelsRoute: typeof AppSettingsChannelsRoute
+  AppTeamsTeamIdRoute: typeof AppTeamsTeamIdRoute
   AppAgentIndexRoute: typeof AppAgentIndexRoute
   AppRequestsIndexRoute: typeof AppRequestsIndexRoute
+  AppTeamsIndexRoute: typeof AppTeamsIndexRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
@@ -645,8 +685,10 @@ const AppRouteChildren: AppRouteChildren = {
   AppBrowserSessionIdRoute: AppBrowserSessionIdRoute,
   AppRequestsRequestIdRoute: AppRequestsRequestIdRoute,
   AppSettingsChannelsRoute: AppSettingsChannelsRoute,
+  AppTeamsTeamIdRoute: AppTeamsTeamIdRoute,
   AppAgentIndexRoute: AppAgentIndexRoute,
   AppRequestsIndexRoute: AppRequestsIndexRoute,
+  AppTeamsIndexRoute: AppTeamsIndexRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)

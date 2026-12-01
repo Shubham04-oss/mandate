@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError, type ErrorCode } from "#/lib/api/index.ts";
+import { fallback } from "#/lib/errors.ts";
 import {
 	addError,
 	canCreate,
@@ -9,8 +10,10 @@ import {
 	changeError,
 	deleteError,
 	losesTeam,
+	memberCount,
 	nameError,
 	othersLose,
+	viewError,
 } from "#/lib/teams.ts";
 
 const err = (status: number, code: ErrorCode, message = "", retry?: number) =>
@@ -177,5 +180,27 @@ describe("othersLose", () => {
 		expect(othersLose([m("a", true), m("b")], "b")).toBe(
 			"Other members will no longer be able to approve.",
 		);
+	});
+});
+
+describe("reading teams", () => {
+	it("counts members in words", () => {
+		expect(memberCount(0)).toBe("No members");
+		expect(memberCount(1)).toBe("1 member");
+		expect(memberCount(12)).toBe("12 members");
+	});
+
+	it("says why a team, or the list, can't be shown", () => {
+		expect(viewError(err(403, "forbidden"))).toBe(
+			"You don't have access to this team.",
+		);
+		expect(viewError(err(403, "forbidden"), "list")).toBe(
+			"You don't have access to the teams here.",
+		);
+		expect(viewError(err(404, "not_found"))).toBe(
+			"This team doesn't exist, or it was deleted.",
+		);
+		expect(viewError(new Error("offline"))).toBe(fallback);
+		expect(viewError(err(429, "rate_limited", "", 90))).toMatch(/try again/i);
 	});
 });

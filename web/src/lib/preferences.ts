@@ -41,6 +41,19 @@ export const agentSidebarExpanded: Pref<boolean> = {
 	store: (v) => (v ? "1" : "0"),
 };
 
+/**
+ * Whether one of the left sidebar's groups (Your teams, Agents) is open: open until closed, then
+ * remembered for that person on this device.
+ */
+export const sidebarGroupOpen = (
+	group: "teams" | "agents",
+	viewer: string,
+): Pref<boolean> => ({
+	key: `mandate.sidebar-group.${group}.${viewer}`,
+	parse: (v) => v !== "0",
+	store: (v) => (v ? "1" : "0"),
+});
+
 /** Whether the agent page's right sidebar (its tools) is open; never open with the left one. */
 export const toolsExpanded: Pref<boolean> = {
 	key: "mandate.tools-rail",
