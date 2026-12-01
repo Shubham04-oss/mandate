@@ -1979,7 +1979,7 @@ run "memory_is_one_encrypted_resource_only_the_core_reaches" {
       },
       {
         Effect    = "Allow"
-        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey", "kms:DescribeKey"]
         Resource  = aws_kms_key.main.arn
         Condition = { StringEquals = { "kms:ViaService" = "bedrock-agentcore.ap-south-1.amazonaws.com" } }
       },
