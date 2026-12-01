@@ -64,7 +64,7 @@ describe("the left sidebar", () => {
 		]);
 	});
 
-	it("names the viewer's own agent first, then the team bots they may use", () => {
+	it("names the viewer's own agent first, then the team bots they may use, each opening its profile", () => {
 		const ops = agent({
 			id: "agt_ops",
 			name: "Ops bot",
@@ -88,9 +88,12 @@ describe("the left sidebar", () => {
 			ada.id,
 		);
 		expect(list.map(where)).toEqual([
-			["Juno", "/agent", undefined],
-			["Ops bot", "/teams/$teamId", { teamId: "team_platform" }],
+			["Juno", "/agents/$agentId", { agentId: "agt_ada" }],
+			["Ops bot", "/agents/$agentId", { agentId: "agt_ops" }],
+			["All agents", "/agents", undefined],
 		]);
+		// All agents is lit on its own page only, not on a profile under it
+		expect(list.at(-1)?.exact).toBe(true);
 		// a bot says whose it is where only its icon shows
 		expect(list[1].hint).toBe("Ops bot · Platform bot");
 	});
@@ -98,6 +101,7 @@ describe("the left sidebar", () => {
 	it("keeps a way to the viewer's agent before the agents load, or if they don't", () => {
 		expect(agentPlaces([], ada.id).map(where)).toEqual([
 			["Your agent", "/agent", undefined],
+			["All agents", "/agents", undefined],
 		]);
 	});
 });
