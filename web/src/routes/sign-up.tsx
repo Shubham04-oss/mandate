@@ -101,9 +101,7 @@ function SignUp() {
 						aria-invalid={problems.name ? true : undefined}
 						aria-describedby={describedBy("name")}
 					/>
-					<FieldError id="name-error" className="text-[11.5px]">
-						{problems.name}
-					</FieldError>
+					<FieldError id="name-error">{problems.name}</FieldError>
 				</Field>
 				<Field className="gap-1.5">
 					<FieldLabel htmlFor="email">Work email</FieldLabel>
@@ -117,9 +115,7 @@ function SignUp() {
 						aria-invalid={problems.email ? true : undefined}
 						aria-describedby={describedBy("email")}
 					/>
-					<FieldError id="email-error" className="text-[11.5px]">
-						{problems.email}
-					</FieldError>
+					<FieldError id="email-error">{problems.email}</FieldError>
 				</Field>
 				<Field className="gap-1.5">
 					<FieldLabel htmlFor="org">Organization</FieldLabel>
@@ -132,10 +128,8 @@ function SignUp() {
 						aria-invalid={problems.org ? true : undefined}
 						aria-describedby={describedBy("org", "org-hint")}
 					/>
-					<FieldError id="org-error" className="text-[11.5px]">
-						{problems.org}
-					</FieldError>
-					<FieldDescription id="org-hint" className="text-[11.5px]">
+					<FieldError id="org-error">{problems.org}</FieldError>
+					<FieldDescription id="org-hint">
 						You'll be its admin, and can invite your team once you're in.
 					</FieldDescription>
 				</Field>
@@ -156,13 +150,9 @@ function SignUp() {
 						onChange={(e) => setPassword(e.target.value)}
 					/>
 					<StrengthMeter password={password} />
-					<FieldError id="password-error" className="text-[11.5px]">
-						{problems.password}
-					</FieldError>
+					<FieldError id="password-error">{problems.password}</FieldError>
 					{hint ? (
-						<FieldDescription id="password-hint" className="text-[11.5px]">
-							{hint}
-						</FieldDescription>
+						<FieldDescription id="password-hint">{hint}</FieldDescription>
 					) : null}
 				</Field>
 				<Button type="submit" size="lg" disabled={busy}>

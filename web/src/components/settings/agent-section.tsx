@@ -309,15 +309,13 @@ export function Schedules({ viewer }: { viewer: string }) {
 
 function Quiet({ children }: { children: React.ReactNode }) {
 	return (
-		<li className="px-4 py-3.5 text-[12.5px] text-muted-foreground">
-			{children}
-		</li>
+		<li className="px-4 py-3.5 text-muted-foreground text-ui">{children}</li>
 	);
 }
 
 function Problem({ children }: { children: React.ReactNode }) {
 	return (
-		<p role="alert" className="m-0 text-[12px] text-danger-foreground">
+		<p role="alert" className="m-0 text-danger-text text-ui">
 			{children}
 		</p>
 	);

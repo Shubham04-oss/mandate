@@ -91,8 +91,8 @@ export function TriggersSection({
 		<div className="border-border border-t px-4 py-4">
 			<div className="flex flex-wrap items-start justify-between gap-2">
 				<div className="flex flex-col gap-0.5">
-					<b className="font-semibold text-[13px]">Triggers</b>
-					<span className="text-[12px] text-muted-foreground leading-normal">
+					<b className="font-semibold text-ui">Triggers</b>
+					<span className="text-meta text-muted-foreground leading-normal">
 						An event in {appName} starts{" "}
 						{mode === "member" ? "your own agent" : "the agent you name"}. Its
 						actions still ask where they ask.
@@ -106,24 +106,21 @@ export function TriggersSection({
 			</div>
 
 			{error ? (
-				<p
-					role="alert"
-					className="m-0 mt-2 text-[12.5px] text-danger-foreground"
-				>
+				<p role="alert" className="m-0 mt-2 text-ui text-danger-foreground">
 					{error}
 				</p>
 			) : null}
 
 			{admin && types ? (
 				<div className="mt-3 flex flex-col gap-1 rounded-[14px] p-3 shadow-[inset_0_0_0_1px_var(--border-quiet)]">
-					<span className="mb-1 font-semibold text-[12.5px]">
+					<span className="mb-1 font-semibold text-ui">
 						Allowed for {mode === "member" ? "members" : "admins"}
 					</span>
 					{types.map((t) => (
 						<label
 							key={t.slug}
 							title={t.description}
-							className="flex cursor-pointer items-center gap-2.5 rounded-[8px] px-1 py-1 text-[13px] hover:bg-hover"
+							className="flex cursor-pointer items-center gap-2.5 rounded-[8px] px-1 py-1 text-ui hover:bg-hover"
 						>
 							<input
 								type="checkbox"
@@ -142,7 +139,7 @@ export function TriggersSection({
 							<span className="min-w-0 flex-1 truncate">{t.name}</span>
 						</label>
 					))}
-					<span className="mt-1 text-[11.5px] text-muted-foreground">
+					<span className="mt-1 text-meta text-muted-foreground">
 						Unticking a type removes the triggers set with it.
 					</span>
 				</div>
@@ -163,7 +160,7 @@ export function TriggersSection({
 			) : null}
 
 			{triggers.length === 0 ? (
-				<p className="m-0 mt-3 text-[12.5px] text-muted-foreground">
+				<p className="m-0 mt-3 text-ui text-muted-foreground">
 					{!connected
 						? `Connect ${appName} to set a trigger.`
 						: allowed.length === 0
@@ -182,8 +179,8 @@ export function TriggersSection({
 								size={16}
 							/>
 							<span className="flex min-w-[180px] flex-1 flex-col">
-								<span className="font-medium text-[13px]">{t.name}</span>
-								<span className="truncate text-[11.5px] text-muted-foreground">
+								<span className="font-label text-ui">{t.name}</span>
+								<span className="truncate text-meta text-muted-foreground">
 									Starts {agentName(t.agent)}
 									{configSummary(t.config)
 										? ` · ${configSummary(t.config)}`
@@ -296,13 +293,13 @@ function AddTrigger({
 					// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
 					<label
 						key={t.slug}
-						className="flex cursor-pointer items-start gap-2.5 rounded-[10px] px-2 py-1.5 text-[13px] hover:bg-hover"
+						className="flex cursor-pointer items-start gap-2.5 rounded-[10px] px-2 py-1.5 text-ui hover:bg-hover"
 					>
 						<RadioGroupItem value={t.slug} className="mt-0.5" />
 						<span className="flex flex-col">
-							<span className="font-medium">{t.name}</span>
+							<span className="font-label">{t.name}</span>
 							{t.description ? (
-								<span className="text-[11.5px] text-muted-foreground">
+								<span className="text-meta text-muted-foreground">
 									{t.description}
 								</span>
 							) : null}
@@ -314,7 +311,7 @@ function AddTrigger({
 				<div key={f.name} className="flex flex-col gap-1">
 					<label
 						htmlFor={`trigger-${f.name}`}
-						className="font-semibold text-[12.5px]"
+						className="font-semibold text-ui"
 					>
 						{f.title}{" "}
 						{f.required ? null : (
@@ -336,7 +333,7 @@ function AddTrigger({
 			))}
 			{mode === "org" ? (
 				<div className="flex flex-col gap-1">
-					<span id="trigger-agent" className="font-semibold text-[12.5px]">
+					<span id="trigger-agent" className="font-semibold text-ui">
 						Starts
 					</span>
 					<RadioGroup
@@ -349,7 +346,7 @@ function AddTrigger({
 							// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
 							<label
 								key={a.id}
-								className="flex cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-[13px] hover:bg-hover has-data-checked:bg-hover"
+								className="flex cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-ui hover:bg-hover has-data-checked:bg-hover"
 							>
 								<RadioGroupItem value={a.id} />
 								<span className="min-w-0 flex-1 truncate">{a.name}</span>
@@ -359,7 +356,7 @@ function AddTrigger({
 				</div>
 			) : null}
 			{error ? (
-				<p role="alert" className="m-0 text-[12.5px] text-danger-foreground">
+				<p role="alert" className="m-0 text-ui text-danger-foreground">
 					{error}
 				</p>
 			) : null}

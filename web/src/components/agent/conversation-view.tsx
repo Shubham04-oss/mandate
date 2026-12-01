@@ -228,7 +228,7 @@ export function ConversationView({
 							<Thinking label={thinkingLabel(view.steps)} />
 						) : null}
 						{state === "expired" ? (
-							<p className="m-0 text-[13px] text-muted-foreground leading-normal">
+							<p className="m-0 text-muted-foreground text-ui">
 								No one gave the OK in time. Stop this, then ask again.
 							</p>
 						) : null}
@@ -249,7 +249,7 @@ export function ConversationView({
 					<div className="mx-auto max-w-[620px]">
 						{failed ? (
 							<div className="rim-lift flex flex-wrap items-center gap-3 rounded-window bg-raised py-3 pr-3 pl-[18px]">
-								<span className="flex-1 text-[13px] text-soft-foreground leading-normal">
+								<span className="flex-1 text-soft-foreground text-ui">
 									This conversation can't take a reply. Start again with the
 									same words as a new one.
 								</span>
@@ -438,15 +438,15 @@ export function Switcher({
 						// shrinks, so a long title truncates instead of pushing the pencil off a phone
 						<Button
 							variant="ghost"
-							className="h-8 min-w-0 max-w-[min(420px,100%)] shrink gap-1.5 rounded-[9px] px-2.5 font-semibold text-[14px] text-foreground hover:bg-hover"
+							className="h-8 min-w-0 max-w-[min(420px,100%)] shrink gap-1.5 rounded-item px-2.5 font-label text-body text-foreground hover:bg-hover"
 						/>
 					}
 				>
-					<AgentMark size={20} />
+					<AgentMark size={18} />
 					<span className="truncate">{current.title}</span>
 					<Icon
 						name="chevron-right"
-						size={13}
+						size={14}
 						className="rotate-90 text-muted-foreground"
 					/>
 				</DropdownMenuTrigger>
@@ -460,7 +460,11 @@ export function Switcher({
 									params={{ conversationId: c.id }}
 								/>
 							}
-							className={c.id === current.id ? "bg-accent" : undefined}
+							className={
+								c.id === current.id
+									? "bg-state-selected text-foreground"
+									: undefined
+							}
 						>
 							<span className="flex-1 truncate">{c.title}</span>
 							<StateMark state={c.state} />
@@ -469,7 +473,7 @@ export function Switcher({
 				</DropdownMenuContent>
 			</DropdownMenu>
 			{current.started_by ? (
-				<span className="truncate text-[11.5px] text-muted-foreground">
+				<span className="truncate text-meta text-muted-foreground">
 					{current.started_by === "trigger"
 						? "Started by a trigger"
 						: "Started by a schedule"}
@@ -481,10 +485,10 @@ export function Switcher({
 				aria-label="New conversation"
 				className={cn(
 					buttonVariants({ variant: "ghost", size: "icon" }),
-					"size-[30px] rounded-[9px] text-soft-foreground hover:bg-hover",
+					"size-8 rounded-full text-muted-foreground hover:bg-hover hover:text-foreground",
 				)}
 			>
-				<Icon name="pencil" size={16} strokeWidth={1.9} />
+				<Icon name="pencil" size={18} strokeWidth={1.8} />
 			</Link>
 		</div>
 	);

@@ -171,7 +171,7 @@ export function PhoneSection() {
 				</>
 			)}
 			{problem ? (
-				<p role="alert" className="m-0 text-[12px] text-danger-foreground">
+				<p role="alert" className="m-0 text-meta text-danger-foreground">
 					{problem}
 				</p>
 			) : null}
@@ -294,14 +294,12 @@ function YourNumber({
 		<p
 			id={problemId}
 			role="alert"
-			className="m-0 text-[12px] text-danger-foreground"
+			className="m-0 text-meta text-danger-foreground"
 		>
 			{problem.text}
 		</p>
 	) : note ? (
-		<output className="m-0 block text-[12px] text-soft-foreground">
-			{note}
-		</output>
+		<output className="m-0 block text-meta text-soft-foreground">{note}</output>
 	) : null;
 
 	return (
@@ -350,11 +348,11 @@ function YourNumber({
 							<div className="flex flex-col gap-2">
 								<label
 									htmlFor={`${kind}-code`}
-									className="font-semibold text-[12.5px]"
+									className="font-semibold text-ui"
 								>
 									Code
 								</label>
-								<p className="m-0 text-[12px] text-muted-foreground leading-normal">
+								<p className="m-0 text-meta text-muted-foreground leading-normal">
 									Enter the 6-digit code we texted to the number ending{" "}
 									{phoneEnding(step.phone)}. It works for 10 minutes.
 								</p>
@@ -402,7 +400,7 @@ function YourNumber({
 							<div className="flex flex-col gap-2">
 								<label
 									htmlFor={`${kind}-phone`}
-									className="font-semibold text-[12.5px]"
+									className="font-semibold text-ui"
 								>
 									Phone number
 								</label>
@@ -421,7 +419,7 @@ function YourNumber({
 								/>
 								<p
 									id={`${kind}-phone-hint`}
-									className="m-0 text-[12px] text-muted-foreground"
+									className="m-0 text-meta text-muted-foreground"
 								>
 									With the country code. We text a 6-digit code to it by SMS.
 								</p>

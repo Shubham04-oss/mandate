@@ -5,16 +5,16 @@ import { cn } from "cn";
 
 const badgeVariants = cva(
 	// bare: a word (and its mark or icon) in its colour, with no pill or outline behind it
-	"group/badge inline-flex w-fit shrink-0 items-center gap-1.5 rounded-sm text-[12px] leading-tight font-semibold whitespace-nowrap focus-visible:ring-[3px] focus-visible:ring-ring/50 [&>svg]:pointer-events-none [&>svg]:size-3.5!",
+	"group/badge inline-flex w-fit shrink-0 items-center gap-1.5 text-meta font-label whitespace-nowrap focus-visible:ring-[3px] focus-visible:ring-ring/50 [&>svg]:pointer-events-none [&>svg]:size-3.5!",
 	{
 		variants: {
 			variant: {
 				default: "text-foreground",
-				secondary: "text-[12.5px] text-foreground",
-				success: "text-ok-foreground",
-				destructive: "text-danger-foreground",
-				outline: "font-medium text-soft-foreground",
-				ghost: "font-medium text-muted-foreground",
+				secondary: "text-foreground",
+				success: "text-ok-text",
+				destructive: "text-danger-text",
+				outline: "text-soft-foreground",
+				ghost: "text-muted-foreground",
 				link: "text-primary underline-offset-4 hover:underline",
 			},
 		},

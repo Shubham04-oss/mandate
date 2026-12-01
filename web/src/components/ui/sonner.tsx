@@ -16,15 +16,15 @@ const Toaster = ({ ...props }: ToasterProps) => {
 		<Sonner
 			className="toaster group"
 			icons={{
-				success: <CircleCheckIcon className="size-4" />,
-				info: <InfoIcon className="size-4" />,
-				warning: <TriangleAlertIcon className="size-4" />,
-				error: <OctagonXIcon className="size-4" />,
-				loading: <Loader2Icon className="size-4 animate-spin" />,
+				success: <CircleCheckIcon className="size-3.5" />,
+				info: <InfoIcon className="size-3.5" />,
+				warning: <TriangleAlertIcon className="size-3.5" />,
+				error: <OctagonXIcon className="size-3.5" />,
+				loading: <Loader2Icon className="size-3.5 animate-spin" />,
 			}}
 			style={
 				{
-					"--normal-bg": "var(--raised)",
+					"--normal-bg": "var(--overlay)",
 					"--normal-text": "var(--text)",
 					"--normal-border": "var(--border-quiet)",
 					"--border-radius": "20px",
@@ -33,9 +33,9 @@ const Toaster = ({ ...props }: ToasterProps) => {
 			}
 			toastOptions={{
 				classNames: {
-					toast: "cn-toast !min-h-16 !rounded-[20px] rim-glass! !font-sans",
-					title: "!text-[12.5px] !font-bold",
-					description: "!text-[12px] !text-muted-foreground",
+					toast: "cn-toast !min-h-16 !rounded-card rim-glass! !font-sans",
+					title: "!text-ui !font-label",
+					description: "!text-meta !text-muted-foreground",
 				},
 			}}
 			{...props}
@@ -65,7 +65,7 @@ function SceneToast({
 	return (
 		<div
 			className={cn(
-				"relative flex min-h-16 w-[380px] items-center gap-3 overflow-hidden rounded-[20px] bg-raised py-2.5 pr-3 font-sans text-foreground rim-glass",
+				"relative flex min-h-16 w-[380px] items-center gap-3 overflow-hidden rounded-card bg-overlay py-2.5 pr-3 font-sans text-foreground rim-glass",
 				scene ? "pl-[74px]" : "pl-3.5",
 				className,
 			)}
@@ -81,15 +81,13 @@ function SceneToast({
 				<img
 					src={avatar}
 					alt=""
-					className="absolute top-1/2 left-4 z-10 size-[34px] -translate-y-1/2 rounded-full shadow-[0_0_0_2px_var(--raised)]"
+					className="absolute top-1/2 left-4 z-10 size-[34px] -translate-y-1/2 rounded-full shadow-[0_0_0_2px_var(--overlay)]"
 				/>
 			)}
 			<div className="flex min-w-0 flex-1 flex-col gap-0.5">
-				<strong className="text-[12.5px]">{title}</strong>
+				<strong className="text-ui font-label">{title}</strong>
 				{description && (
-					<span className="text-[12px] text-muted-foreground">
-						{description}
-					</span>
+					<span className="text-meta text-muted-foreground">{description}</span>
 				)}
 			</div>
 			{action}

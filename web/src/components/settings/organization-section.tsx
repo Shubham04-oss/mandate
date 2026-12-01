@@ -123,7 +123,7 @@ export function OrganizationSection() {
 				</SettingsCard>
 			</SettingsGroup>
 			{error ? (
-				<p role="alert" className="m-0 text-[12px] text-danger-foreground">
+				<p role="alert" className="m-0 text-danger-text text-ui">
 					{error}
 				</p>
 			) : null}

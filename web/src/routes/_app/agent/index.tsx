@@ -55,10 +55,10 @@ function NewConversation() {
 			<div className="flex w-full max-w-[640px] flex-col">
 				<div className="flex flex-col items-center text-center">
 					<AgentMark size={52} />
-					<h2 className="m-0 mt-4 font-semibold text-[24px] tracking-[-0.02em]">
+					<h2 className="m-0 mt-4 text-balance text-display">
 						What should your agent do?
 					</h2>
-					<p className="m-0 mt-1.5 text-[13px] text-muted-foreground">
+					<p className="m-0 mt-1.5 text-muted-foreground text-ui">
 						It reads pages as you, and asks before it changes anything.
 					</p>
 				</div>
@@ -79,19 +79,19 @@ function NewConversation() {
 							<button
 								type="button"
 								onClick={() => fillComposer(box.current, s.prompt)}
-								className="rim flex w-full cursor-pointer items-center gap-3.5 rounded-[20px] bg-raised px-4 py-3.5 text-left transition-colors duration-150 hover:bg-hover"
+								className="flex w-full cursor-pointer items-center gap-3 rounded-section border-0 bg-raised px-4 py-3 text-left shadow-card transition-[box-shadow] duration-140 ease-finish hover:shadow-card-hover"
 							>
 								<span
 									aria-hidden="true"
-									className="grid size-9 shrink-0 place-items-center rounded-full bg-hover text-soft-foreground"
+									className="grid size-9 shrink-0 place-items-center rounded-full bg-state-selected text-soft-foreground shadow-hair"
 								>
-									<Icon name={s.icon} size={17} strokeWidth={1.8} />
+									<Icon name={s.icon} size={18} strokeWidth={1.8} />
 								</span>
 								<span className="flex min-w-0 flex-col gap-0.5">
-									<span className="truncate font-semibold text-[13.5px] text-foreground">
+									<span className="truncate font-label text-foreground text-ui">
 										{s.title}
 									</span>
-									<span className="truncate text-[12px] text-muted-foreground">
+									<span className="truncate text-meta text-muted-foreground">
 										{s.meta}
 									</span>
 								</span>
@@ -104,15 +104,13 @@ function NewConversation() {
 						aria-label="Your latest chats"
 						className="mt-8 flex flex-wrap items-center gap-2"
 					>
-						<span className="mr-1 text-[12px] text-muted-foreground">
-							Recent
-						</span>
+						<span className="mr-1 text-meta text-muted-foreground">Recent</span>
 						{latest.map((c) => (
 							<Link
 								key={c.id}
 								to="/agent/$conversationId"
 								params={{ conversationId: c.id }}
-								className="tap-target relative flex h-8 max-w-[220px] items-center gap-2 rounded-full bg-raised px-3 text-[12.5px] text-soft-foreground no-underline shadow-[inset_0_0_0_1px_var(--field)] transition-colors duration-150 hover:bg-hover hover:text-foreground"
+								className="tap-target relative flex h-8 max-w-[220px] items-center gap-2 rounded-full bg-raised px-3 text-soft-foreground text-ui no-underline shadow-ring transition-[box-shadow,color] duration-120 ease-finish hover:text-foreground hover:shadow-ring-strong"
 							>
 								<StateMark state={c.state} />
 								<span className="truncate">{c.title}</span>
@@ -120,10 +118,10 @@ function NewConversation() {
 						))}
 						<Link
 							to="/agent/chats"
-							className="tap-target relative ml-auto flex items-center gap-1 text-[12px] text-muted-foreground no-underline hover:text-foreground"
+							className="tap-target relative ml-auto flex items-center gap-1 text-meta text-muted-foreground no-underline transition-[color] duration-120 ease-finish hover:text-foreground"
 						>
 							All chats
-							<Icon name="chevron-right" size={13} />
+							<Icon name="chevron-right" size={14} />
 						</Link>
 					</nav>
 				) : null}
