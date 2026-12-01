@@ -211,19 +211,31 @@ const liveFirst = (a: Grant, b: Grant) =>
 			? -1
 			: 1;
 
+/** Expired first, then soonest to end: the grant that gives out first. */
+const weakestFirst = (a: Grant, b: Grant) =>
+	a.state === b.state
+		? a.expires_at.localeCompare(b.expires_at)
+		: a.state === "expired"
+			? -1
+			: 1;
+
 /**
  * A tile's grants as rows, one per principal, so the five browser grants show and go as one. Each
- * row leads with the grant it shows (live first, soonest to end), and rows are ordered by it.
+ * row leads with its weakest grant (an expired one, else the soonest to end), so a row whose grants
+ * end at different times shows when it first stops working, and offers Allow again once any part
+ * has lapsed. Rows are ordered live first, soonest to end.
+ * ponytail: a row missing a tool outright (a revoke that failed during rollback) still leads with a
+ * live grant; it shows as a row to remove, and Allow again completes it.
  */
 export function toolRows(grants: Grant[], tools: readonly string[]): Grant[][] {
 	const rows = new Map<string, Grant[]>();
-	for (const g of grants
-		.filter((g) => tools.includes(g.tool))
-		.sort(liveFirst)) {
+	for (const g of grants.filter((g) => tools.includes(g.tool))) {
 		const key = principalKey(g.principal);
 		rows.set(key, [...(rows.get(key) ?? []), g]);
 	}
-	return [...rows.values()];
+	return [...rows.values()]
+		.map((row) => row.sort(weakestFirst))
+		.sort((a, b) => liveFirst(a[0], b[0]));
 }
 
 type GrantCalls = {
@@ -233,23 +245,40 @@ type GrantCalls = {
 
 /**
  * Grants each tool to one principal, one call each since the core takes one tool per grant. A tool
- * they already have counts as allowed, so a partial set can be completed; if they have every one,
- * the conflict is thrown. Any other failure revokes the grants made here, then is thrown.
+ * they already have a live grant for (from `existing`) is renewed, revoked and made again, so all
+ * of a tile's grants end together on the date chosen. A conflict with no live grant to renew counts
+ * as allowed; if every tool conflicts so, it is thrown. Any other failure revokes the grants made
+ * here, then is thrown.
+ * ponytail: a renewal's old grant is already revoked if a later call fails; the row then shows
+ * what is left, and Allow again completes it.
  */
 export async function allowAll(
 	calls: GrantCalls,
 	tools: readonly string[],
 	grant: Omit<NewGrant, "tool">,
+	existing: Grant[] = [],
 ): Promise<void> {
 	const made: string[] = [];
 	let conflict: ApiError | null = null;
+	const who = principalKey(grant.principal);
 	try {
 		for (const tool of tools) {
 			try {
 				made.push((await calls.create({ ...grant, tool })).id);
 			} catch (e) {
 				if (!(e instanceof ApiError && e.code === "conflict")) throw e;
-				conflict = e;
+				const old = existing.find(
+					(g) =>
+						g.tool === tool &&
+						g.state === "active" &&
+						principalKey(g.principal) === who,
+				);
+				if (!old) {
+					conflict = e;
+					continue;
+				}
+				await calls.revoke(old.id);
+				made.push((await calls.create({ ...grant, tool })).id);
 			}
 		}
 	} catch (e) {

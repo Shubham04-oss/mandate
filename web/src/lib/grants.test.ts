@@ -91,7 +91,7 @@ describe("toolRows", () => {
 		]);
 	});
 
-	it("shows a principal's grants for a multi-tool tile as one row, led by a live one", () => {
+	it("shows a principal's grants for a multi-tool tile as one row, led by its weakest grant", () => {
 		const who = (id: string) => ({ kind: "agent" as const, id });
 		const rows = toolRows(
 			[
@@ -115,9 +115,10 @@ describe("toolRows", () => {
 			],
 			sessionTools,
 		);
+		// a row leads with the grant that gives out first, so a lapsed part offers Allow again
 		expect(rows.map((r) => r.map((g) => g.id))).toEqual([
-			["old_open", "old_gone"],
 			sessionTools.map((_, i) => `ops_${i}`),
+			["old_gone", "old_open"],
 		]);
 	});
 });
@@ -188,6 +189,40 @@ describe("allowAll", () => {
 			t === "web.session.open" ? new ApiError("conflict", "Has it", 409) : null,
 		);
 		await allowAll(f.grants, sessionTools, base);
+		expect(f.made).toEqual(sessionTools.slice(1));
+	});
+
+	it("renews a live grant they already have, so every tool ends on the date chosen", async () => {
+		let first = true;
+		const f = fake((t) => {
+			if (t === "web.session.open" && first) {
+				first = false;
+				return new ApiError("conflict", "Has it", 409);
+			}
+			return null;
+		});
+		const old = grant({
+			id: "old_open",
+			principal: base.principal,
+			tool: "web.session.open",
+			expires_at: "2026-12-03T00:00:00Z",
+		});
+		await allowAll(f.grants, sessionTools, base, [old]);
+		expect(f.revoked).toEqual(["old_open"]);
+		expect(f.made).toEqual([...sessionTools]);
+	});
+
+	it("leaves another principal's grant alone when renewing", async () => {
+		const f = fake((t) =>
+			t === "web.session.open" ? new ApiError("conflict", "Has it", 409) : null,
+		);
+		const theirs = grant({
+			id: "theirs",
+			principal: { kind: "agent", id: "other" },
+			tool: "web.session.open",
+		});
+		await allowAll(f.grants, sessionTools, base, [theirs]);
+		expect(f.revoked).toEqual([]);
 		expect(f.made).toEqual(sessionTools.slice(1));
 	});
 

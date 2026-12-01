@@ -494,6 +494,7 @@ function GrantList({
 					prefill={allowing.prefill}
 					prefillTool={allowing.tool}
 					choices={data.choices}
+					grants={data.grants}
 					onClose={() => setAllowing(null)}
 					onAllowed={async () => {
 						setAllowing(null);
@@ -616,6 +617,7 @@ function AllowDialog({
 	prefill,
 	prefillTool,
 	choices,
+	grants,
 	onClose,
 	onAllowed,
 }: {
@@ -624,6 +626,8 @@ function AllowDialog({
 	/** For an app: the option an earlier grant named. */
 	prefillTool?: string;
 	choices: Choice[];
+	/** The grants already there, so a multi-tool tile renews them to one end date. */
+	grants: Grant[];
 	onClose: () => void;
 	onAllowed: () => Promise<void>;
 }) {
@@ -659,14 +663,19 @@ function AllowDialog({
 		setBusy(true);
 		setError(null);
 		try {
-			await allowAll(api.grants, subject.tools ?? [what], {
-				principal: choice.principal,
-				// ponytail: our tiles' tools are external, plain reads, or ride on web.session.open,
-				// so a standing grant would change nothing; noted for the lead.
-				standing: false,
-				expires_at: expiresAt(Number(days)),
-				...(reason.trim() ? { reason: reason.trim() } : {}),
-			});
+			await allowAll(
+				api.grants,
+				subject.tools ?? [what],
+				{
+					principal: choice.principal,
+					// ponytail: our tiles' tools are external, plain reads, or ride on web.session.open,
+					// so a standing grant would change nothing; noted for the lead.
+					standing: false,
+					expires_at: expiresAt(Number(days)),
+					...(reason.trim() ? { reason: reason.trim() } : {}),
+				},
+				grants,
+			);
 			await onAllowed();
 		} catch (err) {
 			setBusy(false);
