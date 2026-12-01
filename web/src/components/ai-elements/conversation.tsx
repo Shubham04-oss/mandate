@@ -48,11 +48,11 @@ export function ConversationScrollButton({
 			aria-label="Go to the newest message"
 			onClick={() => scrollToBottom()}
 			className={cn(
-				"rim-lift absolute bottom-3 left-1/2 grid size-8 -translate-x-1/2 cursor-pointer place-items-center rounded-full border-0 bg-raised text-soft-foreground transition-colors duration-150 hover:text-foreground",
+				"absolute bottom-3 left-1/2 grid size-8 -translate-x-1/2 cursor-pointer place-items-center rounded-full border-0 bg-raised text-soft-foreground shadow-card transition-[color] duration-120 ease-finish hover:text-foreground",
 				className,
 			)}
 		>
-			<Icon name="chevron-right" size={15} className="rotate-90" />
+			<Icon name="chevron-right" size={18} className="rotate-90" />
 		</button>
 	);
 }

@@ -16,7 +16,7 @@ export function AgentMark({
 		<span
 			aria-hidden="true"
 			className={cn(
-				"grid flex-none place-items-center bg-sky-soft text-sea",
+				"grid flex-none place-items-center bg-sea-soft text-sea-text shadow-ring-sea",
 				className,
 			)}
 			// the design system's tile: corners 0.3 of its size

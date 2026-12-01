@@ -40,7 +40,12 @@ const config = defineConfig(({ command, mode }) => {
 		mode,
 	});
 	return {
-		resolve: { tsconfigPaths: true },
+		resolve: {
+			tsconfigPaths: true,
+			// tsconfig's "cn" path alone loses to the pre-bundled package in dev; this points every
+			// `from "cn"` at the wrapper that knows the Finish type, weight and shadow names.
+			alias: [{ find: /^cn$/, replacement: resolve("src/lib/cn.ts") }],
+		},
 		// Fonts stay files: the CSP's font-src is 'self', which refuses data: URLs.
 		build: {
 			assetsInlineLimit: (file: string) =>

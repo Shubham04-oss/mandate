@@ -20,8 +20,8 @@ export function PageError({ error }: Pick<ErrorComponentProps, "error">) {
 	return (
 		<div className="grid flex-1 place-items-center p-6 text-center">
 			<div className="flex max-w-sm flex-col items-center gap-3">
-				<h2 className="m-0 font-semibold text-[17px]">This didn't load</h2>
-				<p role="alert" className="m-0 text-[13px] text-muted-foreground">
+				<h2 className="m-0 text-title">This didn't load</h2>
+				<p role="alert" className="m-0 text-muted-foreground text-ui">
 					{error instanceof ApiError
 						? error.message
 						: "Something went wrong. Try again."}

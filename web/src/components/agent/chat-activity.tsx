@@ -83,7 +83,7 @@ export function ActivityView({
 				type="button"
 				aria-expanded={open}
 				onClick={() => writePref(activityOpen, !open)}
-				className="flex w-full cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-[12px] text-muted-foreground transition-colors duration-150 ease-finish hover:text-foreground"
+				className="flex w-full cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-meta text-muted-foreground transition-[color] duration-120 ease-finish hover:text-foreground"
 			>
 				<span className="flex-1">Activity</span>
 				{steps.length ? (
@@ -91,12 +91,12 @@ export function ActivityView({
 				) : null}
 				<Icon
 					name="chevron-right"
-					size={12}
-					className={`transition-transform duration-150 ease-finish ${open ? "rotate-90" : ""}`}
+					size={14}
+					className={`transition-transform duration-120 ease-finish ${open ? "rotate-90" : ""}`}
 				/>
 			</button>
 			{!open ? null : empty ? (
-				<p className="m-0 text-[12px] text-muted-foreground leading-normal">
+				<p className="m-0 text-meta text-muted-foreground">
 					What your agent does here shows up as it works.
 				</p>
 			) : (
@@ -109,7 +109,7 @@ export function ActivityView({
 									<li key={s.key} className={ROW}>
 										<span className={NODE}>
 											{mark === "dot" ? (
-												<span className="size-1.5 rounded-full bg-[var(--border-strong)]" />
+												<span className="size-1.5 rounded-full bg-border-strong" />
 											) : (
 												<StatusMark
 													mark={mark}
@@ -137,14 +137,14 @@ export function ActivityView({
 										target="_blank"
 										rel="noopener noreferrer nofollow"
 										title={s.url}
-										className={`${ROW} no-underline transition-colors duration-150 ease-finish hover:text-foreground`}
+										className={`${ROW} no-underline transition-[color] duration-120 ease-finish hover:text-foreground`}
 									>
 										<span className={NODE}>
-											<span className="grid size-3.5 place-items-center rounded-full bg-selected font-semibold text-[8px] text-soft-foreground uppercase shadow-[inset_0_0_0_0.5px_var(--hair)]">
-												{s.host[0]}
+											<span className="grid size-4 place-items-center rounded-full bg-selected text-micro text-soft-foreground shadow-hair">
+												{s.host[0]?.toUpperCase()}
 											</span>
 										</span>
-										<span className="truncate font-medium text-soft-foreground">
+										<span className="truncate font-normal text-soft-foreground">
 											{s.title ?? s.host}
 										</span>
 									</a>
@@ -163,7 +163,7 @@ export function ActivityView({
 											size={14}
 										/>
 									</span>
-									<span className="truncate font-medium text-soft-foreground">
+									<span className="truncate font-normal text-soft-foreground">
 										{appNames[slug] ?? slug}
 									</span>
 								</li>
@@ -177,11 +177,10 @@ export function ActivityView({
 }
 
 /**
- * One line of the activity, after the design system's ActivityTimeline: 24px tall, 12.5px, in the
- * muted ink; names of pages and apps are the soft ink at 500, and nothing moves on hover.
+ * One line of the activity, after the design system's ActivityTimeline: 24px tall, 13px, in the
+ * muted ink; names of pages and apps are the soft ink, and nothing moves on hover but the ink.
  */
-const ROW =
-	"flex h-6 min-w-0 items-center gap-2.5 text-[12.5px] text-muted-foreground";
+const ROW = "flex h-6 min-w-0 items-center gap-2 text-muted-foreground text-ui";
 /** The 16px slot a row's mark sits in, so the connectors centre under it. */
 const NODE = "grid size-4 flex-none place-items-center";
 
@@ -206,7 +205,7 @@ export function Group({
 	const shown = all ? children : children.slice(0, SHOWN);
 	return (
 		<div className="flex flex-col gap-1">
-			<span className="flex items-center gap-1.5 pl-[26px] text-[11px] text-muted-foreground">
+			<span className="flex items-center gap-1.5 pl-6 font-label text-meta text-muted-foreground">
 				{title}
 				<span className="tabular-nums">· {count}</span>
 			</span>
@@ -220,7 +219,7 @@ export function Group({
 											// biome-ignore lint/suspicious/noArrayIndexKey: a join sits between two rows by place
 											key={`join-${i}`}
 											aria-hidden="true"
-											className="ml-[7.5px] h-2 w-px bg-[var(--border-quiet)]"
+											className="ml-[7.5px] h-2 w-px bg-border"
 										/>,
 										row,
 									],
@@ -232,7 +231,7 @@ export function Group({
 					type="button"
 					aria-expanded={all}
 					onClick={() => setAll((v) => !v)}
-					className="w-fit cursor-pointer border-0 bg-transparent p-0 pl-[26px] text-[11px] text-muted-foreground transition-colors duration-150 ease-finish hover:text-foreground"
+					className="w-fit cursor-pointer border-0 bg-transparent p-0 pl-6 text-meta text-muted-foreground tabular-nums transition-[color] duration-120 ease-finish hover:text-foreground"
 				>
 					{all ? "Show less" : `${hidden} more`}
 				</button>
@@ -254,20 +253,20 @@ export function SourcesLine({
 		<button
 			type="button"
 			onClick={onOpen}
-			className="flex w-fit cursor-pointer items-center gap-1.5 rounded-full border-0 bg-transparent p-0 text-[12.5px] text-muted-foreground transition-colors duration-150 ease-finish hover:text-foreground"
+			className="flex h-5 w-fit cursor-pointer items-center gap-2 rounded-full border-0 bg-transparent p-0 text-muted-foreground text-ui tabular-nums transition-[color] duration-120 ease-finish hover:text-foreground"
 		>
 			<span className="flex -space-x-1.5" aria-hidden="true">
 				{sources.slice(0, 3).map((s) => (
 					<span
 						key={s.url}
-						className="grid size-5 place-items-center rounded-full bg-selected font-semibold text-[10px] text-soft-foreground uppercase shadow-[0_0_0_1.5px_var(--canvas)]"
+						className="grid size-5 place-items-center rounded-full bg-selected text-micro text-soft-foreground shadow-[0_0_0_1.5px_var(--canvas)]"
 					>
-						{s.host[0]}
+						{s.host[0]?.toUpperCase()}
 					</span>
 				))}
 			</span>
 			Used {sources.length} {sources.length === 1 ? "source" : "sources"}
-			<Icon name="chevron-right" size={12} />
+			<Icon name="chevron-right" size={14} />
 		</button>
 	);
 }

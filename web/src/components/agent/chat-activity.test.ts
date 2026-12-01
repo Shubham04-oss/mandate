@@ -40,9 +40,7 @@ describe("a chat's activity", () => {
 			}),
 		);
 		// 4 rows shown, so 3 joins: 1px wide, 8px tall, in the line colour
-		expect(html.match(/h-2 w-px bg-\[var\(--border-quiet\)\]/g)).toHaveLength(
-			3,
-		);
+		expect(html.match(/h-2 w-px bg-border/g)).toHaveLength(3);
 		expect(html.match(/step \d/g)).toHaveLength(4);
 		expect(html).toContain("2 more");
 	});

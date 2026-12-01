@@ -20,22 +20,22 @@ export function Confirmation({
 	const timeFormat = usePref(clock);
 	if (part.state !== "approval-requested") return null;
 	return (
-		<div className="rim flex flex-col gap-3.5 rounded-[18px] bg-raised px-4 py-3.5">
-			<div className="flex items-start gap-2.5">
-				<span className="mt-0.5 grid size-5 place-items-center">
-					<StatusMark mark="needs-you" label="Needs your OK" size={15} />
+		<div className="flex flex-col gap-3 rounded-section bg-raised px-4 py-3 shadow-card">
+			<div className="flex items-start gap-2">
+				<span className="grid size-5 flex-none place-items-center">
+					<StatusMark mark="needs-you" label="Needs your OK" size={18} />
 				</span>
 				<div className="flex min-w-0 flex-col gap-0.5">
-					<span className="font-semibold text-[13.5px]">
+					<span className="font-label text-body text-foreground">
 						{toolTitle(part.toolName)}
 					</span>
-					<span className="text-[12px] text-muted-foreground">
+					<span className="text-meta text-muted-foreground tabular-nums">
 						Needs your OK · waits until{" "}
 						{formatWhen(approval.expires_at, timeFormat)}
 					</span>
 				</div>
 			</div>
-			<div className="flex flex-col gap-3 pl-[30px]">
+			<div className="flex flex-col gap-3 pl-7">
 				<Decide approval={approval} />
 			</div>
 		</div>

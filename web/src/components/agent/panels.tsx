@@ -77,7 +77,7 @@ export function AgentPanel({
 	return (
 		<section
 			aria-label={search.panel === "browser" ? "Tabs" : "Apps"}
-			className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto border-[var(--border-quiet)] border-l"
+			className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto border-border border-l"
 		>
 			{search.panel !== "browser" ? (
 				<AppsPanel onClose={onClose} />
@@ -113,7 +113,7 @@ function BrowserPanel({
 		);
 	if (!session)
 		return (
-			<p className="m-0 p-4 text-[13px] text-muted-foreground">
+			<p className="m-0 p-4 text-muted-foreground text-ui">
 				<Shimmer>Opening the browser…</Shimmer>
 			</p>
 		);
@@ -196,7 +196,7 @@ function DocumentPanel({ id }: { id: string }) {
 	}, [copied]);
 	if (doc === null)
 		return (
-			<p className="m-0 p-4 text-[13px] text-muted-foreground">
+			<p className="m-0 p-4 text-muted-foreground text-ui">
 				<Shimmer>Opening the document…</Shimmer>
 			</p>
 		);
@@ -225,12 +225,12 @@ function DocumentPanel({ id }: { id: string }) {
 	};
 	return (
 		<div className="flex min-h-0 flex-col">
-			<header className="sticky top-0 z-10 flex items-center gap-3 border-[var(--border-quiet)] border-b bg-canvas px-4 py-2.5">
+			<header className="sticky top-0 z-10 flex items-center gap-3 border-border border-b bg-canvas px-4 py-2.5">
 				<div className="flex min-w-0 flex-1 flex-col">
-					<h2 className="m-0 truncate font-semibold text-[13px]">
+					<h2 className="m-0 truncate font-label text-foreground text-ui">
 						{doc.title || "A web page"}
 					</h2>
-					<span className="truncate text-[12px] text-muted-foreground">
+					<span className="truncate text-meta text-muted-foreground">
 						{documentHost(doc.url) ?? "Read by your agent"}
 					</span>
 				</div>
@@ -258,9 +258,9 @@ function DocumentPanel({ id }: { id: string }) {
 							rel="noopener noreferrer nofollow"
 							aria-label="Open the original page"
 							title="Open the original page"
-							className="grid size-8 place-items-center rounded-full text-muted-foreground no-underline transition-colors duration-150 hover:bg-hover hover:text-foreground"
+							className="grid size-8 place-items-center rounded-full text-muted-foreground no-underline transition-[background-color,color] duration-120 ease-finish hover:bg-hover hover:text-foreground"
 						>
-							<Icon name="link" size={15} />
+							<Icon name="link" size={18} />
 						</a>
 					) : null}
 					<output className="sr-only">
@@ -269,7 +269,7 @@ function DocumentPanel({ id }: { id: string }) {
 				</div>
 			</header>
 			{/* plain text on purpose: a page's own markup, links and pictures never run here */}
-			<div className="whitespace-pre-wrap px-5 py-4 text-[14px] text-foreground leading-[1.7] [overflow-wrap:anywhere]">
+			<div className="whitespace-pre-wrap px-5 py-4 text-foreground text-read leading-6 [overflow-wrap:anywhere]">
 				<div className="max-w-[68ch]">{doc.text}</div>
 			</div>
 		</div>
@@ -294,9 +294,9 @@ function ToolbarButton({
 			aria-label={label}
 			title={label}
 			onClick={onClick}
-			className="grid size-8 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted-foreground transition-colors duration-150 hover:bg-hover hover:text-foreground"
+			className="grid size-8 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted-foreground transition-[background-color,color] duration-120 ease-finish hover:bg-hover hover:text-foreground"
 		>
-			<Icon name={icon} size={15} className={iconClass} />
+			<Icon name={icon} size={18} className={iconClass} />
 		</button>
 	);
 }
@@ -343,7 +343,7 @@ function AppsPanel({ onClose }: { onClose: () => void }) {
 			<header className="flex items-center gap-2">
 				{/* the header above already names the panel */}
 				<h2 className="sr-only">Apps</h2>
-				<span className="flex-1 text-[12.5px] text-muted-foreground">
+				<span className="flex-1 text-muted-foreground text-ui">
 					What your agent can use for you
 				</span>
 				<Button size="sm" variant="outline" onClick={settings}>
@@ -352,13 +352,13 @@ function AppsPanel({ onClose }: { onClose: () => void }) {
 				</Button>
 			</header>
 			{apps === null ? (
-				<p className="m-0 text-[13px] text-muted-foreground">Loading…</p>
+				<p className="m-0 text-muted-foreground text-ui">Loading…</p>
 			) : apps === "off" ? (
-				<p className="m-0 text-[13px] text-muted-foreground">
+				<p className="m-0 text-muted-foreground text-ui">
 					Apps aren't set up on this workspace yet.
 				</p>
 			) : apps === "failed" ? (
-				<p className="m-0 text-[13px] text-muted-foreground">
+				<p className="m-0 text-muted-foreground text-ui">
 					Apps couldn't be loaded. Try again in a moment.
 				</p>
 			) : apps.length === 0 ? (
@@ -375,14 +375,14 @@ function AppsPanel({ onClose }: { onClose: () => void }) {
 						return (
 							<li
 								key={app.slug}
-								className="flex items-center gap-3 rounded-row px-2 py-2 hover:bg-hover"
+								className="flex items-center gap-3 rounded-row px-2 py-2 transition-[background-color] duration-140 ease-finish hover:bg-hover"
 							>
 								<AppLogo slug={app.slug} name={app.name} size={32} />
 								<span className="flex min-w-0 flex-1 flex-col">
-									<span className="truncate font-semibold text-[13px]">
+									<span className="truncate font-label text-foreground text-ui">
 										{app.name}
 									</span>
-									<span className="truncate text-[11.5px] text-muted-foreground">
+									<span className="truncate text-meta text-muted-foreground">
 										{connected
 											? "Connected"
 											: yours
@@ -391,7 +391,7 @@ function AppsPanel({ onClose }: { onClose: () => void }) {
 									</span>
 								</span>
 								{connected ? (
-									<StatusMark mark="done" label="Connected" size={15} />
+									<StatusMark mark="done" label="Connected" size={18} />
 								) : yours ? (
 									<Button
 										size="sm"
@@ -407,17 +407,17 @@ function AppsPanel({ onClose }: { onClose: () => void }) {
 				</ul>
 			)}
 			{problem ? (
-				<p role="alert" className="m-0 text-[12px] text-danger-foreground">
+				<p role="alert" className="m-0 text-danger-text text-ui">
 					{problem}
 				</p>
 			) : null}
 			<button
 				type="button"
 				onClick={settings}
-				className="flex w-fit cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[12.5px] text-soft-foreground hover:text-foreground"
+				className="flex w-fit cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-soft-foreground text-ui transition-[color] duration-120 ease-finish hover:text-foreground"
 			>
 				Connect more apps
-				<Icon name="chevron-right" size={13} />
+				<Icon name="chevron-right" size={14} />
 			</button>
 		</div>
 	);
@@ -434,14 +434,12 @@ function Empty({
 }) {
 	return (
 		<div className="grid flex-1 place-items-center p-6 text-center">
-			<div className="flex max-w-xs flex-col items-center gap-2">
+			<div className="flex max-w-80 flex-col items-center gap-2">
 				<span className="grid size-10 place-items-center rounded-full bg-raised text-muted-foreground">
 					<Icon name={icon} size={18} />
 				</span>
-				<h3 className="m-0 font-semibold text-[14px]">{title}</h3>
-				<p className="m-0 text-[12.5px] text-muted-foreground leading-normal">
-					{children}
-				</p>
+				<h3 className="m-0 font-label text-body text-foreground">{title}</h3>
+				<p className="m-0 text-muted-foreground text-ui">{children}</p>
 			</div>
 		</div>
 	);
@@ -468,12 +466,15 @@ export function PanelTabs({
 			<div
 				role="tablist"
 				aria-label="Tabs beside the chat"
-				className="flex h-full min-w-0 items-end gap-1 overflow-x-auto px-1"
+				// room either side for the front tab's shoulders
+				className="flex h-full min-w-0 items-end overflow-x-auto px-2.5"
 			>
-				{keys.map((key) => {
+				{keys.map((key, i) => {
 					const tab = parseTab(key);
 					if (!tab) return null;
 					const front = key === search.tab;
+					// a line between two tabs in the back; none beside the front one
+					const split = i > 0 && !front && keys[i - 1] !== search.tab;
 					const s = tab.kind === "browser" ? sessions[tab.id] : undefined;
 					const name =
 						tab.kind === "document"
@@ -486,8 +487,34 @@ export function PanelTabs({
 					return (
 						<div
 							key={key}
-							className={`flex h-9 w-[180px] min-w-[120px] flex-shrink items-center gap-2 rounded-t-[10px] pr-1 pl-3 text-[13px] transition-colors duration-150 ${front ? "bg-canvas text-foreground" : "text-muted-foreground hover:bg-hover hover:text-soft-foreground"}`}
+							className={`group/tab relative flex h-8 w-[180px] min-w-[120px] flex-shrink items-center gap-2 pr-1 pl-3 font-label text-ui transition-[background-color,color] duration-120 ease-finish [&:hover+div_[data-sep]]:opacity-0 ${front ? "rounded-t-[10px] bg-canvas text-foreground" : "text-muted-foreground hover:text-soft-foreground"}`}
 						>
+							{front ? (
+								// concave 10px shoulders in the canvas, so the tab flows into the page below
+								<>
+									<span
+										aria-hidden="true"
+										className="pointer-events-none absolute bottom-0 -left-2.5 size-2.5 bg-[radial-gradient(circle_at_0_0,transparent_9.5px,var(--canvas)_10px)]"
+									/>
+									<span
+										aria-hidden="true"
+										className="pointer-events-none absolute -right-2.5 bottom-0 size-2.5 bg-[radial-gradient(circle_at_100%_0,transparent_9.5px,var(--canvas)_10px)]"
+									/>
+								</>
+							) : (
+								// a tab in the back lights an inset fill on hover, not its whole shape
+								<span
+									aria-hidden="true"
+									className="pointer-events-none absolute inset-x-0.5 inset-y-1 rounded-item bg-transparent transition-[background-color] duration-120 ease-finish group-hover/tab:bg-hover"
+								/>
+							)}
+							{split ? (
+								<span
+									aria-hidden="true"
+									data-sep=""
+									className="pointer-events-none absolute top-1/2 left-0 h-4 w-px -translate-y-1/2 bg-border transition-opacity duration-120 ease-finish group-hover/tab:opacity-0"
+								/>
+							) : null}
 							<button
 								type="button"
 								role="tab"
@@ -496,7 +523,7 @@ export function PanelTabs({
 								onClick={() =>
 									onChange({ ...search, panel: "browser", tab: key })
 								}
-								className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-inherit"
+								className="relative flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-inherit"
 							>
 								{tab.kind === "browser" &&
 								s &&
@@ -504,7 +531,7 @@ export function PanelTabs({
 								s.state !== "closed" ? (
 									<StatusMark
 										mark={s.state === "human" ? "needs-you" : "working"}
-										size={13}
+										size={14}
 										className="flex-none"
 									/>
 								) : (
@@ -521,9 +548,9 @@ export function PanelTabs({
 								aria-label={`Close ${name}`}
 								title="Close tab"
 								onClick={() => onChange(closeTab(search, key))}
-								className="grid size-6 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted-foreground transition-colors duration-150 hover:bg-active hover:text-foreground"
+								className={`relative grid size-6 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted-foreground transition-[background-color,color,opacity] duration-120 ease-finish hover:bg-active hover:text-foreground focus-visible:opacity-100 group-hover/tab:opacity-100 [@media(pointer:coarse)]:opacity-100 ${front ? "opacity-100" : "opacity-0"}`}
 							>
-								<Icon name="close" size={13} />
+								<Icon name="close" size={14} />
 							</button>
 						</div>
 					);
@@ -534,9 +561,9 @@ export function PanelTabs({
 				aria-label="Close all tabs"
 				title="Close all tabs"
 				onClick={() => onChange(closeAll(search))}
-				className="mb-1.5 grid size-7 flex-none cursor-pointer place-items-center self-end rounded-full border-0 bg-transparent text-muted-foreground transition-colors duration-150 hover:bg-hover hover:text-foreground"
+				className="grid size-8 flex-none cursor-pointer place-items-center self-center rounded-full border-0 bg-transparent text-muted-foreground transition-[background-color,color] duration-120 ease-finish hover:bg-hover hover:text-foreground"
 			>
-				<Icon name="close" size={14} />
+				<Icon name="close" size={18} />
 			</button>
 		</div>
 	);

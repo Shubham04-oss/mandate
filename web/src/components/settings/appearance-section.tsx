@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type CSSProperties, useState } from "react";
 import {
 	SettingRow,
 	SettingsCard,
@@ -66,10 +66,10 @@ function ThemeCards() {
 				// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
 				<label
 					key={c.value}
-					className="flex cursor-pointer flex-col gap-2.5 rounded-card bg-raised p-2 shadow-card transition-shadow duration-150 hover:shadow-card-hover has-data-checked:shadow-[0_0_0_2px_var(--text)]"
+					className="flex cursor-pointer flex-col gap-2.5 rounded-card bg-raised p-2 shadow-card transition-[box-shadow] duration-140 ease-finish hover:shadow-ring-strong has-data-checked:shadow-[inset_0_0_0_1.5px_var(--text)]"
 				>
 					<ThemePreview choice={c.value} />
-					<span className="flex items-center gap-2.5 px-1.5 pb-1 font-semibold text-[13px]">
+					<span className="flex items-center gap-2.5 px-1.5 pb-1 font-label text-ui">
 						<RadioGroupItem value={c.value} />
 						{c.label}
 					</span>
@@ -79,66 +79,41 @@ function ThemeCards() {
 	);
 }
 
-// Fixed colours: each preview shows its own theme whichever one is on.
-const palettes = {
-	light: {
-		frame: "#f5f5f4",
-		canvas: "#fafaf9",
-		card: "#ffffff",
-		line: "#e7e5e4",
-		ink: "#111111",
-		soft: "#d6d3d1",
-	},
-	dark: {
-		frame: "#0a0a0a",
-		canvas: "#101010",
-		card: "#242424",
-		line: "#353535",
-		ink: "#f2f2f2",
-		soft: "#4a4a4a",
-	},
-};
+// ponytail: dark tokens live only on :root, so under a light page the dark preview re-declares the
+// few it draws with; drop this once styles.css scopes them to a `.dark` class too.
+const darkScope = {
+	"--base": "#0a0a0a",
+	"--canvas": "#101010",
+	"--raised": "#242424",
+	"--text": "#f2f2f2",
+	"--text-muted": "#8c8c8c",
+	"--hair": "rgb(255 255 255 / 0.08)",
+	"--edge-out": "#00000033",
+} as CSSProperties;
 
-/** A small drawing of the app: rail, canvas, a card with an eyebrow and two lines. */
+/** A small drawing of the app in its theme's tokens: rail, canvas, a card with an eyebrow and two lines. */
 function Window({ tone }: { tone: "light" | "dark" }) {
-	const p = palettes[tone];
 	return (
 		<div
-			className="absolute inset-0 flex gap-1.5 p-1.5"
-			style={{ background: p.frame }}
+			className={`absolute inset-0 flex gap-1.5 bg-[var(--base)] p-1.5 ${tone === "light" ? "light" : ""}`}
+			style={tone === "dark" ? darkScope : undefined}
 		>
 			<div className="flex w-2.5 flex-col gap-1 pt-1">
 				{[0, 1, 2].map((i) => (
 					<i
 						key={i}
-						className="block size-2 rounded-[3px]"
-						style={{ background: i === 0 ? p.soft : p.line }}
+						className={`block size-2 rounded-full ${i === 0 ? "bg-[var(--text-muted)]" : "bg-[var(--raised)]"}`}
 					/>
 				))}
 			</div>
-			<div
-				className="flex flex-1 items-center justify-center rounded-t-[8px]"
-				style={{ background: p.canvas }}
-			>
-				<div
-					className="flex w-3/4 flex-col gap-1.5 rounded-[7px] p-2"
-					style={{ background: p.card, boxShadow: `0 0 0 1px ${p.line}` }}
-				>
+			<div className="flex flex-1 items-center justify-center rounded-t-item bg-[var(--canvas)]">
+				<div className="flex w-3/4 flex-col gap-1.5 rounded-item bg-[var(--raised)] p-2 shadow-ring">
 					<span className="flex items-center gap-1">
-						<i className="block h-px w-2 bg-gold-deep" />
-						<i
-							className="block h-1 w-6 rounded-full"
-							style={{ background: p.soft }}
-						/>
+						<i className="block h-px w-2 bg-gold-solid" />
+						<i className="block h-1 w-6 rounded-full bg-[var(--text-muted)]" />
 					</span>
-					<i
-						className="block h-1.5 w-4/5 rounded-full"
-						style={{ background: p.ink }}
-					/>
-					<i
-						className="block h-1 w-3/5 rounded-full"
-						style={{ background: p.soft }}
-					/>
+					<i className="block h-1.5 w-4/5 rounded-full bg-[var(--text)]" />
+					<i className="block h-1 w-3/5 rounded-full bg-[var(--text-muted)]" />
 				</div>
 			</div>
 		</div>
@@ -149,7 +124,7 @@ function ThemePreview({ choice }: { choice: ThemeChoice }) {
 	return (
 		<div
 			aria-hidden="true"
-			className="relative aspect-[16/10] overflow-hidden rounded-[14px] shadow-[0_0_0_1px_var(--border-quiet)]"
+			className="relative aspect-[16/10] overflow-hidden rounded-row shadow-ring"
 		>
 			{choice === "dark" ? <Window tone="dark" /> : <Window tone="light" />}
 			{choice === "system" ? (

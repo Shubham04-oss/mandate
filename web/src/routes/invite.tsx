@@ -148,7 +148,7 @@ function Invite() {
 						<button
 							type="button"
 							onClick={() => setStep("start")}
-							className="cursor-pointer border-0 bg-transparent p-0 font-medium text-muted-foreground hover:underline"
+							className="cursor-pointer border-0 bg-transparent p-0 text-muted-foreground hover:underline"
 						>
 							Use an email code instead
 						</button>
@@ -156,7 +156,7 @@ function Invite() {
 						<button
 							type="button"
 							onClick={() => setStep("password")}
-							className="cursor-pointer border-0 bg-transparent p-0 font-medium text-muted-foreground hover:underline"
+							className="cursor-pointer border-0 bg-transparent p-0 text-muted-foreground hover:underline"
 						>
 							New here? Set a name and password instead
 						</button>

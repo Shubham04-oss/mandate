@@ -79,13 +79,13 @@ export function HeaderAction({
 					setOpen((o) => !o);
 					setOpened(true);
 				}}
-				className={`tap-target relative grid size-8 cursor-pointer place-items-center rounded-full border-0 text-muted-foreground transition-colors duration-150 hover:bg-hover hover:text-foreground ${open ? "bg-active text-foreground" : "bg-transparent"}`}
+				className="tap-target relative grid size-8 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted-foreground transition-[background-color,color] duration-120 ease-finish hover:bg-hover hover:text-foreground aria-expanded:bg-selected aria-expanded:text-foreground"
 			>
 				<Icon name={icon} size={18} strokeWidth={1.8} />
 				<span
 					aria-hidden="true"
-					// orange is the colour of "needs you"; ink on it reads at 7:1
-					className="absolute -top-0.5 -right-0.5 grid h-[15px] min-w-[15px] place-items-center rounded-full bg-gold-deep px-[3px] font-bold text-[#111111] text-[9px]"
+					// gold is the colour of "needs you"; its ink reads at 7:1
+					className="absolute -top-0.5 -right-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-gold-solid px-1 text-gold-ink text-micro tabular-nums leading-none shadow-[0_0_0_2px_var(--base)]"
 				>
 					{count}
 				</span>
@@ -93,7 +93,7 @@ export function HeaderAction({
 			{/* grows from the icon: rows 0fr to 1fr reach the panel's own height without measuring it.
 			    Below the split the icon sits inset from the edge, so the panel spans the screen instead. */}
 			<div
-				className={`fixed top-[calc(3.5rem+env(safe-area-inset-top))] right-[calc(0.75rem+env(safe-area-inset-right))] left-[calc(0.75rem+env(safe-area-inset-left))] z-30 grid origin-top-right split:absolute split:top-[calc(100%+8px)] split:right-0 split:left-auto split:w-[380px] rounded-[20px] bg-background rim-glass transition-[grid-template-rows,opacity,scale] duration-200 ease-out ${open ? "grid-rows-[1fr] opacity-100" : "pointer-events-none scale-95 grid-rows-[0fr] opacity-0"}`}
+				className={`fixed top-[calc(3.5rem+env(safe-area-inset-top))] right-[calc(0.75rem+env(safe-area-inset-right))] left-[calc(0.75rem+env(safe-area-inset-left))] z-30 grid origin-top-right split:absolute split:top-[calc(100%+8px)] split:right-0 split:left-auto split:w-[380px] rounded-card bg-background rim-glass transition-[grid-template-rows,opacity,scale] duration-160 ease-finish ${open ? "grid-rows-[1fr] opacity-100" : "pointer-events-none scale-[0.97] grid-rows-[0fr] opacity-0"}`}
 			>
 				<section
 					id={panelId}
@@ -175,9 +175,9 @@ export function NeedsYouAction({
 			icon="shield-check"
 			count={items.length}
 		>
-			<div className="flex items-center gap-2 pb-3 font-semibold text-[12.5px]">
+			<div className="flex h-8 items-center gap-2 pb-2 font-label text-foreground text-ui">
 				<StatusMark mark="needs-you" size={14} />
-				<span className="flex-1">{items.length} need you</span>
+				<span className="flex-1 tabular-nums">{items.length} need you</span>
 				<AvatarGroup className="-space-x-1.5 *:data-[slot=avatar]:ring-background">
 					{askers.map((person) => (
 						<PersonAvatar key={person.id} person={person} className="size-5" />
@@ -195,13 +195,15 @@ export function NeedsYouAction({
 							className="flex flex-col gap-3 border-border border-t py-3.5"
 						>
 							<div className="flex flex-col gap-0.5">
-								<span className="font-semibold text-[13px]">
+								<span className="font-label text-foreground text-ui">
 									{describeApproval(item.approval)}
 								</span>
-								<span className="text-[11.5px] text-muted-foreground">
+								<span className="text-meta text-muted-foreground">
 									{agentName(item.approval.agent)} · asked by{" "}
 									{item.approval.requested_by.name} · waits until{" "}
-									{formatTime(item.approval.expires_at, timeFormat)}
+									<span className="tabular-nums">
+										{formatTime(item.approval.expires_at, timeFormat)}
+									</span>
 								</span>
 							</div>
 							<Decide approval={item.approval} onDecided={done(i)} />
@@ -213,11 +215,11 @@ export function NeedsYouAction({
 							className="flex flex-col gap-2.5 border-border border-t py-3.5"
 						>
 							<div className="flex flex-col gap-0.5">
-								<span className="text-[11.5px] text-muted-foreground">
+								<span className="text-meta text-muted-foreground">
 									{item.handoff.host || "A site"} ·{" "}
 									{timeLeft(item.handoff.expires_at)}
 								</span>
-								<span className="font-semibold text-[13px]">
+								<span className="font-semibold text-ui">
 									Your agent handed you the browser
 								</span>
 							</div>
@@ -236,11 +238,13 @@ export function NeedsYouAction({
 							className="flex flex-col gap-2.5 border-border border-t py-3.5"
 						>
 							<div className="flex flex-col gap-0.5">
-								<span className="text-[11.5px] text-muted-foreground">
+								<span className="text-meta text-muted-foreground">
 									{nameOf(item.request.from)} asks ·{" "}
-									{timeLeft(item.request.expires_at)}
+									<span className="tabular-nums">
+										{timeLeft(item.request.expires_at)}
+									</span>
 								</span>
-								<span className="font-semibold text-[13px] [overflow-wrap:anywhere]">
+								<span className="font-label text-foreground text-ui [overflow-wrap:anywhere]">
 									{item.request.question}
 								</span>
 							</div>
@@ -249,23 +253,25 @@ export function NeedsYouAction({
 					),
 				)}
 			</ul>
-			<div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-border border-t pt-3 text-[12px]">
+			<div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-border border-t pt-3 text-meta">
 				{more > 0 ? (
-					<span className="text-muted-foreground">{more} more</span>
+					<span className="text-muted-foreground tabular-nums">
+						{more} more
+					</span>
 				) : null}
 				<Link
 					to="/approvals"
-					className="tap-target relative flex items-center gap-1 text-muted-foreground no-underline hover:text-foreground"
+					className="tap-target relative flex items-center gap-1 text-muted-foreground no-underline transition-[color] duration-120 ease-finish hover:text-foreground"
 				>
 					Approvals
-					<Icon name="chevron-right" size={13} />
+					<Icon name="chevron-right" size={14} />
 				</Link>
 				<Link
 					to="/requests"
-					className="tap-target relative flex items-center gap-1 text-muted-foreground no-underline hover:text-foreground"
+					className="tap-target relative flex items-center gap-1 text-muted-foreground no-underline transition-[color] duration-120 ease-finish hover:text-foreground"
 				>
 					Requests
-					<Icon name="chevron-right" size={13} />
+					<Icon name="chevron-right" size={14} />
 				</Link>
 				<Link
 					to="/pending"

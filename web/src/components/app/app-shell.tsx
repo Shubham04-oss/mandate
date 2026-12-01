@@ -139,7 +139,7 @@ const decidable = (pending: Approval[]) => pending.filter((a) => a.can_decide);
 
 /** Fades a label in as the rail widens; collapsed, it sits clipped and invisible past the icon. */
 const railLabel = (expanded: boolean) =>
-	`min-w-0 truncate transition-opacity duration-200 ${expanded ? "opacity-100" : "opacity-0"}`;
+	`min-w-0 truncate transition-opacity duration-120 ease-finish ${expanded ? "opacity-100" : "opacity-0"}`;
 
 function RailButton({
 	item,
@@ -156,19 +156,28 @@ function RailButton({
 		: item.label;
 	const content = (
 		<>
-			{item.logo ? (
-				<span className="grid size-[18px] flex-none place-items-center">
+			<span className="relative grid size-[18px] flex-none place-items-center">
+				{item.logo ? (
 					<AppLogo slug={item.logo.slug} name={item.logo.name} size={18} />
-				</span>
-			) : (
-				<Icon
-					name={item.icon}
-					size={18}
-					strokeWidth={1.8}
-					// 18px exactly: the icon button would shrink it to 16 and pull it off centre
-					className={`size-[18px] flex-none ${item.flip ? "-scale-x-100" : ""}`}
-				/>
-			)}
+				) : (
+					<Icon
+						name={item.icon}
+						size={18}
+						strokeWidth={1.8}
+						// 18px exactly: the icon button would shrink it to 16 and pull it off centre
+						className={`size-[18px] flex-none ${item.flip ? "-scale-x-100" : ""}`}
+					/>
+				)}
+				{item.count && !expanded ? (
+					// gold is the colour of "needs you": a solid count on the icon while narrow
+					<span
+						aria-hidden="true"
+						className="absolute -top-0.5 -right-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-gold-solid px-1 text-gold-ink text-micro tabular-nums leading-none shadow-[0_0_0_2px_var(--base)]"
+					>
+						{item.count}
+					</span>
+				) : null}
+			</span>
 			<span
 				aria-hidden="true"
 				className={`flex-1 text-left ${railLabel(expanded)}`}
@@ -176,21 +185,19 @@ function RailButton({
 				{item.label}
 			</span>
 			{item.count ? (
-				<span
-					aria-hidden="true"
-					// gold is the colour of "needs you": a soft gold chip open, a solid dot when narrow
-					className={
-						expanded
-							? "grid h-[18px] min-w-[18px] flex-none place-items-center rounded-full bg-gold-soft px-[5px] font-semibold text-[10.5px] text-foreground tabular-nums shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--gold-deep)_45%,transparent)]"
-							: "absolute top-[3px] right-[3px] grid h-[15px] min-w-[15px] place-items-center rounded-full bg-gold-deep px-[3px] font-bold text-[#111111] text-[9px]"
-					}
-				>
-					{item.count}
-				</span>
+				expanded ? (
+					// open, a soft gold chip at the row's end
+					<span
+						aria-hidden="true"
+						className="ml-auto inline-grid h-[18px] min-w-[18px] flex-none place-items-center rounded-full bg-gold-soft px-[5px] font-label text-foreground text-meta tabular-nums leading-none shadow-ring-gold"
+					>
+						{item.count}
+					</span>
+				) : null
 			) : item.shortcut && expanded ? (
 				<span
 					aria-hidden="true"
-					className="flex-none text-[11.5px] text-muted-foreground"
+					className="flex-none text-meta text-muted-foreground tabular-nums"
 				>
 					{item.shortcut}
 				</span>
@@ -198,9 +205,10 @@ function RailButton({
 		</>
 	);
 	// The icon keeps the same spot in both widths, so nothing jumps as the rail opens.
-	// The current place is marked as Settings marks its section: a raised row, its words in bold.
+	// The current place takes a fill and the full ink, never a heavier weight, so its label doesn't reflow.
+	// px-[11px] centres the 18px icon in the 40px row while narrow.
 	const look =
-		"relative h-9 w-full justify-start gap-2.5 overflow-hidden rounded-row px-[11px] font-normal text-[13px] text-soft-foreground transition-[background-color,box-shadow,color] duration-150 ease-finish [&>svg]:text-muted-foreground [&>svg]:transition-colors hover:bg-hover hover:text-foreground hover:[&>svg]:text-foreground data-[status=active]:bg-raised data-[status=active]:font-semibold data-[status=active]:text-foreground data-[status=active]:shadow-raised data-[status=active]:hover:bg-raised data-[status=active]:[&>svg]:text-foreground";
+		"relative h-8 w-full justify-start gap-2 overflow-hidden rounded-item px-[11px] font-normal text-soft-foreground text-ui transition-[background-color,color] duration-120 ease-finish [&_svg]:text-muted-foreground hover:bg-hover active:bg-active aria-pressed:bg-selected aria-pressed:text-foreground aria-pressed:[&_svg]:text-foreground data-[status=active]:bg-selected data-[status=active]:text-foreground data-[status=active]:[&_svg]:text-foreground";
 
 	return (
 		// open, the label says it all
@@ -258,7 +266,10 @@ function PageTitle({
 	chat: boolean;
 	slot: (node: HTMLElement | null) => void;
 }) {
-	if (!chat) return <h1 className="m-0 font-semibold text-[15px]">{title}</h1>;
+	if (!chat)
+		return (
+			<h1 className="m-0 font-label text-body text-foreground">{title}</h1>
+		);
 	return (
 		<>
 			<h1 className="sr-only">{title}</h1>
@@ -354,7 +365,7 @@ function ToolsRail({
 	return (
 		<nav
 			aria-label="Agent tools"
-			className={`hidden flex-none flex-col px-1 pt-1 pb-3 transition-[width] duration-200 ease-out split:flex ${open ? "w-56" : "w-12"}`}
+			className={`hidden flex-none flex-col px-1 pt-1 pb-3 transition-[width] duration-160 ease-finish split:flex ${open ? "w-56" : "w-12"}`}
 		>
 			{/* the header's row: what needs you, centred while narrow, at the end beside "Tools" when
 			    open. Outside the clipped list below, so its tray can open over the page. */}
@@ -363,17 +374,15 @@ function ToolsRail({
 			>
 				<span
 					aria-hidden="true"
-					className={`absolute left-[11px] font-semibold text-[13px] ${railLabel(open)}`}
+					className={`absolute left-[11px] text-meta text-muted-foreground ${railLabel(open)}`}
 				>
 					Tools
 				</span>
 				{needsYou}
 			</div>
-			<div className="flex min-h-0 flex-1 flex-col gap-1 overflow-hidden">
-				<div
-					aria-hidden="true"
-					className="mx-[11px] my-2 h-px flex-none bg-[var(--border-quiet)]"
-				/>
+			<div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-hidden">
+				{/* groups are apart by space; only the footer has a line */}
+				<div aria-hidden="true" className="h-2 flex-none" />
 				{tools.map((t) => (
 					<RailButton
 						key={t.panel}
@@ -412,10 +421,7 @@ function ToolsRail({
 				/>
 				{open && activity ? (
 					<>
-						<div
-							aria-hidden="true"
-							className="mx-[11px] my-2 h-px flex-none bg-[var(--border-quiet)]"
-						/>
+						<div aria-hidden="true" className="h-2 flex-none" />
 						<ActivityView
 							activity={activity}
 							appNames={Object.fromEntries(
@@ -427,7 +433,7 @@ function ToolsRail({
 				<span className="flex-1" />
 				<div
 					aria-hidden="true"
-					className="mx-[11px] my-2 h-px flex-none bg-[var(--border-quiet)]"
+					className="mx-3 my-2 h-px flex-none bg-border"
 				/>
 				<RailButton
 					expanded={open}
@@ -498,7 +504,7 @@ function ThemeItem() {
 			<DropdownMenuSubTrigger>
 				<Icon name="moon" strokeWidth={1.8} />
 				<span className="flex-1">Theme</span>
-				<span className="text-[12px] text-muted-foreground">{current}</span>
+				<span className="text-meta text-muted-foreground">{current}</span>
 			</DropdownMenuSubTrigger>
 			<DropdownMenuSubContent>
 				<DropdownMenuRadioGroup
@@ -546,13 +552,13 @@ function HeaderMenu({
 			>
 				<span
 					aria-hidden="true"
-					className="grid size-6 place-items-center rounded-[7px] bg-selected font-bold text-[11px]"
+					className="grid size-6 place-items-center rounded-[6px] bg-selected font-label text-foreground text-meta shadow-ring"
 				>
 					{me.org.name[0]}
 				</span>
 				<Icon
 					name="menu"
-					size={16}
+					size={18}
 					strokeWidth={1.8}
 					className="text-muted-foreground"
 				/>
@@ -570,12 +576,13 @@ function HeaderMenu({
 									activeOptions={{ exact: item.to === "/" }}
 								/>
 							}
-							className="data-[status=active]:bg-active data-[status=active]:font-semibold"
+							// a menu sits on the overlay, so the current place takes the translucent fill
+							className="data-[status=active]:bg-state-selected data-[status=active]:text-foreground"
 						>
 							<Icon name={item.icon} strokeWidth={1.8} />
 							{item.label}
 							{item.count ? (
-								<span className="ml-auto grid h-[18px] min-w-[18px] place-items-center rounded-full bg-foreground px-1.5 font-semibold text-[11px] text-canvas">
+								<span className="ml-auto inline-grid h-[18px] min-w-[18px] place-items-center rounded-full bg-gold-soft px-[5px] font-label text-foreground text-meta tabular-nums leading-none shadow-ring-gold">
 									{item.count}
 								</span>
 							) : null}
@@ -606,11 +613,11 @@ function RailAccount({
 					<button
 						type="button"
 						aria-label={`${me.person.name}, account`}
-						className="mt-1 flex h-10 w-full cursor-pointer items-center gap-2.5 overflow-hidden rounded-item border-0 bg-transparent py-0 pr-[11px] pl-[5px] text-[13px] text-foreground hover:bg-hover"
+						className="flex h-8 w-full flex-none cursor-pointer items-center gap-2 overflow-hidden rounded-item border-0 bg-transparent py-0 pr-3 pl-2 text-foreground text-ui transition-[background-color] duration-120 ease-finish hover:bg-hover active:bg-active"
 					/>
 				}
 			>
-				<PersonAvatar person={me.person} className="size-[30px] flex-none" />
+				<PersonAvatar person={me.person} className="size-6 flex-none" />
 				<span aria-hidden="true" className={`text-left ${railLabel(expanded)}`}>
 					{me.person.name}
 				</span>
@@ -719,7 +726,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 			<div className="flex h-dvh overflow-hidden bg-background pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] text-foreground">
 				<nav
 					aria-label="Main"
-					className={`hidden flex-none flex-col gap-1 overflow-hidden px-1 pt-1 pb-3 transition-[width] duration-200 ease-out split:flex ${expanded ? "w-56" : "w-12"}`}
+					className={`hidden flex-none flex-col gap-0.5 overflow-hidden px-1 pt-1 pb-3 transition-[width] duration-160 ease-finish split:flex ${expanded ? "w-56" : "w-12"}`}
 				>
 					{/* the logo on the header's line: the wordmark open, the mark alone when narrow */}
 					<Link
@@ -733,26 +740,23 @@ export function AppShell({ children }: { children: ReactNode }) {
 							<OrbitMark size={18} className="flex-none" />
 						)}
 					</Link>
-					{/* whose workspace this is, set apart from the places by a hairline */}
-					<div className="mt-1.5 flex h-10 flex-none items-center gap-2.5 px-[7px]">
+					{/* whose workspace this is, set apart from the places by space */}
+					<div className="mt-1 flex h-8 flex-none items-center gap-2 rounded-item px-2">
 						<span
 							aria-hidden="true"
 							title={me.org.name}
-							className="grid size-[26px] flex-none place-items-center rounded-[8px] bg-selected font-semibold text-[11.5px] shadow-[inset_0_0_0_1px_var(--border-quiet)]"
+							className="grid size-6 flex-none place-items-center rounded-[6px] bg-selected font-label text-foreground text-meta shadow-ring"
 						>
 							{me.org.name[0]}
 						</span>
 						<span
 							aria-hidden="true"
-							className={`font-medium text-[13px] text-soft-foreground ${railLabel(expanded)}`}
+							className={`font-label text-soft-foreground text-ui ${railLabel(expanded)}`}
 						>
 							{me.org.name}
 						</span>
 					</div>
-					<div
-						aria-hidden="true"
-						className="mx-[11px] my-2 h-px flex-none bg-[var(--border-quiet)]"
-					/>
+					<div aria-hidden="true" className="h-2 flex-none" />
 					{items.map((item) => (
 						<RailButton key={item.label} item={item} expanded={expanded} />
 					))}
@@ -760,7 +764,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 					{/* the tools for the app itself, apart from the places */}
 					<div
 						aria-hidden="true"
-						className="mx-[11px] my-2 h-px flex-none bg-[var(--border-quiet)]"
+						className="mx-3 my-2 h-px flex-none bg-border"
 					/>
 					<RailButton
 						expanded={expanded}
@@ -809,7 +813,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 										onChange={setPanel}
 									/>
 								) : (
-									<span className="flex h-full items-center px-3 font-semibold text-[13px] text-soft-foreground">
+									<span className="flex h-full items-center px-3 font-label text-body text-foreground">
 										Apps
 									</span>
 								)}

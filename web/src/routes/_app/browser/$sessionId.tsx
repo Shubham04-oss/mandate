@@ -38,13 +38,13 @@ function NoSuchBrowser() {
 	return (
 		<div className="grid flex-1 place-items-center p-6 text-center">
 			<div className="flex max-w-sm flex-col items-center gap-3">
-				<h2 className="m-0 font-semibold text-[17px]">
+				<h2 className="m-0 text-balance text-title">
 					There's no browser to show here
 				</h2>
-				<p className="m-0 text-[13px] text-muted-foreground leading-normal">
+				<p className="m-0 text-muted-foreground text-ui">
 					It was opened for someone else, or the link is wrong.
 				</p>
-				<Link to="/agent" className="text-[13px] text-foreground underline">
+				<Link to="/agent" className="text-foreground text-ui underline">
 					Your conversations
 				</Link>
 			</div>

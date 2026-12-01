@@ -7,12 +7,13 @@ import type * as React from "react";
  * then a title, one line, and at most one action. Status marks keep their own colour.
  */
 const alertVariants = cva(
-	"group/alert rim relative grid w-full items-center gap-0.5 rounded-[22px] bg-raised px-4 py-3 text-left text-[13px] text-soft-foreground leading-normal has-data-[slot=alert-action]:relative has-data-[slot=alert-action]:pr-32 has-[>svg]:grid-cols-[auto_1fr] has-[>svg]:gap-x-3 *:[svg]:row-span-2 *:[svg:not([class*='size-']):not([data-mark])]:size-[18px]",
+	"group/alert rim relative grid w-full items-center gap-0.5 rounded-window bg-raised px-4 py-3 text-left text-ui text-soft-foreground has-data-[slot=alert-action]:relative has-data-[slot=alert-action]:pr-32 has-[>svg]:grid-cols-[auto_1fr] has-[>svg]:gap-x-3 *:[svg]:row-span-2 *:[svg:not([class*='size-']):not([data-mark])]:size-[18px]",
 	{
 		variants: {
 			variant: {
 				default: "*:[svg:not([data-mark])]:text-muted-foreground",
-				destructive: "*:[svg:not([data-mark])]:text-danger-foreground",
+				destructive:
+					"bg-danger-soft text-danger-text shadow-ring-danger *:[svg:not([data-mark])]:text-danger-text",
 			},
 		},
 		defaultVariants: {
@@ -41,7 +42,7 @@ function AlertTitle({ className, ...props }: React.ComponentProps<"div">) {
 		<div
 			data-slot="alert-title"
 			className={cn(
-				"font-semibold text-foreground group-has-[>svg]/alert:col-start-2 [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground",
+				"font-label text-foreground group-has-[>svg]/alert:col-start-2 [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground",
 				className,
 			)}
 			{...props}
