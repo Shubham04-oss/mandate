@@ -357,9 +357,10 @@ pub async fn delete_team(tx: &mut Tx, team: &TeamId) -> Result<bool, StoreError>
             "delete from approvals where tenant_id = {t} and used_at is null and agent in ({bots})"
         ),
         format!(
-            // A bot an admin disabled keeps that reason.
+            // A bot an admin disabled keeps that reason; a paused one is off for good, never resumed.
             "update agents set disabled = true, \
-             disabled_reason = case when disabled then disabled_reason else 'owner_removed' end \
+             disabled_reason = case when disabled and disabled_reason is distinct from 'paused' \
+               then disabled_reason else 'owner_removed' end \
              where tenant_id = {t} and owner_team = $1"
         ),
     ] {
@@ -439,6 +440,18 @@ pub async fn may_use_agent(
     )
     .bind(agent.as_str())
     .bind(member.as_str())
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+/// Whether this tenant's agent is disabled (paused, removed, or its owner gone); false for an
+/// unknown one, which the gate refuses on its own.
+pub async fn agent_disabled(tx: &mut Tx, agent: &AgentId) -> Result<bool, StoreError> {
+    Ok(sqlx::query_scalar(
+        "select exists (select 1 from agents where tenant_id = current_setting('mandate.tenant', true) \
+         and id = $1 and disabled)",
+    )
+    .bind(agent.as_str())
     .fetch_one(&mut **tx)
     .await?)
 }

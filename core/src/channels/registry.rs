@@ -278,6 +278,11 @@ impl Registry {
             (None, _) => None,
         };
         let mut tx = self.store.begin(&a.tenant).await?;
+        // A bot paused or removed since the token was minted (a queued forward token keeps its
+        // grace) starts no turn; its turns still settle and its session ends.
+        if r.event.started() && crate::store::agent_disabled(&mut tx, &a.agent).await? {
+            return Err(Refusal::Forbidden);
+        }
         // Who a new conversation belongs to: the speaker, or a live run's creator. A run that may
         // no longer act starts nothing, though its turns still settle and its session ends.
         let who = match &principal {

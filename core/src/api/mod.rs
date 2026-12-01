@@ -17,6 +17,7 @@ pub mod ratelimit;
 pub mod requests;
 pub mod schedules;
 pub mod session;
+pub mod team_agents;
 pub mod teams;
 pub mod tools;
 pub mod triggers;
@@ -243,6 +244,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .merge(org::routes())
         .merge(directory::routes())
         .merge(teams::routes())
+        .merge(team_agents::routes())
         .merge(invites::routes())
         .merge(documents::routes());
     with_routes(routes, state).fallback_service(not_found)
