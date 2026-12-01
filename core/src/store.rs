@@ -644,6 +644,7 @@ pub async fn request_approval_as(
         crate::events::Event::ApprovalRequested {
             approval: id,
             agent: call.agent.clone(),
+            tool: Some(call.tool.clone()),
         },
     )
     .await?;

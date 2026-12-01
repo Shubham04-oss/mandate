@@ -79,7 +79,10 @@ export type Invite = {
 	/** Null when no member here sent it (a dashboard invite, or someone who left). */
 	inviter: Person | null;
 };
-/** `kind` and `owner` are null when the agent is gone (core/src/api/agents.rs `agent_view`). */
+/**
+ * `name` is "Atlas" until someone names it. `kind` and `owner` are null when the agent is gone
+ * (core/src/api/agents.rs `agent_view`).
+ */
 export type Agent = {
 	id: string;
 	name: string;
@@ -124,6 +127,8 @@ export type Activity = {
 	outcome?: "approved" | "denied" | "expired" | "pending" | null;
 	/** An unattended run's call: started by a schedule or a Composio trigger. */
 	started_by?: "schedule" | "trigger" | null;
+	/** Where it happened: set only when the viewer may open that conversation. */
+	conversation?: string | null;
 };
 export type Page<T> = { items: T[]; next: string | null };
 
@@ -273,8 +278,27 @@ export type ConversationEvent = { id: number } & (
 	| { kind: "approval_done"; approval_id: string; state: ApprovalState }
 	| { kind: "error"; code: string; message: string }
 	| { kind: "done" }
+	| { kind: "document"; document: DocumentRef }
 );
 
+/**
+ * A page the agent read in a conversation (core/src/api/documents.rs): kept for the people in it.
+ * `url` is the page asked for, or a browser session's host only.
+ */
+export type DocumentRef = {
+	id: string;
+	title: string;
+	url: string | null;
+	source: "web";
+	/** eve's call id, once the call that read it settled. */
+	call: string | null;
+};
+export type DocumentFull = DocumentRef & {
+	conversation: string;
+	created_at: string;
+	/** The page's text, shown as plain text only. */
+	text: string;
+};
 /** What the directory finds (core/src/directory `Kind`). */
 export type DirectoryKind = "member" | "agent" | "team";
 /**
@@ -894,6 +918,17 @@ export const api = {
 				{},
 			),
 	},
+	/** Pages the agent read in a conversation; 404 `not_found` for anyone else's. */
+	documents: {
+		get: (id: string) =>
+			call<DocumentFull>("GET", `/v1/documents/${encodeURIComponent(id)}`),
+		/** Newest first, without their text. */
+		list: (conversation: string) =>
+			call<{ documents: Omit<DocumentFull, "text">[] }>(
+				"GET",
+				`/v1/conversations/${encodeURIComponent(conversation)}/documents`,
+			),
+	},
 	/** Questions from teammates' agents (`inbox`), and the ones your agent asked (`sent`). */
 	requests: {
 		list: (box: "inbox" | "sent") =>
@@ -944,6 +979,11 @@ export const api = {
 	activity: (cursor?: string) =>
 		call<Page<Activity>>("GET", `/v1/activity${query({ cursor })}`),
 	agents: () => call<{ items: Agent[] }>("GET", "/v1/agents"),
+	agent: {
+		/** Its owner, or an org owner or admin; 400 `invalid_input` unless 1 to 40 characters. */
+		rename: (id: string, name: string) =>
+			call<Agent>("PATCH", `/v1/agents/${encodeURIComponent(id)}`, { name }),
+	},
 	conversations: {
 		/** The person's own conversations, newest first. */
 		list: (cursor?: string) =>

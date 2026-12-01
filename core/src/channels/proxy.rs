@@ -2,7 +2,9 @@
 //! Each call is re-checked (proxy key, installation, method, live thread), guarded on the way
 //! out, and only then sent with the installation's real token, which eve never sees.
 use super::identity;
-use super::slack::{ApiBody, DUMMY_TOKEN_PREFIX, FILES_ORIGIN, SlackApi, strip_fetched_urls};
+use super::slack::{
+    ApiBody, DUMMY_TOKEN_PREFIX, FILES_ORIGIN, SlackApi, VISIBLE_FIELDS, strip_fetched_urls,
+};
 use super::{
     Adapter, ChannelError, ChannelKind, CredentialKey, CredentialStore, ExternalId, InstallKey,
     Installation, Outbound, Secret, private_peer,
@@ -336,9 +338,7 @@ impl Proxy {
                 self.withhold(inst, &channel, thread_ts.as_deref(), reason, &hash(&text))
                     .await?;
                 if post {
-                    for f in ["blocks", "attachments", "markdown_text"] {
-                        body.fields.remove(f);
-                    }
+                    strip_shown(body);
                     body.fields.insert("text".into(), json!(NOTICE));
                     self.send(inst, rule.name, body).await?;
                 }
@@ -814,10 +814,10 @@ fn show_only(body: &mut ApiBody, shown: &str) {
     body.fields.insert(field.into(), json!(shown));
 }
 
-/// Removes every field of a message or stream piece that shows text.
+/// Removes every field the guard read, so nothing it saw goes out beside a masked or notice text.
 fn strip_shown(body: &mut ApiBody) {
-    for f in ["text", "markdown_text", "blocks", "attachments", "chunks"] {
-        body.fields.remove(f);
+    for f in VISIBLE_FIELDS {
+        body.fields.remove(*f);
     }
 }
 
@@ -929,6 +929,28 @@ pub fn private_routes(p: Arc<Proxy>) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_masked_message_keeps_none_of_the_fields_the_guard_read() {
+        let original = || {
+            let mut f = Map::new();
+            f.insert("channel".into(), json!("C1"));
+            f.insert("thread_ts".into(), json!("1.1"));
+            for v in VISIBLE_FIELDS {
+                f.insert((*v).into(), json!("ann@example.com"));
+            }
+            f
+        };
+        let mut body = ApiBody::json(original());
+        strip_shown(&mut body);
+        let kept = json!({ "channel": "C1", "thread_ts": "1.1" });
+        assert_eq!(Value::Object(body.fields), kept);
+        // The masked copy goes in the field the message used, alone.
+        let mut body = ApiBody::json(original());
+        show_only(&mut body, "{EMAIL}");
+        let shown = json!({ "channel": "C1", "thread_ts": "1.1", "markdown_text": "{EMAIL}" });
+        assert_eq!(Value::Object(body.fields), shown);
+    }
 
     #[test]
     fn only_this_teams_file_paths_are_fetched() {

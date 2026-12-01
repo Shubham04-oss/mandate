@@ -1,12 +1,13 @@
 //! The gate: the one place a tool call is decided (run, ask, or refuse), audited, failing closed.
-use crate::assertion::{Assertion, Principal};
+use crate::assertion::{Assertion, Principal, PrincipalKind};
 use crate::composio::{self, Access};
-use crate::ids::{AgentId, MemberId, ToolId};
+use crate::events::{self, CallOutcome, CallPrincipal, Event};
+use crate::ids::{AgentId, MemberId, TenantId, ToolId};
 use crate::policy::{Decision, Effect, Parent, Policy, PolicyInput, RunMode};
 use crate::schedules;
 use crate::settings::{self, Creation, Switch};
 use crate::store::{self, ApprovalCall, AuditEntry, GrantState, Store, StoreError, Tx};
-use crate::tools::{GrantRule, Standing};
+use crate::tools::{GrantRule, Standing, ToolError};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -16,6 +17,100 @@ pub enum Outcome {
     Run,
     Ask { approval: Uuid },
     Refuse { reason: &'static str },
+}
+
+/// A call's `tool.called.v1` (ORY-142). The gate publishes it with the audit row, whatever it
+/// decided; a run that then fails at the tool adds a `tool.failed.v1` (`failed`).
+#[derive(Debug, Clone)]
+pub struct Called {
+    tenant: TenantId,
+    tool: ToolId,
+    effect: Effect,
+    agent: AgentId,
+    principal: CallPrincipal,
+    member: Option<MemberId>,
+    approval: Option<Uuid>,
+}
+
+impl Called {
+    fn new(who: &Assertion, tool: &ToolId, effect: Effect, parents: &[Parent]) -> Called {
+        let principal = if who.principal_kind() == PrincipalKind::Agent {
+            CallPrincipal::Agent
+        } else if parents.iter().any(|p| matches!(p, Parent::Team(_))) {
+            CallPrincipal::Team
+        } else {
+            CallPrincipal::Member
+        };
+        Called {
+            tenant: who.tenant.clone(),
+            tool: tool.clone(),
+            effect,
+            agent: who.agent.clone(),
+            principal,
+            member: who.speaker().cloned(),
+            approval: None,
+        }
+    }
+
+    /// A call refused before the gate could read whom it was for (a team bot's parents): no
+    /// speaker, so it is never credited to a member who spoke to a team bot.
+    fn unaccounted(who: &Assertion, tool: &ToolId, effect: Effect) -> Called {
+        Called {
+            member: None,
+            ..Called::new(who, tool, effect, &[])
+        }
+    }
+
+    fn event(&self, outcome: CallOutcome, refusal: Option<&str>) -> Event {
+        Event::ToolCalled {
+            tool: self.tool.clone(),
+            effect: self.effect,
+            outcome,
+            agent: self.agent.clone(),
+            principal: self.principal,
+            member: self.member.clone(),
+            refusal: refusal.map(str::to_owned),
+            approval: self.approval,
+        }
+    }
+
+    /// Publishes `tool.failed.v1` when a run did not succeed at the tool; a success adds nothing.
+    pub async fn ended(self, store: &Store, result: &Result<serde_json::Value, ToolError>) {
+        let Some(reason) = failure(result) else {
+            return;
+        };
+        let tenant = self.tenant.clone();
+        let event = Event::ToolFailed {
+            tool: self.tool,
+            agent: self.agent,
+            principal: self.principal,
+            member: self.member,
+            reason: reason.to_owned(),
+            approval: self.approval,
+        };
+        let published = async {
+            let mut tx = store.begin(&tenant).await?;
+            events::publish(&mut tx, event).await?;
+            tx.commit().await?;
+            Ok::<_, StoreError>(())
+        }
+        .await;
+        // ponytail: analytics only; the call's `ran` and audit row are already committed, so a
+        // dropped request or a database error here loses only the failure's detail.
+        if let Err(error) = published {
+            tracing::warn!(%error, "tool.failed not published");
+        }
+    }
+}
+
+/// Why a run did not succeed at the tool: its own refusal code, `invalid_args` or `backend`.
+fn failure(result: &Result<serde_json::Value, ToolError>) -> Option<&'static str> {
+    match result {
+        Ok(_) => None,
+        Err(ToolError::Refused(r)) => Some(r),
+        Err(ToolError::InvalidArgs(_)) => Some("invalid_args"),
+        Err(ToolError::Backend(_)) => Some("backend"),
+    }
 }
 
 fn canonical(v: &serde_json::Value, out: &mut String) {
@@ -276,7 +371,7 @@ async fn run_in_tx(
     effect: Effect,
     args: &serde_json::Value,
     now: OffsetDateTime,
-) -> Result<Outcome, StoreError> {
+) -> Result<(Outcome, Option<Called>), StoreError> {
     let hash = args_hash(args);
     let c = match caller(tx, who, now).await? {
         Ok(c) => c,
@@ -293,12 +388,19 @@ async fn run_in_tx(
                 };
                 audit(tx, who, tool, hash, row).await?;
             }
-            return Ok(Outcome::Refuse { reason });
+            let called = Called::unaccounted(who, tool, effect);
+            events::publish(tx, called.event(CallOutcome::Refused, Some(reason))).await?;
+            return Ok((Outcome::Refuse { reason }, None));
         }
     };
     let run = c.run.map(|(r, _)| r);
     let member = &c.member;
     let subject = subject(tx, who, &c).await?;
+    let parents = match &subject {
+        Ok(s) => &s.parents,
+        Err((_, parents)) => parents,
+    };
+    let mut called = Called::new(who, tool, effect, parents);
     let (mut d, reason, mut input) = decide(
         tx, policy, who, &c, &subject, tool, rule, effect, now, &mut None,
     )
@@ -334,6 +436,7 @@ async fn run_in_tx(
         Outcome::Refuse { reason } => Some(reason.to_owned()),
         _ => None,
     };
+    called.approval = approval.as_ref().map(|(id, _)| *id);
     let row = Row {
         member,
         run,
@@ -342,7 +445,14 @@ async fn run_in_tx(
         approval,
     };
     audit(tx, who, tool, hash, row).await?;
-    Ok(outcome)
+    // Published with the audit row, so every decided call counts exactly once (ORY-70).
+    let (event, run) = match outcome {
+        Outcome::Run => (called.event(CallOutcome::Ran, None), Some(called)),
+        Outcome::Ask { .. } => (called.event(CallOutcome::Asked, None), None),
+        Outcome::Refuse { reason } => (called.event(CallOutcome::Refused, Some(reason)), None),
+    };
+    events::publish(tx, event).await?;
+    Ok((outcome, run))
 }
 
 /// One audit row's own fields.
@@ -391,7 +501,6 @@ pub async fn authorize(
 
 /// Decides one call under the tool's grant rule. Any failure is a refusal.
 #[allow(clippy::too_many_arguments)]
-#[tracing::instrument(name = "gate.authorize", skip_all, fields(tool = %tool))]
 pub async fn authorize_tool(
     store: &Store,
     policy: &Policy,
@@ -402,6 +511,25 @@ pub async fn authorize_tool(
     args: &serde_json::Value,
     now: OffsetDateTime,
 ) -> Outcome {
+    authorize_call(store, policy, who, tool, rule, effect, args, now)
+        .await
+        .0
+}
+
+/// `authorize_tool` for the call path: a run also returns its `Called`, to report a failure at the
+/// tool. `Some` exactly when the outcome is `Run`.
+#[allow(clippy::too_many_arguments)]
+#[tracing::instrument(name = "gate.authorize", skip_all, fields(tool = %tool))]
+pub async fn authorize_call(
+    store: &Store,
+    policy: &Policy,
+    who: &Assertion,
+    tool: &ToolId,
+    rule: &GrantRule,
+    effect: Effect,
+    args: &serde_json::Value,
+    now: OffsetDateTime,
+) -> (Outcome, Option<Called>) {
     let hash = args_hash(args);
     let attempt = async {
         let mut tx = store.begin(&who.tenant).await?;
@@ -415,25 +543,27 @@ pub async fn authorize_tool(
         Err(_) => {
             // Best effort: the database may be the thing that failed.
             let _ = async {
-                // ponytail: an agent principal's internal failure is unaudited (its creator is
-                // read from the database that failed).
-                let Some(member) = who.speaker() else {
-                    return Ok(());
-                };
                 let mut tx = store.begin(&who.tenant).await?;
-                let row = Row {
-                    member,
-                    run: None,
-                    decision: "refuse",
-                    reason: Some("internal".into()),
-                    approval: None,
-                };
-                audit(&mut tx, who, tool, hash, row).await?;
+                // ponytail: an agent principal's internal failure is unaudited (its creator is
+                // read from the database that failed); its event names no speaker for the same reason.
+                if let Some(member) = who.speaker() {
+                    let row = Row {
+                        member,
+                        run: None,
+                        decision: "refuse",
+                        reason: Some("internal".into()),
+                        approval: None,
+                    };
+                    audit(&mut tx, who, tool, hash, row).await?;
+                }
+                let called = Called::unaccounted(who, tool, effect);
+                let event = called.event(CallOutcome::Refused, Some("internal"));
+                events::publish(&mut tx, event).await?;
                 tx.commit().await?;
                 Ok::<_, StoreError>(())
             }
             .await;
-            Outcome::Refuse { reason: "internal" }
+            (Outcome::Refuse { reason: "internal" }, None)
         }
     }
 }
@@ -489,4 +619,75 @@ pub async fn list_tools(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ids::TeamId;
+
+    fn who(run: Option<Uuid>) -> Assertion {
+        Assertion {
+            tenant: TenantId::parse("t1").unwrap(),
+            member: run.is_none().then(|| MemberId::parse("ann").unwrap()),
+            agent: AgentId::parse("bot").unwrap(),
+            space: None,
+            principal: run.map(|_| PrincipalKind::Agent),
+            run,
+            conversation: None,
+            thread: None,
+            body: None,
+            purpose: None,
+            expires_at: 0,
+        }
+    }
+
+    #[test]
+    fn a_call_is_a_members_a_runs_or_a_team_bots() {
+        let tool = ToolId::parse("web.read_page").unwrap();
+        let team = [Parent::Team(TeamId::parse("eng").unwrap())];
+        let ann = [Parent::Member(MemberId::parse("ann").unwrap())];
+        let kind = |who: &Assertion, parents: &[Parent]| {
+            let c = Called::new(who, &tool, Effect::Read, parents);
+            (c.principal, c.member.map(|m| m.to_string()))
+        };
+        let ann_speaks = (CallPrincipal::Member, Some("ann".to_owned()));
+        assert_eq!(kind(&who(None), &ann), ann_speaks);
+        assert_eq!(
+            kind(&who(None), &team),
+            (CallPrincipal::Team, Some("ann".to_owned()))
+        );
+        // A scheduled run is the agent's, even on a team bot, and has no speaker.
+        let run = who(Some(Uuid::nil()));
+        assert_eq!(kind(&run, &team), (CallPrincipal::Agent, None));
+    }
+
+    #[test]
+    fn a_call_refused_before_its_parents_are_read_names_no_speaker() {
+        let tool = ToolId::parse("composio.gmail.fetch_emails").unwrap();
+        let c = Called::unaccounted(&who(None), &tool, Effect::External);
+        let data = c.event(CallOutcome::Refused, Some("internal")).data();
+        assert_eq!(data["refusal"], "internal");
+        assert_eq!(data["outcome"], "refused");
+        assert!(data.get("member").is_none(), "{data}");
+        // The app and action are PostHog's to split, not the event's.
+        assert!(data.get("app").is_none() && data.get("action").is_none());
+    }
+
+    #[test]
+    fn a_run_fails_with_the_tools_refusal_invalid_args_or_backend() {
+        assert_eq!(failure(&Ok(serde_json::json!({}))), None);
+        assert_eq!(
+            failure(&Err(ToolError::Refused("not_connected"))),
+            Some("not_connected")
+        );
+        assert_eq!(
+            failure(&Err(ToolError::InvalidArgs("x".into()))),
+            Some("invalid_args")
+        );
+        assert_eq!(
+            failure(&Err(ToolError::Backend("x".into()))),
+            Some("backend")
+        );
+    }
 }

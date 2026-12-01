@@ -99,7 +99,7 @@ function VerifyEmail() {
 								() => setResent(true),
 							)
 						}
-						className="cursor-pointer border-0 bg-transparent p-0 font-semibold text-foreground hover:underline"
+						className="cursor-pointer border-0 bg-transparent p-0 font-label text-foreground hover:underline"
 					>
 						Send it again
 					</button>

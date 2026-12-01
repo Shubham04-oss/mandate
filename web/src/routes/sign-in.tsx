@@ -104,7 +104,7 @@ function SignIn() {
 				<Field className="gap-1.5">
 					<div className="flex items-center">
 						<FieldLabel htmlFor="password">Password</FieldLabel>
-						<span className="ml-auto text-[12px]">
+						<span className="ml-auto text-meta">
 							<TextLink to="/forgot-password" tone="muted">
 								Forgot it?
 							</TextLink>
@@ -125,7 +125,7 @@ function SignIn() {
 						type="button"
 						onClick={emailMeACode}
 						disabled={busy}
-						className="tap-target relative cursor-pointer border-0 bg-transparent p-0 font-medium text-muted-foreground hover:underline"
+						className="tap-target relative cursor-pointer border-0 bg-transparent p-0 text-muted-foreground hover:underline"
 					>
 						Email me a code
 					</button>{" "}
@@ -133,7 +133,7 @@ function SignIn() {
 					<button
 						type="button"
 						onClick={useSso}
-						className="tap-target relative cursor-pointer border-0 bg-transparent p-0 font-medium text-muted-foreground hover:underline"
+						className="tap-target relative cursor-pointer border-0 bg-transparent p-0 text-muted-foreground hover:underline"
 					>
 						Use single sign-on
 					</button>

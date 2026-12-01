@@ -1,14 +1,15 @@
-import { type KeyboardEvent, useEffect, useState } from "react";
+import { type KeyboardEvent, type Ref, useEffect, useState } from "react";
+import { InlineError } from "#/components/app/form.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import {
-	ApiError,
 	api,
 	type DirectoryKind,
 	type DirectoryNode,
 } from "#/lib/api/index.ts";
 import { nodeHint, nodeKey, nodeName } from "#/lib/directory.ts";
+import { errorText } from "#/lib/errors.ts";
 import { kindLabel } from "#/lib/grants.ts";
 
 type Found =
@@ -29,6 +30,7 @@ const plural = (n: number) =>
  * listed first whatever is searched next.
  */
 export function DirectoryPicker({
+	ref,
 	id,
 	label,
 	placeholder,
@@ -36,7 +38,10 @@ export function DirectoryPicker({
 	exclude,
 	value,
 	onChange,
+	error,
 }: {
+	/** The search box, for a form that puts focus back on it after an error. */
+	ref?: Ref<HTMLInputElement>;
 	/** The search box's id; the list and options build theirs from it. */
 	id: string;
 	label: string;
@@ -47,6 +52,8 @@ export function DirectoryPicker({
 	exclude?: ReadonlySet<string>;
 	value: DirectoryNode | null;
 	onChange: (node: DirectoryNode) => void;
+	/** What's wrong with the choice, said under the picker as a form field's error is. */
+	error?: string | null;
 }) {
 	const [query, setQuery] = useState("");
 	const [found, setFound] = useState<Found>({ state: "idle" });
@@ -73,10 +80,7 @@ export function DirectoryPicker({
 				if (live)
 					setFound({
 						state: "failed",
-						message:
-							e instanceof ApiError
-								? e.message
-								: "Something went wrong. Try again.",
+						message: errorText(e),
 					});
 			}
 		}, 200);
@@ -123,18 +127,17 @@ export function DirectoryPicker({
 		}
 	};
 
-	const note = "m-0 px-2.5 py-2 text-[12.5px] text-muted-foreground";
+	const note = "m-0 px-2.5 py-2 text-ui text-muted-foreground";
 	return (
 		<div className="flex flex-col gap-2">
-			<label
-				id={`${id}-label`}
-				htmlFor={id}
-				className="font-semibold text-[12.5px]"
-			>
+			<label id={`${id}-label`} htmlFor={id} className="font-label text-ui">
 				{label}
 			</label>
 			<Input
+				ref={ref}
 				id={id}
+				aria-invalid={error ? true : undefined}
+				aria-describedby={error ? `${id}-error` : undefined}
 				role="combobox"
 				aria-autocomplete="list"
 				aria-expanded={shown.length > 0}
@@ -148,7 +151,7 @@ export function DirectoryPicker({
 				onKeyDown={onKeyDown}
 				className="h-10"
 			/>
-			<div className="max-h-44 overflow-y-auto rounded-[14px] p-1 shadow-[inset_0_0_0_1px_var(--border-quiet)]">
+			<div className="max-h-44 overflow-y-auto rounded-row p-1 shadow-ring">
 				<div
 					id={`${id}-list`}
 					role="listbox"
@@ -173,17 +176,17 @@ export function DirectoryPicker({
 									setActive(i);
 									onChange(n);
 								}}
-								className={`flex cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-[13px] hover:bg-hover aria-selected:bg-hover ${i === active ? "bg-hover ring-2 ring-ring/50 ring-inset" : ""}`}
+								className={`flex cursor-pointer items-center gap-2.5 rounded-item px-2.5 py-2 text-ui transition-[background-color] duration-140 ease-finish hover:bg-state-hover aria-selected:bg-state-selected ${i === active ? "bg-state-hover ring-2 ring-ring/50 ring-inset" : ""}`}
 							>
 								<span className="flex min-w-0 flex-1 flex-col">
 									<span className="truncate">{nodeName(n)}</span>
 									{hint ? (
-										<span className="truncate text-[11.5px] text-muted-foreground">
+										<span className="truncate text-meta text-muted-foreground">
 											{hint}
 										</span>
 									) : null}
 								</span>
-								<span className="text-[11.5px] text-muted-foreground">
+								<span className="text-meta text-muted-foreground">
 									{kindLabel[n.kind]}
 								</span>
 								{selected ? <Icon name="check" size={14} /> : null}
@@ -203,7 +206,7 @@ export function DirectoryPicker({
 					<div className="flex flex-wrap items-center gap-2 px-2.5 py-2">
 						<p
 							role="alert"
-							className="m-0 flex-1 text-[12.5px] text-danger-foreground"
+							className="m-0 flex-1 text-ui text-danger-foreground"
 						>
 							{found.message}
 						</p>
@@ -221,6 +224,7 @@ export function DirectoryPicker({
 			<output className="sr-only">
 				{found.state === "found" ? plural(results.length) : ""}
 			</output>
+			<InlineError id={`${id}-error`}>{error}</InlineError>
 		</div>
 	);
 }

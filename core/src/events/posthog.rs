@@ -2,9 +2,10 @@
 //! than in the browser. Ids and enums only: every property below is built field by field, never
 //! by copying `data`, so a new field can't reach PostHog without being added here.
 use super::{
-    Actor, AnswerVia, Audience, Decision, Envelope, Event, Handler, HandlerError, MemoryScope,
-    ScheduleState, Source, TaskKind, TaskOutcome,
+    Actor, AnswerVia, Audience, CallPrincipal, Decision, Envelope, Event, Handler, HandlerError,
+    MemoryScope, ScheduleState, Source, TaskKind, TaskOutcome,
 };
+use crate::ids::ToolId;
 use crate::store::Tx;
 use async_trait::async_trait;
 use serde_json::{Map, Value, json};
@@ -57,16 +58,77 @@ impl Posthog {
     }
 }
 
+/// The agent, principal and approval of a tool call's event.
+fn call_props(
+    agent: &crate::ids::AgentId,
+    principal: CallPrincipal,
+    approval: &Option<uuid::Uuid>,
+    props: &mut Map<String, Value>,
+) {
+    props.insert("agent_id".into(), agent.as_str().into());
+    props.insert("principal".into(), principal.as_str().into());
+    if let Some(approval) = approval {
+        props.insert("approval_id".into(), approval.to_string().into());
+    }
+}
+
+/// A schedule's run and a team bot count for the organization, not the speaker.
+fn call_person(principal: CallPrincipal, member: &Option<crate::ids::MemberId>) -> Option<&str> {
+    match principal {
+        CallPrincipal::Member => member.as_ref().map(|m| m.as_str()),
+        CallPrincipal::Agent | CallPrincipal::Team => None,
+    }
+}
+
 /// The PostHog event for a core event: its name, who did it and its properties.
 fn capture(env: &Envelope, event: &Event) -> Value {
     let id = |u: &uuid::Uuid| Value::String(u.to_string());
     let mut props = Map::new();
     // `None` is an event no one person did; it counts for the organization only.
     let (name, person) = match event {
-        Event::ApprovalRequested { approval, agent } => {
+        Event::ApprovalRequested {
+            approval,
+            agent,
+            tool,
+        } => {
             props.insert("approval_id".into(), id(approval));
             props.insert("agent_id".into(), agent.as_str().into());
+            if let Some(tool) = tool {
+                tool_props(tool, &mut props);
+            }
             ("approval_requested", None)
+        }
+        Event::ToolCalled {
+            tool,
+            effect,
+            outcome,
+            agent,
+            principal,
+            member,
+            refusal,
+            approval,
+        } => {
+            tool_props(tool, &mut props);
+            props.insert("effect".into(), effect.as_str().into());
+            props.insert("outcome".into(), outcome.as_str().into());
+            call_props(agent, *principal, approval, &mut props);
+            if let Some(refusal) = refusal {
+                props.insert("refusal".into(), refusal.as_str().into());
+            }
+            ("tool_called", call_person(*principal, member))
+        }
+        Event::ToolFailed {
+            tool,
+            agent,
+            principal,
+            member,
+            reason,
+            approval,
+        } => {
+            tool_props(tool, &mut props);
+            props.insert("reason".into(), reason.as_str().into());
+            call_props(agent, *principal, approval, &mut props);
+            ("tool_failed", call_person(*principal, member))
         }
         Event::ApprovalDecided {
             approval,
@@ -317,6 +379,17 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             }
             ("settings_changed", Some(by.as_str()))
         }
+        Event::DocumentRecorded {
+            document,
+            agent,
+            member,
+            conversation,
+        } => {
+            props.insert("document_id".into(), id(document));
+            props.insert("agent_id".into(), agent.as_str().into());
+            props.insert("conversation_id".into(), id(conversation));
+            ("document_recorded", Some(member.as_str()))
+        }
         Event::MemoryWritten {
             record,
             scope,
@@ -467,6 +540,10 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             };
             (name, actor_member(actor, &mut props))
         }
+        Event::AgentRenamed { agent, actor } => {
+            props.insert("agent_id".into(), agent.as_str().into());
+            ("agent_renamed", actor_member(actor, &mut props))
+        }
         Event::TeamCreated {
             team,
             source,
@@ -531,6 +608,15 @@ fn capture(env: &Envelope, event: &Event) -> Value {
         "timestamp": env.occurred_at.format(&Rfc3339).unwrap_or_default(),
         "properties": props,
     })
+}
+
+/// The tool id, and for a Composio action its app and action, from the validated id itself.
+fn tool_props(tool: &ToolId, props: &mut Map<String, Value>) {
+    props.insert("tool".into(), tool.as_str().into());
+    if let Some((app, action)) = crate::composio::split(tool) {
+        props.insert("app".into(), app.as_str().into());
+        props.insert("action".into(), action.into());
+    }
 }
 
 fn actor_member<'a>(actor: &'a Actor, props: &mut Map<String, Value>) -> Option<&'a str> {
@@ -613,10 +699,15 @@ pub(crate) mod tests {
             for (k, v) in c["properties"].as_object().unwrap() {
                 // Ids from the samples, uuids, enums and flags: nothing else may appear.
                 let ok = match v {
+                    // A tool id is the one value with dots (`composio.gmail.send_email`).
                     Value::String(s) => {
                         s.len() <= 64
-                            && s.bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                            && s.bytes().all(|b| {
+                                b.is_ascii_alphanumeric()
+                                    || b == b'-'
+                                    || b == b'_'
+                                    || (k == "tool" && b == b'.')
+                            })
                     }
                     Value::Bool(_) | Value::Object(_) => true,
                     // The one number: a member request's hop count.
@@ -739,6 +830,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn agent_renamed_carries_the_agent_and_the_actor_never_the_name() {
+        let m = crate::ids::MemberId::parse("m1").unwrap();
+        let renamed = Event::AgentRenamed {
+            agent: crate::ids::AgentId::parse("op-1").unwrap(),
+            actor: Actor::Member(m),
+        };
+        let c = capture(&env(&renamed), &renamed);
+        assert_eq!(c["event"], "agent_renamed");
+        assert_eq!(c["distinct_id"], "m1");
+        assert_eq!(c["properties"]["agent_id"], "op-1");
+        assert_eq!(c["properties"]["actor_kind"], "member");
+        assert!(c["properties"].get("name").is_none());
+    }
+
+    #[test]
     fn team_events_carry_ids_and_the_actor() {
         let m = crate::ids::MemberId::parse("m1").unwrap();
         let team = crate::ids::TeamId::parse("eng").unwrap();
@@ -848,6 +954,80 @@ pub(crate) mod tests {
         let c = capture(&env(&removed), &removed);
         assert_eq!(c["distinct_id"], "m1");
         assert_eq!(c["properties"]["actor_kind"], "member");
+    }
+
+    #[test]
+    fn a_tool_call_is_its_speakers_and_names_the_composio_app_and_action() {
+        use crate::events::{CallOutcome, Effect};
+        let m = crate::ids::MemberId::parse("m1").unwrap();
+        let call = |principal, tool: &str| Event::ToolCalled {
+            tool: ToolId::parse(tool).unwrap(),
+            effect: Effect::Read,
+            outcome: CallOutcome::Ran,
+            agent: crate::ids::AgentId::parse("a1").unwrap(),
+            principal,
+            member: Some(m.clone()),
+            refusal: None,
+            approval: Some(Uuid::nil()),
+        };
+        let gmail = call(CallPrincipal::Member, "composio.gmail.fetch_emails");
+        let c = capture(&env(&gmail), &gmail);
+        assert_eq!(c["event"], "tool_called");
+        assert_eq!(c["distinct_id"], "m1");
+        let p = &c["properties"];
+        assert_eq!(p["tool"], "composio.gmail.fetch_emails");
+        assert_eq!(
+            (&p["app"], &p["action"]),
+            (&json!("gmail"), &json!("fetch_emails"))
+        );
+        assert_eq!(
+            (&p["effect"], &p["outcome"], &p["principal"]),
+            (&json!("read"), &json!("ran"), &json!("member"))
+        );
+        assert_eq!(p["approval_id"], Uuid::nil().to_string());
+        assert!(p.get("member_id").is_none() && p.get("refusal").is_none());
+
+        // A core tool has no app; a schedule's run and a team bot are no one's.
+        for principal in [CallPrincipal::Agent, CallPrincipal::Team] {
+            let e = call(principal, "web.read_page");
+            let c = capture(&env(&e), &e);
+            assert_eq!(c["distinct_id"], "organization:acme");
+            assert_eq!(c["properties"]["$process_person_profile"], false);
+            assert!(c["properties"].get("app").is_none());
+        }
+
+        let failed = Event::ToolFailed {
+            tool: ToolId::parse("composio.gmail.send_email").unwrap(),
+            agent: crate::ids::AgentId::parse("a1").unwrap(),
+            principal: CallPrincipal::Member,
+            member: Some(m.clone()),
+            reason: "backend".into(),
+            approval: None,
+        };
+        let c = capture(&env(&failed), &failed);
+        assert_eq!(c["event"], "tool_failed");
+        assert_eq!(c["distinct_id"], "m1");
+        assert_eq!(c["properties"]["reason"], "backend");
+        assert_eq!(c["properties"]["action"], "send_email");
+
+        let asked = Event::ApprovalRequested {
+            approval: Uuid::nil(),
+            agent: crate::ids::AgentId::parse("a1").unwrap(),
+            tool: Some(ToolId::parse("composio.gmail.send_email").unwrap()),
+        };
+        let c = capture(&env(&asked), &asked);
+        assert_eq!(c["properties"]["tool"], "composio.gmail.send_email");
+        assert_eq!(c["properties"]["action"], "send_email");
+        let old = Event::ApprovalRequested {
+            approval: Uuid::nil(),
+            agent: crate::ids::AgentId::parse("a1").unwrap(),
+            tool: None,
+        };
+        assert!(
+            capture(&env(&old), &old)["properties"]
+                .get("tool")
+                .is_none()
+        );
     }
 
     /// A fake PostHog answering `status`; returns its `/batch/` URL and the bodies it got.

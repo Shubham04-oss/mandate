@@ -468,7 +468,14 @@ struct DirGroup {
 const MAX_NAME_CHARS: usize = 200;
 
 /// Trimmed and capped; `None` if empty. Names are shown, never used for access.
-fn display_name(s: &str) -> Option<String> {
+/// Control, bidi and zero-width characters are dropped so a self-chosen sign-up name can't
+/// render as someone else's (e.g. a right-to-left override) on cards and in the directory.
+pub(crate) fn display_name(s: &str) -> Option<String> {
+    let s: String = s
+        .chars()
+        .filter(|c| !c.is_control() || c.is_whitespace())
+        .filter(|c| !crate::api::teams::invisible(*c))
+        .collect();
     let s: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
     (!s.is_empty()).then(|| s.chars().take(MAX_NAME_CHARS).collect())
 }
@@ -1008,6 +1015,17 @@ pub async fn sync_directory(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_name_drops_control_bidi_and_zero_width() {
+        assert_eq!(display_name("Ana\u{202e}hahS").as_deref(), Some("AnahahS"));
+        assert_eq!(
+            display_name("A\u{200b}na\u{0}  Shah\t").as_deref(),
+            Some("Ana Shah")
+        );
+        assert_eq!(display_name("\u{200b}\u{feff} "), None);
+        assert_eq!(display_name(&"x".repeat(300)).map(|s| s.len()), Some(200));
+    }
 
     #[test]
     fn upstream_errors_never_carry_request_text() {

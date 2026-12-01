@@ -1,3 +1,5 @@
+import { errorText } from "#/lib/errors.ts";
+
 /** Where Slack's install and sign-in left the person, as the core reports it on /settings/channels. */
 const OUTCOME_KEY = "oryxa:slack-outcome";
 
@@ -51,3 +53,13 @@ export function takeSlackOutcome(): { ok: boolean; text: string } | null {
 		return null;
 	}
 }
+
+/**
+ * Why the Slack agent wasn't changed. The core's only 422 here is a choice that isn't one of the
+ * org's enabled team agents (core/src/channels/identity.rs `set_agent`), e.g. one turned off since.
+ */
+export const agentError = (e: unknown) =>
+	errorText(e, {
+		invalid_input:
+			"That agent can't answer in Slack. Choose one of your organization's team agents.",
+	});

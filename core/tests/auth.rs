@@ -641,6 +641,8 @@ struct Fake {
     create_user_error: Mutex<Option<AuthError>>,
     /// While set, `memberships` fails as WorkOS being down would.
     memberships_down: Mutex<bool>,
+    /// One-shot: the next `memberships` waits at the first barrier (arrived), then the second.
+    memberships_gate: Mutex<Option<(Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>)>>,
 }
 
 impl Fake {
@@ -1017,6 +1019,11 @@ impl AuthProvider for Fake {
 
     async fn memberships(&self, user: &str) -> Result<Vec<Membership>, AuthError> {
         self.call(format!("memberships {user}"));
+        let gate = self.memberships_gate.lock().unwrap().take();
+        if let Some((arrived, release)) = gate {
+            arrived.wait().await;
+            release.wait().await;
+        }
         if *self.memberships_down.lock().unwrap() {
             return Err(AuthError::Upstream("status 503".into()));
         }
@@ -1354,6 +1361,79 @@ async fn password_sign_in_signs_in() {
         .unwrap()
         .unwrap();
     assert!(!s.is_admin(), "the old session follows the role too");
+}
+
+/// A person's name follows WorkOS at every sign-in (ORY-176), so the web shows it, not their
+/// email; a name the directory gave them stays the directory's.
+#[tokio::test]
+#[ignore]
+async fn sign_in_keeps_the_persons_name() {
+    let h = Harness::new().await;
+    let u = h.user("member");
+    let tenant = tenant_of(&u.memberships[0].org);
+    let sign_in = || async {
+        let body = json!({ "email": u.email, "password": u.password });
+        let r = h.post("/v1/auth/password", body).await;
+        assert_eq!(r.status(), StatusCode::OK);
+    };
+    let stored = || async {
+        let row: (String, Option<String>) = sqlx::query_as(
+            "select id, name from members where tenant_id = $1 and workos_user_id = $2",
+        )
+        .bind(tenant.as_str())
+        .bind(&u.id)
+        .fetch_one(&common::admin_pool().await)
+        .await
+        .unwrap();
+        row
+    };
+    let updates = || async {
+        lifecycle(&h.store, &tenant)
+            .await
+            .into_iter()
+            .filter(|(k, ..)| k == "member.updated.v1")
+            .collect::<Vec<_>>()
+    };
+    // A new member gets the name at once, with no update of its own.
+    sign_in().await;
+    let (member, name) = stored().await;
+    assert_eq!(name.as_deref(), Some("Ann Lee"));
+    assert!(updates().await.is_empty());
+    // One who signed up before names were kept gets it at their next sign-in.
+    sqlx::query("update members set name = null where tenant_id = $1 and id = $2")
+        .bind(tenant.as_str())
+        .bind(&member)
+        .execute(&common::admin_pool().await)
+        .await
+        .unwrap();
+    sign_in().await;
+    assert_eq!(stored().await.1.as_deref(), Some("Ann Lee"));
+    let changed = vec![(
+        "member.updated.v1".to_owned(),
+        Some(member.clone()),
+        "system".to_owned(),
+        None,
+    )];
+    assert_eq!(updates().await, changed);
+    // A new name in WorkOS follows; the same name again changes nothing.
+    h.fake.update(&u.id, |u| u.name = "Ann  Smith ".into());
+    sign_in().await;
+    assert_eq!(stored().await.1.as_deref(), Some("Ann Smith"));
+    sign_in().await;
+    assert_eq!(updates().await.len(), 2);
+    // The directory's name wins over WorkOS's.
+    sqlx::query(
+        "update members set name = 'Ann Directory', workos_directory_user_id = 'directory_user_ann' \
+         where tenant_id = $1 and id = $2",
+    )
+    .bind(tenant.as_str())
+    .bind(&member)
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+    sign_in().await;
+    assert_eq!(stored().await.1.as_deref(), Some("Ann Directory"));
+    assert_eq!(updates().await.len(), 2);
 }
 
 #[tokio::test]
@@ -4071,10 +4151,75 @@ async fn workos_outage_keeps_access_for_an_hour_then_denies() {
     assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
     let r = h.get("/v1/me", Some(&cookie)).await;
     assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    // A check that failed a while ago is not waited on (ORY-160): denied at once.
+    age_check(&cookie, Duration::minutes(61), Duration::minutes(1)).await;
+    let started = std::time::Instant::now();
+    let r = h.get("/v1/me", Some(&cookie)).await;
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
 
     // WorkOS back: the session was kept and works again after its next check.
     *h.fake.memberships_down.lock().unwrap() = false;
     age_check(&cookie, Duration::minutes(61), Duration::minutes(6)).await;
     let r = h.get("/v1/me", Some(&cookie)).await;
     assert_eq!(r.status(), StatusCode::OK);
+}
+
+/// A page opened on a session last verified over an hour ago: one request claims the WorkOS
+/// check and is held there while `n` more arrive, then let go. All responses, claimer first.
+async fn page_load_past_grace(
+    h: &Harness,
+    cookie: &str,
+    n: usize,
+) -> Vec<axum::response::Response> {
+    age_check(cookie, Duration::minutes(61), Duration::minutes(61)).await;
+    let arrived = Arc::new(tokio::sync::Barrier::new(2));
+    let release = Arc::new(tokio::sync::Barrier::new(2));
+    *h.fake.memberships_gate.lock().unwrap() = Some((arrived.clone(), release.clone()));
+    let (first, mut rest) = tokio::join!(h.get("/v1/me", Some(cookie)), async {
+        arrived.wait().await;
+        let (rest, ()) = tokio::join!(
+            futures::future::join_all((0..n).map(|_| h.get("/v1/me", Some(cookie)))),
+            async {
+                // Long enough for each to find this window's check already claimed.
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                release.wait().await;
+            }
+        );
+        rest
+    });
+    rest.insert(0, first);
+    rest
+}
+
+/// ORY-160: a page opened after an hour away sends its requests at once. One makes the WorkOS
+/// check; the others wait for its answer, role included, instead of answering 503.
+#[tokio::test]
+#[ignore]
+async fn parallel_requests_past_grace_share_one_check() {
+    let h = Harness::new().await;
+    let u = h.user("admin");
+    let cookie = signed_in(&h, &u).await;
+    h.fake
+        .update(&u.id, |u| u.memberships[0].role = "member".into());
+    let before = membership_calls(&h, &u);
+    for r in page_load_past_grace(&h, &cookie, 7).await {
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(body_json(r).await["is_admin"], false);
+    }
+    assert_eq!(membership_calls(&h, &u), before + 1);
+}
+
+/// ORY-160: when that one check finds the member gone, the requests that waited on it are
+/// signed out too, never served from the old state.
+#[tokio::test]
+#[ignore]
+async fn parallel_requests_past_grace_follow_a_removal() {
+    let h = Harness::new().await;
+    let u = h.user("member");
+    let cookie = signed_in(&h, &u).await;
+    h.fake.update(&u.id, |u| u.memberships.clear());
+    for r in page_load_past_grace(&h, &cookie, 7).await {
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
 }

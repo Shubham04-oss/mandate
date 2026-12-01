@@ -279,6 +279,8 @@ pub enum CardState {
 pub struct CardDetail {
     pub tool: String,
     pub args_summary: String,
+    /// The guard masked the summary: the card keeps its link to the full request.
+    pub masked: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]

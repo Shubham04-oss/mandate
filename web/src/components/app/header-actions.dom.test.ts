@@ -25,6 +25,9 @@ vi.mock("@tanstack/react-router", async (real) => ({
 		createElement("a", null, children),
 	useRouter: () => ({ invalidate: vi.fn() }),
 	useNavigate: () => vi.fn(),
+	getRouteApi: () => ({
+		useLoaderData: () => ({ me: { person: { id: "mem_ana" } } }),
+	}),
 }));
 
 const { NeedsYouAction, PANEL_ASKS } = await import("./header-actions.tsx");
@@ -140,7 +143,7 @@ describe("the needs-you tray", () => {
 		expect(trigger?.textContent).toBe("5");
 		expect(rows()).toHaveLength(PANEL_ASKS);
 		const [first, second, third, fourth] = rows();
-		expect(first.textContent).toContain("asked by Priya");
+		expect(first.textContent).toContain("Support bot · asked by Priya");
 		expect(first.querySelector("button")?.textContent).toBe("Approve");
 		expect(second.textContent).toContain("asked by Dev");
 		expect(third.textContent).toContain("Bo asks");

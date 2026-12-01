@@ -51,6 +51,8 @@
   that is gone or inactive ends the session. Admin rights can lag a WorkOS change by that window.
 - If WorkOS can't be reached, the stored membership is used for up to 1 hour after the last good
   check, then requests answer 503 until WorkOS answers again. So stale admin rights last at most 1 hour.
+- One request makes each window's check. Past that hour, requests that arrive while it runs wait
+  up to 5 seconds for its answer (the role it found, or signed out) instead of answering 503 (ORY-160).
 - The org picker comes before sign-in finishes, so it shows no tenant data: its orgs carry `summary: null`.
   After sign-in, `/v1/me` counts people and agents only in the session's own tenant; the other orgs
   carry `summary: null`, since reading them would cross tenants.
@@ -91,6 +93,19 @@
   org, and a foreign key closes the race with a removal under way: the add waits for it, then fails.
   A changed team's row is locked for the transaction, so changes to one team never interleave.
 - Each person makes at most 60 team changes a minute. Team events carry ids only.
+
+## Agent names (ORY-176)
+
+- **Who renames** (`PATCH /v1/agents/{id}`) is read from the database in the request's
+  transaction: a personal agent's owner renames it, and org owners and admins rename any agent,
+  team bots included. Anyone else gets 403; another org's agent reads as not found.
+- **Names are display only**, never used for access: 1 to 40 characters, whitespace collapsed, no
+  control or invisible format characters (bidi controls, zero-width), so a name can't render as
+  another's. An agent nobody named shows as "Atlas", never its id.
+- Each rename writes an audit row (the name by hash only) and publishes `agent.renamed.v1` (ids
+  only) in its transaction; each person makes at most 20 renames a minute.
+- A person's name follows WorkOS at each sign-in, so the web shows it rather than their email; a
+  name the directory gave them stays the directory's.
 
 ## Removal
 
@@ -278,8 +293,9 @@ The core is in front of every channel and behind it ([channels.md](channels.md) 
   whole, at most once a second. A block or a guard error withholds it (fail closed): the guard's
   notice takes its place, nothing more of it is sent, and the withholding is audited and published
   in one transaction. Where the guardrail only masked (every match `ANONYMIZED`, no block, no topic,
-  one masked text back; anything else is a block), only the masked copy is sent, never the
-  original, and audited `masked` by hash (ORY-143).
+  one masked text back that is not blank; anything else is a block), only the masked copy is sent,
+  never the original, and audited `masked` by hash (ORY-143). The notice or the masked copy
+  replaces every field the guard read, so nothing it saw goes out beside it (ORY-155).
 - **Tokens.** Each workspace's bot token lives in Secrets Manager under the environment's prefix and
   KMS key, is cached at most 5 minutes, and is used for one call at a time; `Secret` prints
   `[redacted]`. Uninstalling or removing an installation turns it off in the transaction that
@@ -378,6 +394,23 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   asked or were asked and every handoff they started, each with its event, at the commit that
   removes them; a late answer, decline or release is refused.
 
+## Documents (ORY-147)
+
+- **Kept for the reader alone.** A page `web.read_page` or `web.session.read` returns in a member's
+  conversation is recorded in `documents` (forced RLS) with its title, its address (a browser
+  session's host only, as its result already is) and its text, capped like the result. Nothing is
+  kept for a scheduled run or a call outside a conversation. Only the member whose call read it,
+  while they take part in the conversation, reads it; another participant in a shared thread does not (`GET /v1/documents/{id}`, `GET /v1/conversations/{id}/documents`); anyone else, another
+  tenant included, gets 404.
+- **Shown as text, never as a page.** The web shows the text as plain text: no HTML, no Markdown,
+  no images and no fetches, so a page's planted content cannot load anything or carry data off.
+  Its address opens only if it is `http(s)`, in a new tab, `noopener noreferrer`. The text is
+  served `no-store`. Pages are the member's own reads with their access, so they are not passed
+  through the output guard; anything that leaves the conversation still is.
+- **Ids only on the bus.** `document.recorded.v1` carries the document, agent, member and
+  conversation ids; the chat's `document` event carries the title and address to the
+  conversation's own log, never the text.
+
 ## Composio app tools (ORY-102)
 
 Composio covers the long tail of apps ([tools.md](tools.md) 18). It holds the people's app
@@ -418,8 +451,9 @@ key and Composio's account ids.
   on the bus; the agent reads the rest with gated tools, and a trigger run acts as the `agent`
   principal under the schedules run-mode ceiling, like a scheduled run.
 - **Skills (ORY-134).** `skills.find` sends Composio the use case the agent writes (after the
-  output guard) and the connected app slugs, and returns guidance that passes both screens. Nothing
-  runs through Composio's tool router: every step is one of our gated tools.
+  output guard: a block sends nothing, a mask only the masked copy) and the connected app slugs,
+  and returns guidance that passes both screens. Nothing runs through Composio's tool router:
+  every step is one of our gated tools.
 - **Errors carry no Composio text.** Composio's statuses reach the agent as fixed reasons and the
   operator log by status only; an app's own refusal reaches the agent cut to 500 characters. Results
   are cut at 32 KiB. Tool results are not screened for injection in this phase.

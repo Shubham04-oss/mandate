@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { useEffect, useReducer, useRef, useState } from "react";
+import { Fragment, useEffect, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
 import { StreamedText } from "#/components/agent/agent-text.tsx";
 import {
@@ -13,6 +13,7 @@ import {
 	ContinuedFrom,
 	ContinueHere,
 } from "#/components/agent/continue-here.tsx";
+import { DocumentCard } from "#/components/agent/document-card.tsx";
 import { StateMark } from "#/components/agent/marks.tsx";
 import { Thinking } from "#/components/agent/thinking.tsx";
 import { useStartConversation } from "#/components/agent/use-start-conversation.ts";
@@ -75,6 +76,7 @@ import {
 } from "#/lib/conversation.ts";
 import { type Listening, listen } from "#/lib/conversation-stream.ts";
 import {
+	activityOpen,
 	agentSidebarExpanded,
 	toolsExpanded,
 	writePref,
@@ -226,7 +228,7 @@ export function ConversationView({
 							<Thinking label={thinkingLabel(view.steps)} />
 						) : null}
 						{state === "expired" ? (
-							<p className="m-0 text-[13px] text-muted-foreground leading-normal">
+							<p className="m-0 text-muted-foreground text-ui">
 								No one gave the OK in time. Stop this, then ask again.
 							</p>
 						) : null}
@@ -247,7 +249,7 @@ export function ConversationView({
 					<div className="mx-auto max-w-[620px]">
 						{failed ? (
 							<div className="rim-lift flex flex-wrap items-center gap-3 rounded-window bg-raised py-3 pr-3 pl-[18px]">
-								<span className="flex-1 text-[13px] text-soft-foreground leading-normal">
+								<span className="flex-1 text-soft-foreground text-ui">
 									This conversation can't take a reply. Start again with the
 									same words as a new one.
 								</span>
@@ -308,18 +310,23 @@ export function ChatMessages({
 					// a step under way is said by the thinking line; one left open when the turn ended shows
 					const shown = now ? g.parts.filter((p) => !isOpenPart(p)) : g.parts;
 					return (
-						<ToolRun
-							// keyed where the run starts, so a new call swaps into the same line
-							key={`${m.id}:${g.at}`}
-							parts={shown}
-							unfinished={!now}
-							linkFor={(p) => browser.get(p.toolCallId)}
-							noteFor={(p) =>
-								p.approval && approvals.has(p.approval.id)
-									? decidedNote(p)
-									: undefined
-							}
-						/>
+						// keyed where the run starts, so a new call swaps into the same line
+						<Fragment key={`${m.id}:${g.at}`}>
+							<ToolRun
+								parts={shown}
+								unfinished={!now}
+								linkFor={(p) => browser.get(p.toolCallId)}
+								noteFor={(p) =>
+									p.approval && approvals.has(p.approval.id)
+										? decidedNote(p)
+										: undefined
+								}
+							/>
+							{/* the pages the run's calls read, as cards under its line */}
+							{g.documents.map((d) => (
+								<DocumentCard key={d.id} document={d} />
+							))}
+						</Fragment>
 					);
 				}
 				return (
@@ -347,6 +354,7 @@ export function ChatMessages({
 function showActivity() {
 	writePref(toolsExpanded, true);
 	writePref(agentSidebarExpanded, false);
+	writePref(activityOpen, true);
 }
 
 /** One part of a message: words, something your agent did, an ask for your OK, or a failure. */
@@ -396,6 +404,8 @@ function MessagePart({
 				</AlertDescription>
 			</div>
 		);
+	if (part.type === "data-document")
+		return <DocumentCard document={part.data} />;
 	if (part.type !== "dynamic-tool") return null;
 	const approval = part.approval ? approvals.get(part.approval.id) : undefined;
 	if (approval && part.state === "approval-requested")
@@ -428,15 +438,15 @@ export function Switcher({
 						// shrinks, so a long title truncates instead of pushing the pencil off a phone
 						<Button
 							variant="ghost"
-							className="h-8 min-w-0 max-w-[min(420px,100%)] shrink gap-1.5 rounded-[9px] px-2.5 font-semibold text-[14px] text-foreground hover:bg-hover"
+							className="h-8 min-w-0 max-w-[min(420px,100%)] shrink gap-1.5 rounded-item px-2.5 font-label text-body text-foreground hover:bg-hover"
 						/>
 					}
 				>
-					<AgentMark size={20} />
+					<AgentMark size={18} />
 					<span className="truncate">{current.title}</span>
 					<Icon
 						name="chevron-right"
-						size={13}
+						size={14}
 						className="rotate-90 text-muted-foreground"
 					/>
 				</DropdownMenuTrigger>
@@ -450,7 +460,11 @@ export function Switcher({
 									params={{ conversationId: c.id }}
 								/>
 							}
-							className={c.id === current.id ? "bg-accent" : undefined}
+							className={
+								c.id === current.id
+									? "bg-state-selected text-foreground"
+									: undefined
+							}
 						>
 							<span className="flex-1 truncate">{c.title}</span>
 							<StateMark state={c.state} />
@@ -459,7 +473,7 @@ export function Switcher({
 				</DropdownMenuContent>
 			</DropdownMenu>
 			{current.started_by ? (
-				<span className="truncate text-[11.5px] text-muted-foreground">
+				<span className="truncate text-meta text-muted-foreground">
 					{current.started_by === "trigger"
 						? "Started by a trigger"
 						: "Started by a schedule"}
@@ -471,10 +485,10 @@ export function Switcher({
 				aria-label="New conversation"
 				className={cn(
 					buttonVariants({ variant: "ghost", size: "icon" }),
-					"size-[30px] rounded-[9px] text-soft-foreground hover:bg-hover",
+					"size-8 rounded-full text-muted-foreground hover:bg-hover hover:text-foreground",
 				)}
 			>
-				<Icon name="pencil" size={16} strokeWidth={1.9} />
+				<Icon name="pencil" size={18} strokeWidth={1.8} />
 			</Link>
 		</div>
 	);

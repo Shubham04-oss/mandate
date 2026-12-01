@@ -402,11 +402,13 @@ async fn a_blocked_or_failed_guard_withholds_posts_the_notice_and_audits() {
         ("the SECRET is 42", "guard_blocked"),
         ("GUARDFAIL", "guard_error"),
     ] {
+        // Slack ignores `initial_comment` and `title` on a post, but the guard read them.
         let v = api(
             &e,
             "chat.postMessage",
             json!({ "channel": "C1", "thread_ts": "1.1", "text": text,
-            "blocks": [{ "type": "section", "text": { "type": "mrkdwn", "text": text } }] }),
+            "blocks": [{ "type": "section", "text": { "type": "mrkdwn", "text": text } }],
+            "initial_comment": text, "title": text }),
         )
         .await;
         assert_eq!(error(&v), Some("mandate_withheld"), "{reason}");
@@ -474,7 +476,8 @@ async fn a_masked_post_sends_only_the_masked_text_and_is_audited() {
         &e,
         "chat.postMessage",
         json!({ "channel": "C1", "thread_ts": "1.1", "text": text,
-        "blocks": [{ "type": "section", "text": { "type": "mrkdwn", "text": text } }] }),
+        "blocks": [{ "type": "section", "text": { "type": "mrkdwn", "text": text } }],
+        "initial_comment": text, "title": text }),
     )
     .await;
     assert_eq!(v["ok"], true, "{v}");

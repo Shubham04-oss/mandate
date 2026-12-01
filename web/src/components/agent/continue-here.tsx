@@ -61,13 +61,13 @@ export function ContinueHere({
 	return (
 		<div className="rim-lift flex flex-wrap items-center gap-3 rounded-window bg-raised py-3 pr-3 pl-[18px]">
 			<div className="flex min-w-0 flex-1 basis-48 flex-col gap-1">
-				<span className="text-[13px] text-soft-foreground leading-normal">
+				<span className="text-ui text-soft-foreground leading-normal">
 					{why(reason, conversation.channel)}
 				</span>
 				{failure ? (
 					<span
 						role="alert"
-						className="text-[12px] text-danger-foreground leading-normal"
+						className="text-meta text-danger-foreground leading-normal"
 					>
 						{failure.text}
 					</span>
@@ -101,7 +101,7 @@ export function ContinuedFrom({
 		<Link
 			to="/agent/$conversationId"
 			params={{ conversationId: from.id }}
-			className="tap-target relative self-start text-[12.5px] text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+			className="tap-target relative self-start text-ui text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
 		>
 			{continuedFrom(from.channel)}
 		</Link>

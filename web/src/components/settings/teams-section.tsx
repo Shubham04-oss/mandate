@@ -9,6 +9,7 @@ import {
 	useState,
 } from "react";
 import { DirectoryPicker } from "#/components/app/directory-picker.tsx";
+import { BusyButton, FormField } from "#/components/app/form.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { SettingsHeader } from "#/components/settings/parts.tsx";
@@ -47,7 +48,6 @@ import { RadioGroup, RadioGroupItem } from "#/components/ui/radio-group.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { Switch } from "#/components/ui/switch.tsx";
 import {
-	ApiError,
 	api,
 	type DirectoryNode,
 	type Me,
@@ -59,6 +59,7 @@ import {
 	type TeamRole,
 } from "#/lib/api/index.ts";
 import { nodeKey } from "#/lib/directory.ts";
+import { errorText } from "#/lib/errors.ts";
 import { focusAfter } from "#/lib/people.ts";
 import {
 	addError,
@@ -77,13 +78,9 @@ import {
 
 const appRoute = getRouteApi("/_app");
 
-const message = (e: unknown) =>
-	e instanceof ApiError ? e.message : "Something went wrong. Try again.";
-
-const heading = "m-0 font-semibold text-[16px] tracking-[-0.01em] outline-none";
+const heading = "m-0 font-semibold text-read outline-none";
 const row =
 	"flex flex-wrap items-center gap-x-3 gap-y-2 border-border border-t px-4 py-3 outline-none first:border-t-0 focus-visible:ring-3 focus-visible:ring-ring/50";
-const alert = "m-0 basis-full text-[12.5px] text-danger-foreground";
 
 /** Settings › Teams, for the signed-in member. */
 export function TeamsSection() {
@@ -168,7 +165,7 @@ export function Teams({ me }: { me: Me }) {
 					) : !teams ? (
 						<Skeleton className="h-36 rounded-window" aria-busy="true" />
 					) : teams.length === 0 ? (
-						<p className="rim m-0 rounded-window bg-raised px-4 py-3.5 text-[12.5px] text-muted-foreground">
+						<p className="rim m-0 rounded-window bg-raised px-4 py-3.5 text-muted-foreground text-ui">
 							No teams yet.
 						</p>
 					) : (
@@ -182,16 +179,16 @@ export function Teams({ me }: { me: Me }) {
 										id={`team-${t.id}`}
 										type="button"
 										onClick={() => setOpen(t.id)}
-										className="flex w-full cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 border-0 bg-transparent px-4 py-3 text-left outline-none hover:bg-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
+										className="flex w-full cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 border-0 bg-transparent px-4 py-3 text-left outline-none transition-[background-color] duration-140 ease-finish hover:bg-state-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
 									>
 										<span className="flex min-w-0 flex-1 basis-[200px] flex-col gap-0.5">
 											<span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-												<b className="font-semibold text-[13px] [overflow-wrap:anywhere]">
+												<b className="font-label text-foreground text-ui [overflow-wrap:anywhere]">
 													{t.name}
 												</b>
 												{t.source === "directory" ? <DirectoryBadge /> : null}
 											</span>
-											<span className="text-[12px] text-muted-foreground">
+											<span className="text-meta text-muted-foreground tabular-nums">
 												{t.members === 1 ? "1 member" : `${t.members} members`}{" "}
 												· {approvalsLabel[t.approvals]}
 												{t.is_admin ? " · You're a team admin" : ""}
@@ -199,7 +196,7 @@ export function Teams({ me }: { me: Me }) {
 										</span>
 										<Icon
 											name="chevron-right"
-											size={15}
+											size={14}
 											className="ml-auto text-muted-foreground"
 										/>
 									</button>
@@ -215,6 +212,7 @@ export function Teams({ me }: { me: Me }) {
 					title="Create a team"
 					description="You can add people and choose its admins next."
 					submit="Create team"
+					saving="Creating…"
 					initial=""
 					onClose={() => setCreating(false)}
 					save={(name) => api.org.team.create(name)}
@@ -243,8 +241,8 @@ function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
 	return (
 		<div className="rim flex flex-wrap items-center gap-3 rounded-window bg-raised px-5 py-4">
 			<StatusMark mark="error" size={18} />
-			<p role="alert" className="m-0 flex-1 text-[13px] text-soft-foreground">
-				{message(error)}
+			<p role="alert" className="m-0 flex-1 text-soft-foreground text-ui">
+				{errorText(error)}
 			</p>
 			<Button variant="outline" onClick={onRetry}>
 				Try again
@@ -365,7 +363,7 @@ function TeamPage({
 					>
 						{team.name}
 					</h3>
-					<span className="flex flex-wrap items-center gap-x-2 text-[12px] text-muted-foreground">
+					<span className="flex flex-wrap items-center gap-x-2 text-meta text-muted-foreground tabular-nums">
 						{team.source === "directory" ? <DirectoryBadge /> : null}
 						{team.members.length === 1
 							? "1 member"
@@ -391,14 +389,14 @@ function TeamPage({
 			</div>
 
 			{team.source === "directory" ? (
-				<p className="m-0 rounded-lg bg-hover px-3 py-2.5 text-[12px] text-soft-foreground leading-normal">
+				<p className="m-0 rounded-row bg-state-hover px-3 py-2.5 text-meta text-soft-foreground shadow-hair">
 					Its name and members come from your directory; change them there. Team
 					admins, approvers and who approves are set here.
 				</p>
 			) : null}
 
 			<fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
-				<legend className="mb-2 p-0 font-semibold text-[13.5px]">
+				<legend className="mb-2 p-0 font-label text-ui">
 					Who approves for its bots
 				</legend>
 				{roles ? (
@@ -420,12 +418,14 @@ function TeamPage({
 							// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
 							<label
 								key={value}
-								className="flex cursor-pointer items-start gap-2.5 rounded-[12px] px-3 py-2.5 text-[13px] hover:bg-hover has-data-checked:bg-hover"
+								className="flex cursor-pointer items-start gap-2.5 rounded-row px-3 py-2.5 text-ui transition-[background-color] duration-140 ease-finish hover:bg-state-hover has-data-checked:bg-state-selected"
 							>
 								<RadioGroupItem value={value} className="mt-0.5" />
 								<span className="flex flex-col gap-0.5">
-									<span className="font-semibold">{approvalsLabel[value]}</span>
-									<span className="text-[11.5px] text-muted-foreground">
+									<span className="font-label text-foreground">
+										{approvalsLabel[value]}
+									</span>
+									<span className="text-meta text-muted-foreground">
 										{about}
 									</span>
 								</span>
@@ -433,17 +433,17 @@ function TeamPage({
 						))}
 					</RadioGroup>
 				) : (
-					<p className="m-0 text-[13px] text-soft-foreground">
+					<p className="m-0 text-soft-foreground text-ui">
 						{approvalsLabel[team.approvals]}.
 					</p>
 				)}
 				{rulesError ? (
-					<p role="alert" className={alert}>
+					<p role="alert" className="m-0 text-danger-text text-ui">
 						{rulesError}
 					</p>
 				) : null}
 				{team.approvals === "approvers" && approvers === 0 ? (
-					<p className="m-0 rounded-lg bg-hover px-3 py-2.5 text-[12px] text-soft-foreground leading-normal">
+					<p className="m-0 rounded-row bg-state-hover px-3 py-2.5 text-meta text-soft-foreground shadow-hair">
 						No one is an approver yet, so no one can approve this team's bots'
 						requests.
 						{roles ? " Turn on Approver for someone below." : ""}
@@ -456,7 +456,7 @@ function TeamPage({
 					<h4
 						id="members-h"
 						tabIndex={-1}
-						className="m-0 font-semibold text-[13.5px] outline-none"
+						className="m-0 font-label text-ui outline-none"
 					>
 						Members
 					</h4>
@@ -467,7 +467,7 @@ function TeamPage({
 					) : null}
 				</div>
 				{team.members.length === 0 ? (
-					<p className="rim m-0 rounded-window bg-raised px-4 py-3.5 text-[12.5px] text-muted-foreground">
+					<p className="rim m-0 rounded-window bg-raised px-4 py-3.5 text-muted-foreground text-ui">
 						No one is in this team yet.
 					</p>
 				) : (
@@ -494,6 +494,7 @@ function TeamPage({
 				<NameDialog
 					title={`Rename ${team.name}`}
 					submit="Rename"
+					saving="Saving…"
 					initial={team.name}
 					onClose={() => setRenaming(false)}
 					save={(name) => api.org.team.update(team.id, { name })}
@@ -634,7 +635,7 @@ function TeamMemberRow({
 		<li id={`team-member-${member.id}`} tabIndex={-1} className={row}>
 			<span
 				aria-hidden="true"
-				className="grid size-8 flex-none place-items-center rounded-full bg-active font-bold text-[12px]"
+				className="grid size-8 flex-none place-items-center rounded-full bg-selected font-label text-foreground text-meta shadow-ring"
 			>
 				{member.name[0]?.toUpperCase()}
 			</span>
@@ -642,12 +643,12 @@ function TeamMemberRow({
 				className={`flex min-w-0 flex-1 flex-col gap-0.5 ${roles || canEditNameAndMembers(team) ? "basis-[180px]" : "basis-0"}`}
 			>
 				<span className="flex flex-wrap items-center gap-x-2">
-					<b className="font-semibold text-[13px]">{member.name}</b>
+					<b className="font-label text-foreground text-ui">{member.name}</b>
 					{you ? (
-						<span className="text-[11.5px] text-muted-foreground">You</span>
+						<span className="text-meta text-muted-foreground">You</span>
 					) : null}
 				</span>
-				<span className="text-[12px] text-muted-foreground [overflow-wrap:anywhere]">
+				<span className="text-meta text-muted-foreground [overflow-wrap:anywhere]">
 					{member.email ?? "No email"}
 				</span>
 			</span>
@@ -699,10 +700,10 @@ function TeamMemberRow({
 												className="h-auto items-start py-2"
 											>
 												<span className="flex flex-col gap-0.5">
-													<span className="font-semibold">
+													<span className="font-label text-foreground">
 														{teamRoleLabel[r]}
 													</span>
-													<span className="text-[11.5px] text-muted-foreground leading-snug">
+													<span className="text-meta text-muted-foreground">
 														{about}
 													</span>
 												</span>
@@ -713,7 +714,7 @@ function TeamMemberRow({
 							</DropdownMenuContent>
 						</DropdownMenu>
 						{/* biome-ignore lint/a11y/noLabelWithoutControl: the switch inside is the control */}
-						<label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-soft-foreground">
+						<label className="flex cursor-pointer items-center gap-2 text-soft-foreground text-ui">
 							<Switch
 								ref={approverSwitch}
 								aria-label={`Approver: ${member.name}`}
@@ -725,7 +726,7 @@ function TeamMemberRow({
 						</label>
 					</>
 				) : (
-					<span className="px-1 text-[12.5px] text-soft-foreground">
+					<span className="px-1 text-soft-foreground text-ui">
 						{teamRoleLabel[member.role]}
 						{member.approver ? " · Approver" : ""}
 					</span>
@@ -742,7 +743,11 @@ function TeamMemberRow({
 				) : null}
 			</span>
 			{error ? (
-				<p id={errorId} role="alert" className={alert}>
+				<p
+					id={errorId}
+					role="alert"
+					className="m-0 basis-full text-danger-text text-ui"
+				>
 					{error}
 				</p>
 			) : null}
@@ -887,7 +892,7 @@ function Confirm({
 					</AlertDialogDescription>
 				</AlertDialogHeader>
 				{error ? (
-					<p role="alert" className="m-0 text-[12.5px] text-danger-foreground">
+					<p role="alert" className="m-0 text-danger-text text-ui">
 						{error}
 					</p>
 				) : null}
@@ -902,11 +907,12 @@ function Confirm({
 	);
 }
 
-/** Create or rename: one name field, which takes focus when it opens. */
+/** Create or rename: one name field, which takes focus when it opens and again after an error. */
 function NameDialog({
 	title,
 	description,
 	submit,
+	saving,
 	initial,
 	onClose,
 	save,
@@ -915,19 +921,24 @@ function NameDialog({
 	title: string;
 	description?: string;
 	submit: string;
+	/** The submit button's words while the change is on its way. */
+	saving: string;
 	initial: string;
 	onClose: () => void;
 	save: (name: string) => Promise<TeamDetail>;
 	onSaved: (t: TeamDetail) => void;
 }) {
+	const nameRef = useRef<HTMLInputElement>(null);
 	const [name, setName] = useState(initial);
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 
 	const go = async (e: FormEvent) => {
 		e.preventDefault();
+		if (busy) return;
 		if (!name.trim()) {
 			setError("Give the team a name of 1 to 64 characters.");
+			nameRef.current?.focus();
 			return;
 		}
 		setBusy(true);
@@ -937,6 +948,7 @@ function NameDialog({
 		} catch (err) {
 			setBusy(false);
 			setError(nameError(err, name));
+			nameRef.current?.focus();
 		}
 	};
 
@@ -957,41 +969,33 @@ function NameDialog({
 							<DialogDescription>{description}</DialogDescription>
 						) : null}
 					</DialogHeader>
-					<form
-						id="team-name-form"
-						onSubmit={go}
-						className="flex flex-col gap-2"
-					>
-						<label htmlFor="team-name" className="font-semibold text-[12.5px]">
-							Team name
-						</label>
-						<Input
-							id="team-name"
-							value={name}
-							maxLength={64}
-							autoComplete="off"
-							aria-invalid={error ? true : undefined}
-							aria-describedby={error ? "team-name-error" : undefined}
-							onChange={(e) => setName(e.target.value)}
-							className="h-10"
-						/>
-						{error ? (
-							<p
-								id="team-name-error"
-								role="alert"
-								className="m-0 text-[12.5px] text-danger-foreground"
-							>
-								{error}
-							</p>
-						) : null}
+					<form id="team-name-form" onSubmit={go}>
+						<FormField id="team-name" label="Team name" error={error}>
+							{(control) => (
+								<Input
+									{...control}
+									ref={nameRef}
+									value={name}
+									maxLength={64}
+									autoComplete="off"
+									onChange={(e) => setName(e.target.value)}
+									className="h-10"
+								/>
+							)}
+						</FormField>
 					</form>
 					<DialogFooter className="justify-end">
 						<Button type="button" variant="outline" onClick={onClose}>
 							Cancel
 						</Button>
-						<Button type="submit" form="team-name-form" disabled={busy}>
+						<BusyButton
+							type="submit"
+							form="team-name-form"
+							busy={busy}
+							saving={saving}
+						>
 							{submit}
-						</Button>
+						</BusyButton>
 					</DialogFooter>
 				</DialogBody>
 			</DialogContent>
@@ -1009,6 +1013,7 @@ function AddDialog({
 	onClose: () => void;
 	onAdded: (m: DirectoryNode) => void;
 }) {
+	const searchRef = useRef<HTMLInputElement>(null);
 	const [who, setWho] = useState<DirectoryNode | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -1018,8 +1023,10 @@ function AddDialog({
 
 	const go = async (e: FormEvent) => {
 		e.preventDefault();
+		if (busy) return;
 		if (!who) {
 			setError("Choose who to add.");
+			searchRef.current?.focus();
 			return;
 		}
 		setBusy(true);
@@ -1030,6 +1037,7 @@ function AddDialog({
 		} catch (err) {
 			setBusy(false);
 			setError(addError(err, who.name));
+			searchRef.current?.focus();
 		}
 	};
 
@@ -1051,12 +1059,9 @@ function AddDialog({
 							after.
 						</DialogDescription>
 					</DialogHeader>
-					<form
-						id="team-add-form"
-						onSubmit={go}
-						className="flex flex-col gap-2"
-					>
+					<form id="team-add-form" onSubmit={go}>
 						<DirectoryPicker
+							ref={searchRef}
 							id="team-add-search"
 							label="Who"
 							placeholder="Search people"
@@ -1064,23 +1069,21 @@ function AddDialog({
 							exclude={inTeam}
 							value={who}
 							onChange={setWho}
+							error={error}
 						/>
-						{error ? (
-							<p
-								role="alert"
-								className="m-0 text-[12.5px] text-danger-foreground"
-							>
-								{error}
-							</p>
-						) : null}
 					</form>
 					<DialogFooter className="justify-end">
 						<Button type="button" variant="outline" onClick={onClose}>
 							Cancel
 						</Button>
-						<Button type="submit" form="team-add-form" disabled={busy}>
+						<BusyButton
+							type="submit"
+							form="team-add-form"
+							busy={busy}
+							saving="Adding…"
+						>
 							Add
-						</Button>
+						</BusyButton>
 					</DialogFooter>
 				</DialogBody>
 			</DialogContent>

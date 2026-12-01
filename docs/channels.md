@@ -455,7 +455,8 @@ The core's `EveClient` (stream A) gains `start(assertion, target, message, histo
 Everything eve posts to a channel passes `guard::screen` in the proxy before it leaves. A block or
 guard error withholds it (fail closed), exactly as the relay does for the web today. Where the
 guardrail only masked personal data (ORY-143), the masked copy goes out instead of the original: a
-post or an edit as that text alone (its blocks dropped), a Twilio `Body` as it is. A stream that is
+post or an edit as that text alone (every field the guard read below is dropped), a Twilio `Body`
+as it is. A blank masked copy is a block (ORY-155). A stream that is
 masked holds its later pieces; at the stop it is stopped bare and its masked whole replaces it
 (`chat.update`). A mask on any other guarded method, or on an upload (Slack fixed its length), still
 withholds.
@@ -481,7 +482,8 @@ withholds.
 - **Twilio** (stream E): `Body` of `Messages.json`, and the text of any Content variables.
 - **Cards the core renders** (approvals, section 8) are built from approval rows. The arguments
   summary passes the guard before it is put on any card; if it is blocked, the card says "Open in
-  Mandate to see this request".
+  Mandate to see this request". If it is masked, the card shows the masked copy and keeps that link
+  (Slack) or line (Twilio), so the decider can see the full request before deciding (ORY-155).
 - **Audit:** a withheld message writes an `audit` row (tool `guard.output`, decision `withheld`,
   reason `guard_blocked` or `guard_error`, args hash of the withheld text, agent and member of the
   thread's latest turn), as the relay does today. A masked one writes decision `masked` (no reason,
@@ -993,7 +995,7 @@ pub struct Card {
     pub open_url: Url,                    // {web}/approvals/<id>
     pub buttons: Vec<Button>,             // empty once decided
 }
-pub struct CardDetail { pub tool: String, pub args_summary: String }
+pub struct CardDetail { pub tool: String, pub args_summary: String, pub masked: bool }
 pub struct Button { pub decision: Decision, pub token: String }
 pub enum Destination { Thread { thread: ThreadKey, space: SpaceId }, Direct { to: ExternalUser } }
 pub struct MessageRef(String);
@@ -1224,7 +1226,8 @@ eve's Twilio channel verifies `X-Twilio-Signature` with `authToken` and `webhook
   Refusals are Twilio-shaped: `{ "code": 0, "message": "mandate_<reason>", "status" }`.
 - **Cards.** A WhatsApp card with buttons uses `MANDATE_TWILIO_APPROVAL_TEMPLATE` whenever it is set
   (inside the 24-hour window too) with `ContentVariables` `1` requester, `2` agent, `3` tool and
-  guarded summary (or "Open in Mandate to see this request."), `4` the approve token and `5` the
+  guarded summary (or "Open in Mandate to see this request.", which also follows a masked summary),
+  `4` the approve token and `5` the
   deny token, so the template's quick replies must have ids `{{4}}` and `{{5}}`. Without a template,
   and always on SMS, a card is text whose first line is the neutral "<requester> asked <agent> for
   an OK." and which ends with the web link. Text cannot be edited, so `card-update` sends the outcome

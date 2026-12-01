@@ -109,10 +109,7 @@ function Home() {
 				aria-labelledby="ask-h"
 				className="my-auto flex w-full max-w-[720px] flex-col items-center gap-4 py-10"
 			>
-				<h2
-					id="ask-h"
-					className="m-0 mb-1 text-center font-semibold text-[26px] tracking-[-0.02em]"
-				>
+				<h2 id="ask-h" className="m-0 mb-1 text-balance text-center text-hero">
 					What do you want to do?
 				</h2>
 				<AskBox value={ask} onChange={setAsk} inputRef={askInput} />
@@ -168,7 +165,7 @@ function AskBox({
 	return (
 		<form onSubmit={send} className="w-full">
 			{/* a disabled Send (empty box) must not dim the whole box, as the input group would */}
-			<InputGroup className="h-14 rounded-full bg-raised pr-1.5 pl-3.5 has-disabled:bg-raised has-disabled:opacity-100 shadow-[inset_0_0_0_1px_var(--field)] has-[[data-slot=input-group-control]:focus-visible]:shadow-[inset_0_0_0_1.5px_var(--text)]">
+			<InputGroup className="h-14 rounded-full bg-raised pr-1.5 pl-3.5 has-disabled:bg-raised has-disabled:opacity-100 shadow-field has-[[data-slot=input-group-control]:focus-visible]:shadow-[inset_0_0_0_1.5px_var(--text)]">
 				<InputGroupAddon align="inline-start" className="pl-0">
 					<AgentMark size={30} />
 				</InputGroupAddon>
@@ -181,7 +178,7 @@ function AskBox({
 					onKeyDown={(e) => {
 						if (e.key === "Escape") e.currentTarget.blur();
 					}}
-					className="text-[14px]"
+					className="text-read"
 				/>
 				<InputGroupAddon align="inline-end" className="gap-2.5 pr-0">
 					<Kbd className="max-sm:hidden">{shortcutLabel("k")}</Kbd>
@@ -193,7 +190,7 @@ function AskBox({
 						disabled={!value.trim() || sending}
 						className="size-[42px] rounded-full"
 					>
-						<Icon name="send" size={17} />
+						<Icon name="send" size={18} />
 					</InputGroupButton>
 				</InputGroupAddon>
 			</InputGroup>
@@ -214,9 +211,9 @@ function QuickActions({ onPick }: { onPick: (text: string) => void }) {
 						type="button"
 						title={action.meta}
 						onClick={() => onPick(action.prompt)}
-						className="tap-target relative inline-flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border-0 bg-raised px-3 text-[12.5px] text-muted-foreground shadow-[inset_0_0_0_1px_var(--field)] transition-colors duration-150 hover:bg-hover hover:text-foreground"
+						className="tap-target relative inline-flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border-0 bg-raised px-3 text-muted-foreground text-ui shadow-ring transition-[box-shadow,color] duration-140 ease-finish hover:text-foreground hover:shadow-ring-strong"
 					>
-						<Icon name={action.icon} size={15} strokeWidth={1.8} />
+						<Icon name={action.icon} size={14} strokeWidth={1.8} />
 						{action.title}
 					</button>
 				</li>
@@ -249,13 +246,11 @@ function HomeCard({
 					{title}
 				</h2>
 				{count ? (
-					<span className="font-semibold text-[12px] text-muted-foreground tabular-nums">
+					<span className="font-label text-meta text-muted-foreground tabular-nums">
 						{count}
 					</span>
 				) : null}
-				<span className="ml-auto text-[12px] text-muted-foreground">
-					{more}
-				</span>
+				<span className="ml-auto text-meta text-muted-foreground">{more}</span>
 			</div>
 			{children}
 		</section>
@@ -265,7 +260,7 @@ function HomeCard({
 /** Rows, or a line saying there are none yet. */
 function Rows({ rows, empty }: { rows: Row[]; empty: string }) {
 	return rows.length === 0 ? (
-		<p className="m-0 px-2.5 pt-1 pb-3 text-[12px] text-muted-foreground leading-normal">
+		<p className="m-0 px-2.5 pt-1 pb-3 text-muted-foreground text-ui">
 			{empty}
 		</p>
 	) : (
@@ -337,20 +332,18 @@ function Today({ handled, waiting }: { handled: number; waiting: number }) {
 		<HomeCard id="today-h" title="Today">
 			<div className="flex flex-1 flex-col justify-between gap-4 px-2.5 pt-1 pb-2.5">
 				<p className="m-0 flex items-baseline gap-2">
-					<span className="font-semibold text-[30px] tabular-nums tracking-[-0.02em]">
-						{handled}
-					</span>
-					<span className="text-[12.5px] text-muted-foreground">
+					<span className="text-hero tabular-nums">{handled}</span>
+					<span className="text-muted-foreground text-ui">
 						{handled === 1 ? "action" : "actions"} handled by agents
 					</span>
 				</p>
 				{waiting > 0 ? (
 					<Link
 						to="/approvals"
-						className="tap-target relative flex h-9 items-center gap-2 rounded-[10px] bg-hover px-3 text-[12.5px] text-foreground no-underline hover:bg-active"
+						className="tap-target relative flex h-9 items-center gap-2 rounded-row bg-state-hover px-3 text-foreground text-ui no-underline shadow-hair transition-[background-color] duration-140 ease-finish hover:bg-state-selected"
 					>
 						<StatusMark mark="needs-you" size={14} />
-						<span className="flex-1">
+						<span className="flex-1 tabular-nums">
 							{waiting} {waiting === 1 ? "needs" : "need"} your OK
 						</span>
 						<Icon
@@ -360,7 +353,7 @@ function Today({ handled, waiting }: { handled: number; waiting: number }) {
 						/>
 					</Link>
 				) : (
-					<p className="m-0 text-[12px] text-muted-foreground">
+					<p className="m-0 text-muted-foreground text-ui">
 						Nothing is waiting for your OK.
 					</p>
 				)}
@@ -381,7 +374,7 @@ const viewLabels: Record<HomeView, string> = {
 };
 
 const linkClass =
-	"tap-target relative ml-auto flex shrink-0 items-center gap-1 text-[12px] text-muted-foreground no-underline hover:text-foreground";
+	"tap-target relative ml-auto flex shrink-0 items-center gap-1 text-meta text-muted-foreground no-underline transition-[color] duration-120 ease-finish hover:text-foreground";
 
 /**
  * The galaxy with a glass panel on it. Pill tabs at its top swap what the panel shows, and
@@ -426,12 +419,12 @@ function SpacePanel({
 		view === "feed" ? (
 			<Link to="/activity" className={linkClass}>
 				All activity
-				<Icon name="chevron-right" size={13} />
+				<Icon name="chevron-right" size={14} />
 			</Link>
 		) : view === "conversations" ? (
 			<Link to="/agent" className={linkClass}>
 				Open
-				<Icon name="chevron-right" size={13} />
+				<Icon name="chevron-right" size={14} />
 			</Link>
 		) : canManage ? (
 			<Link
@@ -440,7 +433,7 @@ function SpacePanel({
 				className={linkClass}
 			>
 				Manage access
-				<Icon name="chevron-right" size={13} />
+				<Icon name="chevron-right" size={14} />
 			</Link>
 		) : null;
 	return (
@@ -453,7 +446,7 @@ function SpacePanel({
 			<div className="px-3 pt-3 sm:px-4 sm:pt-4">
 				{/* open at the foot: it stands on the card's bottom edge, the planet framing its other three
 				    sides; in the page's own colours, dense enough that rows read over the bright planet */}
-				<div className="flex h-[clamp(244px,30vh,304px)] w-full flex-col rounded-t-[18px] border-[var(--glass-ring)] border-x border-t border-solid bg-[color-mix(in_srgb,var(--canvas)_80%,transparent)] shadow-[inset_0_1px_0_var(--glass-top),0_-10px_30px_rgb(0_0_0/0.3)] backdrop-blur-[28px] backdrop-saturate-125">
+				<div className="glass-fill flex h-[clamp(244px,30vh,304px)] w-full flex-col rounded-t-section shadow-hair">
 					<div className="flex items-center gap-2 px-4 pt-4 pb-2.5">
 						<div
 							ref={tabs}
@@ -461,7 +454,7 @@ function SpacePanel({
 							aria-label="What this panel shows"
 							onKeyDown={onKey}
 							// one sunken track; the chosen view is a raised thumb inside it
-							className="flex min-w-0 gap-0.5 overflow-x-auto rounded-full bg-[color-mix(in_srgb,var(--text)_6%,transparent)] p-[3px] shadow-[inset_0_0_0_1px_var(--glass-ring),inset_0_1px_2px_rgb(0_0_0/0.25)]"
+							className="flex min-w-0 gap-0.5 overflow-x-auto rounded-full bg-state-hover p-[3px] shadow-hair"
 						>
 							{views.map((v) => (
 								<button
@@ -474,7 +467,7 @@ function SpacePanel({
 									aria-controls={`${tabsId}-panel`}
 									tabIndex={v === view ? 0 : -1}
 									onClick={() => writePref(homeView, v)}
-									className={`h-7 shrink-0 cursor-pointer rounded-full border-0 px-3.5 font-medium text-[12px] transition-[background-color,color,box-shadow] duration-200 ${v === view ? "bg-raised text-foreground shadow-[inset_0_1px_0_var(--glass-top),inset_0_0_0_1px_var(--glass-ring),0_2px_6px_rgb(0_0_0/0.3)]" : "bg-transparent text-muted-foreground hover:text-foreground"}`}
+									className={`h-7 shrink-0 cursor-pointer rounded-full border-0 px-3 font-label text-ui transition-[background-color,color,box-shadow] duration-140 ease-finish ${v === view ? "bg-raised text-foreground shadow-raised" : "bg-transparent text-muted-foreground hover:text-foreground"}`}
 								>
 									{viewLabels[v]}
 								</button>
@@ -538,7 +531,7 @@ function AgentList({
 }) {
 	if (agents.length === 0)
 		return (
-			<p className="m-0 px-2.5 pt-1 text-[12px] text-muted-foreground">
+			<p className="m-0 px-2.5 pt-1 text-muted-foreground text-ui">
 				No agents yet. Your organization's admins add them.
 			</p>
 		);
@@ -583,14 +576,14 @@ function AgentLine({
 		<li className="flex items-center gap-3 px-2.5 py-2">
 			<AgentMark size={28} />
 			<span className="flex min-w-0 flex-1 flex-col">
-				<span className="truncate font-semibold text-[13px]">
+				<span className="truncate font-label text-foreground text-ui">
 					{agent.name}
-					<span className="ml-2 font-normal text-[11.5px] text-muted-foreground">
+					<span className="ml-2 font-normal text-meta text-muted-foreground">
 						{agent.enabled ? owner : `${owner} · Turned off`}
 					</span>
 				</span>
 				{access === null ? null : (
-					<span className="truncate text-[11.5px] text-muted-foreground">
+					<span className="truncate text-meta text-muted-foreground tabular-nums">
 						{access}
 					</span>
 				)}

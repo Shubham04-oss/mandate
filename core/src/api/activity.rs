@@ -1,6 +1,7 @@
 //! The activity feed: what agents did, from the audit log. Members see their own agent and their
 //! teams' bots; org admins see everything.
 use crate::api::agents::{AGENT_COLS, AGENT_JOINS, agent_view};
+use crate::api::conversations::PARTICIPANT;
 use crate::api::org::{PAGE, bounded, is_admin, person, ts};
 use crate::api::session::Session;
 use crate::api::{ApiError, ApiState};
@@ -48,11 +49,14 @@ fn item(r: &PgRow) -> Result<Value, sqlx::Error> {
         "outcome": r.try_get::<Option<String>, _>("outcome")?,
         // An unattended run's call: started by a schedule or a Composio trigger.
         "started_by": r.try_get::<Option<String>, _>("started_by")?,
+        // Where the call was made, only when the viewer may open that conversation.
+        "conversation": r.try_get::<Option<String>, _>("conversation")?,
     }))
 }
 
 /// `GET /v1/activity`: newest first; the cursor is the last audit id shown. An ask carries how its
-/// approval ended (`outcome`); an approval approved but never used still reads as approved.
+/// approval ended (`outcome`); an approval approved but never used still reads as approved. A row
+/// names its conversation (its approval's, or its scheduled run's) only for a participant in it.
 async fn list(
     State(s): State<Arc<ApiState>>,
     session: Session,
@@ -66,13 +70,17 @@ async fn list(
     let mut tx = s.store.begin(&session.tenant).await?;
     let admin = is_admin(&mut tx, &session).await?;
     // Decisions and grant changes are audited too; the feed shows only what agents did.
+    // ponytail: `approvals.conversation` is text, so the conversation is matched as text (no index
+    // on it); fine for one page of 50, revisit if a tenant's conversations grow large.
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "select u.id, u.at, u.agent, u.member, u.tool, u.decision, u.reason, u.approval_id, u.approved_by, \
          m.name as m_name, m.email as m_email, ab.name as ab_name, ab.email as ab_email, {AGENT_COLS}, \
          case when u.decision = 'ask' and a.id is not null then case \
            when a.denied_by is not null then 'denied' when a.approved_by is not null then 'approved' \
            when a.expires_at <= now() then 'expired' else 'pending' end end as outcome, \
-         case when sr.trigger is not null then 'trigger' when sr.schedule is not null then 'schedule' end as started_by \
+         case when sr.trigger is not null then 'trigger' when sr.schedule is not null then 'schedule' end as started_by, \
+         (select c.id::text from conversations c where c.tenant_id = u.tenant_id \
+           and c.id::text = coalesce(a.conversation, sr.conversation::text) and {PARTICIPANT}) as conversation \
          from audit u \
          left join schedule_runs sr on sr.tenant_id = u.tenant_id and sr.id = u.run \
          left join agents g on g.tenant_id = u.tenant_id and g.id = u.agent {AGENT_JOINS} \
@@ -81,14 +89,15 @@ async fn list(
          left join approvals a on a.tenant_id = u.tenant_id and a.id = u.approval_id \
          where u.tenant_id = current_setting('mandate.tenant', true) \
          and u.decision in ('run', 'ask', 'refuse') \
-         and ($3 or g.owner_member = $1 or exists (select 1 from team_members tm \
-           where tm.tenant_id = u.tenant_id and tm.team_id = g.owner_team and tm.member_id = $1)) \
-         and ($2::bigint is null or u.id < $2) \
+         and ($3 or g.owner_member = $2 or exists (select 1 from team_members tm \
+           where tm.tenant_id = u.tenant_id and tm.team_id = g.owner_team and tm.member_id = $2)) \
+         and ($1::bigint is null or u.id < $1) \
          order by u.id desc limit {}",
         PAGE + 1
     )))
-    .bind(session.member.as_str())
+    // $2 is the viewer, as `PARTICIPANT` expects.
     .bind(cursor)
+    .bind(session.member.as_str())
     .bind(admin)
     .fetch_all(&mut *tx)
     .await

@@ -7,6 +7,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { BusyButton, FormField, InlineError } from "#/components/app/form.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { SettingsHeader } from "#/components/settings/parts.tsx";
@@ -51,6 +52,7 @@ import {
 	type Member,
 	type Role,
 } from "#/lib/api/index.ts";
+import { errorText } from "#/lib/errors.ts";
 import {
 	day,
 	focusAfter,
@@ -70,9 +72,6 @@ import {
 } from "#/lib/people.ts";
 
 const appRoute = getRouteApi("/_app");
-
-const message = (e: unknown) =>
-	e instanceof ApiError ? e.message : "Something went wrong. Try again.";
 
 const rowId = (kind: "person" | "invite", id: string) => `${kind}-${id}`;
 
@@ -151,7 +150,7 @@ export function People({
 			setMembers((m) => [...(m ?? []), ...page.items]);
 			setNext(page.next);
 		} catch (e) {
-			setMoreError(message(e));
+			setMoreError(errorText(e));
 		} finally {
 			setMore(false);
 		}
@@ -200,7 +199,7 @@ export function People({
 					<h3
 						id="people-h"
 						tabIndex={-1}
-						className="m-0 font-semibold text-[16px] tracking-[-0.01em] outline-none"
+						className="m-0 font-semibold text-read outline-none"
 					>
 						Members
 					</h3>
@@ -237,10 +236,7 @@ export function People({
 							</Button>
 						) : null}
 						{moreError ? (
-							<p
-								role="alert"
-								className="m-0 text-[12.5px] text-danger-foreground"
-							>
+							<p role="alert" className="m-0 text-danger-text text-ui">
 								{moreError}
 							</p>
 						) : null}
@@ -253,7 +249,7 @@ export function People({
 					<h3
 						id="invites-h"
 						tabIndex={-1}
-						className="m-0 font-semibold text-[16px] tracking-[-0.01em] outline-none"
+						className="m-0 font-semibold text-read outline-none"
 					>
 						Pending invites
 					</h3>
@@ -262,7 +258,7 @@ export function People({
 					) : !invites ? (
 						<Skeleton className="h-20 rounded-window" aria-busy="true" />
 					) : invites.length === 0 ? (
-						<p className="rim m-0 rounded-window bg-raised px-4 py-3.5 text-[12.5px] text-muted-foreground">
+						<p className="rim m-0 rounded-window bg-raised px-4 py-3.5 text-muted-foreground text-ui">
 							No one is waiting to join.
 						</p>
 					) : (
@@ -318,8 +314,8 @@ function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
 	return (
 		<div className="rim flex flex-wrap items-center gap-3 rounded-window bg-raised px-5 py-4">
 			<StatusMark mark="error" size={18} />
-			<p role="alert" className="m-0 flex-1 text-[13px] text-soft-foreground">
-				{message(error)}
+			<p role="alert" className="m-0 flex-1 text-soft-foreground text-ui">
+				{errorText(error)}
 			</p>
 			<Button variant="outline" onClick={onRetry}>
 				Try again
@@ -335,7 +331,7 @@ function Initial({ name }: { name: string }) {
 	return (
 		<span
 			aria-hidden="true"
-			className="grid size-8 flex-none place-items-center rounded-full bg-active font-bold text-[12px]"
+			className="grid size-8 flex-none place-items-center rounded-full bg-selected font-label text-foreground text-meta shadow-ring"
 		>
 			{name[0]?.toUpperCase()}
 		</span>
@@ -389,9 +385,9 @@ function MemberRow({
 				className={`flex min-w-0 flex-1 flex-col gap-0.5 ${choices || removable(viewer, member) ? "basis-[200px]" : "basis-0"}`}
 			>
 				<span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-					<b className="font-semibold text-[13px]">{member.name}</b>
+					<b className="font-label text-foreground text-ui">{member.name}</b>
 					{you ? (
-						<span className="text-[11.5px] text-muted-foreground">You</span>
+						<span className="text-meta text-muted-foreground">You</span>
 					) : null}
 					{member.directory ? (
 						<Badge variant="outline">
@@ -400,7 +396,7 @@ function MemberRow({
 						</Badge>
 					) : null}
 				</span>
-				<span className="text-[12px] text-muted-foreground [overflow-wrap:anywhere]">
+				<span className="text-meta text-muted-foreground tabular-nums [overflow-wrap:anywhere]">
 					{member.email ?? "No email"}
 					{member.joined_at ? ` · Joined ${day(member.joined_at)}` : ""}
 				</span>
@@ -439,8 +435,10 @@ function MemberRow({
 											className="h-auto items-start py-2"
 										>
 											<span className="flex flex-col gap-0.5">
-												<span className="font-semibold">{roleLabel[r]}</span>
-												<span className="text-[11.5px] text-muted-foreground leading-snug">
+												<span className="font-label text-foreground">
+													{roleLabel[r]}
+												</span>
+												<span className="text-meta text-muted-foreground">
 													{roleAbout[r]}
 												</span>
 											</span>
@@ -451,7 +449,7 @@ function MemberRow({
 						</DropdownMenuContent>
 					</DropdownMenu>
 				) : (
-					<span className="px-1 text-[12.5px] text-soft-foreground">
+					<span className="px-1 text-soft-foreground text-ui">
 						{roleLabel[member.role]}
 					</span>
 				)}
@@ -502,7 +500,7 @@ function MemberRow({
 				<p
 					id={errorId}
 					role="alert"
-					className="m-0 basis-full text-[12.5px] text-danger-foreground"
+					className="m-0 basis-full text-danger-text text-ui"
 				>
 					{error}
 				</p>
@@ -547,15 +545,15 @@ function InviteRow({
 		<li id={rowId("invite", invite.id)} tabIndex={-1} className={row}>
 			<span
 				aria-hidden="true"
-				className="grid size-8 flex-none place-items-center rounded-full bg-hover text-muted-foreground"
+				className="grid size-8 flex-none place-items-center rounded-full bg-selected text-muted-foreground shadow-ring"
 			>
-				<Icon name="mail" size={15} strokeWidth={1.8} />
+				<Icon name="mail" size={14} strokeWidth={1.8} />
 			</span>
 			<span className="flex min-w-0 flex-1 basis-[200px] flex-col gap-0.5">
-				<b className="font-semibold text-[13px] [overflow-wrap:anywhere]">
+				<b className="font-label text-foreground text-ui [overflow-wrap:anywhere]">
 					{invite.email}
 				</b>
-				<span className="text-[12px] text-muted-foreground">
+				<span className="text-meta text-muted-foreground tabular-nums">
 					{roleLabel[invite.role]} · invited
 					{invite.inviter ? ` by ${invite.inviter.name}` : ""} on{" "}
 					{day(invite.created_at)}
@@ -584,10 +582,7 @@ function InviteRow({
 				</span>
 			) : null}
 			{error ? (
-				<p
-					role="alert"
-					className="m-0 basis-full text-[12.5px] text-danger-foreground"
-				>
+				<p role="alert" className="m-0 basis-full text-danger-text text-ui">
 					{error}
 				</p>
 			) : null}
@@ -606,33 +601,37 @@ function InviteDialog({
 	onSent: (i: Invite) => void;
 }) {
 	const roles = grantableRoles(viewer);
+	const emailRef = useRef<HTMLInputElement>(null);
 	const [email, setEmail] = useState("");
 	const [role, setRole] = useState<Role>("member");
+	// An error about the address shows under it and takes focus there; a rate limit isn't its fault.
+	const [emailError, setEmailError] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
-	// Only an error about the address marks the field; a rate limit isn't the address's fault.
-	const [badEmail, setBadEmail] = useState(false);
 	const [busy, setBusy] = useState(false);
 
 	const submit = async (e: FormEvent) => {
 		e.preventDefault();
+		if (busy) return;
 		const to = email.trim();
+		setEmailError(null);
+		setError(null);
 		if (!to) {
-			setError("Enter their email address.");
-			setBadEmail(true);
+			setEmailError("Enter their email address.");
+			emailRef.current?.focus();
 			return;
 		}
 		setBusy(true);
-		setError(null);
-		setBadEmail(false);
 		try {
 			onSent(await api.org.invites.send(to, role));
 		} catch (err) {
 			setBusy(false);
-			setError(inviteError(err, to, role));
-			setBadEmail(
+			if (
 				err instanceof ApiError &&
-					(err.status === 409 || err.code === "invalid_input"),
-			);
+				(err.status === 409 || err.code === "invalid_input")
+			) {
+				setEmailError(inviteError(err, to, role));
+				emailRef.current?.focus();
+			} else setError(inviteError(err, to, role));
 		}
 	};
 
@@ -656,69 +655,62 @@ function InviteDialog({
 						onSubmit={submit}
 						className="flex flex-col gap-5"
 					>
-						<div className="flex flex-col gap-2">
-							<label
-								htmlFor="invite-email"
-								className="font-semibold text-[12.5px]"
-							>
-								Email
-							</label>
-							<Input
-								id="invite-email"
-								type="email"
-								autoComplete="off"
-								placeholder="name@company.com"
-								value={email}
-								aria-invalid={badEmail || undefined}
-								aria-describedby={error ? "invite-error" : undefined}
-								onChange={(e) => setEmail(e.target.value)}
-								className="h-10"
-							/>
-						</div>
-						<div className="flex flex-col gap-2">
-							<span id="invite-role" className="font-semibold text-[12.5px]">
-								Role
-							</span>
-							<RadioGroup
-								aria-labelledby="invite-role"
-								value={role}
-								onValueChange={(v) => setRole(v as Role)}
-								className="gap-0.5 rounded-[14px] p-1 shadow-[inset_0_0_0_1px_var(--border-quiet)]"
-							>
-								{roles.map((r) => (
-									// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
-									<label
-										key={r}
-										className="flex cursor-pointer items-start gap-2.5 rounded-[10px] px-2.5 py-2 text-[13px] hover:bg-hover has-data-checked:bg-hover"
-									>
-										<RadioGroupItem value={r} className="mt-0.5" />
-										<span className="flex flex-col gap-0.5">
-											<span className="font-semibold">{roleLabel[r]}</span>
-											<span className="text-[11.5px] text-muted-foreground leading-snug">
-												{roleAbout[r]}
+						<FormField id="invite-email" label="Email" error={emailError}>
+							{(control) => (
+								<Input
+									{...control}
+									ref={emailRef}
+									type="email"
+									autoComplete="off"
+									placeholder="name@company.com"
+									value={email}
+									onChange={(e) => setEmail(e.target.value)}
+									className="h-10"
+								/>
+							)}
+						</FormField>
+						<FormField id="invite-role" label="Role" group>
+							{(control) => (
+								<RadioGroup
+									{...control}
+									value={role}
+									onValueChange={(v) => setRole(v as Role)}
+									className="gap-0.5 rounded-row p-1 shadow-ring"
+								>
+									{roles.map((r) => (
+										// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
+										<label
+											key={r}
+											className="flex cursor-pointer items-start gap-2.5 rounded-item px-2.5 py-2 text-ui transition-[background-color] duration-140 ease-finish hover:bg-state-hover has-data-checked:bg-state-selected"
+										>
+											<RadioGroupItem value={r} className="mt-0.5" />
+											<span className="flex flex-col gap-0.5">
+												<span className="font-label text-foreground">
+													{roleLabel[r]}
+												</span>
+												<span className="text-meta text-muted-foreground">
+													{roleAbout[r]}
+												</span>
 											</span>
-										</span>
-									</label>
-								))}
-							</RadioGroup>
-						</div>
-						{error ? (
-							<p
-								id="invite-error"
-								role="alert"
-								className="m-0 text-[12.5px] text-danger-foreground"
-							>
-								{error}
-							</p>
-						) : null}
+										</label>
+									))}
+								</RadioGroup>
+							)}
+						</FormField>
+						<InlineError id="invite-error">{error}</InlineError>
 					</form>
 					<DialogFooter className="justify-end">
 						<Button type="button" variant="outline" onClick={onClose}>
 							Cancel
 						</Button>
-						<Button type="submit" form="invite-form" disabled={busy}>
+						<BusyButton
+							type="submit"
+							form="invite-form"
+							busy={busy}
+							saving="Sending…"
+						>
 							Send invite
-						</Button>
+						</BusyButton>
 					</DialogFooter>
 				</DialogBody>
 			</DialogContent>
@@ -784,18 +776,18 @@ function RemoveDialog({
 						goes with them:
 					</AlertDialogDescription>
 				</AlertDialogHeader>
-				<ul className="m-0 flex list-disc flex-col gap-1 pl-5 text-[13px] text-soft-foreground leading-normal">
+				<ul className="m-0 flex list-disc flex-col gap-1 pl-5 text-soft-foreground text-ui marker:text-muted-foreground">
 					<li>the tools they were allowed to use</li>
 					<li>the approvals they asked for or were asked to give</li>
 					<li>their Slack and other channel links</li>
 					<li>their schedules</li>
 					<li>what their agent remembers</li>
 				</ul>
-				<p className="m-0 text-[12.5px] text-muted-foreground">
+				<p className="m-0 text-meta text-muted-foreground">
 					To bring them back, invite them again.
 				</p>
 				{error ? (
-					<p role="alert" className="m-0 text-[12.5px] text-danger-foreground">
+					<p role="alert" className="m-0 text-danger-text text-ui">
 						{error}
 					</p>
 				) : null}

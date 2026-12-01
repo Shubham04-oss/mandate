@@ -13,10 +13,8 @@ export function SettingsHeader({
 	return (
 		<header className="flex flex-col gap-3">
 			<span className="eyebrow">{eyebrow}</span>
-			<h2 className="m-0 font-semibold text-[22px] tracking-[-0.016em]">
-				{title}
-			</h2>
-			<p className="m-0 max-w-[560px] text-[13.5px] text-soft-foreground leading-normal">
+			<h2 className="m-0 text-display">{title}</h2>
+			<p className="m-0 max-w-[560px] text-soft-foreground text-ui">
 				{children}
 			</p>
 		</header>
@@ -35,7 +33,12 @@ export function SettingsGroup({
 }) {
 	return (
 		<section aria-labelledby={id} className="flex flex-col gap-2.5">
-			<h3 id={id} className="m-0 font-semibold text-[16px] tracking-[-0.01em]">
+			{/* focusable, so focus can land here when a row it held goes */}
+			<h3
+				id={id}
+				tabIndex={-1}
+				className="m-0 font-semibold text-read outline-none"
+			>
 				{title}
 			</h3>
 			{children}
@@ -67,15 +70,15 @@ export function SettingRow({
 		<li className="flex flex-col gap-2.5 border-border border-t px-4 py-3.5 first:border-t-0">
 			<div className="flex items-center gap-4">
 				<div className="flex min-w-0 flex-1 flex-col gap-0.5">
-					<span className="font-semibold text-[13px]">{title}</span>
-					<span className="text-[12px] text-muted-foreground leading-normal">
+					<span className="font-label text-ui">{title}</span>
+					<span className="text-meta text-muted-foreground tabular-nums">
 						{description}
 					</span>
 				</div>
 				{control}
 			</div>
 			{note ? (
-				<p className="m-0 rounded-lg bg-hover px-3 py-2.5 text-[12px] text-soft-foreground leading-normal">
+				<p className="m-0 rounded-row bg-state-hover px-3 py-2.5 text-meta text-soft-foreground shadow-hair">
 					{note}
 				</p>
 			) : null}
@@ -85,5 +88,5 @@ export function SettingRow({
 
 /** A page's whole state in one quiet line: loading, not set up, couldn't load. */
 export function Quiet({ children }: { children: ReactNode }) {
-	return <p className="m-0 text-[13px] text-muted-foreground">{children}</p>;
+	return <p className="m-0 text-ui text-muted-foreground">{children}</p>;
 }

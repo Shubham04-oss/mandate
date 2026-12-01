@@ -4,7 +4,7 @@
 use super::session::{self, NewPending, Session};
 use super::{ApiError, ApiState, Input, ratelimit};
 use crate::events::{self, Role, SignInMethod};
-use crate::identity::slug;
+use crate::identity::{display_name, slug};
 use crate::ids::{InvitationId, MemberId, TenantId};
 use crate::store::{self, StoreError, Tx};
 use async_trait::async_trait;
@@ -1596,7 +1596,34 @@ async fn finish(s: &ApiState, a: Authenticated, via: Via) -> Result<SignedIn, Ap
     let profile = profile(&a.user, &current.org_name, &memberships, mfa);
     let mut tx = s.store.begin(&tenant).await?;
     let member = member_for(&mut tx, &a.user, via.method, role).await?;
+    follow_name(&mut tx, &member, a.user.name.as_deref()).await?;
     sign_in(tx, &tenant, &member, role, &profile, via).await
+}
+
+/// The person's name follows WorkOS at every sign-in, so the web shows it rather than their email
+/// (ORY-176); a name the directory gave stays the directory's, and no name in WorkOS keeps ours.
+async fn follow_name(tx: &mut Tx, member: &MemberId, name: Option<&str>) -> Result<(), ApiError> {
+    let Some(name) = name.and_then(display_name) else {
+        return Ok(());
+    };
+    let changed = sqlx::query(
+        "update members set name = $2 where tenant_id = current_setting('mandate.tenant', true) \
+         and id = $1 and (workos_directory_user_id is null or name is null) and name is distinct from $2",
+    )
+    .bind(member.as_str())
+    .bind(&name)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected()
+        > 0;
+    if changed {
+        let event = events::Event::MemberUpdated {
+            member: member.clone(),
+            actor: events::Actor::System,
+        };
+        events::publish(tx, event).await?;
+    }
+    Ok(())
 }
 
 /// The org's tenant, created on its first sign-in (orgs without directory sync still work).
@@ -1674,13 +1701,14 @@ async fn insert_member(
 ) -> Result<Option<MemberId>, ApiError> {
     let id = MemberId::parse(&slug(&user.id)).map_err(|_| no_access())?;
     let created: Option<String> = sqlx::query_scalar(
-        "insert into members (tenant_id, id, workos_user_id, email, role) \
-         values (current_setting('mandate.tenant'), $1, $2, $3, $4) on conflict do nothing returning id",
+        "insert into members (tenant_id, id, workos_user_id, email, role, name) \
+         values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5) on conflict do nothing returning id",
     )
     .bind(id.as_str())
     .bind(&user.id)
     .bind(&user.email)
     .bind(role.as_str())
+    .bind(user.name.as_deref().and_then(display_name))
     .fetch_optional(&mut **tx)
     .await?;
     Ok(created.map(|_| id))

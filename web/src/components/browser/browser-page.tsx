@@ -1,15 +1,18 @@
-import { Link, useRouter } from "@tanstack/react-router";
+import { getRouteApi, Link, useRouter } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Shimmer } from "#/components/ui/shimmer.tsx";
+import { useOwnAgentName } from "#/lib/agent-name.ts";
 import { ApiError, api, type BrowserSession } from "#/lib/api/index.ts";
 import { timeLeft } from "#/lib/approvals.ts";
 import { LiveView } from "./live-view.tsx";
 
 /** How often the page checks whether the agent closed the browser or handed it over. */
 const REFRESH_MS = 10_000;
+
+const appRoute = getRouteApi("/_app");
 
 /**
  * How long to wait before reconnecting after `failures` drops in a row, or null to stop and let the
@@ -20,11 +23,14 @@ export function retryDelay(failures: number): number | null {
 	return failures >= 1 && failures <= 3 ? 1000 * 2 ** (failures - 1) : null;
 }
 
-/** Who's at the wheel, as the page's one line. */
-export function browserLine(state: BrowserSession["state"]): string {
+/** Who's at the wheel, as the page's one line; `agent` is the viewer's agent's name. */
+export function browserLine(
+	state: BrowserSession["state"],
+	agent: string,
+): string {
 	switch (state) {
 		case "open":
-			return "Your agent is driving";
+			return `${agent} is driving`;
 		case "human":
 			return "You're in control";
 		case "closed":
@@ -50,6 +56,8 @@ export function BrowserPage({
 	onChange?: () => void;
 }) {
 	const router = useRouter();
+	// the browser is always the viewer's own agent's: only its opener drives it
+	const agent = useOwnAgentName(appRoute.useLoaderData().me.person.id);
 	const refresh = useCallback(
 		() => (onChange ? onChange() : void router.invalidate()),
 		[onChange, router],
@@ -134,7 +142,7 @@ export function BrowserPage({
 				// the core's handoff link opens this page on its own; the chat is a step back
 				<Link
 					to="/agent"
-					className="flex w-fit items-center gap-1 text-[12.5px] text-soft-foreground no-underline hover:text-foreground"
+					className="flex w-fit items-center gap-1 text-soft-foreground text-ui no-underline transition-[color] duration-120 ease-finish hover:text-foreground"
 				>
 					<Icon name="arrow-left" size={14} />
 					Back to your agent
@@ -145,21 +153,21 @@ export function BrowserPage({
 					mark={
 						ended ? "done" : session.state === "human" ? "needs-you" : "working"
 					}
-					size={15}
+					size={18}
 				/>
 				<div className="flex min-w-0 flex-1 flex-col">
 					<h2
 						className={
-							embedded ? "sr-only" : "m-0 truncate font-semibold text-[15px]"
+							embedded ? "sr-only" : "m-0 truncate font-semibold text-read"
 						}
 					>
 						{session.host ?? "The agent's browser"}
 					</h2>
-					<span className="text-[12px] text-muted-foreground">
+					<span className="text-meta text-muted-foreground tabular-nums">
 						{session.state === "open" ? (
-							<Shimmer>{browserLine(session.state)}</Shimmer>
+							<Shimmer>{browserLine(session.state, agent)}</Shimmer>
 						) : (
-							browserLine(session.state)
+							browserLine(session.state, agent)
 						)}
 						{ended
 							? null
@@ -172,13 +180,13 @@ export function BrowserPage({
 					</Button>
 				) : session.state === "human" ? (
 					<Button disabled={busy} onClick={() => act(api.browser.release)}>
-						Give back to your agent
+						Give back to {agent}
 					</Button>
 				) : null}
 			</header>
 
 			{ended ? (
-				<p className="m-0 text-[13px] text-muted-foreground">
+				<p className="m-0 text-muted-foreground text-ui">
 					Your agent closed this browser, or it timed out. Anything it did is in
 					the chat it came from.
 				</p>
@@ -194,7 +202,7 @@ export function BrowserPage({
 				<div
 					role={stalled || problem ? "alert" : undefined}
 					aria-live="polite"
-					className="flex aspect-video w-full flex-col items-center justify-center gap-3 rounded-[14px] bg-background px-4 text-center text-[13px] text-muted-foreground shadow-[inset_0_0_0_1px_var(--border-quiet)]"
+					className="flex aspect-video w-full flex-col items-center justify-center gap-3 rounded-section bg-background px-4 text-center text-muted-foreground text-ui shadow-ring"
 				>
 					<span>
 						{stalled
@@ -216,13 +224,13 @@ export function BrowserPage({
 			)}
 
 			{refused ? (
-				<p role="alert" className="m-0 text-[12px] text-danger-foreground">
+				<p role="alert" className="m-0 text-danger-text text-ui">
 					{refused}
 				</p>
 			) : null}
 
 			{ended ? null : (
-				<p className="m-0 max-w-[620px] text-[12px] text-muted-foreground leading-normal">
+				<p className="m-0 max-w-[620px] text-meta text-muted-foreground">
 					{session.state === "human"
 						? "Your agent waits while you're in control. Sign in or finish the step it asked for, then give it back."
 						: "Watching doesn't interrupt your agent. Take over if it needs you to sign in or make a call; it pauses until you give it back."}

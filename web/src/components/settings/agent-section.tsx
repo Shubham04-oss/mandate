@@ -1,5 +1,6 @@
 import { getRouteApi } from "@tanstack/react-router";
-import { useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { BusyButton, FormField, InlineError } from "#/components/app/form.tsx";
 import {
 	SettingRow,
 	SettingsCard,
@@ -17,9 +18,17 @@ import {
 	AlertDialogHeader,
 	AlertDialogTitle,
 } from "#/components/ui/alert-dialog.tsx";
-import { Button } from "#/components/ui/button.tsx";
+import { Input } from "#/components/ui/input.tsx";
 import { Switch } from "#/components/ui/switch.tsx";
-import { ApiError, api, type Memory, type Schedule } from "#/lib/api/index.ts";
+import { MAX_AGENT_NAME, ownAgent, renameError } from "#/lib/agent-name.ts";
+import {
+	type Agent,
+	ApiError,
+	api,
+	type Memory,
+	type Schedule,
+} from "#/lib/api/index.ts";
+import { errorText } from "#/lib/errors.ts";
 import {
 	activityOpen,
 	clock,
@@ -42,11 +51,98 @@ export function AgentSection() {
 					? "As an admin, you also see and can change everyone's schedules in the org."
 					: "Changes here are yours alone."}
 			</SettingsHeader>
+			<AgentName viewer={me.person.id} />
 			<AskMe />
 			<ActivityRow />
 			<Remembers />
 			<Schedules viewer={me.person.id} />
 		</div>
+	);
+}
+
+/** Your agent's name: "Atlas" until you give it one; the core decides who may change it. */
+export function AgentName({ viewer }: { viewer: string }) {
+	// undefined while loading, null when there's no agent of yours to name
+	const [agent, setAgent] = useState<Agent | null | undefined>(undefined);
+	const [name, setName] = useState("");
+	const [error, setError] = useState<string | null>(null);
+	const [saved, setSaved] = useState("");
+	const [busy, setBusy] = useState(false);
+	useEffect(() => {
+		api.agents().then(
+			(r) => {
+				const own = ownAgent(r.items, viewer) ?? null;
+				setAgent(own);
+				setName(own?.name ?? "");
+			},
+			() => setAgent(null),
+		);
+	}, [viewer]);
+	const save = async (e: FormEvent) => {
+		e.preventDefault();
+		if (!agent || busy) return;
+		setSaved("");
+		setBusy(true);
+		setError(null);
+		try {
+			const renamed = await api.agent.rename(agent.id, name);
+			setAgent(renamed);
+			setName(renamed.name);
+			setSaved(`Saved. Your agent is called ${renamed.name}.`);
+		} catch (err) {
+			setError(renameError(err));
+		} finally {
+			setBusy(false);
+		}
+	};
+	return (
+		<SettingsGroup id="name-h" title="Name">
+			<SettingsCard>
+				{agent === undefined ? (
+					<Quiet>Loading…</Quiet>
+				) : agent === null ? (
+					<Quiet>Your agent couldn't be loaded.</Quiet>
+				) : (
+					<li className="px-4 py-3.5">
+						<form onSubmit={save} className="flex flex-col gap-2">
+							<FormField
+								id="agent-name"
+								label="Name"
+								hint="What you and your teammates call your agent."
+								error={error}
+							>
+								{(control) => (
+									<div className="flex gap-2">
+										<Input
+											{...control}
+											value={name}
+											maxLength={MAX_AGENT_NAME}
+											autoComplete="off"
+											onChange={(e) => {
+												setName(e.target.value);
+												setSaved("");
+											}}
+											className="h-10"
+										/>
+										<BusyButton
+											type="submit"
+											busy={busy}
+											saving="Saving…"
+											className="h-10"
+										>
+											Save
+										</BusyButton>
+									</div>
+								)}
+							</FormField>
+							<output className="text-meta text-muted-foreground">
+								{saved}
+							</output>
+						</form>
+					</li>
+				)}
+			</SettingsCard>
+		</SettingsGroup>
 	);
 }
 
@@ -105,6 +201,8 @@ function Remembers() {
 	const timeFormat = usePref(clock);
 	const [load, setLoad] = useState<Load<Memory>>(null);
 	const [problem, setProblem] = useState<string | null>(null);
+	// the memory being forgotten: every Forget waits for the core, as schedules' buttons do
+	const [forgetting, setForgetting] = useState<string | null>(null);
 	useEffect(() => {
 		api.memory.list().then(
 			(r) => setLoad({ rows: r.memories }),
@@ -118,18 +216,20 @@ function Remembers() {
 		);
 	}, []);
 	const forget = async (m: Memory) => {
+		if (forgetting) return;
+		setForgetting(m.id);
 		setProblem(null);
 		try {
 			await api.memory.forget(m.id);
 			setLoad((l) =>
 				l && "rows" in l ? { rows: l.rows.filter((x) => x.id !== m.id) } : l,
 			);
+			// its row is gone, so focus goes to the list's heading rather than the page
+			document.getElementById("memory-h")?.focus();
 		} catch (e) {
-			setProblem(
-				e instanceof ApiError
-					? e.message
-					: "That didn't go through. Try again.",
-			);
+			setProblem(errorText(e));
+		} finally {
+			setForgetting(null);
 		}
 	};
 	return (
@@ -153,15 +253,21 @@ function Remembers() {
 							title={<span className="font-normal">{m.text}</span>}
 							description={`Saved ${formatWhen(m.saved_at, timeFormat)}`}
 							control={
-								<Button size="sm" variant="outline" onClick={() => forget(m)}>
+								<BusyButton
+									size="sm"
+									variant="outline"
+									busy={forgetting !== null}
+									saving={forgetting === m.id ? "Forgetting…" : undefined}
+									onClick={() => forget(m)}
+								>
 									Forget
-								</Button>
+								</BusyButton>
 							}
 						/>
 					))
 				)}
 			</SettingsCard>
-			{problem ? <Problem>{problem}</Problem> : null}
+			<InlineError>{problem}</InlineError>
 		</SettingsGroup>
 	);
 }
@@ -195,17 +301,16 @@ export function Schedules({ viewer }: { viewer: string }) {
 	const act = async (go: () => Promise<void>) => {
 		setBusy(true);
 		setProblem(null);
+		let done = true;
 		try {
 			await go();
 		} catch (e) {
-			setProblem(
-				e instanceof ApiError
-					? e.message
-					: "That didn't go through. Try again.",
-			);
+			setProblem(errorText(e));
+			done = false;
 		}
 		await refresh();
 		setBusy(false);
+		return done;
 	};
 	const creator = (s: Schedule) =>
 		s.created_by.id === viewer
@@ -247,10 +352,10 @@ export function Schedules({ viewer }: { viewer: string }) {
 									.join(" · ")}
 								control={
 									<div className="flex flex-none gap-1.5">
-										<Button
+										<BusyButton
 											size="sm"
 											variant="outline"
-											disabled={busy}
+											busy={busy}
 											onClick={() =>
 												act(() =>
 													api.schedules.update(s.id, {
@@ -260,18 +365,18 @@ export function Schedules({ viewer }: { viewer: string }) {
 											}
 										>
 											{paused ? "Resume" : "Pause"}
-										</Button>
-										<Button
+										</BusyButton>
+										<BusyButton
 											size="sm"
 											variant="ghost"
-											disabled={busy}
+											busy={busy}
 											onClick={() => {
 												setRemoving(s);
 												setConfirming(true);
 											}}
 										>
 											Remove
-										</Button>
+										</BusyButton>
 									</div>
 								}
 							/>
@@ -279,7 +384,7 @@ export function Schedules({ viewer }: { viewer: string }) {
 					})
 				)}
 			</SettingsCard>
-			{problem ? <Problem>{problem}</Problem> : null}
+			<InlineError>{problem}</InlineError>
 			<AlertDialog open={confirming} onOpenChange={setConfirming}>
 				<AlertDialogContent className="w-[400px]">
 					<AlertDialogHeader>
@@ -295,7 +400,13 @@ export function Schedules({ viewer }: { viewer: string }) {
 							variant="destructive"
 							onClick={() => {
 								setConfirming(false);
-								if (removing) void act(() => api.schedules.remove(removing.id));
+								if (!removing) return;
+								void act(() => api.schedules.remove(removing.id)).then(
+									// its row is gone, so focus goes to the list's heading rather than the page
+									(done) => {
+										if (done) document.getElementById("schedules-h")?.focus();
+									},
+								);
 							}}
 						>
 							Remove
@@ -309,16 +420,6 @@ export function Schedules({ viewer }: { viewer: string }) {
 
 function Quiet({ children }: { children: React.ReactNode }) {
 	return (
-		<li className="px-4 py-3.5 text-[12.5px] text-muted-foreground">
-			{children}
-		</li>
-	);
-}
-
-function Problem({ children }: { children: React.ReactNode }) {
-	return (
-		<p role="alert" className="m-0 text-[12px] text-danger-foreground">
-			{children}
-		</p>
+		<li className="px-4 py-3.5 text-muted-foreground text-ui">{children}</li>
 	);
 }

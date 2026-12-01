@@ -47,7 +47,7 @@ export function PendingList({
 			<Group id="on-you-h" title="Waiting on you" rows={you} on="you">
 				{inbox === null ? (
 					<div className="flex flex-wrap items-center gap-2 px-2.5 pt-1 pb-2">
-						<p role="alert" className="m-0 text-[12px] text-muted-foreground">
+						<p role="alert" className="m-0 text-meta text-muted-foreground">
 							Questions for you couldn't be loaded.
 						</p>
 						<Button
@@ -81,7 +81,7 @@ export function PendingList({
 
 function Empty({ children }: { children: string }) {
 	return (
-		<p className="m-0 px-2.5 pt-1 pb-3 text-[12px] text-muted-foreground leading-normal">
+		<p className="m-0 px-2.5 pt-1 pb-3 text-meta text-muted-foreground leading-normal">
 			{children}
 		</p>
 	);
@@ -113,7 +113,7 @@ function Group({
 					{title}
 				</h2>
 				{rows.length ? (
-					<span className="font-semibold text-[12px] text-muted-foreground tabular-nums">
+					<span className="font-semibold text-meta text-muted-foreground tabular-nums">
 						{rows.length}
 					</span>
 				) : null}
@@ -144,7 +144,7 @@ function Row({
 	const left = timeLeft(row.expires_at);
 	const detail = [row.kind, row.who, row.status].filter(Boolean).join(" · ");
 	return (
-		<li className="flex items-center gap-3 rounded-row px-3 py-2.5 transition-colors duration-150 hover:bg-hover">
+		<li className="flex items-center gap-3 rounded-row px-3 py-2.5 transition-colors duration-140 ease-finish hover:bg-hover">
 			{/* gold only where the person is the one who has to act */}
 			<StatusMark
 				mark={on === "you" ? "needs-you" : "working"}
@@ -152,19 +152,16 @@ function Row({
 				className="flex-none"
 			/>
 			<span className="flex min-w-0 flex-1 flex-col">
-				<span
-					id={titleId}
-					className="truncate text-[13px] text-soft-foreground"
-				>
+				<span id={titleId} className="truncate text-ui text-soft-foreground">
 					{row.title}
 				</span>
-				<span className="truncate text-[11.5px] text-muted-foreground">
+				<span className="truncate text-meta text-muted-foreground">
 					{detail}
 				</span>
 			</span>
 			{/* narrow, the time sits under the action, so the truncated line never hides it */}
 			<span className="flex flex-none flex-col-reverse items-end gap-1 sm:flex-row sm:items-center sm:gap-3">
-				<span className="text-[11.5px] text-muted-foreground tabular-nums">
+				<span className="text-meta text-muted-foreground tabular-nums">
 					{left}
 				</span>
 				<RowAction row={row} onCancel={onCancel} />
@@ -173,7 +170,7 @@ function Row({
 	);
 }
 
-function RowAction({
+export function RowAction({
 	row,
 	onCancel,
 }: {
@@ -236,7 +233,7 @@ function RowAction({
 }
 
 /** Cancelling can't be undone, so it's asked once more; a refusal keeps it open and says why. */
-function CancelDialog({
+export function CancelDialog({
 	row,
 	onClose,
 }: {
@@ -287,7 +284,7 @@ function CancelDialog({
 					</AlertDialogDescription>
 				</AlertDialogHeader>
 				{error ? (
-					<p role="alert" className="m-0 text-[12.5px] text-danger-foreground">
+					<p role="alert" className="m-0 text-ui text-danger-foreground">
 						{error}
 					</p>
 				) : null}

@@ -30,7 +30,7 @@ function DialogOverlay({
 		<DialogPrimitive.Backdrop
 			data-slot="dialog-overlay"
 			className={cn(
-				"fixed inset-0 isolate z-50 bg-(--shade-99) duration-150 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+				"fixed inset-0 isolate z-50 bg-[var(--shade-99)] duration-120 ease-finish data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
 				className,
 			)}
 			{...props}
@@ -56,7 +56,7 @@ function DialogContent({
 				data-slot="dialog-content"
 				data-scene={scene || undefined}
 				className={cn(
-					"fixed top-1/2 left-1/2 z-50 flex w-[420px] max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[22px] bg-popover text-[13px] text-popover-foreground rim-glass duration-150 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+					"fixed top-1/2 left-1/2 z-50 flex w-[420px] max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[28px] bg-popover text-ui text-popover-foreground rim-glass duration-120 ease-finish outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
 					className,
 				)}
 				{...props}
@@ -68,7 +68,7 @@ function DialogContent({
 						render={
 							<Button
 								variant="ghost"
-								className="absolute top-3 right-3 z-10 in-data-[scene=true]:bg-black/35 in-data-[scene=true]:text-white in-data-[scene=true]:backdrop-blur-[6px] in-data-[scene=true]:hover:bg-black/50"
+								className="absolute top-3 right-3 z-10 in-data-[scene=true]:bg-scene-scrim in-data-[scene=true]:text-on-scene in-data-[scene=true]:backdrop-blur-[6px] in-data-[scene=true]:hover:bg-[var(--shade-99)]"
 								size="icon-sm"
 							/>
 						}
@@ -194,10 +194,7 @@ function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
 	return (
 		<DialogPrimitive.Title
 			data-slot="dialog-title"
-			className={cn(
-				"m-0 text-[17px] leading-snug font-bold tracking-[-0.01em]",
-				className,
-			)}
+			className={cn("m-0 text-title text-balance", className)}
 			{...props}
 		/>
 	);
@@ -211,7 +208,7 @@ function DialogDescription({
 		<DialogPrimitive.Description
 			data-slot="dialog-description"
 			className={cn(
-				"m-0 text-[13px] leading-[1.55] text-soft-foreground *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground",
+				"m-0 text-ui text-pretty text-soft-foreground *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground",
 				className,
 			)}
 			{...props}

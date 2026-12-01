@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { activityRow, describeApproval, handledToday } from "./activity.ts";
+import {
+	activityRow,
+	describeApproval,
+	feedAgents,
+	feedOutcome,
+	feedPeople,
+	feedRow,
+	filterFeed,
+	foldActivity,
+	groupByDay,
+	handledToday,
+	readActivitySearch,
+} from "./activity.ts";
 import type { Activity, Agent, Approval, Person } from "./api/index.ts";
 
 const ada: Person = { id: "m1", name: "Ada", email: "ada@x.io" };
@@ -234,5 +246,271 @@ describe("describeApproval", () => {
 		expect(
 			activityRow(entry({ agent: gone.agent, member: gone.requested_by })),
 		).toMatchObject({ title: "An agent replied in Slack" });
+	});
+});
+
+describe("foldActivity", () => {
+	// newest first, as the core sends them
+	const at = (m: number) => new Date(2026, 10, 27, 12, m).toISOString();
+	const read = (over: Partial<Activity>) =>
+		entry({ tool: "web.read_page", ...over });
+
+	it("folds an ask and the run it allowed into one row that says who approved", () => {
+		const feed = foldActivity([
+			read({ id: "3", at: at(9), approval_id: "apv_1", approved_by: raya }),
+			read({ id: "2", at: at(8), decision: "ask", approval_id: "apv_1" }),
+			// the conversation's early ask and the gate's own ask name the same approval
+			read({
+				id: "1",
+				at: at(8),
+				decision: "ask",
+				approval_id: "apv_1",
+				outcome: "approved",
+			}),
+		]);
+		expect(feed).toHaveLength(1);
+		expect(feed[0].steps.map((s) => s.id)).toEqual(["3", "2", "1"]);
+		expect(feedRow(feed[0], "m9")).toMatchObject({
+			kind: "approved",
+			title: "Ops bot read a page",
+			detail: "Approved by Raya",
+		});
+		expect(feedRow(feed[0], raya.id).detail).toBe("You approved");
+		expect(feedOutcome(feed[0])).toBe("done");
+	});
+
+	it("shows a denied ask as one row that says denied", () => {
+		const feed = foldActivity([
+			entry({ id: "2", at: at(5) }),
+			read({
+				id: "1",
+				decision: "ask",
+				approval_id: "apv_2",
+				outcome: "denied",
+			}),
+		]);
+		expect(feed).toHaveLength(2);
+		expect(feedRow(feed[1], "m9")).toMatchObject({
+			kind: "refused",
+			title: "Ops bot asked to read a page",
+			detail: "Denied",
+		});
+		expect(feedOutcome(feed[1])).toBe("denied");
+	});
+
+	it("folds an ask from before asks named their approval into the run that followed it", () => {
+		const legacy = (over: Partial<Activity>) =>
+			read({ decision: "ask", outcome: null, ...over });
+		const feed = foldActivity([
+			read({ id: "4", at: at(50), approval_id: "apv_3", approved_by: raya }),
+			// another tool, and another agent's: not this run's ask
+			legacy({ id: "3", at: at(40), tool: "web.submit_form" }),
+			legacy({ id: "2", at: at(30), agent: { ...bot, id: "a2" } }),
+			legacy({ id: "1", at: at(20) }),
+		]);
+		expect(feed.map((e) => e.steps.map((s) => s.id))).toEqual([
+			["4", "1"],
+			["3"],
+			["2"],
+		]);
+	});
+
+	it("leaves an ask on its own when the run came more than an hour later", () => {
+		const feed = foldActivity([
+			read({
+				id: "2",
+				at: new Date(2026, 10, 27, 14, 0).toISOString(),
+				approval_id: "apv_4",
+				approved_by: raya,
+			}),
+			read({
+				id: "1",
+				at: new Date(2026, 10, 27, 12, 0).toISOString(),
+				decision: "ask",
+				outcome: null,
+			}),
+		]);
+		expect(feed).toHaveLength(2);
+	});
+
+	it("never folds a run nobody approved, a refusal or a withheld reply", () => {
+		const feed = foldActivity([
+			read({ id: "4", at: at(9) }),
+			read({ id: "3", at: at(8), decision: "refuse", reason: "no_grant" }),
+			entry({
+				id: "2",
+				at: at(7),
+				decision: "refuse",
+				tool: "guard.output",
+				reason: "guard_blocked",
+			}),
+			read({ id: "1", at: at(6), decision: "ask", outcome: null }),
+		]);
+		expect(feed).toHaveLength(4);
+		expect(feedRow(feed[2], "m9").title).toBe(
+			"A reply was withheld by the safety check",
+		);
+		expect(feed.map(feedOutcome)).toEqual([
+			"done",
+			"denied",
+			"denied",
+			"other",
+		]);
+	});
+
+	it("keeps the words for Composio actions and asking a teammate", () => {
+		const feed = foldActivity([
+			entry({
+				id: "2",
+				tool: "composio.gmail.send_email",
+				approval_id: "apv_5",
+				approved_by: ada,
+			}),
+			entry({
+				id: "1",
+				tool: "composio.gmail.send_email",
+				decision: "ask",
+				approval_id: "apv_5",
+			}),
+			entry({ id: "0", tool: "ask_member" }),
+		]);
+		expect(feed.map((e) => feedRow(e, ada.id).title)).toEqual([
+			"Ops bot used Gmail: Send email",
+			"Ops bot asked a teammate",
+		]);
+		expect(feedRow(feed[0], ada.id).detail).toBe("You approved");
+	});
+
+	it("says a pending ask needs someone, and a run for you is for you", () => {
+		const [ask] = foldActivity([
+			read({ decision: "ask", approval_id: "apv_6", outcome: "pending" }),
+		]);
+		expect(feedOutcome(ask)).toBe("needs-you");
+		expect(feedRow(ask, "m9").detail).toBe("Waiting for approval");
+		const [run] = foldActivity([entry({})]);
+		expect(feedRow(run, ada.id).detail).toBe("For you");
+		expect(feedRow(run, "m9").detail).toBe("For Ada");
+	});
+});
+
+describe("feedRow", () => {
+	it("opens the conversation any step names, else the approval, else nothing", () => {
+		const [both] = foldActivity([
+			entry({ id: "2", approval_id: "apv_1", approved_by: raya }),
+			entry({
+				id: "1",
+				decision: "ask",
+				approval_id: "apv_1",
+				conversation: "cnv_1",
+			}),
+		]);
+		expect(feedRow(both, "m9")).toMatchObject({
+			conversationId: "cnv_1",
+			approvalId: undefined,
+		});
+		const [ask] = foldActivity([
+			entry({ decision: "ask", approval_id: "apv_2", conversation: null }),
+		]);
+		expect(feedRow(ask, "m9")).toMatchObject({
+			conversationId: undefined,
+			approvalId: "apv_2",
+		});
+		const [run] = foldActivity([entry({})]);
+		expect(feedRow(run, "m9")).toMatchObject({
+			conversationId: undefined,
+			approvalId: undefined,
+		});
+	});
+
+	it("shows only the time, since the day heads the group", () => {
+		const now = new Date(2026, 10, 27, 12, 0);
+		const [old] = foldActivity([
+			entry({ at: new Date(2026, 10, 20, 9, 5).toISOString() }),
+		]);
+		expect(feedRow(old, "m9", "24", now).when).toBe("09:05");
+	});
+});
+
+describe("groupByDay", () => {
+	it("heads today and yesterday by name and earlier days by date", () => {
+		const now = new Date(2026, 10, 27, 12, 0);
+		const feed = foldActivity([
+			entry({ id: "4", at: new Date(2026, 10, 27, 9).toISOString() }),
+			entry({ id: "3", at: new Date(2026, 10, 27, 8).toISOString() }),
+			entry({ id: "2", at: new Date(2026, 10, 26, 23).toISOString() }),
+			entry({ id: "1", at: new Date(2026, 10, 20, 8).toISOString() }),
+		]);
+		const days = groupByDay(feed, now);
+		expect(days.map((d) => [d.label, d.entries.map((e) => e.id)])).toEqual([
+			["Today", ["4", "3"]],
+			["Yesterday", ["2"]],
+			[expect.stringMatching(/20/), ["1"]],
+		]);
+		expect(new Set(days.map((d) => d.key)).size).toBe(3);
+	});
+});
+
+describe("filterFeed", () => {
+	const ops = { ...bot, id: "a2", name: "Ops" };
+	const feed = foldActivity([
+		entry({ id: "4", member: raya }),
+		entry({ id: "3", agent: ops, decision: "refuse" }),
+		entry({
+			id: "2",
+			decision: "ask",
+			approval_id: "apv_1",
+			outcome: "pending",
+		}),
+		entry({
+			id: "1",
+			decision: "ask",
+			approval_id: "apv_2",
+			outcome: "denied",
+		}),
+	]);
+	const ids = (f: Parameters<typeof filterFeed>[1]) =>
+		filterFeed(feed, f).map((e) => e.id);
+
+	it("filters by agent, outcome and person, together", () => {
+		expect(ids({})).toEqual(["4", "3", "2", "1"]);
+		expect(ids({ agent: "a2" })).toEqual(["3"]);
+		expect(ids({ outcome: "done" })).toEqual(["4"]);
+		expect(ids({ outcome: "needs-you" })).toEqual(["2"]);
+		expect(ids({ outcome: "denied" })).toEqual(["3", "1"]);
+		expect(ids({ person: raya.id })).toEqual(["4"]);
+		expect(ids({ person: ada.id, outcome: "denied", agent: bot.id })).toEqual([
+			"1",
+		]);
+	});
+
+	it("lists each agent and person once, for the filters' choices", () => {
+		expect(feedAgents(feed).map((a) => a.id)).toEqual([bot.id, "a2"]);
+		expect(feedPeople(feed).map((p) => p.id)).toEqual([raya.id, ada.id]);
+	});
+});
+
+describe("readActivitySearch", () => {
+	it("keeps the filters it knows and drops the rest", () => {
+		expect(
+			readActivitySearch({
+				agent: "agt_1",
+				outcome: "done",
+				person: "mem_ada",
+				steps: true,
+			}),
+		).toEqual({
+			agent: "agt_1",
+			outcome: "done",
+			person: "mem_ada",
+			steps: true,
+		});
+		expect(
+			readActivitySearch({
+				agent: 7,
+				outcome: "everything",
+				person: "x".repeat(200),
+				steps: "yes",
+			}),
+		).toEqual({});
 	});
 });

@@ -118,7 +118,7 @@ export function ApprovalList({
 							?.querySelector<HTMLElement>(`[data-tab="${next}"]`)
 							?.focus();
 					}}
-					className="flex gap-0.5 self-start rounded-full bg-[color-mix(in_srgb,var(--text)_6%,transparent)] p-[3px] shadow-[inset_0_0_0_1px_var(--border-quiet)]"
+					className="inline-flex gap-0.5 self-start rounded-full bg-state-hover p-[3px] shadow-hair"
 				>
 					{tabs.map((t) => (
 						<button
@@ -131,11 +131,11 @@ export function ApprovalList({
 							aria-controls={`${tabsId}-panel`}
 							tabIndex={t.id === tab ? 0 : -1}
 							onClick={() => pickTab(t.id)}
-							className={`flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 px-3.5 font-medium text-[12px] transition-[background-color,color] duration-200 ${t.id === tab ? "bg-raised text-foreground shadow-raised" : "bg-transparent text-muted-foreground hover:text-foreground"}`}
+							className={`flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 px-3 font-label text-ui transition-[background-color,color,box-shadow] duration-140 ease-finish ${t.id === tab ? "bg-raised text-foreground shadow-raised" : "bg-transparent text-muted-foreground hover:text-foreground"}`}
 						>
 							{t.label}
 							{t.id === "waiting" && waitingCount ? (
-								<span className="grid h-4 min-w-4 place-items-center rounded-full bg-gold-deep px-1 font-bold text-[#111111] text-[9.5px]">
+								<span className="grid h-4 min-w-4 place-items-center rounded-full bg-gold-solid px-1 text-gold-ink text-micro tabular-nums leading-none">
 									{waitingCount}
 								</span>
 							) : null}
@@ -150,11 +150,11 @@ export function ApprovalList({
 					aria-labelledby={`${tabsId}-${tab}`}
 				>
 					{tab === "decided" && decided === null ? (
-						<p className="m-0 px-3 py-6 text-[13px] text-muted-foreground">
+						<p className="m-0 px-3 py-4 text-muted-foreground text-ui">
 							Decided asks couldn't be loaded. Try again in a moment.
 						</p>
 					) : list.length === 0 ? (
-						<p className="m-0 px-3 py-6 text-[13px] text-muted-foreground">
+						<p className="m-0 px-3 py-4 text-muted-foreground text-ui">
 							{tab === "waiting"
 								? "Nothing is waiting for an OK."
 								: tab === "decided"
@@ -221,8 +221,8 @@ function AskRow({
 			type="button"
 			aria-current={on ? "true" : undefined}
 			onClick={onPick}
-			// chosen as the sidebar and Settings mark theirs: a raised row
-			className={`flex w-full cursor-pointer items-center gap-3 rounded-row border-0 px-3 py-2.5 text-left transition-colors duration-150 ${on ? "bg-raised shadow-raised" : "bg-transparent hover:bg-hover"}`}
+			// chosen: a raised row; the title keeps its weight, so nothing reflows
+			className={`flex min-h-13 w-full cursor-pointer items-center gap-3 rounded-row border-0 px-3 py-2 text-left transition-[background-color] duration-140 ease-finish ${on ? "bg-raised shadow-raised" : "bg-transparent hover:bg-hover"}`}
 		>
 			<StatusMark
 				mark={
@@ -234,20 +234,18 @@ function AskRow({
 							? "failed"
 							: "done"
 				}
-				size={15}
+				size={18}
 				className="flex-none"
 			/>
-			<span className="flex min-w-0 flex-1 flex-col">
-				<span
-					className={`truncate text-[13px] ${on ? "font-semibold text-foreground" : "text-soft-foreground"}`}
-				>
+			<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+				<span className="truncate font-label text-foreground text-ui">
 					{describeApproval(approval)}
 				</span>
-				<span className="truncate text-[11.5px] text-muted-foreground">
+				<span className="truncate text-meta text-muted-foreground">
 					{approval.requested_by.name} · {agentName(approval.agent)}
 				</span>
 			</span>
-			<span className="flex-none text-[11.5px] text-muted-foreground tabular-nums">
+			<span className="flex-none text-meta text-muted-foreground tabular-nums">
 				{pending
 					? timeLeft(approval.expires_at)
 					: approval.state === "denied"
@@ -261,7 +259,7 @@ function AskRow({
 }
 
 /** The chosen ask in full: who asked, what it would do, its details, and the choice. */
-function AskDetail({
+export function AskDetail({
 	ref,
 	approval,
 	mine,
@@ -275,7 +273,7 @@ function AskDetail({
 	const timeFormat = usePref(clock);
 	const pending = approval.state === "pending";
 	const choices = choiceLines(approval);
-	const heading = "m-0 font-semibold text-[12px] text-muted-foreground";
+	const heading = "m-0 font-label text-meta text-muted-foreground";
 	return (
 		<article
 			ref={ref}
@@ -286,16 +284,16 @@ function AskDetail({
 				<div className="flex items-center gap-3">
 					<PersonAvatar person={approval.requested_by} className="size-9" />
 					<div className="flex min-w-0 flex-1 flex-col">
-						<span className="truncate font-semibold text-[13.5px]">
+						<span className="truncate font-label text-foreground text-ui">
 							{approval.requested_by.name}
 						</span>
-						<span className="truncate text-[12px] text-muted-foreground">
+						<span className="truncate text-meta text-muted-foreground tabular-nums">
 							Asked through {agentName(approval.agent)} ·{" "}
 							{formatWhen(approval.requested_at, timeFormat)}
 						</span>
 					</div>
 					<span
-						className={`flex-none rounded-full px-2.5 py-1 font-medium text-[11.5px] ${pending ? "bg-gold-soft text-foreground" : "bg-hover text-soft-foreground"}`}
+						className={`inline-flex h-[22px] flex-none items-center gap-1 rounded-full px-2 font-label text-meta tabular-nums leading-none ${pending ? "bg-gold-soft text-foreground shadow-ring-gold" : "bg-state-selected text-soft-foreground shadow-hair"}`}
 					>
 						{pending
 							? `${timeLeft(approval.expires_at)} · until ${formatTime(approval.expires_at, timeFormat)}`
@@ -303,17 +301,14 @@ function AskDetail({
 					</span>
 				</div>
 				{/* focused after a decision brings this ask into the last one's place */}
-				<h3
-					tabIndex={-1}
-					className="m-0 font-semibold text-[20px] tracking-[-0.01em]"
-				>
+				<h3 tabIndex={-1} className="m-0 text-balance text-title">
 					{describeApproval(approval)}
 				</h3>
 				{mine && approval.conversation ? (
 					<Link
 						to="/agent/$conversationId"
 						params={{ conversationId: approval.conversation }}
-						className="w-fit text-[12.5px] text-soft-foreground underline underline-offset-2 hover:text-foreground"
+						className="w-fit text-soft-foreground text-ui underline underline-offset-2 transition-[color] duration-120 ease-finish hover:text-foreground"
 					>
 						Open the conversation
 					</Link>
@@ -322,18 +317,16 @@ function AskDetail({
 
 			<section className="flex flex-col gap-1.5">
 				<h4 className={heading}>What it would do</h4>
-				<p className="m-0 text-[13.5px] leading-normal">
-					{effectLine(approval)}
-				</p>
+				<p className="m-0 text-body">{effectLine(approval)}</p>
 			</section>
 
 			{pending && approval.can_decide ? (
 				<section className="flex flex-col gap-2">
 					<h4 className={heading}>What each choice does</h4>
-					<dl className="m-0 grid grid-cols-[72px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[13px] leading-normal">
-						<dt className="font-semibold">Approve</dt>
+					<dl className="m-0 grid grid-cols-[72px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-body">
+						<dt className="font-label">Approve</dt>
 						<dd className="m-0 text-soft-foreground">{choices.approve}</dd>
-						<dt className="font-semibold">Deny</dt>
+						<dt className="font-label">Deny</dt>
 						<dd className="m-0 text-soft-foreground">{choices.deny}</dd>
 					</dl>
 				</section>

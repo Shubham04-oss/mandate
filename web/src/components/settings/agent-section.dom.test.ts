@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Schedule } from "#/lib/api/index.ts";
+import { ApiError, type Memory, type Schedule } from "#/lib/api/index.ts";
 
 const api = vi.hoisted(() => ({
 	list: vi.fn(),
@@ -10,6 +10,9 @@ const api = vi.hoisted(() => ({
 	remove: vi.fn(),
 	settings: vi.fn(),
 	memory: vi.fn(),
+	forget: vi.fn(),
+	agents: vi.fn(),
+	rename: vi.fn(),
 }));
 const viewer = vi.hoisted(() => ({ is_admin: false }));
 
@@ -20,7 +23,9 @@ vi.mock("#/lib/api/index.ts", async (real) => {
 		api: {
 			schedules: { list: api.list, update: api.update, remove: api.remove },
 			settings: { list: api.settings },
-			memory: { list: api.memory },
+			memory: { list: api.memory, forget: api.forget },
+			agents: api.agents,
+			agent: { rename: api.rename },
 		},
 	};
 });
@@ -33,7 +38,9 @@ vi.mock("@tanstack/react-router", async (real) => ({
 	}),
 }));
 
-const { AgentSection, Schedules } = await import("./agent-section.tsx");
+const { AgentName, AgentSection, Schedules } = await import(
+	"./agent-section.tsx"
+);
 
 (
 	globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -68,6 +75,7 @@ beforeEach(async () => {
 	});
 	api.settings.mockResolvedValue({ settings: [] });
 	api.memory.mockResolvedValue({ memories: [] });
+	api.agents.mockResolvedValue({ items: [] });
 	viewer.is_admin = false;
 	host = document.createElement("div");
 	document.body.append(host);
@@ -160,12 +168,178 @@ describe("schedules in Settings", () => {
 				answer = r;
 			}),
 		);
-		await act(async () => button(rows()[1], "Pause")?.click());
+		const pause = button(rows()[1], "Pause");
+		pause?.focus();
+		await act(async () => pause?.click());
 		expect(api.update).toHaveBeenCalledWith("s2", { state: "paused" });
-		expect(rowButtons().every((b) => b.disabled)).toBe(true);
+		const off = (b: HTMLButtonElement) =>
+			b.getAttribute("aria-disabled") === "true";
+		expect(rowButtons().every(off)).toBe(true);
+		// they stay focusable, so focus isn't dropped to the page meanwhile
+		expect(rowButtons().some((b) => b.disabled)).toBe(false);
+		expect(document.activeElement).toBe(pause);
+		await act(async () => pause?.click());
+		expect(api.update).toHaveBeenCalledTimes(1);
 
 		await act(async () => answer());
 		await settle();
-		expect(rowButtons().every((b) => !b.disabled)).toBe(true);
+		expect(rowButtons().some(off)).toBe(false);
+	});
+});
+
+describe("removing a row", () => {
+	it("moves focus to the Schedules heading once a schedule is removed", async () => {
+		api.remove.mockResolvedValue(undefined);
+		api.list
+			.mockResolvedValueOnce({ schedules: [schedule("s2", "bob", "Bob")] })
+			.mockResolvedValue({ schedules: [schedule("s2", "bob", "Bob")] });
+		await act(async () => button(rows()[0], "Remove")?.click());
+		await settle();
+		await act(async () => dialogButton("Remove")?.click());
+		await settle();
+		expect(api.remove).toHaveBeenCalledWith("s1");
+		expect(document.activeElement?.id).toBe("schedules-h");
+	});
+
+	it("says Forgetting…, takes one press, then focuses the heading once forgotten", async () => {
+		const memory: Memory = {
+			id: "mem_1",
+			text: "I take tea, not coffee.",
+			saved_at: "2026-11-29T09:00:00Z",
+			agent: "agt_1",
+		};
+		api.memory.mockResolvedValue({ memories: [memory] });
+		let answer!: () => void;
+		api.forget.mockReturnValue(
+			new Promise<void>((r) => {
+				answer = r;
+			}),
+		);
+		await act(async () => root.render(createElement(AgentSection)));
+		await settle();
+		const forget = [...host.querySelectorAll("button")].find(
+			(b) => b.textContent === "Forget",
+		);
+		forget?.focus();
+		await act(async () => forget?.click());
+		expect(forget?.textContent).toBe("Forgetting…");
+		expect(forget?.getAttribute("aria-disabled")).toBe("true");
+		expect(document.activeElement).toBe(forget);
+		await act(async () => forget?.click());
+		expect(api.forget).toHaveBeenCalledTimes(1);
+
+		await act(async () => answer());
+		await settle();
+		expect(host.textContent).not.toContain("I take tea");
+		expect(document.activeElement?.id).toBe("memory-h");
+	});
+
+	it("keeps the memory and says why in the shared words when Forget fails", async () => {
+		api.memory.mockResolvedValue({
+			memories: [
+				{
+					id: "mem_1",
+					text: "I take tea.",
+					saved_at: "2026-11-29T09:00:00Z",
+					agent: "agt_1",
+				},
+			],
+		});
+		api.forget.mockRejectedValue(
+			new ApiError("internal", "Something went wrong. Please try again.", 500),
+		);
+		await act(async () => root.render(createElement(AgentSection)));
+		await settle();
+		const forget = [...host.querySelectorAll("button")].find(
+			(b) => b.textContent === "Forget",
+		);
+		await act(async () => forget?.click());
+		await settle();
+		expect(host.textContent).toContain("I take tea.");
+		expect(
+			host.querySelector("[aria-labelledby=memory-h] [role=alert]")
+				?.textContent,
+		).toBe("Something went wrong. Try again.");
+		expect(forget?.textContent).toBe("Forget");
+	});
+});
+
+describe("naming your agent", () => {
+	const atlas = {
+		id: "op-ann",
+		name: "Atlas",
+		kind: "personal",
+		owner: { id: "ann", name: "Ann", email: "ann@example.com" },
+		enabled: true,
+	};
+	const field = () => host.querySelector<HTMLInputElement>("#agent-name");
+	const type = (value: string) =>
+		act(async () => {
+			const input = field();
+			if (!input) throw new Error("no name field");
+			const set = Object.getOwnPropertyDescriptor(
+				HTMLInputElement.prototype,
+				"value",
+			)?.set;
+			set?.call(input, value);
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+	const save = () =>
+		act(async () => {
+			host.querySelector("form")?.requestSubmit();
+		});
+
+	beforeEach(async () => {
+		api.agents.mockResolvedValue({
+			items: [
+				atlas,
+				{ ...atlas, id: "op-bob", owner: { id: "bob", name: "Bob" } },
+			],
+		});
+		await act(async () => root.unmount());
+		root = createRoot(host);
+		await act(async () =>
+			root.render(createElement(AgentName, { viewer: "ann" })),
+		);
+		await settle();
+	});
+
+	it("shows the viewer's own agent's name, and saves a new one", async () => {
+		expect(field()?.value).toBe("Atlas");
+		api.rename.mockResolvedValue({ ...atlas, name: "Juno" });
+		await type("Juno");
+		await save();
+		await settle();
+		expect(api.rename).toHaveBeenCalledWith("op-ann", "Juno");
+		expect(field()?.value).toBe("Juno");
+		expect(host.querySelector("output")?.textContent).toBe(
+			"Saved. Your agent is called Juno.",
+		);
+	});
+
+	it("says what's wrong when the core refuses the name", async () => {
+		api.rename.mockRejectedValue(
+			new ApiError("invalid_input", "Please check what you entered.", 400),
+		);
+		await type("   ");
+		await save();
+		await settle();
+		expect(host.querySelector("[role=alert]")?.textContent).toBe(
+			"Give your agent a name of 1 to 40 characters, without symbols that hide text.",
+		);
+		expect(field()?.getAttribute("aria-invalid")).toBe("true");
+		expect(host.querySelector("output")?.textContent).toBe("");
+	});
+
+	it("says so when the agents can't be loaded", async () => {
+		api.agents.mockRejectedValue(new ApiError("internal", "", 500));
+		await act(async () => root.unmount());
+		root = createRoot(host);
+		await act(async () =>
+			root.render(createElement(AgentName, { viewer: "ann" })),
+		);
+		await settle();
+		expect(field()).toBeNull();
+		expect(host.textContent).toContain("Your agent couldn't be loaded.");
 	});
 });

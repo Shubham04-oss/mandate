@@ -23,6 +23,9 @@ pub const PENDING_TTL: Duration = Duration::minutes(10);
 pub const RECHECK: Duration = Duration::minutes(5);
 /// How long past the last good check a session is still served while WorkOS cannot answer.
 pub const GRACE: Duration = Duration::hours(1);
+/// How long after another request claimed the check, a request past grace waits for its answer.
+const AWAIT_CHECK: Duration = Duration::seconds(5);
+const AWAIT_STEP: std::time::Duration = std::time::Duration::from_millis(100);
 const MAX_TOKEN_LEN: usize = 160;
 
 /// Who is calling, from a valid session cookie. Extracting it also enforces CSRF on unsafe
@@ -128,7 +131,7 @@ async fn recheck(
     tx.commit().await?;
     // Another request is checking, or checked and failed, in this window.
     let Some(ids) = claimed else {
-        return within_grace(session, verified_at, now);
+        return await_check(s, token, session, verified_at, now).await;
     };
     // `Some(role)` while the membership is active; a member or org WorkOS cannot be asked about is not kept.
     // `removed` only on WorkOS's own answer that the membership is gone or inactive.
@@ -183,6 +186,47 @@ async fn recheck(
     match active {
         Some(_) => Ok(session),
         None => Err(ApiError::signed_out()),
+    }
+}
+
+/// Another request claimed this window's check. Past grace, waits for its answer while that claim
+/// is under 5 seconds old, so a page's parallel requests share one check instead of failing (ORY-160).
+#[tracing::instrument(name = "session.await_check", skip_all)]
+async fn await_check(
+    s: &ApiState,
+    token: &str,
+    mut session: Session,
+    verified_at: OffsetDateTime,
+    now: OffsetDateTime,
+) -> Result<Session, ApiError> {
+    if now - verified_at <= GRACE {
+        return Ok(session);
+    }
+    loop {
+        let mut tx = s.store.begin(&session.tenant).await?;
+        let row: Option<(String, OffsetDateTime, OffsetDateTime)> = sqlx::query_as(
+            "select m.role, s.verified_at, s.checked_at from sessions s join members m \
+             on m.tenant_id = current_setting('mandate.tenant', true) and m.id = s.member \
+             where s.tenant_id = current_setting('mandate.tenant', true) and s.token_hash = $1",
+        )
+        .bind(hash(token).as_slice())
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        // The check ended the session or removed the member.
+        let Some((role, verified_at, checked_at)) = row else {
+            return Err(ApiError::signed_out());
+        };
+        let at = OffsetDateTime::now_utc();
+        if at - verified_at <= GRACE {
+            session.role = Role::from_workos(&role);
+            return Ok(session);
+        }
+        // The claimer failed or is too slow: the answer past grace stands.
+        if at - checked_at > AWAIT_CHECK || at - now > AWAIT_CHECK {
+            return within_grace(session, verified_at, at);
+        }
+        tokio::time::sleep(AWAIT_STEP).await;
     }
 }
 

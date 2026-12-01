@@ -8,6 +8,7 @@ import {
 	useState,
 } from "react";
 import { DirectoryPicker } from "#/components/app/directory-picker.tsx";
+import { BusyButton, FormField, InlineError } from "#/components/app/form.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { AppsSection } from "#/components/settings/apps-section.tsx";
@@ -36,7 +37,6 @@ import { Input } from "#/components/ui/input.tsx";
 import { RadioGroup, RadioGroupItem } from "#/components/ui/radio-group.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import {
-	ApiError,
 	api,
 	type DirectoryNode,
 	type Grant,
@@ -44,6 +44,7 @@ import {
 	type ToolAppDetail,
 } from "#/lib/api/index.ts";
 import { grantNames, nodeName } from "#/lib/directory.ts";
+import { errorText } from "#/lib/errors.ts";
 import {
 	allowAll,
 	appGrants,
@@ -120,9 +121,6 @@ async function load(): Promise<Loaded> {
 	return { grants: grants.items, names };
 }
 
-const message = (e: unknown) =>
-	e instanceof ApiError ? e.message : "Something went wrong. Try again.";
-
 const day = (iso: string) => {
 	const d = new Date(iso);
 	return d.toLocaleDateString([], {
@@ -171,11 +169,8 @@ export function ToolsSection() {
 			) : error ? (
 				<div className="rim flex flex-wrap items-center gap-3 rounded-window bg-raised px-5 py-4">
 					<StatusMark mark="error" size={18} />
-					<p
-						role="alert"
-						className="m-0 flex-1 text-[13px] text-soft-foreground"
-					>
-						{message(error)}
+					<p role="alert" className="m-0 flex-1 text-soft-foreground text-ui">
+						{errorText(error)}
 					</p>
 					<Button variant="outline" onClick={refresh}>
 						Try again
@@ -218,7 +213,7 @@ export function ToolsSection() {
 							/>
 						)}
 					/>
-					<p className="m-0 text-[12px] text-muted-foreground leading-normal">
+					<p className="m-0 text-meta text-muted-foreground">
 						A grant lasts 90 days at most; allow it again when it ends. Removing
 						one stops it at once.
 					</p>
@@ -236,9 +231,9 @@ function ToolTile({ tool }: { tool: Tool }) {
 	return (
 		<span
 			aria-hidden="true"
-			className={`grid size-10 flex-none place-items-center rounded-[12px] ${tool.tone === "read" ? "bg-sky-soft text-sea" : "bg-gold-soft text-foreground"}`}
+			className={`grid size-10 flex-none place-items-center rounded-row ${tool.tone === "read" ? "bg-sea-soft text-sea-text shadow-ring-sea" : "bg-gold-soft text-foreground shadow-ring-gold"}`}
 		>
-			<Icon name={tool.icon} size={20} strokeWidth={1.9} />
+			<Icon name={tool.icon} size={18} strokeWidth={1.8} />
 		</span>
 	);
 }
@@ -257,10 +252,10 @@ function Catalog({
 	panel: ReactNode;
 }) {
 	const card =
-		"flex min-h-[104px] flex-col gap-3 rounded-[18px] bg-raised p-3.5 text-left";
+		"flex min-h-[104px] flex-col gap-3 rounded-section bg-raised p-3.5 text-left";
 	const grid =
 		"m-0 grid list-none grid-cols-1 gap-3 p-0 sm:grid-cols-2 lg:grid-cols-3";
-	const label = "m-0 font-semibold text-[12.5px] text-soft-foreground";
+	const label = "m-0 font-label text-soft-foreground text-ui";
 	return (
 		<div className="flex flex-col gap-6">
 			<section aria-labelledby="ready-h" className="flex flex-col gap-2.5">
@@ -279,21 +274,21 @@ function Catalog({
 									type="button"
 									aria-pressed={on}
 									onClick={() => onChoose(tool)}
-									className={`${card} w-full cursor-pointer border-0 transition-[box-shadow,background-color] duration-150 ${on ? "shadow-[inset_0_0_0_1.5px_var(--text)]" : "shadow-[inset_0_0_0_1px_var(--border-quiet)] hover:bg-hover"}`}
+									className={`${card} w-full cursor-pointer border-0 transition-[box-shadow] duration-140 ease-finish ${on ? "shadow-[inset_0_0_0_1.5px_var(--text)]" : "shadow-ring hover:shadow-ring-strong"}`}
 								>
 									<span className="flex items-center gap-3">
 										<ToolTile tool={tool} />
 										<span className="flex min-w-0 flex-col">
-											<span className="truncate font-semibold text-[13.5px]">
+											<span className="truncate font-label text-foreground text-ui">
 												{tool.title}
 											</span>
-											<span className="text-[11.5px] text-muted-foreground">
+											<span className="text-meta text-muted-foreground">
 												{tool.meta}
 											</span>
 										</span>
 									</span>
-									<span className="flex items-center gap-1.5 text-[12px] text-soft-foreground">
-										<StatusMark mark={live ? "done" : "idle"} size={13} />
+									<span className="flex items-center gap-1.5 text-meta text-soft-foreground tabular-nums">
+										<StatusMark mark={live ? "done" : "idle"} size={14} />
 										{live ? `${live} allowed` : "No one yet"}
 									</span>
 								</button>
@@ -311,13 +306,13 @@ function NotAdmin({ org }: { org: string }) {
 	return (
 		<section className="rim flex items-start gap-3.5 rounded-window bg-raised p-[22px]">
 			<span className="grid size-6 flex-none place-items-center text-muted-foreground">
-				<Icon name="lock" size={20} strokeWidth={1.8} />
+				<Icon name="lock" size={18} strokeWidth={1.8} />
 			</span>
 			<div className="flex flex-col gap-1">
-				<b className="font-semibold text-[14px]">
+				<b className="font-label text-body text-foreground">
 					Only admins choose which tools agents may use.
 				</b>
-				<span className="text-[13px] text-soft-foreground leading-normal">
+				<span className="text-soft-foreground text-ui">
 					If your agent needs a tool it can't use yet, ask an admin of {org}.
 				</span>
 			</div>
@@ -364,10 +359,10 @@ function ToolCard({
 					<div className="flex flex-wrap items-center gap-3 p-4">
 						<ToolTile tool={tool} />
 						<div className="flex min-w-[200px] flex-1 flex-col gap-0.5">
-							<h4 id={headingId} className="m-0 font-semibold text-[14px]">
+							<h4 id={headingId} className="m-0 font-label text-body">
 								{tool.title}
 							</h4>
-							<span className="text-[12px] text-muted-foreground leading-normal">
+							<span className="text-meta text-muted-foreground">
 								{tool.about}
 							</span>
 						</div>
@@ -452,7 +447,7 @@ function GrantList({
 			setRemoving(null);
 			await onChanged();
 		} catch (e) {
-			setRemoveError(message(e));
+			setRemoveError(errorText(e));
 			// Some of the row may be gone already; show what is left.
 			void onChanged();
 		} finally {
@@ -464,7 +459,7 @@ function GrantList({
 		<>
 			{header(() => setAllowing({}))}
 			{rows.length === 0 ? (
-				<p className="m-0 border-border border-t px-4 py-3.5 text-[12.5px] text-muted-foreground">
+				<p className="m-0 border-border border-t px-4 py-3.5 text-muted-foreground text-ui">
 					{empty}
 				</p>
 			) : (
@@ -521,10 +516,7 @@ function GrantList({
 						</AlertDialogDescription>
 					</AlertDialogHeader>
 					{removeError ? (
-						<p
-							role="alert"
-							className="m-0 text-[12.5px] text-danger-foreground"
-						>
+						<p role="alert" className="m-0 text-danger-text text-ui">
 							{removeError}
 						</p>
 					) : null}
@@ -564,8 +556,8 @@ function GrantRow({
 				aria-hidden="true"
 				className={
 					grant.principal.kind === "agent"
-						? "grid size-7 flex-none place-items-center rounded-full bg-sky-soft font-bold text-[11px] text-sea"
-						: "grid size-7 flex-none place-items-center rounded-full bg-active font-bold text-[11px]"
+						? "grid size-7 flex-none place-items-center rounded-full bg-sea-soft text-micro text-sea-text shadow-ring-sea"
+						: "grid size-7 flex-none place-items-center rounded-full bg-state-selected text-micro text-foreground shadow-hair"
 				}
 			>
 				{name[0]?.toUpperCase()}
@@ -574,20 +566,20 @@ function GrantRow({
 				<b
 					className={
 						expired
-							? "font-semibold text-[13px] text-soft-foreground"
-							: "font-semibold text-[13px]"
+							? "font-label text-soft-foreground text-ui"
+							: "font-label text-foreground text-ui"
 					}
 				>
 					{name}
 				</b>
-				<span className="truncate text-[11.5px] text-muted-foreground">
+				<span className="truncate text-meta text-muted-foreground">
 					{kindLabel[grant.principal.kind]}
 					{subject.options ? ` · ${covers(subject, grant.tool)}` : ""} · allowed
 					by {grant.granted_by.name}
 					{grant.reason ? ` · “${grant.reason}”` : ""}
 				</span>
 			</span>
-			<span className="text-[12px] text-muted-foreground tabular-nums">
+			<span className="text-meta text-muted-foreground tabular-nums">
 				{expired
 					? `Ended ${day(grant.expires_at)}`
 					: `Until ${day(grant.expires_at)}`}
@@ -644,6 +636,9 @@ function AllowDialog({
 	);
 	const [days, setDays] = useState("30");
 	const [reason, setReason] = useState("");
+	const whoRef = useRef<HTMLInputElement>(null);
+	// "Choose who" shows under the picker; the core's refusals at the form's foot
+	const [whoError, setWhoError] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 
@@ -655,12 +650,15 @@ function AllowDialog({
 
 	const submit = async (e: FormEvent) => {
 		e.preventDefault();
+		if (busy) return;
+		setWhoError(null);
+		setError(null);
 		if (!who) {
-			setError("Choose who to allow.");
+			setWhoError("Choose who to allow.");
+			whoRef.current?.focus();
 			return;
 		}
 		setBusy(true);
-		setError(null);
 		try {
 			await allowAll(
 				api.grants,
@@ -679,9 +677,9 @@ function AllowDialog({
 		} catch (err) {
 			setBusy(false);
 			setError(
-				err instanceof ApiError && err.code === "conflict"
-					? `${nodeName(who)} can already ${subject.verb}.`
-					: message(err),
+				errorText(err, {
+					conflict: `${nodeName(who)} can already ${subject.verb}.`,
+				}),
 			);
 		}
 	};
@@ -708,111 +706,105 @@ function AllowDialog({
 						className="flex flex-col gap-5"
 					>
 						<DirectoryPicker
+							ref={whoRef}
 							id="grant-who"
 							label="Who"
 							placeholder="Search people, teams and agents"
 							value={who}
 							onChange={setWho}
+							error={whoError}
 						/>
 
 						{subject.options ? (
-							<div className="flex flex-col gap-2">
-								<label
-									htmlFor="grant-what"
-									className="font-semibold text-[12.5px]"
-								>
-									What
-								</label>
-								<Input
-									id="grant-what"
-									placeholder="Search actions"
-									value={whatQuery}
-									onChange={(e) => setWhatQuery(e.target.value)}
-									className="h-10"
-								/>
+							<FormField id="grant-what" label="What">
+								{(control) => (
+									<>
+										<Input
+											{...control}
+											placeholder="Search actions"
+											value={whatQuery}
+											onChange={(e) => setWhatQuery(e.target.value)}
+											className="h-10"
+										/>
+										<RadioGroup
+											aria-label="What"
+											value={what}
+											onValueChange={(v) => setWhat(String(v))}
+											className="max-h-44 gap-0.5 overflow-y-auto rounded-row p-1 shadow-ring"
+										>
+											{whatShown.map((o) => (
+												// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
+												<label
+													key={o.id}
+													className="flex cursor-pointer items-center gap-2.5 rounded-item px-2.5 py-2 text-ui transition-[background-color] duration-140 ease-finish hover:bg-state-hover has-data-checked:bg-state-selected"
+												>
+													<RadioGroupItem value={o.id} />
+													<span className="min-w-0 flex-1 truncate">
+														{o.title}
+													</span>
+												</label>
+											))}
+										</RadioGroup>
+									</>
+								)}
+							</FormField>
+						) : null}
+
+						<FormField
+							id="grant-days"
+							label="For how long"
+							group
+							hint={`Until ${until}.`}
+						>
+							{(control) => (
 								<RadioGroup
-									aria-label="What"
-									value={what}
-									onValueChange={(v) => setWhat(String(v))}
-									className="max-h-44 gap-0.5 overflow-y-auto rounded-[14px] p-1 shadow-[inset_0_0_0_1px_var(--border-quiet)]"
+									{...control}
+									value={days}
+									onValueChange={(v) => setDays(String(v))}
+									className="grid grid-cols-4 gap-1 rounded-full bg-state-hover p-[3px] shadow-hair"
 								>
-									{whatShown.map((o) => (
+									{expiryChoices.map((d) => (
 										// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
 										<label
-											key={o.id}
-											className="flex cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-[13px] hover:bg-hover has-data-checked:bg-hover"
+											key={d}
+											className="flex h-7 cursor-pointer items-center justify-center rounded-full px-3 font-label text-muted-foreground text-ui transition-[background-color,color,box-shadow] duration-140 ease-finish hover:text-foreground has-focus-visible:ring-3 has-focus-visible:ring-ring/50 has-data-checked:bg-raised has-data-checked:text-foreground has-data-checked:shadow-raised"
 										>
-											<RadioGroupItem value={o.id} />
-											<span className="min-w-0 flex-1 truncate">{o.title}</span>
+											<RadioGroupItem value={String(d)} className="sr-only" />
+											{d === 1 ? "1 day" : `${d} days`}
 										</label>
 									))}
 								</RadioGroup>
-							</div>
-						) : null}
+							)}
+						</FormField>
 
-						<div className="flex flex-col gap-2">
-							<span id="grant-days" className="font-semibold text-[12.5px]">
-								For how long
-							</span>
-							<RadioGroup
-								aria-labelledby="grant-days"
-								value={days}
-								onValueChange={(v) => setDays(String(v))}
-								className="rim grid grid-cols-4 gap-1 rounded-full bg-hover p-1"
-							>
-								{expiryChoices.map((d) => (
-									// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
-									<label
-										key={d}
-										className="flex h-8 cursor-pointer items-center justify-center rounded-full font-medium text-[12.5px] text-soft-foreground has-focus-visible:ring-3 has-focus-visible:ring-ring/50 has-data-checked:bg-raised has-data-checked:font-semibold has-data-checked:text-foreground has-data-checked:shadow-[0_0_0_1px_var(--border-quiet)]"
-									>
-										<RadioGroupItem value={String(d)} className="sr-only" />
-										{d === 1 ? "1 day" : `${d} days`}
-									</label>
-								))}
-							</RadioGroup>
-							<span className="text-[11.5px] text-muted-foreground">
-								Until {until}.
-							</span>
-						</div>
+						<FormField id="grant-reason" label="Reason" optional>
+							{(control) => (
+								<Input
+									{...control}
+									placeholder="What it's for, so others know later"
+									maxLength={500}
+									value={reason}
+									onChange={(e) => setReason(e.target.value)}
+									className="h-10"
+								/>
+							)}
+						</FormField>
 
-						<div className="flex flex-col gap-2">
-							<label
-								htmlFor="grant-reason"
-								className="font-semibold text-[12.5px]"
-							>
-								Reason{" "}
-								<span className="font-normal text-muted-foreground">
-									optional
-								</span>
-							</label>
-							<Input
-								id="grant-reason"
-								placeholder="What it's for, so others know later"
-								maxLength={500}
-								value={reason}
-								onChange={(e) => setReason(e.target.value)}
-								className="h-10"
-							/>
-						</div>
-
-						{error ? (
-							<p
-								role="alert"
-								className="m-0 text-[12.5px] text-danger-foreground"
-							>
-								{error}
-							</p>
-						) : null}
+						<InlineError id="allow-error">{error}</InlineError>
 					</form>
 
 					<DialogFooter className="justify-end">
 						<Button type="button" variant="outline" onClick={onClose}>
 							Cancel
 						</Button>
-						<Button type="submit" form="allow-form" disabled={busy}>
+						<BusyButton
+							type="submit"
+							form="allow-form"
+							busy={busy}
+							saving="Allowing…"
+						>
 							Allow
-						</Button>
+						</BusyButton>
 					</DialogFooter>
 				</DialogBody>
 			</DialogContent>

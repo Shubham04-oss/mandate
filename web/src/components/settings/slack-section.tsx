@@ -1,5 +1,6 @@
 import { getRouteApi } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
+import { BusyButton, InlineError } from "#/components/app/form.tsx";
 import {
 	Quiet,
 	SettingRow,
@@ -7,7 +8,6 @@ import {
 	SettingsGroup,
 	SettingsHeader,
 } from "#/components/settings/parts.tsx";
-import { Button } from "#/components/ui/button.tsx";
 import {
 	Select,
 	SelectContent,
@@ -16,7 +16,8 @@ import {
 	SelectValue,
 } from "#/components/ui/select.tsx";
 import { type Agent, ApiError, api, type Channel } from "#/lib/api/index.ts";
-import { takeSlackOutcome } from "#/lib/slack.ts";
+import { errorText } from "#/lib/errors.ts";
+import { agentError, takeSlackOutcome } from "#/lib/slack.ts";
 
 const appRoute = getRouteApi("/_app");
 
@@ -65,17 +66,16 @@ export function SlackSection() {
 			);
 	}, [refresh, me.is_admin]);
 
-	const run = async (go: () => Promise<void>) => {
+	const run = async (
+		go: () => Promise<void>,
+		words: (e: unknown) => string = errorText,
+	) => {
 		setBusy(true);
 		setProblem(null);
 		try {
 			await go();
 		} catch (e) {
-			setProblem(
-				e instanceof ApiError
-					? e.message
-					: "That didn't go through. Try again.",
-			);
+			setProblem(words(e));
 		} finally {
 			setBusy(false);
 			void refresh();
@@ -96,7 +96,7 @@ export function SlackSection() {
 			</SettingsHeader>
 			{outcome ? (
 				<output
-					className={`m-0 block rounded-lg px-3 py-2.5 text-[12.5px] ${outcome.ok ? "bg-hover text-foreground" : "bg-hover text-danger-foreground"}`}
+					className={`m-0 block rounded-row px-3 py-2.5 text-ui ${outcome.ok ? "bg-ok-soft text-ok-text shadow-ring-ok" : "bg-danger-soft text-danger-text shadow-ring-danger"}`}
 				>
 					{outcome.text}
 				</output>
@@ -124,25 +124,25 @@ export function SlackSection() {
 								}
 								control={
 									!me.is_admin ? null : slack.enabled && slack.installation ? (
-										<Button
+										<BusyButton
 											size="sm"
 											variant="ghost"
-											disabled={busy}
+											busy={busy}
 											onClick={() => {
 												const id = slack.installation?.id;
 												if (id) void run(() => api.channels.remove(id));
 											}}
 										>
 											Remove
-										</Button>
+										</BusyButton>
 									) : (
-										<Button
+										<BusyButton
 											size="sm"
-											disabled={busy}
+											busy={busy}
 											onClick={() => away(api.channels.installSlack)}
 										>
 											Add to Slack
-										</Button>
+										</BusyButton>
 									)
 								}
 							/>
@@ -158,8 +158,10 @@ export function SlackSection() {
 											onChange={(v) => {
 												const id = slack.installation?.id;
 												if (id)
-													void run(() =>
-														api.channels.setAgent(id, v === OWN ? null : v),
+													void run(
+														() =>
+															api.channels.setAgent(id, v === OWN ? null : v),
+														agentError,
 													);
 											}}
 										/>
@@ -180,22 +182,22 @@ export function SlackSection() {
 									}
 									control={
 										slack.linked ? (
-											<Button
+											<BusyButton
 												size="sm"
 												variant="outline"
-												disabled={busy}
+												busy={busy}
 												onClick={() => run(() => api.channels.unlink("slack"))}
 											>
 												Unlink
-											</Button>
+											</BusyButton>
 										) : (
-											<Button
+											<BusyButton
 												size="sm"
-												disabled={busy}
+												busy={busy}
 												onClick={() => away(api.channels.linkSlack)}
 											>
 												Link Slack
-											</Button>
+											</BusyButton>
 										)
 									}
 								/>
@@ -204,11 +206,7 @@ export function SlackSection() {
 					) : null}
 				</>
 			)}
-			{problem ? (
-				<p role="alert" className="m-0 text-[12px] text-danger-foreground">
-					{problem}
-				</p>
-			) : null}
+			<InlineError>{problem}</InlineError>
 		</div>
 	);
 }
