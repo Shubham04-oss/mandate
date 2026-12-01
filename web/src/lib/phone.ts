@@ -1,4 +1,5 @@
 import { ApiError } from "#/lib/api/index.ts";
+import { brand } from "#/lib/brand.ts";
 
 /** The number as the core takes it, from what people type: spaces, dashes and brackets dropped. */
 export function normalizePhone(input: string): string {
@@ -32,7 +33,10 @@ export function phoneProblem(e: unknown, channel: string): PhoneProblem {
 	if (!(e instanceof ApiError))
 		return { text: "That didn't go through. Try again." };
 	if (e.status === 404)
-		return { text: `${channel} isn't set up for Mandate yet.`, off: true };
+		return {
+			text: `${channel} isn't set up for ${brand.name} yet.`,
+			off: true,
+		};
 	switch (e.code) {
 		case "invalid_input":
 			return {

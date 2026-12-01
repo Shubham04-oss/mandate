@@ -1,5 +1,12 @@
 import { getRouteApi } from "@tanstack/react-router";
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import {
+	type FormEvent,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
+import { toast } from "sonner";
 import { BusyButton, FormField, InlineError } from "#/components/app/form.tsx";
 import {
 	SettingRow,
@@ -197,12 +204,21 @@ function ActivityRow() {
 /** Loaded rows, or why there are none: not set up on this workspace, or a failed load. */
 type Load<T> = { rows: T[] } | { off: true } | { failed: true } | null;
 
+/** How long a Forget waits for Undo before the core hears of it. */
+export const UNDO_MS = 5000;
+
 function Remembers() {
 	const timeFormat = usePref(clock);
 	const [load, setLoad] = useState<Load<Memory>>(null);
 	const [problem, setProblem] = useState<string | null>(null);
 	// the memory being forgotten: every Forget waits for the core, as schedules' buttons do
 	const [forgetting, setForgetting] = useState<string | null>(null);
+	// a Forget waiting out its Undo; the core hears of it only once the time is up
+	const [held, setHeld] = useState<string | null>(null);
+	const waiting = useRef<{
+		id: string;
+		timer: ReturnType<typeof setTimeout>;
+	} | null>(null);
 	useEffect(() => {
 		api.memory.list().then(
 			(r) => setLoad({ rows: r.memories }),
@@ -215,22 +231,53 @@ function Remembers() {
 				),
 		);
 	}, []);
-	const forget = async (m: Memory) => {
-		if (forgetting) return;
-		setForgetting(m.id);
+	// Settings closing before the time is up still forgets, and says so if that fails
+	useEffect(
+		() => () => {
+			const w = waiting.current;
+			if (!w) return;
+			clearTimeout(w.timer);
+			api.memory.forget(w.id).catch((e) => toast(errorText(e)));
+		},
+		[],
+	);
+	const send = async (id: string) => {
+		setForgetting(id);
 		setProblem(null);
 		try {
-			await api.memory.forget(m.id);
+			await api.memory.forget(id);
 			setLoad((l) =>
-				l && "rows" in l ? { rows: l.rows.filter((x) => x.id !== m.id) } : l,
+				l && "rows" in l ? { rows: l.rows.filter((x) => x.id !== id) } : l,
 			);
-			// its row is gone, so focus goes to the list's heading rather than the page
-			document.getElementById("memory-h")?.focus();
+			// its row is going, so focus on it goes to the list's heading rather than the page
+			if (document.activeElement?.getAttribute("data-memory") === id)
+				document.getElementById("memory-h")?.focus();
 		} catch (e) {
 			setProblem(errorText(e));
 		} finally {
 			setForgetting(null);
 		}
+	};
+	// the waiting one goes to the core now: its time is up, or another Forget came first
+	const flush = () => {
+		const w = waiting.current;
+		if (!w) return;
+		clearTimeout(w.timer);
+		waiting.current = null;
+		setHeld(null);
+		void send(w.id);
+	};
+	const forget = (m: Memory) => {
+		if (forgetting) return;
+		flush();
+		setProblem(null);
+		waiting.current = { id: m.id, timer: setTimeout(flush, UNDO_MS) };
+		setHeld(m.id);
+	};
+	const undo = () => {
+		if (waiting.current) clearTimeout(waiting.current.timer);
+		waiting.current = null;
+		setHeld(null);
 	};
 	return (
 		<SettingsGroup id="memory-h" title="What it remembers">
@@ -250,23 +297,42 @@ function Remembers() {
 					load.rows.map((m) => (
 						<SettingRow
 							key={m.id}
-							title={<span className="font-normal">{m.text}</span>}
-							description={`Saved ${formatWhen(m.saved_at, timeFormat)}`}
+							title={
+								<span
+									className={
+										held === m.id
+											? "font-normal text-muted-foreground line-through"
+											: "font-normal"
+									}
+								>
+									{m.text}
+								</span>
+							}
+							description={
+								held === m.id
+									? "Forgotten. Undo keeps it."
+									: `Saved ${formatWhen(m.saved_at, timeFormat)}`
+							}
 							control={
+								// one button for Forget and Undo, so focus stays on it
 								<BusyButton
 									size="sm"
 									variant="outline"
-									busy={forgetting !== null}
+									data-memory={m.id}
+									busy={forgetting !== null && held !== m.id}
 									saving={forgetting === m.id ? "Forgetting…" : undefined}
-									onClick={() => forget(m)}
+									onClick={() => (held === m.id ? undo() : forget(m))}
 								>
-									Forget
+									{held === m.id ? "Undo" : "Forget"}
 								</BusyButton>
 							}
 						/>
 					))
 				)}
 			</SettingsCard>
+			<output className="sr-only">
+				{held ? "Forgotten. Undo keeps it." : ""}
+			</output>
 			<InlineError>{problem}</InlineError>
 		</SettingsGroup>
 	);

@@ -16,6 +16,7 @@ import {
 	SelectValue,
 } from "#/components/ui/select.tsx";
 import { type Agent, ApiError, api, type Channel } from "#/lib/api/index.ts";
+import { brand } from "#/lib/brand.ts";
 import { errorText } from "#/lib/errors.ts";
 import { agentError, takeSlackOutcome } from "#/lib/slack.ts";
 
@@ -104,7 +105,7 @@ export function SlackSection() {
 			{slack === null ? (
 				<Quiet>Loading…</Quiet>
 			) : slack === "off" ? (
-				<Quiet>Slack isn't set up for Mandate yet.</Quiet>
+				<Quiet>Slack isn't set up for {brand.name} yet.</Quiet>
 			) : slack === "failed" ? (
 				<Quiet>Slack couldn't be loaded. Try again in a moment.</Quiet>
 			) : (

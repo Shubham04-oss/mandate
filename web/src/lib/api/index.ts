@@ -551,6 +551,19 @@ export async function stillSignedIn(): Promise<boolean> {
 	}
 }
 
+/**
+ * Whether a session holds, for the sign-in pages: unlike stillSignedIn, a signed-out visitor stays
+ * where they are rather than going to /sign-in. Any failure counts as signed out.
+ */
+export async function hasSession(): Promise<boolean> {
+	try {
+		await send<Me>("GET", "/v1/me");
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 const fallbackMessage = "Something went wrong. Try again.";
 
 /** Turns any response into the body the contract promises, or throws its error as an ApiError. */

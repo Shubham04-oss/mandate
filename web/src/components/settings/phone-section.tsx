@@ -16,6 +16,7 @@ import {
 	type Channel,
 	type PhoneKind,
 } from "#/lib/api/index.ts";
+import { brand } from "#/lib/brand.ts";
 import { OTP_LENGTH } from "#/lib/otp.ts";
 import {
 	isPhone,
@@ -88,7 +89,7 @@ export function PhoneSection() {
 			{list === null ? (
 				<Quiet>Loading…</Quiet>
 			) : list === "off" ? (
-				<Quiet>WhatsApp and SMS aren't set up for Mandate yet.</Quiet>
+				<Quiet>WhatsApp and SMS aren't set up for {brand.name} yet.</Quiet>
 			) : list === "failed" ? (
 				<div className="flex flex-wrap items-center gap-3">
 					<Quiet>WhatsApp and SMS couldn't be loaded.</Quiet>
@@ -308,7 +309,7 @@ function YourNumber({
 				title={`Your ${name} number`}
 				description={
 					off
-						? `${name} isn't set up for Mandate yet.`
+						? `${name} isn't set up for ${brand.name} yet.`
 						: linked
 							? ending
 								? `Linked to the number ending ${ending}. Messages from it run as you.`

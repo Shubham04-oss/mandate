@@ -90,7 +90,7 @@ describe("phoneProblem", () => {
 		);
 		const off = phoneProblem(await answer(404, "not_found"), "SMS");
 		expect(off).toMatchObject({
-			text: "SMS isn't set up for Mandate yet.",
+			text: "SMS isn't set up for oryxa yet.",
 			off: true,
 		});
 	});

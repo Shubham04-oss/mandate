@@ -33,6 +33,7 @@ import {
 	type ToolAppMode,
 	type ToolAppPage,
 } from "#/lib/api/index.ts";
+import { brand } from "#/lib/brand.ts";
 import { errorText } from "#/lib/errors.ts";
 import { actionColumns, logoUrl, toggled } from "#/lib/grants.ts";
 import { scrollBehavior } from "#/lib/preferences.ts";
@@ -469,7 +470,7 @@ function AppPanel({
 									? "Switching removes the connections made the other way."
 									: app.connectable
 										? "Off. Choose how people connect, then turn it on."
-										: "This app can't be connected through Mandate yet."}
+										: `This app can't be connected through ${brand.name} yet.`}
 							</span>
 						</div>
 						{mode ? (

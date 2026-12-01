@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	ApiError,
 	api,
+	hasSession,
 	isLostSession,
 	onSignedOut,
 	stillSignedIn,
@@ -59,5 +60,17 @@ describe("a lost session", () => {
 			api.auth.password("ada@northstar.io", "wrong"),
 		).rejects.toMatchObject({ code: "invalid_credentials", status: 401 });
 		expect(goTo).not.toHaveBeenCalled();
+	});
+});
+
+describe("checking for a session from a sign-in page", () => {
+	it("says no without going to sign-in, then yes once signed in", async () => {
+		const goTo = vi.fn();
+		onSignedOut(goTo);
+		expect(await hasSession()).toBe(false);
+		expect(goTo).not.toHaveBeenCalled();
+
+		await api.auth.password("ada@northstar.io", "anything");
+		expect(await hasSession()).toBe(true);
 	});
 });
