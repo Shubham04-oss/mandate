@@ -7,12 +7,11 @@ import { PageLoading } from "#/components/app/page-states.tsx";
 import { TeamUnavailable, TeamView } from "#/components/app/team-pages.tsx";
 import { ApiError, api } from "#/lib/api/index.ts";
 import { brand } from "#/lib/brand.ts";
-import { readTeamSearch, teamBots } from "#/lib/team-space.ts";
+import { readTeamSearch } from "#/lib/team-space.ts";
 
 const appRoute = getRouteApi("/_app");
 
-// ponytail: Overview, Mandates and Members; the Bots, Chats and Knowledge tabs and the team composer
-// come with the team-bot core work (ORY-181).
+// ponytail: Overview, Bots, Mandates and Members; the Chats and Knowledge tabs come later (ORY-181).
 export const Route = createFileRoute("/_app/teams/$teamId")({
 	head: () => ({ meta: [{ title: `Teams · ${brand.name}` }] }),
 	staticData: { title: "Teams" },
@@ -23,26 +22,15 @@ export const Route = createFileRoute("/_app/teams/$teamId")({
 	loader: keepOnFailedRefresh(
 		async ({ params }: RefreshCtx<{ teamId: string }>) => {
 			// Only the team is needed to show the page; the rest fails on its own section.
-			const [team, agents, activity, grants] = await Promise.all([
+			const [team, bots, activity, grants] = await Promise.all([
 				api.org.team.get(params.teamId),
-				api.agents().then((r) => r.items, signedOutOr(null)),
+				api.org.team.agents
+					.list(params.teamId)
+					.then((r) => ({ items: r.items }), failed),
 				api.activity().then((r) => r.items, signedOutOr(null)),
-				api.grants.list().then(
-					(r) => ({ items: r.items }),
-					(error: unknown) => {
-						signedOutOr(null)(error);
-						return { error };
-					},
-				),
+				api.grants.list().then((r) => ({ items: r.items }), failed),
 			]);
-			return {
-				team,
-				space: {
-					bots: agents && teamBots(agents, team.id),
-					activity,
-					grants,
-				},
-			};
+			return { team, space: { bots, activity, grants } };
 		},
 	),
 	pendingComponent: PageLoading,
@@ -64,3 +52,6 @@ const signedOutOr =
 		if (e instanceof ApiError && e.signedOut) throw e;
 		return value;
 	};
+
+/** Keeps why a section didn't load (a 403 is read-only, not an error) for that section to say. */
+const failed = (error: unknown) => signedOutOr({ error })(error);

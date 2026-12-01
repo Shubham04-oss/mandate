@@ -13,22 +13,38 @@ import {
 // Starters help someone new; after a few chats they're in the way.
 const STARTERS_UNDER = 3;
 
-/** Starts a chat with your agent; its starters show until you've had a few chats. */
+/**
+ * Starts a chat with your agent, or with the team bot `agentId`; your agent's starters show until
+ * you've had a few chats.
+ */
 export function Composer({
 	agent,
+	agentId,
 	chats,
 	inputRef,
 }: {
-	/** Your agent's name, for the box's words. */
+	/** The agent's name, for the box's words. */
 	agent: string;
-	chats: number;
+	/** A team bot to ask instead of your own agent. */
+	agentId?: string;
+	/** Your chats with your own agent; without it no starters show. */
+	chats?: number;
 	inputRef: RefObject<HTMLInputElement | null>;
 }) {
 	const [ask, setAsk] = useState("");
 	return (
-		<section aria-label="Ask your agent" className="flex flex-col gap-3">
-			<AskBox agent={agent} value={ask} onChange={setAsk} inputRef={inputRef} />
-			{chats < STARTERS_UNDER ? (
+		<section
+			aria-label={agentId ? `Ask ${agent}` : "Ask your agent"}
+			className="flex flex-col gap-3"
+		>
+			<AskBox
+				agent={agent}
+				agentId={agentId}
+				value={ask}
+				onChange={setAsk}
+				inputRef={inputRef}
+			/>
+			{chats !== undefined && chats < STARTERS_UNDER ? (
 				<Starters
 					onPick={(text) => {
 						setAsk(text);
@@ -42,11 +58,13 @@ export function Composer({
 
 function AskBox({
 	agent,
+	agentId,
 	value,
 	onChange,
 	inputRef,
 }: {
 	agent: string;
+	agentId?: string;
 	value: string;
 	onChange: (value: string) => void;
 	inputRef: RefObject<HTMLInputElement | null>;
@@ -59,7 +77,7 @@ function AskBox({
 		if (!words || sending) return;
 		setSending(true);
 		// Opens the conversation; on failure the words stay in the box.
-		if (await start(words)) onChange("");
+		if (await start(words, agentId)) onChange("");
 		setSending(false);
 	};
 	return (
@@ -72,7 +90,12 @@ function AskBox({
 				<InputGroupInput
 					ref={inputRef}
 					aria-label={`Ask ${agent}`}
-					placeholder={`Ask ${agent} to read a page or fill in a form`}
+					// a bot can do only what its team granted, so its box promises nothing
+					placeholder={
+						agentId
+							? `Ask ${agent}`
+							: `Ask ${agent} to read a page or fill in a form`
+					}
 					value={value}
 					onChange={(e) => onChange(e.target.value)}
 					onKeyDown={(e) => {

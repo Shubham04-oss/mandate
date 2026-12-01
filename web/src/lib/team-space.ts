@@ -1,22 +1,25 @@
 import { type FeedEntry, foldActivity } from "#/lib/activity.ts";
-import type {
-	Activity,
-	Agent,
-	Grant,
-	GrantPrincipal,
-	TeamDetail,
+import {
+	type Activity,
+	type Agent,
+	ApiError,
+	type Grant,
+	type GrantPrincipal,
+	type TeamDetail,
 } from "#/lib/api/index.ts";
+import { errorText, fallback, waitFor } from "#/lib/errors.ts";
 import { principalKey, toolTitle } from "#/lib/grants.ts";
 
 /**
- * What a team's space shows (ORY-195). None of it is access control: the core decides what each
- * viewer may see and change, and these only sort its answers.
+ * What a team's space shows (ORY-195, ORY-204). None of it is access control: the core decides
+ * what each viewer may see and change, and these only sort its answers.
  */
 
-export const teamTabs = ["overview", "mandates", "members"] as const;
+export const teamTabs = ["overview", "bots", "mandates", "members"] as const;
 export type TeamTab = (typeof teamTabs)[number];
 export const teamTabLabel: Record<TeamTab, string> = {
 	overview: "Overview",
+	bots: "Bots",
 	mandates: "Mandates",
 	members: "Members",
 };
@@ -25,16 +28,49 @@ export const teamTabLabel: Record<TeamTab, string> = {
 export type TeamSearch = { tab?: Exclude<TeamTab, "overview"> };
 
 export function readTeamSearch(search: Record<string, unknown>): TeamSearch {
-	return search.tab === "mandates" || search.tab === "members"
+	return search.tab === "bots" ||
+		search.tab === "mandates" ||
+		search.tab === "members"
 		? { tab: search.tab }
 		: {};
 }
 
-/** The bots this team owns, among the agents the viewer can list. */
-export const teamBots = (agents: Agent[], teamId: string): Agent[] =>
-	agents.filter(
-		(a) => a.kind === "team" && a.owner !== null && a.owner.id === teamId,
-	);
+/** On; off because its team paused it (its team can resume it); or turned off outside its team. */
+export type BotStatus = "active" | "paused" | "off";
+export const botStatusLabel: Record<BotStatus, string> = {
+	active: "Active",
+	paused: "Paused",
+	off: "Turned off",
+};
+
+export const botStatus = (a: Pick<Agent, "enabled" | "paused">): BotStatus =>
+	a.enabled ? "active" : a.paused === false ? "off" : "paused";
+
+/** The bots someone may ask from the team composer: only those that are on, in the team's order. */
+export const askableBots = (bots: Agent[]): Agent[] =>
+	bots.filter((b) => b.enabled);
+
+/** Why a team's bots can't be shown. */
+export function botsError(e: unknown): string {
+	if (e instanceof ApiError && e.status === 403 && !e.signedOut)
+		return "Only this team's members and org admins can see its bots.";
+	return errorText(e);
+}
+
+/** Why a bot wasn't created or changed. */
+export function botChangeError(e: unknown): string {
+	if (!(e instanceof ApiError)) return fallback;
+	if (e.code === "invalid_input")
+		return "Give the bot a name of 1 to 40 characters and a description of at most 280, with no hidden characters.";
+	if (e.status === 403 && !e.signedOut)
+		return "Only this team's admins and org admins can change its bots.";
+	if (e.status === 404)
+		return "This bot was removed, or its team no longer exists.";
+	if (e.status === 429)
+		return `Too many changes. Try again ${waitFor(e.retryAfter)}.`;
+	// 409: a bot turned off outside its team, which the core already says plainly.
+	return errorText(e);
+}
 
 /** The feed rows (one per ask) where one of this team's bots acted or one of its members asked. */
 export function teamFeed(

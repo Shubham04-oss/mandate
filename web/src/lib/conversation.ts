@@ -1,4 +1,5 @@
 import {
+	type Agent,
 	ApiError,
 	type Approval,
 	type ApprovalState,
@@ -338,6 +339,21 @@ export function chatSections(
 }
 
 /** The chats page's address: words to search for, and whether it shows the archived ones. */
+/**
+ * The name of the team bot a chat speaks to, or null for a chat with your own agent. Anything that
+ * isn't your own agent is named, a bot you can no longer use included.
+ */
+export function botName(
+	c: Pick<Conversation, "agent">,
+	agents: Pick<Agent, "id" | "kind">[],
+): string | null {
+	const a = c.agent;
+	if (!a) return null;
+	return agents.some((x) => x.id === a.id && x.kind === "personal")
+		? null
+		: a.name;
+}
+
 export type ChatsSearch = { q?: string; archived?: true };
 
 export function readChatsSearch(search: Record<string, unknown>): ChatsSearch {

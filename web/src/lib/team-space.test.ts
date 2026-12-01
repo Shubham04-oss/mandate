@@ -1,10 +1,19 @@
 import { describe, expect, it } from "vitest";
-import type { Activity, Agent, Grant } from "#/lib/api/index.ts";
 import {
+	type Activity,
+	type Agent,
+	ApiError,
+	type ErrorCode,
+	type Grant,
+} from "#/lib/api/index.ts";
+import {
+	askableBots,
+	botChangeError,
+	botStatus,
+	botsError,
 	mandateCounts,
 	mandatesFor,
 	readTeamSearch,
-	teamBots,
 	teamFeed,
 } from "#/lib/team-space.ts";
 
@@ -58,25 +67,71 @@ describe("readTeamSearch", () => {
 	it("keeps a known tab and drops anything else", () => {
 		expect(readTeamSearch({ tab: "mandates" })).toEqual({ tab: "mandates" });
 		expect(readTeamSearch({ tab: "members" })).toEqual({ tab: "members" });
+		expect(readTeamSearch({ tab: "bots" })).toEqual({ tab: "bots" });
 		expect(readTeamSearch({ tab: "overview" })).toEqual({});
 		expect(readTeamSearch({ tab: "knowledge" })).toEqual({});
 		expect(readTeamSearch({})).toEqual({});
 	});
 });
 
-describe("teamBots", () => {
-	it("keeps only bots this team owns", () => {
+describe("a team bot's status", () => {
+	it("is active while on, paused when its team paused it, and off otherwise", () => {
+		expect(botStatus(opsBot)).toBe("active");
+		expect(botStatus(agent("b", { enabled: false, paused: true }))).toBe(
+			"paused",
+		);
+		expect(botStatus(agent("b", { enabled: false, paused: false }))).toBe(
+			"off",
+		);
+	});
+});
+
+describe("the bots the team composer offers", () => {
+	it("leaves out paused and turned-off bots, keeping the team's order", () => {
+		const paused = agent("agt_night", { enabled: false, paused: true });
+		const off = agent("agt_old", { enabled: false, paused: false });
+		const docs = agent("agt_docs");
+		expect(askableBots([paused, opsBot, off, docs])).toEqual([opsBot, docs]);
+		expect(askableBots([paused])).toEqual([]);
+	});
+});
+
+describe("why a team's bots can't be shown or changed", () => {
+	const err = (code: ErrorCode, status: number, message = "Core says no.") =>
+		new ApiError(code, message, status);
+
+	it("says who may see a team's bots when the core refuses the list", () => {
+		expect(botsError(err("forbidden", 403))).toBe(
+			"Only this team's members and org admins can see its bots.",
+		);
+		expect(botsError(err("unavailable", 503, "Down."))).toBe("Down.");
+	});
+
+	it("explains each refusal of a change in plain words", () => {
+		expect(botChangeError(err("invalid_input", 400))).toBe(
+			"Give the bot a name of 1 to 40 characters and a description of at most 280, with no hidden characters.",
+		);
+		expect(botChangeError(err("forbidden", 403))).toBe(
+			"Only this team's admins and org admins can change its bots.",
+		);
+		expect(botChangeError(err("not_found", 404))).toBe(
+			"This bot was removed, or its team no longer exists.",
+		);
+		// the core's own sentence for a bot turned off outside its team
 		expect(
-			teamBots(
-				[
-					opsBot,
-					salesBot,
-					zedsAgent,
-					agent("agt_gone", { kind: null, owner: null }),
-				],
-				"team_eng",
+			botChangeError(
+				err(
+					"conflict",
+					409,
+					"This bot was turned off outside its team, so it can't be resumed here.",
+				),
 			),
-		).toEqual([opsBot]);
+		).toBe(
+			"This bot was turned off outside its team, so it can't be resumed here.",
+		);
+		expect(botChangeError(err("rate_limited", 429))).toMatch(
+			/^Too many changes\. Try again/,
+		);
 	});
 });
 

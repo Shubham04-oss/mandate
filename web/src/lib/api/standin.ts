@@ -2545,9 +2545,14 @@ const routes: [Method, RegExp, Handler][] = [
 				});
 				return fail(503, "internal", "The agent is unavailable.");
 			}
+			// as the core does (ORY-194): a bot of one of your teams, or your own agent
+			const named =
+				typeof b.agent === "string" ? usableBot(b.agent) : yourAgent;
+			if (named instanceof Response) return named;
 			const id = newConversation(message, "working");
 			turn(id, message);
 			const c = conversations.get(id);
+			if (c) c.conversation.agent = { id: named.id, name: named.name };
 			return json(201, c?.conversation);
 		},
 	],
@@ -3063,6 +3068,93 @@ const routes: [Method, RegExp, Handler][] = [
 			return json(204);
 		},
 	],
+	[
+		"GET",
+		/^\/v1\/org\/teams\/([^/]+)\/agents$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const t = teamRows.find((x) => x.id === decodeURIComponent(m[1]));
+			if (!t) return fail(404, "not_found", "Not found.");
+			// as the core does: the team's members and org admins read its bots
+			if (isMember() && !t.people.has(ada.id)) return forbidden();
+			return json(200, { items: botsOf(t.id) });
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/org\/teams\/([^/]+)\/agents$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			const t = teamRows.find((x) => x.id === decodeURIComponent(m[1]));
+			if (!t) return fail(404, "not_found", "Not found.");
+			if (!teamOf(t).can_manage) return forbidden();
+			const name = botText(b.name, 40);
+			const description = botText(b.description ?? "", 280);
+			if (!name || description === null)
+				return fail(400, "invalid_input", "Please check what you entered.");
+			const bot: Agent = {
+				id: `bot-${Math.random().toString(36).slice(2, 10)}`,
+				name,
+				kind: "team",
+				owner: { id: t.id, name: t.name },
+				enabled: true,
+				description: description || null,
+				paused: false,
+			};
+			teamBotRows.push(bot);
+			return json(201, bot);
+		},
+	],
+	[
+		"PATCH",
+		/^\/v1\/org\/teams\/([^/]+)\/agents\/([^/]+)$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			const t = teamRows.find((x) => x.id === decodeURIComponent(m[1]));
+			if (!t) return fail(404, "not_found", "Not found.");
+			if (!teamOf(t).can_manage) return forbidden();
+			const bot = botsOf(t.id).find((x) => x.id === decodeURIComponent(m[2]));
+			if (!bot) return fail(404, "not_found", "Not found.");
+			const name = b.name === undefined ? undefined : botText(b.name, 40);
+			const description =
+				b.description === undefined ? undefined : botText(b.description, 280);
+			if (name === null || name === "" || description === null)
+				return fail(400, "invalid_input", "Please check what you entered.");
+			if (b.paused === false && !bot.enabled && !bot.paused)
+				return fail(
+					409,
+					"conflict",
+					"This bot was turned off outside its team, so it can't be resumed here.",
+				);
+			if (name) bot.name = name;
+			if (description !== undefined) bot.description = description || null;
+			if (b.paused === true && bot.enabled) {
+				bot.enabled = false;
+				bot.paused = true;
+			}
+			if (b.paused === false && bot.paused) {
+				bot.enabled = true;
+				bot.paused = false;
+			}
+			return json(200, bot);
+		},
+	],
+	[
+		"DELETE",
+		/^\/v1\/org\/teams\/([^/]+)\/agents\/([^/]+)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const t = teamRows.find((x) => x.id === decodeURIComponent(m[1]));
+			if (!t) return fail(404, "not_found", "Not found.");
+			if (!teamOf(t).can_manage) return forbidden();
+			const i = teamBotRows.findIndex(
+				(x) => x.id === decodeURIComponent(m[2]) && x.owner?.id === t.id,
+			);
+			if (i < 0) return fail(404, "not_found", "Not found.");
+			teamBotRows.splice(i, 1);
+			return json(204);
+		},
+	],
 ];
 
 /** Answers one call the way the contract says the core will. */
@@ -3077,4 +3169,27 @@ export async function standIn(
 		if (m === method && match) return handle(match, (body ?? {}) as Body);
 	}
 	return fail(404, "not_found", "Not found.");
+}
+
+// ── Team bots (ORY-193), kept for this page load ────────────────────────────────────────────────
+
+const teamBotRows: Agent[] = [supportBot, opsBot, salesBot];
+const botsOf = (team: string) =>
+	teamBotRows.filter((b) => b.owner?.id === team);
+
+/** As the core reads a bot's name or description: whitespace collapsed, null when too long. */
+function botText(raw: unknown, max: number): string | null {
+	if (typeof raw !== "string") return null;
+	const text = raw.split(/\s+/).filter(Boolean).join(" ");
+	return [...text].length > max ? null : text;
+}
+
+/** A bot the signed-in person may start a chat with, or the core's refusal. */
+function usableBot(id: string): Agent | Response {
+	const bot = teamBotRows.find((b) => b.id === id);
+	const team = teamRows.find((t) => t.id === bot?.owner?.id);
+	if (!bot || !team?.people.has(ada.id))
+		return fail(403, "no_access", "You can't use this agent.");
+	if (!bot.enabled) return fail(403, "agent_paused", "This agent is paused.");
+	return bot;
 }
