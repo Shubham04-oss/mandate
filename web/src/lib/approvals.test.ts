@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Approval } from "./api/index.ts";
 import {
+	approvalRows,
 	arrowTab,
 	choiceLines,
 	effectLine,
@@ -8,6 +9,7 @@ import {
 	outcome,
 	timeLeft,
 } from "./approvals.ts";
+import { whenText } from "./schedules.ts";
 
 const ask = (over: Partial<Approval> = {}): Approval => ({
 	id: "apv_1",
@@ -121,5 +123,81 @@ describe("arrowTab", () => {
 
 	it("ignores every other key", () => {
 		expect(arrowTab(tabs, "waiting", "Enter")).toBeNull();
+	});
+});
+
+describe("an ask's details", () => {
+	const now = new Date("2026-12-01T10:00:00Z");
+
+	it("puts the page first, without its scheme", () => {
+		expect(
+			approvalRows(
+				{
+					tool: "web.submit_form",
+					args: { note: "hi", url: "https://a.io/x" },
+				},
+				"24",
+				now,
+			),
+		).toEqual([
+			["Page", "a.io/x"],
+			["note", "hi"],
+		]);
+	});
+
+	it("words a schedule as Settings does, never as raw JSON", () => {
+		const when = { at: "2026-12-20T09:00:00+05:30" };
+		const rows = approvalRows(
+			{
+				tool: "schedule.create",
+				args: {
+					when,
+					title: "Inbox digest",
+					prompt: "Summarise my unread mail",
+					run_mode: "writes_ask",
+				},
+			},
+			"24",
+			now,
+		);
+		expect(rows).toEqual([
+			["Title", "Inbox digest"],
+			["When", whenText(when, "24", now)],
+			["May do", "Asks before changes"],
+			["Task", "Summarise my unread mail"],
+		]);
+		expect(rows.flat().join(" ")).not.toMatch(/[{}]|run_mode|read_only/);
+	});
+
+	it("says a schedule without a mode only reads, as the core defaults it", () => {
+		const rows = approvalRows(
+			{
+				tool: "schedule.create",
+				args: {
+					title: "Standup",
+					prompt: "Post the standup",
+					when: { cron: "0 9 * * 1-5", timezone: "Asia/Kolkata" },
+				},
+			},
+			"24",
+			now,
+		);
+		expect(rows).toContainEqual(["When", "Weekdays at 09:00 (Asia/Kolkata)"]);
+		expect(rows).toContainEqual(["May do", "Only reads"]);
+	});
+
+	it("names the schedule a removal is about", () => {
+		expect(
+			approvalRows({ tool: "schedule.cancel", args: { schedule: "sch_1" } }),
+		).toEqual([["Schedule", "sch_1"]]);
+	});
+
+	it("shows a shape it can't word as the core sent it", () => {
+		const rows = approvalRows({
+			tool: "schedule.create",
+			args: { title: "X", when: { every: "day" }, run_mode: "sometimes" },
+		});
+		expect(rows).toContainEqual(["When", '{"every":"day"}']);
+		expect(rows).toContainEqual(["May do", "sometimes"]);
 	});
 });
