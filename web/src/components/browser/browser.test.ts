@@ -20,9 +20,9 @@ describe("the live browser view", () => {
 	});
 
 	it("says who's at the wheel", () => {
-		expect(browserLine("open")).toBe("Your agent is driving");
-		expect(browserLine("human")).toBe("You're in control");
-		expect(browserLine("closed")).toBe("This browser has closed");
+		expect(browserLine("open", "Atlas")).toBe("Atlas is driving");
+		expect(browserLine("human", "Atlas")).toBe("You're in control");
+		expect(browserLine("closed", "Atlas")).toBe("This browser has closed");
 	});
 });
 

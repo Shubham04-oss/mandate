@@ -1,15 +1,18 @@
-import { Link, useRouter } from "@tanstack/react-router";
+import { getRouteApi, Link, useRouter } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Shimmer } from "#/components/ui/shimmer.tsx";
+import { useOwnAgentName } from "#/lib/agent-name.ts";
 import { ApiError, api, type BrowserSession } from "#/lib/api/index.ts";
 import { timeLeft } from "#/lib/approvals.ts";
 import { LiveView } from "./live-view.tsx";
 
 /** How often the page checks whether the agent closed the browser or handed it over. */
 const REFRESH_MS = 10_000;
+
+const appRoute = getRouteApi("/_app");
 
 /**
  * How long to wait before reconnecting after `failures` drops in a row, or null to stop and let the
@@ -20,11 +23,14 @@ export function retryDelay(failures: number): number | null {
 	return failures >= 1 && failures <= 3 ? 1000 * 2 ** (failures - 1) : null;
 }
 
-/** Who's at the wheel, as the page's one line. */
-export function browserLine(state: BrowserSession["state"]): string {
+/** Who's at the wheel, as the page's one line; `agent` is the viewer's agent's name. */
+export function browserLine(
+	state: BrowserSession["state"],
+	agent: string,
+): string {
 	switch (state) {
 		case "open":
-			return "Your agent is driving";
+			return `${agent} is driving`;
 		case "human":
 			return "You're in control";
 		case "closed":
@@ -50,6 +56,8 @@ export function BrowserPage({
 	onChange?: () => void;
 }) {
 	const router = useRouter();
+	// the browser is always the viewer's own agent's: only its opener drives it
+	const agent = useOwnAgentName(appRoute.useLoaderData().me.person.id);
 	const refresh = useCallback(
 		() => (onChange ? onChange() : void router.invalidate()),
 		[onChange, router],
@@ -157,9 +165,9 @@ export function BrowserPage({
 					</h2>
 					<span className="text-meta text-muted-foreground tabular-nums">
 						{session.state === "open" ? (
-							<Shimmer>{browserLine(session.state)}</Shimmer>
+							<Shimmer>{browserLine(session.state, agent)}</Shimmer>
 						) : (
-							browserLine(session.state)
+							browserLine(session.state, agent)
 						)}
 						{ended
 							? null
@@ -172,7 +180,7 @@ export function BrowserPage({
 					</Button>
 				) : session.state === "human" ? (
 					<Button disabled={busy} onClick={() => act(api.browser.release)}>
-						Give back to your agent
+						Give back to {agent}
 					</Button>
 				) : null}
 			</header>

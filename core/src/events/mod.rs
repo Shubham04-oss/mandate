@@ -820,6 +820,13 @@ pub enum Event {
         target_kind: crate::directory::Kind,
         target: String,
     },
+    /// Renamed by its owner or an org owner or admin (ORY-176); the name itself never leaves.
+    #[serde(rename = "agent.renamed.v1")]
+    AgentRenamed {
+        #[schemars(with = "String")]
+        agent: AgentId,
+        actor: Actor,
+    },
     #[serde(rename = "team.created.v1")]
     TeamCreated {
         #[schemars(with = "String")]
@@ -963,6 +970,7 @@ impl Event {
             Event::InviteResent { .. } => "invite.resent.v1",
             Event::InviteRevoked { .. } => "invite.revoked.v1",
             Event::DirectoryPickConfirmed { .. } => "directory.pick_confirmed.v1",
+            Event::AgentRenamed { .. } => "agent.renamed.v1",
             Event::TeamCreated { .. } => "team.created.v1",
             Event::TeamUpdated { .. } => "team.updated.v1",
             Event::TeamDeleted { .. } => "team.deleted.v1",
@@ -1314,6 +1322,10 @@ pub(crate) fn samples() -> Vec<Event> {
             asker: m.clone(),
             target_kind: crate::directory::Kind::Member,
             target: "m2".into(),
+        },
+        Event::AgentRenamed {
+            agent: AgentId::parse("a1").unwrap(),
+            actor: Actor::Member(m.clone()),
         },
         Event::TeamCreated {
             team: TeamId::parse("eng").unwrap(),

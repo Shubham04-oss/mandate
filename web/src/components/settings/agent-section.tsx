@@ -1,6 +1,6 @@
 import { getRouteApi } from "@tanstack/react-router";
-import { useCallback, useEffect, useState } from "react";
-import { BusyButton, InlineError } from "#/components/app/form.tsx";
+import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { BusyButton, FormField, InlineError } from "#/components/app/form.tsx";
 import {
 	SettingRow,
 	SettingsCard,
@@ -18,8 +18,16 @@ import {
 	AlertDialogHeader,
 	AlertDialogTitle,
 } from "#/components/ui/alert-dialog.tsx";
+import { Input } from "#/components/ui/input.tsx";
 import { Switch } from "#/components/ui/switch.tsx";
-import { ApiError, api, type Memory, type Schedule } from "#/lib/api/index.ts";
+import { MAX_AGENT_NAME, ownAgent, renameError } from "#/lib/agent-name.ts";
+import {
+	type Agent,
+	ApiError,
+	api,
+	type Memory,
+	type Schedule,
+} from "#/lib/api/index.ts";
 import { errorText } from "#/lib/errors.ts";
 import {
 	activityOpen,
@@ -43,11 +51,98 @@ export function AgentSection() {
 					? "As an admin, you also see and can change everyone's schedules in the org."
 					: "Changes here are yours alone."}
 			</SettingsHeader>
+			<AgentName viewer={me.person.id} />
 			<AskMe />
 			<ActivityRow />
 			<Remembers />
 			<Schedules viewer={me.person.id} />
 		</div>
+	);
+}
+
+/** Your agent's name: "Atlas" until you give it one; the core decides who may change it. */
+export function AgentName({ viewer }: { viewer: string }) {
+	// undefined while loading, null when there's no agent of yours to name
+	const [agent, setAgent] = useState<Agent | null | undefined>(undefined);
+	const [name, setName] = useState("");
+	const [error, setError] = useState<string | null>(null);
+	const [saved, setSaved] = useState("");
+	const [busy, setBusy] = useState(false);
+	useEffect(() => {
+		api.agents().then(
+			(r) => {
+				const own = ownAgent(r.items, viewer) ?? null;
+				setAgent(own);
+				setName(own?.name ?? "");
+			},
+			() => setAgent(null),
+		);
+	}, [viewer]);
+	const save = async (e: FormEvent) => {
+		e.preventDefault();
+		if (!agent || busy) return;
+		setSaved("");
+		setBusy(true);
+		setError(null);
+		try {
+			const renamed = await api.agent.rename(agent.id, name);
+			setAgent(renamed);
+			setName(renamed.name);
+			setSaved(`Saved. Your agent is called ${renamed.name}.`);
+		} catch (err) {
+			setError(renameError(err));
+		} finally {
+			setBusy(false);
+		}
+	};
+	return (
+		<SettingsGroup id="name-h" title="Name">
+			<SettingsCard>
+				{agent === undefined ? (
+					<Quiet>Loading…</Quiet>
+				) : agent === null ? (
+					<Quiet>Your agent couldn't be loaded.</Quiet>
+				) : (
+					<li className="px-4 py-3.5">
+						<form onSubmit={save} className="flex flex-col gap-2">
+							<FormField
+								id="agent-name"
+								label="Name"
+								hint="What you and your teammates call your agent."
+								error={error}
+							>
+								{(control) => (
+									<div className="flex gap-2">
+										<Input
+											{...control}
+											value={name}
+											maxLength={MAX_AGENT_NAME}
+											autoComplete="off"
+											onChange={(e) => {
+												setName(e.target.value);
+												setSaved("");
+											}}
+											className="h-10"
+										/>
+										<BusyButton
+											type="submit"
+											busy={busy}
+											saving="Saving…"
+											className="h-10"
+										>
+											Save
+										</BusyButton>
+									</div>
+								)}
+							</FormField>
+							<output className="text-meta text-muted-foreground">
+								{saved}
+							</output>
+						</form>
+					</li>
+				)}
+			</SettingsCard>
+		</SettingsGroup>
 	);
 }
 

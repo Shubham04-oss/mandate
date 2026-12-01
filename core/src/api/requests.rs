@@ -100,7 +100,7 @@ async fn view(tx: &mut Tx, r: &Request) -> Result<Value, StoreError> {
         "state": state.as_str(),
         "from": { "id": r.requested_by, "name": name(tx, "members", &r.requested_by).await? },
         "to": { "id": r.target, "name": name(tx, "members", &r.target).await? },
-        "agent": { "id": r.agent, "name": name(tx, "agents", &r.agent).await? },
+        "agent": { "id": r.agent, "name": crate::api::agents::display_name(name(tx, "agents", &r.agent).await?) },
         "question": r.question,
         "created_at": ts(r.created_at),
         "expires_at": ts(r.expires_at),

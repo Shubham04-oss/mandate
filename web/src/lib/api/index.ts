@@ -79,7 +79,10 @@ export type Invite = {
 	/** Null when no member here sent it (a dashboard invite, or someone who left). */
 	inviter: Person | null;
 };
-/** `kind` and `owner` are null when the agent is gone (core/src/api/agents.rs `agent_view`). */
+/**
+ * `name` is "Atlas" until someone names it. `kind` and `owner` are null when the agent is gone
+ * (core/src/api/agents.rs `agent_view`).
+ */
 export type Agent = {
 	id: string;
 	name: string;
@@ -124,6 +127,8 @@ export type Activity = {
 	outcome?: "approved" | "denied" | "expired" | "pending" | null;
 	/** An unattended run's call: started by a schedule or a Composio trigger. */
 	started_by?: "schedule" | "trigger" | null;
+	/** Where it happened: set only when the viewer may open that conversation. */
+	conversation?: string | null;
 };
 export type Page<T> = { items: T[]; next: string | null };
 
@@ -984,6 +989,11 @@ export const api = {
 	activity: (cursor?: string) =>
 		call<Page<Activity>>("GET", `/v1/activity${query({ cursor })}`),
 	agents: () => call<{ items: Agent[] }>("GET", "/v1/agents"),
+	agent: {
+		/** Its owner, or an org owner or admin; 400 `invalid_input` unless 1 to 40 characters. */
+		rename: (id: string, name: string) =>
+			call<Agent>("PATCH", `/v1/agents/${encodeURIComponent(id)}`, { name }),
+	},
 	conversations: {
 		/**
 		 * The person's own conversations, pinned first, then newest first. `q` matches the title or

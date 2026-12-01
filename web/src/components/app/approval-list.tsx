@@ -259,7 +259,7 @@ function AskRow({
 }
 
 /** The chosen ask in full: who asked, what it would do, its details, and the choice. */
-function AskDetail({
+export function AskDetail({
 	ref,
 	approval,
 	mine,

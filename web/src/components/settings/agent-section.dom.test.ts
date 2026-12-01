@@ -11,6 +11,8 @@ const api = vi.hoisted(() => ({
 	settings: vi.fn(),
 	memory: vi.fn(),
 	forget: vi.fn(),
+	agents: vi.fn(),
+	rename: vi.fn(),
 }));
 const viewer = vi.hoisted(() => ({ is_admin: false }));
 
@@ -22,6 +24,8 @@ vi.mock("#/lib/api/index.ts", async (real) => {
 			schedules: { list: api.list, update: api.update, remove: api.remove },
 			settings: { list: api.settings },
 			memory: { list: api.memory, forget: api.forget },
+			agents: api.agents,
+			agent: { rename: api.rename },
 		},
 	};
 });
@@ -34,7 +38,9 @@ vi.mock("@tanstack/react-router", async (real) => ({
 	}),
 }));
 
-const { AgentSection, Schedules } = await import("./agent-section.tsx");
+const { AgentName, AgentSection, Schedules } = await import(
+	"./agent-section.tsx"
+);
 
 (
 	globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -69,6 +75,7 @@ beforeEach(async () => {
 	});
 	api.settings.mockResolvedValue({ settings: [] });
 	api.memory.mockResolvedValue({ memories: [] });
+	api.agents.mockResolvedValue({ items: [] });
 	viewer.is_admin = false;
 	host = document.createElement("div");
 	document.body.append(host);
@@ -254,5 +261,85 @@ describe("removing a row", () => {
 				?.textContent,
 		).toBe("Something went wrong. Try again.");
 		expect(forget?.textContent).toBe("Forget");
+	});
+});
+
+describe("naming your agent", () => {
+	const atlas = {
+		id: "op-ann",
+		name: "Atlas",
+		kind: "personal",
+		owner: { id: "ann", name: "Ann", email: "ann@example.com" },
+		enabled: true,
+	};
+	const field = () => host.querySelector<HTMLInputElement>("#agent-name");
+	const type = (value: string) =>
+		act(async () => {
+			const input = field();
+			if (!input) throw new Error("no name field");
+			const set = Object.getOwnPropertyDescriptor(
+				HTMLInputElement.prototype,
+				"value",
+			)?.set;
+			set?.call(input, value);
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+	const save = () =>
+		act(async () => {
+			host.querySelector("form")?.requestSubmit();
+		});
+
+	beforeEach(async () => {
+		api.agents.mockResolvedValue({
+			items: [
+				atlas,
+				{ ...atlas, id: "op-bob", owner: { id: "bob", name: "Bob" } },
+			],
+		});
+		await act(async () => root.unmount());
+		root = createRoot(host);
+		await act(async () =>
+			root.render(createElement(AgentName, { viewer: "ann" })),
+		);
+		await settle();
+	});
+
+	it("shows the viewer's own agent's name, and saves a new one", async () => {
+		expect(field()?.value).toBe("Atlas");
+		api.rename.mockResolvedValue({ ...atlas, name: "Juno" });
+		await type("Juno");
+		await save();
+		await settle();
+		expect(api.rename).toHaveBeenCalledWith("op-ann", "Juno");
+		expect(field()?.value).toBe("Juno");
+		expect(host.querySelector("output")?.textContent).toBe(
+			"Saved. Your agent is called Juno.",
+		);
+	});
+
+	it("says what's wrong when the core refuses the name", async () => {
+		api.rename.mockRejectedValue(
+			new ApiError("invalid_input", "Please check what you entered.", 400),
+		);
+		await type("   ");
+		await save();
+		await settle();
+		expect(host.querySelector("[role=alert]")?.textContent).toBe(
+			"Give your agent a name of 1 to 40 characters, without symbols that hide text.",
+		);
+		expect(field()?.getAttribute("aria-invalid")).toBe("true");
+		expect(host.querySelector("output")?.textContent).toBe("");
+	});
+
+	it("says so when the agents can't be loaded", async () => {
+		api.agents.mockRejectedValue(new ApiError("internal", "", 500));
+		await act(async () => root.unmount());
+		root = createRoot(host);
+		await act(async () =>
+			root.render(createElement(AgentName, { viewer: "ann" })),
+		);
+		await settle();
+		expect(field()).toBeNull();
+		expect(host.textContent).toContain("Your agent couldn't be loaded.");
 	});
 });

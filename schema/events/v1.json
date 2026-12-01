@@ -1880,6 +1880,35 @@
       ]
     },
     {
+      "description": "Renamed by its owner or an org owner or admin (ORY-176); the name itself never leaves.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "agent.renamed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "actor": {
+              "$ref": "#/$defs/Actor"
+            }
+          },
+          "required": [
+            "agent",
+            "actor"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
       "type": "object",
       "properties": {
         "type": {

@@ -94,6 +94,19 @@
   A changed team's row is locked for the transaction, so changes to one team never interleave.
 - Each person makes at most 60 team changes a minute. Team events carry ids only.
 
+## Agent names (ORY-176)
+
+- **Who renames** (`PATCH /v1/agents/{id}`) is read from the database in the request's
+  transaction: a personal agent's owner renames it, and org owners and admins rename any agent,
+  team bots included. Anyone else gets 403; another org's agent reads as not found.
+- **Names are display only**, never used for access: 1 to 40 characters, whitespace collapsed, no
+  control or invisible format characters (bidi controls, zero-width), so a name can't render as
+  another's. An agent nobody named shows as "Atlas", never its id.
+- Each rename writes an audit row (the name by hash only) and publishes `agent.renamed.v1` (ids
+  only) in its transaction; each person makes at most 20 renames a minute.
+- A person's name follows WorkOS at each sign-in, so the web shows it rather than their email; a
+  name the directory gave them stays the directory's.
+
 ## Removal
 
 - A member leaves one way, whatever noticed it (a directory event, a WorkOS membership event in the
