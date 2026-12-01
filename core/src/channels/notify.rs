@@ -127,7 +127,7 @@ async fn base(tx: &mut Tx, cards: &Cards, a: &approvals::Approval) -> Result<Bas
     Ok(Base {
         approval: a.id,
         requester: named(requester, "A teammate"),
-        agent_name: named(agent, "The agent"),
+        agent_name: crate::api::agents::display_name(agent),
         expires_at: a.expires_at,
         open_url: cards.open_url(a.id)?,
     })

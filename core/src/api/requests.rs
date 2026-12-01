@@ -292,7 +292,7 @@ async fn delegate(
         name(&mut tx, "members", &req.requested_by).await?,
         "A teammate",
     );
-    let asking_agent = named(name(&mut tx, "agents", &req.agent).await?, "their agent");
+    let asking_agent = crate::api::agents::display_name(name(&mut tx, "agents", &req.agent).await?);
     let target = named(name(&mut tx, "members", &req.target).await?, "you");
     let note = delegation_note(&requester, &asking_agent, &target, &req);
     let title = format!("Request from {requester}");

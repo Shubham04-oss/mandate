@@ -123,7 +123,10 @@ async fn names(tx: &mut Tx, r: &Request) -> Result<(String, String), StoreError>
         n.filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| otherwise.to_owned())
     };
-    Ok((named(requester, "A teammate"), named(agent, "their agent")))
+    Ok((
+        named(requester, "A teammate"),
+        crate::api::agents::display_name(agent),
+    ))
 }
 
 impl RequestNotify {
