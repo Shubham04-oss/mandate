@@ -37,6 +37,10 @@ import type {
 	DirectoryNode,
 	DocumentFull,
 	Grant,
+	InboxCount,
+	InboxItem,
+	InboxTab,
+	InboxType,
 	Invite,
 	Me,
 	Member,
@@ -543,6 +547,146 @@ const approvals: Approval[] = [
 		can_decide: true,
 		conversation: null,
 	},
+];
+
+/**
+ * Ada's inbox as the core builds it (core/src/api/inbox.rs): ids, tool names and summaries only,
+ * from the approvals, questions and handoffs above, plus a failed scheduled run and a grant ending.
+ */
+const inboxItems = (): InboxItem[] => {
+	const item = (
+		more: Pick<InboxItem, "id" | "type" | "tab" | "created_at" | "summary"> &
+			Partial<InboxItem>,
+	): InboxItem => ({
+		expires_at: null,
+		agent: null,
+		owner: null,
+		team: null,
+		tool: null,
+		grant: null,
+		link: null,
+		resolution: null,
+		...more,
+	});
+	const agentOf = (a: { id: string; name: string | null }) => ({
+		id: a.id,
+		name: a.name ?? "Atlas",
+	});
+	const open = (s: string) => s === "waiting" || s === "working";
+	return [
+		...approvals.map((a) => {
+			const tab: InboxTab =
+				a.state !== "pending" ? "done" : a.can_decide ? "needs_you" : "fyi";
+			return item({
+				id: `approval:${a.id}`,
+				type: "approval",
+				tab,
+				created_at: a.requested_at,
+				expires_at: a.expires_at,
+				agent: agentOf(a.agent),
+				summary:
+					tab === "needs_you"
+						? `Approve ${a.tool}`
+						: tab === "fyi"
+							? `Waiting for an approver: ${a.tool}`
+							: `${a.tool} ${a.state}`,
+				tool: a.tool,
+				link: `/approvals/${a.id}`,
+				resolution:
+					tab === "done"
+						? {
+								how: a.state,
+								by: a.decided_by ? named(a.decided_by) : null,
+								at: a.decided_at,
+							}
+						: null,
+			});
+		}),
+		...requests.map((r) => {
+			const mine = r.to.id === ada.id;
+			const tab: InboxTab =
+				mine && r.state === "waiting"
+					? "needs_you"
+					: open(r.state)
+						? "fyi"
+						: "done";
+			return item({
+				id: `question:${r.id}`,
+				type: "question",
+				tab,
+				created_at: r.created_at,
+				expires_at: r.expires_at,
+				agent: agentOf(r.agent),
+				summary:
+					tab === "needs_you"
+						? "A teammate asked you a question"
+						: tab === "fyi"
+							? mine
+								? "Your agent is drafting an answer"
+								: "Your agent asked a teammate a question"
+							: mine
+								? "A question to you"
+								: "A question your agent asked",
+				link:
+					mine && r.state === "working" && r.conversation
+						? `/agent/${r.conversation}`
+						: `/requests/${r.id}`,
+				resolution:
+					tab === "done"
+						? { how: r.state, by: r.answer ? named(ada) : null, at: null }
+						: null,
+			});
+		}),
+		...handoffs.map((h) =>
+			item({
+				id: `handoff:${h.id}`,
+				type: "handoff",
+				tab: h.state === "waiting" ? "needs_you" : "done",
+				created_at: h.created_at,
+				expires_at: h.expires_at,
+				agent: agentOf(yourAgent),
+				summary:
+					h.state === "waiting"
+						? "Your agent handed you the browser"
+						: `Browser handoff ${h.state}`,
+				link: `/browser/${h.session}`,
+				resolution:
+					h.state === "waiting" ? null : { how: h.state, by: null, at: null },
+			}),
+		),
+		item({
+			id: "run_failed:run_digest",
+			type: "run_failed",
+			tab: "needs_you",
+			created_at: minutesAgo(60 * 3),
+			agent: agentOf(yourAgent),
+			summary: "A scheduled run of your agent failed",
+			link: "/activity",
+		}),
+		item({
+			id: "grant_ending:grt_gmail",
+			type: "grant_ending",
+			tab: "needs_you",
+			created_at: minutesAgo(60 * 30),
+			expires_at: inMinutes(60 * 42),
+			agent: agentOf(supportBot),
+			summary: "Grant for gmail.send ends soon",
+			tool: "gmail.send",
+			grant: "grt_gmail",
+			link: "/?settings=tools",
+		}),
+	].sort((a, b) => b.created_at.localeCompare(a.created_at));
+};
+
+const inboxTabs: InboxTab[] = ["needs_you", "fyi", "done"];
+const inboxTypes: InboxType[] = [
+	"approval",
+	"question",
+	"handoff",
+	"run_blocked",
+	"run_failed",
+	"grant_ending",
+	"standing_suggestion",
 ];
 
 /** `days` ago at hh:mm local time, for the activity before today. */
@@ -2118,6 +2262,42 @@ const routes: [Method, RegExp, Handler][] = [
 				if (m[2] === "release" && h.session === decodeURIComponent(m[1]))
 					h.state = "done";
 			return json(204);
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/inbox(?:\?(.*))?$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			// one page of one tab, as the core sends it; stand-ins never have a second page
+			const q = new URLSearchParams(m[1] ?? "");
+			const tab = q.get("tab") || "needs_you";
+			const type = q.get("type") || "";
+			const items = inboxItems().filter(
+				(i) => i.tab === tab && (!type || i.type === type),
+			);
+			return json(200, { items, next: null });
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/inbox\/count$/,
+		() => {
+			if (!signedIn()) return signedOut();
+			const items = inboxItems();
+			const count = Object.fromEntries(
+				inboxTabs.map((t) => [t, items.filter((i) => i.tab === t).length]),
+			) as Record<InboxTab, number>;
+			const byType = Object.fromEntries(
+				inboxTypes.map((k) => [
+					k,
+					items.filter((i) => i.tab === "needs_you" && i.type === k).length,
+				]),
+			) as Record<InboxType, number>;
+			return json(200, {
+				...count,
+				needs_you_by_type: byType,
+			} satisfies InboxCount);
 		},
 	],
 	[

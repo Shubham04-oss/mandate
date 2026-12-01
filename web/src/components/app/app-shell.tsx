@@ -142,20 +142,16 @@ type RailItem = {
 type Place = RailItem & { to: NonNullable<RailItem["to"]> };
 
 /**
- * The places at the top of the sidebar. Needs you is the only count: the asks the person can
- * decide, the questions waiting on them and the browsers handed to them, as its You tab lists them.
+ * The places at the top of the sidebar. Needs you is the only count: the core's inbox count of
+ * what needs the person, as its Needs you tab lists it.
  */
-export const places = (
-	waiting: number,
-	asked: number,
-	handed: number,
-): Place[] => [
+export const places = (needsYou: number): Place[] => [
 	{ label: "Home", icon: "home", to: "/", exact: true },
 	{
 		label: "Needs you",
 		icon: "shield-check",
 		to: "/needs-you",
-		count: waiting + asked + handed,
+		count: needsYou,
 	},
 	{ label: "Chats", icon: "chat", to: "/agent/chats" },
 	{ label: "Activity", icon: "activity", to: "/activity" },
@@ -786,10 +782,11 @@ function RailAccount({
 // The app frame: a rail (narrow, or widened with labels) and a header on the surround colour, the canvas below them.
 // The header is as tall as the rail is wide, so the frame reads evenly on both sides.
 export function AppShell({ children }: { children: ReactNode }) {
-	const { me, pending, asking, handoffs, agents } = appRoute.useLoaderData();
+	const { me, pending, inbox, asking, handoffs, agents } =
+		appRoute.useLoaderData();
 	useLiveRefresh();
 	const waiting = decidable(pending);
-	const items = places(waiting.length, asking.length, handoffs.length);
+	const items = places(inbox?.needs_you ?? 0);
 	const teamsPref = sidebarGroupOpen("teams", me.person.id);
 	const agentsPref = sidebarGroupOpen("agents", me.person.id);
 	const teamsOpen = usePref(teamsPref);

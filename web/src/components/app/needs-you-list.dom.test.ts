@@ -2,7 +2,12 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Approval, MemberRequest, PendingItem } from "#/lib/api/index.ts";
+import type {
+	Approval,
+	InboxCount,
+	InboxItem,
+	MemberRequest,
+} from "#/lib/api/index.ts";
 import type { NeedsYouTab, NeedsYouType } from "#/lib/needs-you.ts";
 
 const mocks = vi.hoisted(() => ({
@@ -15,6 +20,9 @@ const mocks = vi.hoisted(() => ({
 	invalidate: vi.fn(),
 	navigate: vi.fn(),
 	toast: vi.fn(),
+	getRequest: vi.fn(),
+	getBrowser: vi.fn(),
+	inboxList: vi.fn(),
 }));
 
 vi.mock("#/lib/api/index.ts", async (real) => {
@@ -24,11 +32,14 @@ vi.mock("#/lib/api/index.ts", async (real) => {
 		api: {
 			approvals: { approve: mocks.approve, deny: mocks.deny },
 			requests: {
+				get: mocks.getRequest,
 				answer: mocks.answer,
 				decline: mocks.decline,
 				delegate: mocks.delegate,
 			},
 			pending: { cancel: mocks.cancel },
+			browser: { get: mocks.getBrowser },
+			inbox: { list: mocks.inboxList },
 		},
 	};
 });
@@ -105,41 +116,14 @@ const request = (
 	expires_at: at(60 * 20),
 	...more,
 });
-const handoff: PendingItem = {
-	id: "tsk_1",
-	kind: "tool_task",
-	state: "waiting",
-	created_at: at(-5),
-	expires_at: at(25),
-	session: "brs_1",
-	host: "portal.acme.com",
-};
-const asked: PendingItem = {
-	id: "req_sent",
-	kind: "member_request",
-	state: "waiting",
-	created_at: at(-30),
-	expires_at: at(60 * 23),
-};
 const sent = request("req_sent", {
 	from: { id: "ada", name: "Ada" },
 	to: { id: "kenji", name: "Kenji" },
 	question: "Has legal signed off?",
 	created_at: at(-30),
 });
-
-/** One of each: three that need you, three only for your information. */
-const everything = {
-	approvals: [
-		approval("apv_1"),
-		approval("apv_theirs", {
-			can_decide: false,
-			requested_by: { id: "ada", name: "Ada", email: null },
-			requested_at: at(-40),
-		}),
-	],
-	pending: [handoff, asked],
-	inbox: [
+const requests = new Map(
+	[
 		request("req_in"),
 		request("req_drafting", {
 			state: "working",
@@ -147,9 +131,93 @@ const everything = {
 			created_at: at(-20),
 			conversation: "cnv_draft",
 		}),
-	],
-	sent: [sent],
-};
+		sent,
+	].map((r) => [r.id, r]),
+);
+
+const inbox = (
+	id: string,
+	more: Partial<InboxItem> & Pick<InboxItem, "summary">,
+): InboxItem => ({
+	id,
+	type: id.split(":")[0] as InboxItem["type"],
+	tab: "needs_you",
+	created_at: at(-1),
+	expires_at: at(55),
+	agent: { id: "agt_support", name: "Support bot" },
+	owner: null,
+	team: null,
+	tool: null,
+	grant: null,
+	link: null,
+	resolution: null,
+	...more,
+});
+
+/** The core's inbox, as `/v1/inbox` lists it: three that need you, three for your information. */
+const everything: InboxItem[] = [
+	inbox("approval:apv_1", {
+		summary: "Approve web.submit_form",
+		tool: "web.submit_form",
+		link: "/approvals/apv_1",
+	}),
+	inbox("handoff:tsk_1", {
+		summary: "Your agent handed you the browser",
+		created_at: at(-5),
+		expires_at: at(25),
+		agent: { id: "agt_ada", name: "Atlas" },
+		link: "/browser/brs_1",
+	}),
+	inbox("question:req_in", {
+		summary: "A teammate asked you a question",
+		created_at: at(-10),
+		expires_at: at(60 * 20),
+		agent: { id: "agt_priya", name: "Priya's agent" },
+		link: "/requests/req_in",
+	}),
+	inbox("question:req_drafting", {
+		tab: "fyi",
+		summary: "Your agent is drafting an answer",
+		created_at: at(-20),
+		agent: { id: "agt_priya", name: "Priya's agent" },
+		link: "/agent/cnv_draft",
+	}),
+	inbox("question:req_sent", {
+		tab: "fyi",
+		summary: "Your agent asked a teammate a question",
+		created_at: at(-30),
+		agent: { id: "agt_ada", name: "Atlas" },
+		link: "/requests/req_sent",
+	}),
+	inbox("approval:apv_theirs", {
+		tab: "fyi",
+		summary: "Waiting for an approver: web.submit_form",
+		tool: "web.submit_form",
+		created_at: at(-40),
+	}),
+];
+const approvals = [
+	approval("apv_1"),
+	approval("apv_theirs", {
+		can_decide: false,
+		requested_by: { id: "ada", name: "Ada", email: null },
+		requested_at: at(-40),
+	}),
+];
+const count = (items: InboxItem[]): InboxCount =>
+	({
+		needs_you: items.filter((i) => i.tab === "needs_you").length,
+		fyi: items.filter((i) => i.tab === "fyi").length,
+		done: items.filter((i) => i.tab === "done").length,
+	}) as InboxCount;
+const tabs = { you: "needs_you", fyi: "fyi", done: "done" } as const;
+const chips = {
+	approvals: "approval",
+	questions: "question",
+	handoffs: "handoff",
+	runs: "run_failed",
+	grants: "grant_ending",
+} as const;
 
 let host: HTMLElement;
 let root: Root;
@@ -157,6 +225,16 @@ const onView = vi.fn();
 
 beforeEach(() => {
 	for (const f of [...Object.values(mocks), onView]) f.mockReset();
+	mocks.getRequest.mockImplementation(async (id: string) => {
+		const r = requests.get(id);
+		if (!r) throw new Error("not found");
+		return r;
+	});
+	mocks.getBrowser.mockResolvedValue({
+		state: "human",
+		host: "portal.acme.com",
+		expires_at: at(25),
+	});
 });
 
 afterEach(async () => {
@@ -164,28 +242,44 @@ afterEach(async () => {
 	host?.remove();
 });
 
+/** The page as its loader gives it: the tab's items narrowed to the chip, and the count. */
 async function show(
-	props: Partial<Omit<typeof everything, "inbox">> & {
-		inbox?: MemberRequest[] | null;
+	props: {
+		items?: InboxItem[];
+		approvals?: Approval[];
+		next?: string | null;
+		counts?: InboxCount | null;
 		tab?: NeedsYouTab;
 		type?: NeedsYouType;
 		open?: string;
 	} = {},
 ) {
+	const all = props.items ?? everything;
+	const tab = props.tab ?? "you";
 	host = document.createElement("div");
 	document.body.append(host);
 	root = createRoot(host);
 	await act(async () =>
 		root.render(
 			createElement(NeedsYouList, {
-				...everything,
-				tab: "you",
+				items: all.filter(
+					(i) =>
+						i.tab === tabs[tab] &&
+						(!props.type || i.type === chips[props.type]),
+				),
+				next: props.next ?? null,
+				counts: props.counts === undefined ? count(all) : props.counts,
+				approvals: props.approvals ?? approvals,
 				me: "ada",
 				onView,
-				...props,
+				tab,
+				...(props.type ? { type: props.type } : {}),
+				...(props.open ? { open: props.open } : {}),
 			}),
 		),
 	);
+	// the opened item's words load after it shows
+	await act(async () => {});
 }
 
 const rows = () => [...host.querySelectorAll<HTMLButtonElement>("li > button")];
@@ -198,40 +292,110 @@ const button = (text: string, within: ParentNode = host) =>
 const detail = () => host.querySelector("article");
 
 describe("the Needs you page", () => {
-	it("lists approvals, handoffs and questions that need you in one list, newest first", async () => {
+	it("lists the inbox's Needs you tab in its order, with the inbox's count", async () => {
 		await show();
+		// the inbox carries no question text: the row says what it is, the detail loads the words
 		expect(titles()).toEqual([
 			"Submit a form on help.acme.com",
 			"Your agent handed you the browser",
-			"Is the Q4 deck final?",
+			"A teammate asked you a question",
 		]);
 		const [ask, browser, question] = rows();
 		expect(ask.textContent).toContain("Priya · Support bot");
 		expect(ask.textContent).toContain("55 min left");
-		expect(browser.textContent).toContain("Your agent · portal.acme.com");
-		expect(question.textContent).toContain("Priya · Priya's agent");
+		expect(browser.textContent).toContain("Atlas");
+		expect(question.textContent).toContain("Priya's agent");
 		const tab = host.querySelector('[role=tab][aria-selected="true"]');
 		expect(tab?.textContent).toBe("Needs you3");
+		// nothing but the shown approval's words is read for the list
+		expect(mocks.getRequest).not.toHaveBeenCalled();
+		expect(mocks.getBrowser).not.toHaveBeenCalled();
+	});
+
+	it("takes the badges from the inbox's count, not from the page it shows", async () => {
+		await show({
+			counts: { needs_you: 12, fyi: 4, done: 30 } as InboxCount,
+		});
+		const badge = (id: string) =>
+			host.querySelector(`[data-tab="${id}"]`)?.textContent;
+		expect(badge("you")).toBe("Needs you12");
+		expect(badge("fyi")).toBe("For your information4");
+		// what settled needs nothing
+		expect(badge("done")).toBe("Done");
 	});
 
 	it("keeps what waits on your agent or on others under For your information only", async () => {
 		await show({ tab: "fyi" });
 		expect(titles()).toEqual([
-			"Can you send the renewal terms?",
-			"Has legal signed off?",
+			"Your agent is drafting an answer",
+			"Your agent asked a teammate a question",
 			"Submit a form on help.acme.com",
 		]);
-		expect(rows()[0].textContent).toContain("Your agent is drafting");
-		expect(rows()[1].textContent).toContain(
-			"Your agent asked Kenji · Waiting for an answer",
-		);
 		expect(rows()[2].textContent).toContain("Waiting for an approver");
-		expect(host.textContent).not.toContain("Is the Q4 deck final?");
+		// the first one opened: its question's words loaded for it alone
+		expect(mocks.getRequest).toHaveBeenCalledTimes(1);
+		expect(mocks.getRequest).toHaveBeenCalledWith("req_drafting");
+		expect(detail()?.textContent).toContain("Can you send the renewal terms?");
+		expect(detail()?.textContent).toContain("Your agent is drafting");
+	});
+
+	it("lists what settled under Done, and how it ended", async () => {
+		const settled = inbox("approval:apv_old", {
+			tab: "done",
+			summary: "web.submit_form approved",
+			tool: "web.submit_form",
+			created_at: at(-120),
+			resolution: {
+				how: "approved",
+				by: { id: "ada", name: "Ada" },
+				at: at(-90),
+			},
+		});
+		await show({ tab: "done", items: [settled] });
+		expect(titles()).toEqual(["Submit a form"]);
+		expect(rows()[0].textContent).toContain("Approved by Ada");
+		// no time left on what's over, and nothing to decide
+		expect(rows()[0].textContent).not.toContain("left");
+		expect(button("Approve", detail() ?? host)).toBeUndefined();
+		expect(detail()?.textContent).toContain("Approved by Ada");
+	});
+
+	it("shows a failed run and a grant ending in plain words, with where to go", async () => {
+		const items = [
+			inbox("run_failed:run_1", {
+				summary: "A scheduled run of your agent failed",
+				expires_at: null,
+				agent: { id: "agt_ada", name: "Atlas" },
+				link: "/agent/cnv_run",
+			}),
+			inbox("grant_ending:grt_1", {
+				summary: "Grant for web.submit_form ends soon",
+				tool: "web.submit_form",
+				created_at: at(-60),
+				expires_at: at(60 * 30),
+				link: "/?settings=tools",
+			}),
+		];
+		await show({ items });
+		expect(titles()).toEqual([
+			"A scheduled run of your agent failed",
+			"A grant ends soon: Submit a form",
+		]);
+		const link = (text: string) =>
+			[...(detail()?.querySelectorAll("a") ?? [])].find(
+				(a) => a.textContent === text,
+			);
+		expect(link("Open the conversation")?.getAttribute("href")).toBe(
+			"/agent/cnv_run",
+		);
+		await act(async () => rows()[1].click());
+		expect(detail()?.textContent).toContain("Renew it in Settings");
+		expect(link("Renew in Settings")).toBeDefined();
 	});
 
 	it("narrows the list to a type chip, and keeps tab and chip in the address", async () => {
 		await show({ type: "questions" });
-		expect(titles()).toEqual(["Is the Q4 deck final?"]);
+		expect(titles()).toEqual(["A teammate asked you a question"]);
 		expect(button("Questions")?.getAttribute("aria-pressed")).toBe("true");
 		await act(async () => button("Approvals")?.click());
 		expect(onView).toHaveBeenLastCalledWith({ type: "approvals" });
@@ -281,7 +445,12 @@ describe("the Needs you page", () => {
 			conversation: "cnv_ada",
 		});
 		mocks.approve.mockResolvedValue({ ...own, state: "approved" });
-		await show({ approvals: [own], type: "approvals" });
+		await show({
+			approvals: [own],
+			items: [
+				inbox("approval:apv_own", { summary: "Approve web.submit_form" }),
+			],
+		});
 		await act(async () => button("Approve", detail() ?? host)?.click());
 		const [text, options] = mocks.toast.mock.calls.at(-1) ?? [];
 		expect(text).toBe("Approved. Atlas will carry on.");
@@ -309,6 +478,10 @@ describe("the Needs you page", () => {
 		mocks.decline.mockResolvedValue(undefined);
 		mocks.delegate.mockResolvedValue({ conversation: "cnv_new" });
 		await show({ type: "questions" });
+		expect(mocks.getRequest).toHaveBeenCalledWith("req_in");
+		expect(detail()?.querySelector("h3")?.textContent).toBe(
+			"Is the Q4 deck final?",
+		);
 		const field = detail()?.querySelector("input") as HTMLInputElement;
 		await act(async () => {
 			Object.getOwnPropertyDescriptor(
@@ -349,17 +522,58 @@ describe("the Needs you page", () => {
 		expect(full?.getAttribute("href")).toBe("/requests/req_in");
 	});
 
-	it("links a handoff to taking over the browser", async () => {
+	it("links a handoff to taking over the browser, and names its site once it loads", async () => {
 		await show({ type: "handoffs" });
 		const take = detail()?.querySelector("a");
 		expect(take?.textContent).toBe("Take over");
 		expect(take?.getAttribute("href")).toBe("/browser/brs_1");
+		expect(mocks.getBrowser).toHaveBeenCalledWith("brs_1");
+		expect(detail()?.textContent).toContain("Your agent · portal.acme.com");
+	});
+
+	it("says when an opened question couldn't load, and tries again", async () => {
+		mocks.getRequest.mockRejectedValueOnce(new Error("down"));
+		await show({ type: "questions" });
+		expect(detail()?.querySelector("[role=alert]")?.textContent).toBe(
+			"This question couldn't be loaded.",
+		);
+		await act(async () => button("Try again", detail() ?? host)?.click());
+		await act(async () => {});
+		expect(mocks.getRequest).toHaveBeenCalledTimes(2);
+		expect(detail()?.querySelector("h3")?.textContent).toBe(
+			"Is the Q4 deck final?",
+		);
+	});
+
+	it("shows more from the next page, and says when it couldn't", async () => {
+		mocks.inboxList.mockRejectedValueOnce(new Error("down"));
+		await show({ type: "questions", next: "c1" });
+		await act(async () => button("Show more")?.click());
+		expect(mocks.inboxList).toHaveBeenLastCalledWith({
+			tab: "needs_you",
+			type: "question",
+			cursor: "c1",
+		});
+		expect(host.textContent).toContain("More couldn't be loaded.");
+		mocks.inboxList.mockResolvedValueOnce({
+			items: [
+				inbox("question:req_older", {
+					summary: "A teammate asked you a question",
+					created_at: at(-200),
+				}),
+			],
+			next: null,
+		});
+		await act(async () => button("Show more")?.click());
+		expect(rows()).toHaveLength(2);
+		expect(button("Show more")).toBeUndefined();
 	});
 
 	it("cancels your agent's question once confirmed, and says so", async () => {
 		mocks.cancel.mockResolvedValue(undefined);
 		await show({ tab: "fyi", type: "questions" });
 		await act(async () => rows()[1].click());
+		await act(async () => {});
 		expect(detail()?.textContent).toContain(
 			"Your agent picks this up again once Kenji answers",
 		);
@@ -380,7 +594,13 @@ describe("the Needs you page", () => {
 		});
 		await show({
 			approvals: [approval("apv_1"), refund],
-			type: "approvals",
+			items: [
+				everything[0],
+				inbox("approval:apv_refund", {
+					summary: "Approve web.submit_form",
+					created_at: at(-20),
+				}),
+			],
 			open: "apv_refund",
 		});
 		expect(titles()).toEqual([
@@ -420,37 +640,17 @@ describe("the Needs you page", () => {
 	});
 
 	it("says when nothing needs you, and what a chip hides", async () => {
-		await show({ approvals: [], pending: [], inbox: [], sent: [] });
+		await show({ items: [] });
 		expect(host.textContent).toContain("Nothing needs you right now.");
 		expect(detail()).toBeNull();
 		await act(async () => root.unmount());
 		host.remove();
-		await show({
-			approvals: [],
-			pending: [],
-			inbox: [],
-			sent: [],
-			type: "approvals",
-		});
-		expect(host.textContent).toContain("No approvals need you right now.");
-	});
-
-	it("says when questions couldn't load, still lists the rest, and tries again", async () => {
-		await show({ inbox: null });
-		expect(host.querySelector("[role=alert]")?.textContent).toBe(
-			"Questions for you couldn't be loaded.",
-		);
-		expect(titles()).toEqual([
-			"Submit a form on help.acme.com",
-			"Your agent handed you the browser",
-		]);
-		await act(async () => button("Try again")?.click());
-		expect(mocks.invalidate).toHaveBeenCalled();
-		// an empty list isn't claimed while a part is missing
+		await show({ items: [], type: "runs" });
+		expect(host.textContent).toContain("No failed runs need you right now.");
 		await act(async () => root.unmount());
 		host.remove();
-		await show({ approvals: [], pending: [], inbox: null, sent: [] });
-		expect(host.textContent).not.toContain("Nothing needs you right now.");
+		await show({ items: [], tab: "done" });
+		expect(host.textContent).toContain("Nothing settled this week.");
 	});
 });
 

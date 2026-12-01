@@ -26,7 +26,7 @@ const where = (p: { label: string; to: string; params?: object }) => [
 
 describe("the left sidebar", () => {
 	it("lists Home, Needs you, Chats and Activity, in that order", () => {
-		expect(places(0, 0, 0).map(where)).toEqual([
+		expect(places(0).map(where)).toEqual([
 			["Home", "/", undefined],
 			["Needs you", "/needs-you", undefined],
 			["Chats", "/agent/chats", undefined],
@@ -34,11 +34,11 @@ describe("the left sidebar", () => {
 		]);
 	});
 
-	it("counts on Needs you alone: approvals, questions and handoffs together", () => {
-		const p = places(2, 1, 3);
+	it("counts on Needs you alone, with the inbox's Needs you count", () => {
+		const p = places(6);
 		expect(p.find((x) => x.label === "Needs you")?.count).toBe(6);
 		expect(p.filter((x) => x.count)).toHaveLength(1);
-		expect(places(0, 0, 0).some((x) => x.count)).toBe(false);
+		expect(places(0).some((x) => x.count)).toBe(false);
 	});
 
 	it("shows a member only their own teams, by name", () => {

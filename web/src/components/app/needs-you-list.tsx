@@ -1,5 +1,6 @@
-import { Link, useNavigate, useRouter } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import {
+	type ReactNode,
 	type Ref,
 	useEffect,
 	useId,
@@ -14,18 +15,28 @@ import { CancelDialog, RowAction } from "#/components/app/pending-list.tsx";
 import { RequestReply } from "#/components/app/request-reply.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
-import { Button } from "#/components/ui/button.tsx";
-import type { Approval, MemberRequest, PendingItem } from "#/lib/api/index.ts";
+import { Button, buttonVariants } from "#/components/ui/button.tsx";
+import {
+	type Approval,
+	api,
+	type InboxCount,
+	type InboxItem,
+	type MemberRequest,
+} from "#/lib/api/index.ts";
 import { arrowTab, decidedLine, timeLeft } from "#/lib/approvals.ts";
 import {
-	inView,
-	type NeedsYouItem,
+	approvalOf,
+	inboxTab,
+	inboxType,
 	type NeedsYouSearch,
 	type NeedsYouTab,
 	type NeedsYouType,
-	needsYouItems,
+	questionRow,
 	rowLine,
+	sourceOf,
+	type Target,
 	tabCounts,
+	targetOf,
 } from "#/lib/needs-you.ts";
 import type { WaitingRow } from "#/lib/pending.ts";
 import {
@@ -39,6 +50,7 @@ import { nameOf } from "#/lib/requests.ts";
 const tabs: { id: NeedsYouTab; label: string }[] = [
 	{ id: "you", label: "Needs you" },
 	{ id: "fyi", label: "For your information" },
+	{ id: "done", label: "Done" },
 ];
 
 const chips: { id: NeedsYouType | undefined; label: string }[] = [
@@ -46,12 +58,16 @@ const chips: { id: NeedsYouType | undefined; label: string }[] = [
 	{ id: "approvals", label: "Approvals" },
 	{ id: "questions", label: "Questions" },
 	{ id: "handoffs", label: "Handoffs" },
+	{ id: "runs", label: "Failed runs" },
+	{ id: "grants", label: "Grants ending" },
 ];
 
 const plural: Record<NeedsYouType, string> = {
 	approvals: "approvals",
 	questions: "questions",
 	handoffs: "browser handoffs",
+	runs: "failed runs",
+	grants: "grants ending",
 };
 
 // From here up the list and the detail sit side by side; below it the detail opens on its own.
@@ -74,33 +90,43 @@ function emptyText(tab: NeedsYouTab, type?: NeedsYouType): string {
 		return type
 			? `No ${plural[type]} need you right now.`
 			: "Nothing needs you right now.";
+	if (tab === "done")
+		return type
+			? `No ${plural[type]} settled this week.`
+			: "Nothing settled this week.";
 	return type
 		? `No ${plural[type]} are waiting on others.`
 		: "Nothing is waiting on your agent or on anyone else.";
 }
 
+/** When an item became what it is: settled for done, asked otherwise. */
+const atOf = (item: InboxItem) => item.resolution?.at ?? item.created_at;
+
 /**
- * Approvals, teammates' questions and browser handoffs in one list and detail, as Approvals was:
- * what needs you, apart from what's only for your information. The details and actions are the
- * Approvals, Requests and Pending pages' own.
+ * Everything in the person's inbox, one tab at a time, in one list and detail: what needs you,
+ * what's only for your information, and what settled this week. The list is the core's
+ * `/v1/inbox`; an item's words and actions load when it opens, from the Approvals, Requests and
+ * Pending pages' own parts.
  */
 export function NeedsYouList({
+	items: firstPage,
+	next: firstNext,
+	counts,
 	approvals,
-	pending,
-	inbox,
-	sent,
 	me,
 	tab,
 	type,
 	open,
 	onView,
 }: {
-	/** Waiting approvals, from the app frame, so the count agrees with Home's. */
+	/** The tab's first page, narrowed to the chip's type. */
+	items: InboxItem[];
+	/** The cursor of the page after it, if there is one. */
+	next: string | null;
+	/** The badges, or null when they couldn't be loaded. */
+	counts: InboxCount | null;
+	/** Waiting approvals, from the app frame: an approval's detail is read from these. */
 	approvals: Approval[];
-	pending: PendingItem[];
-	/** Asked of you, or null when they couldn't be loaded. */
-	inbox: MemberRequest[] | null;
-	sent: MemberRequest[] | null;
 	/** The signed-in person's id: only the asker can open an approval's conversation. */
 	me: string;
 	tab: NeedsYouTab;
@@ -110,28 +136,63 @@ export function NeedsYouList({
 	/** Moves to another tab or chip, in the address. */
 	onView: (view: NeedsYouSearch) => void;
 }) {
-	const router = useRouter();
 	const navigate = useNavigate();
 	const [chosen, setChosen] = useState<string | null>(
-		open ? `approvals:${open}` : null,
+		open ? `approval:${open}` : null,
 	);
 	// Where the handled item was, so the next one in its place is shown once it leaves the list.
 	const [at, setAt] = useState(0);
 	const [said, setSaid] = useState("");
 	const [cancelling, setCancelling] = useState<WaitingRow | null>(null);
+	// Pages after the first, for the list the loader gave; a reload starts from the first again.
+	const [more, setMore] = useState<{
+		of: InboxItem[];
+		items: InboxItem[];
+		next: string | null;
+	} | null>(null);
+	const [loadingMore, setLoadingMore] = useState(false);
+	const [moreFailed, setMoreFailed] = useState(false);
 	// "N min left" counts down with the clock, not only when something reloads
 	const [, tick] = useReducer((n: number) => n + 1, 0);
 	useEffect(() => {
 		const t = setInterval(tick, 30_000);
 		return () => clearInterval(t);
 	}, []);
-	const items = needsYouItems({ approvals, pending, inbox, sent });
-	const counts = tabCounts(items);
-	const list = inView(items, tab, type);
+	const extra = more?.of === firstPage ? more : null;
+	const seen = new Set<string>();
+	// a repeat across pages (an item that moved while paging) shows once, where it first came
+	const list = [...firstPage, ...(extra?.items ?? [])].filter((i) => {
+		if (seen.has(i.id)) return false;
+		seen.add(i.id);
+		return true;
+	});
+	const next = extra ? extra.next : firstNext;
+	const badges = tabCounts(counts);
 	const shown =
-		list.find((i) => i.key === chosen) ??
+		list.find((i) => i.id === chosen) ??
 		list[Math.min(at, list.length - 1)] ??
 		null;
+	const showMore = async () => {
+		if (!next) return;
+		setLoadingMore(true);
+		setMoreFailed(false);
+		try {
+			const page = await api.inbox.list({
+				tab: inboxTab[tab],
+				...(type ? { type: inboxType[type] } : {}),
+				cursor: next,
+			});
+			setMore({
+				of: firstPage,
+				items: [...(extra?.items ?? []), ...page.items],
+				next: page.next,
+			});
+		} catch {
+			setMoreFailed(true);
+		} finally {
+			setLoadingMore(false);
+		}
+	};
 	const tabsId = useId();
 	const tabList = useRef<HTMLDivElement>(null);
 	const listBox = useRef<HTMLElement>(null);
@@ -139,7 +200,7 @@ export function NeedsYouList({
 	const single = useRef<HTMLDivElement>(null);
 	const wide = useWide();
 	// Below lg a picked item takes the list's place, as its own view with the way back above it.
-	const alone = !wide && shown !== null && shown.key === chosen;
+	const alone = !wide && shown !== null && shown.id === chosen;
 	const reveal = () => {
 		if (wide) return;
 		requestAnimationFrame(() => {
@@ -167,8 +228,8 @@ export function NeedsYouList({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: only a new link moves the choice
 	useEffect(() => {
 		if (!open) return;
-		setChosen(`approvals:${open}`);
-		if (list.some((i) => i.key === `approvals:${open}`)) reveal();
+		setChosen(`approval:${open}`);
+		if (list.some((i) => i.id === `approval:${open}`)) reveal();
 	}, [open]);
 	// Set once something is done: when the next item takes its place, focus goes to its heading.
 	const refocus = useRef(false);
@@ -181,16 +242,18 @@ export function NeedsYouList({
 			// nothing left to show: back to the tabs, rather than the top of the page
 			tabList.current?.querySelector<HTMLElement>('[aria-selected="true"]');
 		next?.focus();
-	}, [shown?.key]);
+	}, [shown?.id]);
 	const view = (next: { tab?: NeedsYouTab; type?: NeedsYouType }) => {
 		setChosen(null);
 		setAt(0);
+		setMore(null);
+		setMoreFailed(false);
 		refocus.current = false;
 		const t = "tab" in next ? next.tab : tab;
 		const ty = "type" in next ? next.type : type;
 		onView({
 			...(ty ? { type: ty } : {}),
-			...(t === "fyi" ? { view: "fyi" } : {}),
+			...(t === "fyi" || t === "done" ? { view: t } : {}),
 		});
 	};
 	// Success is said where the person looks, since the item leaves the list on the reload.
@@ -212,32 +275,17 @@ export function NeedsYouList({
 		refocus.current = true;
 	};
 
-	const shownDetail =
-		shown?.type === "approvals" ? (
-			<AskDetail
-				key={shown.key}
-				ref={detail}
-				approval={shown.approval}
-				mine={shown.approval.requested_by.id === me}
-				onDecided={(_, approved) =>
-					done(
-						decidedLine(shown.approval, approved),
-						// the core opens a conversation only to the one who asked in it
-						shown.approval.requested_by.id === me
-							? shown.approval.conversation
-							: null,
-					)
-				}
-			/>
-		) : shown ? (
-			<WaitingDetail
-				key={shown.key}
-				ref={detail}
-				item={shown}
-				onDone={done}
-				onCancel={setCancelling}
-			/>
-		) : null;
+	const shownDetail = shown ? (
+		<ItemDetail
+			key={shown.id}
+			ref={detail}
+			item={shown}
+			approval={approvalOf(shown, approvals)}
+			me={me}
+			onDone={done}
+			onCancel={setCancelling}
+		/>
+	) : null;
 
 	return (
 		<div className="flex flex-1 flex-col gap-4 p-3 sm:p-5 lg:flex-row lg:items-start">
@@ -281,14 +329,15 @@ export function NeedsYouList({
 							aria-controls={`${tabsId}-panel`}
 							tabIndex={t.id === tab ? 0 : -1}
 							onClick={() => view({ tab: t.id })}
-							className={`flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border-0 px-3 font-label text-ui transition-[background-color,color,box-shadow] duration-140 ease-finish ${t.id === tab ? "bg-raised text-foreground shadow-raised" : "bg-transparent text-muted-foreground hover:text-foreground"}`}
+							className={`flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border-0 px-2.5 font-label text-ui transition-[background-color,color,box-shadow] duration-140 ease-finish ${t.id === tab ? "bg-raised text-foreground shadow-raised" : "bg-transparent text-muted-foreground hover:text-foreground"}`}
 						>
 							{t.label}
-							{counts[t.id] ? (
+							{/* what settled needs nothing, so Done has no badge */}
+							{t.id !== "done" && badges[t.id] ? (
 								<span
 									className={`grid h-4 min-w-4 place-items-center rounded-full px-1 text-micro tabular-nums leading-none ${t.id === "you" ? "bg-gold-solid text-gold-ink" : "bg-state-selected text-soft-foreground"}`}
 								>
-									{counts[t.id]}
+									{badges[t.id]}
 								</span>
 							) : null}
 						</button>
@@ -313,35 +362,20 @@ export function NeedsYouList({
 					id={`${tabsId}-panel`}
 					aria-labelledby={`${tabsId}-${tab}`}
 				>
-					{inbox === null ? (
-						<div className="flex flex-wrap items-center gap-2 px-3 pt-1 pb-2">
-							<p role="alert" className="m-0 text-meta text-muted-foreground">
-								Questions for you couldn't be loaded.
-							</p>
-							<Button
-								size="xs"
-								variant="outline"
-								onClick={() => router.invalidate()}
-							>
-								Try again
-							</Button>
-						</div>
-					) : null}
 					{list.length === 0 ? (
-						inbox === null ? null : (
-							<p className="m-0 px-3 py-4 text-muted-foreground text-ui">
-								{emptyText(tab, type)}
-							</p>
-						)
+						<p className="m-0 px-3 py-4 text-muted-foreground text-ui">
+							{emptyText(tab, type)}
+						</p>
 					) : (
 						<ul className="m-0 flex list-none flex-col gap-0.5 p-0">
 							{list.map((item, i) => (
-								<li key={item.key}>
+								<li key={item.id}>
 									<ItemRow
 										item={item}
-										on={item.key === shown?.key}
+										approval={approvalOf(item, approvals)}
+										on={item.id === shown?.id}
 										onPick={() => {
-											setChosen(item.key);
+											setChosen(item.id);
 											setAt(i);
 											refocus.current = false;
 											reveal();
@@ -351,6 +385,23 @@ export function NeedsYouList({
 							))}
 						</ul>
 					)}
+					{next ? (
+						<div className="flex flex-wrap items-center gap-2 px-3 pt-2">
+							<Button
+								size="xs"
+								variant="outline"
+								disabled={loadingMore}
+								onClick={() => void showMore()}
+							>
+								Show more
+							</Button>
+							{moreFailed ? (
+								<p role="alert" className="m-0 text-meta text-muted-foreground">
+									More couldn't be loaded. Try again.
+								</p>
+							) : null}
+						</div>
+					) : null}
 				</div>
 			</section>
 			{/* outlives the item it came from, and the list it sat in, so what was done is still announced */}
@@ -376,19 +427,21 @@ export function NeedsYouList({
 	);
 }
 
-/** One item in the list: what it's for, who asked through which agent and when, and its time left. */
+/** One item in the list: what it's for, who it's from and when, and its time left. */
 function ItemRow({
 	item,
+	approval,
 	on,
 	onPick,
 }: {
-	item: NeedsYouItem;
+	item: InboxItem;
+	approval: Approval | null;
 	on: boolean;
 	onPick: () => void;
 }) {
 	const timeFormat = usePref(clock);
-	const line = rowLine(item);
-	const detail = [line.who, line.status, formatWhen(item.at, timeFormat)]
+	const line = rowLine(item, approval);
+	const detail = [line.who, line.status, formatWhen(atOf(item), timeFormat)]
 		.filter(Boolean)
 		.join(" · ");
 	return (
@@ -401,7 +454,13 @@ function ItemRow({
 		>
 			{/* gold only where the person is the one who has to act */}
 			<StatusMark
-				mark={item.tab === "you" ? "needs-you" : "working"}
+				mark={
+					item.tab === "needs_you"
+						? "needs-you"
+						: item.tab === "done"
+							? "done"
+							: "working"
+				}
 				size={18}
 				className="flex-none"
 			/>
@@ -413,10 +472,286 @@ function ItemRow({
 					{detail}
 				</span>
 			</span>
-			<span className="flex-none text-meta text-muted-foreground tabular-nums">
-				{timeLeft(line.expires_at)}
-			</span>
+			{line.expires_at ? (
+				<span className="flex-none text-meta text-muted-foreground tabular-nums">
+					{timeLeft(line.expires_at)}
+				</span>
+			) : null}
 		</button>
+	);
+}
+
+type DetailProps = {
+	ref?: Ref<HTMLElement>;
+	item: InboxItem;
+	onDone: (outcome: string, conversation?: string | null) => void;
+	onCancel: (row: WaitingRow) => void;
+};
+
+/**
+ * The chosen item in full. The inbox holds no words, so they load here, for this item only: an
+ * approval from the app frame's waiting approvals, a question from its request, a handoff's site
+ * from its browser. What settled, or has no detail of its own, shows what the inbox says and where
+ * to go.
+ */
+function ItemDetail({
+	approval,
+	me,
+	...props
+}: DetailProps & { approval: Approval | null; me: string }) {
+	const { item, onDone, ref } = props;
+	if (item.tab !== "done") {
+		if (approval?.state === "pending")
+			return (
+				<AskDetail
+					ref={ref}
+					approval={approval}
+					mine={approval.requested_by.id === me}
+					onDecided={(_, approved) =>
+						onDone(
+							decidedLine(approval, approved),
+							// the core opens a conversation only to the one who asked in it
+							approval.requested_by.id === me ? approval.conversation : null,
+						)
+					}
+				/>
+			);
+		if (item.type === "question") return <QuestionDetail {...props} me={me} />;
+		if (item.type === "handoff") return <HandoffDetail {...props} />;
+	}
+	return <InfoDetail ref={ref} item={item} />;
+}
+
+/** A question, read from its request when it opens. */
+function QuestionDetail({ me, ...props }: DetailProps & { me: string }) {
+	const { item, ref } = props;
+	const [request, setRequest] = useState<MemberRequest | null>(null);
+	const [failed, setFailed] = useState(false);
+	const [attempt, retry] = useReducer((n: number) => n + 1, 0);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a retry loads it again
+	useEffect(() => {
+		let live = true;
+		setFailed(false);
+		api.requests.get(sourceOf(item)).then(
+			(r) => live && setRequest(r),
+			() => live && setFailed(true),
+		);
+		return () => {
+			live = false;
+		};
+	}, [item.id, attempt]);
+	const row = request ? questionRow(request, me) : null;
+	if (request && row)
+		return <WaitingDetail {...props} row={row} request={request} />;
+	// settled since the list loaded: what the inbox says
+	if (request) return <InfoDetail ref={ref} item={item} />;
+	return (
+		<Shell ref={ref} item={item} title={rowLine(item).title}>
+			{failed ? (
+				<div className="flex flex-wrap items-center gap-2">
+					<p role="alert" className="m-0 text-body text-soft-foreground">
+						This question couldn't be loaded.
+					</p>
+					<Button size="xs" variant="outline" onClick={retry}>
+						Try again
+					</Button>
+				</div>
+			) : (
+				<p className="m-0 text-body text-muted-foreground">Loading…</p>
+			)}
+		</Shell>
+	);
+}
+
+/** A browser handed to you: its one action is at hand at once, and its site loads when it opens. */
+function HandoffDetail(props: DetailProps) {
+	const target = targetOf(props.item.link);
+	const session = target?.to === "browser" ? target.id : null;
+	const [host, setHost] = useState<string | null>(null);
+	useEffect(() => {
+		if (!session) return;
+		let live = true;
+		// the site is only a nicer line: without it the handoff still opens
+		api.browser.get(session).then(
+			(b) => live && setHost(b.host),
+			() => {},
+		);
+		return () => {
+			live = false;
+		};
+	}, [session]);
+	if (!session) return <InfoDetail ref={props.ref} item={props.item} />;
+	const row: WaitingRow = {
+		id: sourceOf(props.item),
+		kind: "Browser",
+		title: props.item.summary,
+		who: host || "A site",
+		name: host || "a site",
+		status: "",
+		expires_at: props.item.expires_at ?? "",
+		action: { to: "browser", session },
+	};
+	return <WaitingDetail {...props} row={row} request={null} />;
+}
+
+/** Who a waiting row is from, as the Needs you page has always said it. */
+function waitingWho(row: WaitingRow, r: MemberRequest | null): string {
+	if (row.kind === "Browser") return `Your agent · ${row.who}`;
+	if (row.action.to === "cancel")
+		return `Your agent asked ${row.name || "a teammate"}`;
+	return r ? `${nameOf(r.from)} · ${nameOf(r.agent, "an agent")}` : row.who;
+}
+
+/** The detail's frame: who and when, the time left, and the title it is focused by. */
+function Shell({
+	ref,
+	item,
+	title,
+	who,
+	status,
+	children,
+}: {
+	ref?: Ref<HTMLElement>;
+	item: InboxItem;
+	title: string;
+	who?: string;
+	status?: string;
+	children: ReactNode;
+}) {
+	const timeFormat = usePref(clock);
+	const line = rowLine(item);
+	const expires = line.expires_at;
+	return (
+		<article
+			ref={ref}
+			aria-label={title}
+			className="rim flex min-w-0 flex-1 flex-col gap-6 rounded-window bg-raised p-5 sm:p-7"
+		>
+			<header className="flex flex-col gap-4">
+				<div className="flex items-center gap-3">
+					<div className="flex min-w-0 flex-1 flex-col">
+						<span className="truncate font-label text-foreground text-ui">
+							{who ?? line.who}
+						</span>
+						<span className="truncate text-meta text-muted-foreground tabular-nums">
+							{[status ?? line.status, formatWhen(atOf(item), timeFormat)]
+								.filter(Boolean)
+								.join(" · ")}
+						</span>
+					</div>
+					{expires ? (
+						<span
+							className={`inline-flex h-[22px] flex-none items-center gap-1 rounded-full px-2 font-label text-meta tabular-nums leading-none ${item.tab === "needs_you" ? "bg-gold-soft text-foreground shadow-ring-gold" : "bg-state-selected text-soft-foreground shadow-hair"}`}
+						>
+							{timeLeft(expires)}
+						</span>
+					) : null}
+				</div>
+				{/* focused after something is done brings this item into the last one's place */}
+				<h3
+					tabIndex={-1}
+					className="m-0 whitespace-pre-wrap text-title [overflow-wrap:anywhere]"
+				>
+					{title}
+				</h3>
+			</header>
+			<section className="flex flex-col gap-3 border-border border-t pt-5">
+				{children}
+			</section>
+		</article>
+	);
+}
+
+/** What each type says beyond its title, and its way onward. */
+const infoNotes: Partial<Record<InboxItem["type"], string>> = {
+	run_failed:
+		"It runs again at its next time. Open the run to see where it stopped.",
+	grant_ending:
+		"When it ends, the agent can no longer use this tool. Renew it in Settings to keep it.",
+};
+
+const targetLabel: Record<Target["to"], string> = {
+	conversation: "Open the conversation",
+	request: "Open the request",
+	browser: "Open the browser",
+	activity: "Open Activity",
+	tools: "Renew in Settings",
+};
+
+/** Where an item is handled, as a link the router knows. */
+function TargetLink({ target }: { target: Target }) {
+	const className = buttonVariants({ size: "xs", variant: "outline" });
+	const label = targetLabel[target.to];
+	switch (target.to) {
+		case "conversation":
+			return (
+				<Link
+					to="/agent/$conversationId"
+					params={{ conversationId: target.id }}
+					className={className}
+				>
+					{label}
+				</Link>
+			);
+		case "request":
+			return (
+				<Link
+					to="/requests/$requestId"
+					params={{ requestId: target.id }}
+					className={className}
+				>
+					{label}
+				</Link>
+			);
+		case "browser":
+			return (
+				<Link
+					to="/browser/$sessionId"
+					params={{ sessionId: target.id }}
+					className={className}
+				>
+					{label}
+				</Link>
+			);
+		case "activity":
+			return (
+				<Link to="/activity" className={className}>
+					{label}
+				</Link>
+			);
+		case "tools":
+			return (
+				<Link to="/" search={{ settings: "tools" }} className={className}>
+					{label}
+				</Link>
+			);
+	}
+}
+
+/** An item with no detail of its own, or one that settled: what the inbox says, and where to go. */
+function InfoDetail({
+	ref,
+	item,
+}: {
+	ref?: Ref<HTMLElement>;
+	item: InboxItem;
+}) {
+	const line = rowLine(item);
+	// a settled browser is gone; its link would open nothing
+	const target =
+		item.type === "handoff" && item.tab === "done" ? null : targetOf(item.link);
+	const note = item.tab === "done" ? "" : (infoNotes[item.type] ?? "");
+	return (
+		<Shell ref={ref} item={item} title={line.title}>
+			{note ? (
+				<p className="m-0 text-body text-soft-foreground">{note}</p>
+			) : null}
+			{target ? (
+				<div>
+					<TargetLink target={target} />
+				</div>
+			) : null}
+		</Shell>
 	);
 }
 
@@ -427,19 +762,15 @@ function ItemRow({
 function WaitingDetail({
 	ref,
 	item,
+	row,
+	request: r,
 	onDone,
 	onCancel,
-}: {
-	ref?: Ref<HTMLElement>;
-	item: Extract<NeedsYouItem, { type: "questions" | "handoffs" }>;
-	onDone: (outcome: string) => void;
-	onCancel: (row: WaitingRow) => void;
-}) {
-	const timeFormat = usePref(clock);
-	const { row, request: r } = item;
-	const line = rowLine(item);
+}: DetailProps & { row: WaitingRow; request: MemberRequest | null }) {
 	const answerable =
-		item.tab === "you" && r?.state === "waiting" && row.action.to === "request";
+		item.tab === "needs_you" &&
+		r?.state === "waiting" &&
+		row.action.to === "request";
 	const note =
 		row.action.to === "cancel"
 			? `Your agent picks this up again once ${row.name || "your teammate"} answers, and tells you in the chat it came from.`
@@ -447,39 +778,15 @@ function WaitingDetail({
 				? "Your agent is drafting an answer. Nothing is sent until you approve the exact words."
 				: "";
 	return (
-		<article
+		<Shell
 			ref={ref}
-			aria-label={line.title}
-			className="rim flex min-w-0 flex-1 flex-col gap-6 rounded-window bg-raised p-5 sm:p-7"
+			item={item}
+			title={row.title}
+			who={waitingWho(row, r)}
+			status={row.status}
 		>
-			<header className="flex flex-col gap-4">
-				<div className="flex items-center gap-3">
-					<div className="flex min-w-0 flex-1 flex-col">
-						<span className="truncate font-label text-foreground text-ui">
-							{line.who}
-						</span>
-						<span className="truncate text-meta text-muted-foreground tabular-nums">
-							{[line.status, formatWhen(item.at, timeFormat)]
-								.filter(Boolean)
-								.join(" · ")}
-						</span>
-					</div>
-					<span
-						className={`inline-flex h-[22px] flex-none items-center gap-1 rounded-full px-2 font-label text-meta tabular-nums leading-none ${item.tab === "you" ? "bg-gold-soft text-foreground shadow-ring-gold" : "bg-state-selected text-soft-foreground shadow-hair"}`}
-					>
-						{timeLeft(line.expires_at)}
-					</span>
-				</div>
-				{/* focused after something is done brings this item into the last one's place */}
-				<h3
-					tabIndex={-1}
-					className="m-0 whitespace-pre-wrap text-title [overflow-wrap:anywhere]"
-				>
-					{line.title}
-				</h3>
-			</header>
 			{answerable && r ? (
-				<section className="flex flex-col gap-3 border-border border-t pt-5">
+				<>
 					<RequestReply request={r} onDone={onDone} />
 					{/* answering the whole thread, or at length, is on the request's own page */}
 					<Link
@@ -490,17 +797,17 @@ function WaitingDetail({
 					>
 						Open the full request
 					</Link>
-				</section>
+				</>
 			) : (
-				<section className="flex flex-col gap-3 border-border border-t pt-5">
+				<>
 					{note ? (
 						<p className="m-0 text-body text-soft-foreground">{note}</p>
 					) : null}
 					<div>
 						<RowAction row={row} onCancel={onCancel} />
 					</div>
-				</section>
+				</>
 			)}
-		</article>
+		</Shell>
 	);
 }

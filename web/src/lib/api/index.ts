@@ -234,6 +234,47 @@ export type PendingItem = {
 	host?: string | null;
 };
 
+/** What an inbox item is (core/src/api/inbox.rs `Kind`); `standing_suggestion` is reserved. */
+export type InboxType =
+	| "approval"
+	| "question"
+	| "handoff"
+	| "run_blocked"
+	| "run_failed"
+	| "grant_ending"
+	| "standing_suggestion";
+export type InboxTab = "needs_you" | "fyi" | "done";
+/**
+ * One thing in the person's inbox (core/src/api/inbox.rs `view`). It carries ids, tool names and a
+ * summary only, never a question's words or an approval's arguments: those load when it opens.
+ */
+export type InboxItem = {
+	/** `{type}:{id of the approval, request, task, run or grant}`. */
+	id: string;
+	type: InboxType;
+	tab: InboxTab;
+	created_at: string;
+	expires_at: string | null;
+	agent: { id: string; name: string } | null;
+	owner: { id: string; name: string } | null;
+	team: { id: string; name: string } | null;
+	summary: string;
+	tool: string | null;
+	grant: string | null;
+	/** Where it is handled, as an app path. */
+	link: string | null;
+	/** How a `done` item settled; null while it is open. */
+	resolution: {
+		how: string;
+		by: { id: string; name: string } | null;
+		at: string | null;
+	} | null;
+};
+/** The inbox's badges, over exactly what `/v1/inbox` lists. */
+export type InboxCount = Record<InboxTab, number> & {
+	needs_you_by_type: Record<InboxType, number>;
+};
+
 /** A conversation with the person's own agent (core/src/api/conversations.rs). */
 /** `expired`: it waited for an OK nobody gave in time; Stop ends it. */
 export type ConversationState =
@@ -980,6 +1021,12 @@ export const api = {
 			),
 	},
 	/** What the person's agent is waiting on: its questions to teammates and browser handoffs. */
+	/** Everything that needs the person, one tab at a time, newest first (ORY-184). */
+	inbox: {
+		list: (q: { tab?: InboxTab; type?: InboxType; cursor?: string } = {}) =>
+			call<Page<InboxItem>>("GET", `/v1/inbox${query(q)}`),
+		count: () => call<InboxCount>("GET", "/v1/inbox/count"),
+	},
 	pending: {
 		list: () => call<{ items: PendingItem[] }>("GET", "/v1/pending"),
 		/** The asker takes back a question that's still open; 409 `conflict` once settled. */

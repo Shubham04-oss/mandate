@@ -22,7 +22,6 @@ import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { ownAgent } from "#/lib/agent-name.ts";
 import { api } from "#/lib/api/index.ts";
 import { brand } from "#/lib/brand.ts";
-import { inView, needsYouItems } from "#/lib/needs-you.ts";
 import {
 	homeScope,
 	lastVisit,
@@ -42,24 +41,14 @@ export const Route = createFileRoute("/_app/")({
 	ssr: false,
 	// ponytail: the newest page of activity (50 rows) and of chats; counts reach no further back.
 	loader: keepOnFailedRefresh(async () => {
-		const [activity, conversations, agents, pending, inbox, sent] =
-			await Promise.all([
-				api.activity(),
-				orNull(api.conversations.list().then((r) => r.items)),
-				orNull(api.agents().then((r) => r.items)),
-				// what waits on you, merged as the Needs you page merges it
-				orNull(api.pending.list().then((r) => r.items)),
-				orNull(api.requests.list("inbox").then((r) => r.requests)),
-				orNull(api.requests.list("sent").then((r) => r.requests)),
-			]);
-		return {
-			activity: activity.items,
-			conversations,
-			agents,
-			pending,
-			inbox,
-			sent,
-		};
+		const [activity, conversations, agents, needsYou] = await Promise.all([
+			api.activity(),
+			orNull(api.conversations.list().then((r) => r.items)),
+			orNull(api.agents().then((r) => r.items)),
+			// what waits on you: the first page of the inbox's Needs you tab, as that page lists it
+			orNull(api.inbox.list({ tab: "needs_you" }).then((r) => r.items)),
+		]);
+		return { activity: activity.items, conversations, agents, needsYou };
 	}),
 	pendingComponent: HomeLoading,
 	errorComponent: PageError,
@@ -71,9 +60,8 @@ export const Route = createFileRoute("/_app/")({
  * looked. Owners and admins can switch every card to the whole org's day.
  */
 function Home() {
-	const { activity, conversations, agents, pending, inbox, sent } =
-		Route.useLoaderData();
-	const { pending: approvals, me } = appRoute.useLoaderData();
+	const { activity, conversations, agents, needsYou } = Route.useLoaderData();
+	const { pending: approvals, inbox: counts, me } = appRoute.useLoaderData();
 	const chosen = usePref(homeScope);
 	// the core shows members only their own and their teams' bots, so only admins get the switch
 	const scope = me.is_admin ? chosen : "me";
@@ -83,10 +71,6 @@ function Home() {
 	const askInput = useRef<HTMLInputElement>(null);
 
 	const agent = ownAgent(agents ?? [], me.person.id)?.name ?? "Your agent";
-	const needsYou =
-		pending === null
-			? null
-			: inView(needsYouItems({ approvals, pending, inbox, sent }), "you");
 	const scoped = inScope(activity, scope, me.person.id);
 	const now = new Date();
 
@@ -107,6 +91,8 @@ function Home() {
 				<div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
 					<NeedsYouCard
 						items={needsYou}
+						count={counts?.needs_you}
+						approvals={approvals}
 						orgWaiting={scope === "org" ? orgWaiting(activity) : undefined}
 					/>
 					<WorkingNow conversations={conversations} agent={agent} />

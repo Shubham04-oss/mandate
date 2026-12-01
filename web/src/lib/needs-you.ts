@@ -1,162 +1,206 @@
-import { agentName, describeApproval } from "#/lib/activity.ts";
-import type { Approval, MemberRequest, PendingItem } from "#/lib/api/index.ts";
+import { agentName, describeApproval, phrase } from "#/lib/activity.ts";
+import type {
+	Approval,
+	InboxCount,
+	InboxItem,
+	InboxTab,
+	InboxType,
+	MemberRequest,
+} from "#/lib/api/index.ts";
 import { type WaitingRow, waitingRows } from "#/lib/pending.ts";
-import { nameOf } from "#/lib/requests.ts";
 
 /** The type chips; none chosen is All. */
-export type NeedsYouType = "approvals" | "questions" | "handoffs";
-/** What waits on the person themself, and what's only for their information. */
-export type NeedsYouTab = "you" | "fyi";
+export type NeedsYouType =
+	| "approvals"
+	| "questions"
+	| "handoffs"
+	| "runs"
+	| "grants";
+/** What waits on the person themself, what's only for their information, and what settled. */
+export type NeedsYouTab = "you" | "fyi" | "done";
 /**
- * `view=fyi` rather than `tab`, which the app frame keeps for the side panel's tabs. `open` is the
+ * `view` rather than `tab`, which the app frame keeps for the side panel's tabs. `open` is the
  * approval a channel card's link names (`/approvals/{id}`).
  */
 export type NeedsYouSearch = {
 	type?: NeedsYouType;
-	view?: "fyi";
+	view?: "fyi" | "done";
 	open?: string;
 };
 
-const types: NeedsYouType[] = ["approvals", "questions", "handoffs"];
+/** Each chip's type in the core's inbox. */
+export const inboxType: Record<NeedsYouType, InboxType> = {
+	approvals: "approval",
+	questions: "question",
+	handoffs: "handoff",
+	runs: "run_failed",
+	grants: "grant_ending",
+};
+export const inboxTab: Record<NeedsYouTab, InboxTab> = {
+	you: "needs_you",
+	fyi: "fyi",
+	done: "done",
+};
+
+/** The chip an inbox item falls under; none for a type the page doesn't know yet. */
+export const chipOf = (type: InboxType): NeedsYouType | undefined =>
+	(Object.keys(inboxType) as NeedsYouType[]).find((c) => inboxType[c] === type);
+
+const types = Object.keys(inboxType) as NeedsYouType[];
 
 // the core's ids: letters, digits, `-` and `_` (a UUID for an approval)
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 
-/** The page's address: a known type chip and the second tab; anything else opens the whole list. */
+/** The page's address: a known type chip and tab; anything else opens the whole list. */
 export function readNeedsYouSearch(
 	search: Record<string, unknown>,
 ): NeedsYouSearch {
 	const type = types.find((t) => t === search.type);
 	const open = typeof search.open === "string" ? search.open : "";
+	const view =
+		search.view === "fyi" || search.view === "done" ? search.view : undefined;
 	return {
 		...(type ? { type } : {}),
-		...(search.view === "fyi" ? { view: "fyi" as const } : {}),
+		...(view ? { view } : {}),
 		...(ID.test(open) ? { open } : {}),
 	};
 }
 
-/** One row of the page: an approval, or one of the pending page's rows with its request. */
-export type NeedsYouItem = { key: string; tab: NeedsYouTab; at: string } & (
-	| { type: "approvals"; approval: Approval }
-	| {
-			type: "questions" | "handoffs";
-			row: WaitingRow;
-			/** The question's words and asker; null for a handoff, or when the box didn't load. */
-			request: MemberRequest | null;
-	  }
-);
+/** The item's own id: the approval's, request's, browser task's, run's or grant's. */
+export const sourceOf = (item: InboxItem) =>
+	item.id.slice(item.id.indexOf(":") + 1);
 
-/**
- * Everything waiting, from the three endpoints, newest first and each once (Step C's core
- * `/v1/inbox` replaces this). Approvals you can decide, questions to answer and browsers handed to
- * you need you; your own asks waiting on approvers, drafts your agent is writing and questions it
- * asked teammates are for your information. Which pending items wait on whom is `waitingRows`'s.
- */
-export function needsYouItems({
-	approvals,
-	pending,
-	inbox,
-	sent,
-}: {
-	/** Waiting approvals, as the app frame loads them for Home's count. */
-	approvals: Approval[];
-	pending: PendingItem[];
-	/** Asked of you, or null when they couldn't be loaded. */
-	inbox: MemberRequest[] | null;
-	sent: MemberRequest[] | null;
-}): NeedsYouItem[] {
-	const { you, agent } = waitingRows({ pending, inbox, sent });
-	const asked = new Map(pending.map((p) => [p.id, p.created_at]));
-	// the inbox's ids and the sent box's never meet: the core refuses asking yourself
-	const words = new Map(
-		[...(sent ?? []), ...(inbox ?? [])].map((r) => [r.id, r]),
-	);
-	const fromRow =
-		(tab: NeedsYouTab) =>
-		(row: WaitingRow): NeedsYouItem => {
-			const type = row.kind === "Browser" ? "handoffs" : "questions";
-			const request = type === "questions" ? (words.get(row.id) ?? null) : null;
-			return {
-				key: `${type}:${row.id}`,
-				tab,
-				at: asked.get(row.id) ?? request?.created_at ?? row.expires_at,
-				type,
-				row,
-				request,
-			};
-		};
-	const all: NeedsYouItem[] = [
-		...approvals
-			.filter((a) => a.state === "pending")
-			.map(
-				(a): NeedsYouItem => ({
-					key: `approvals:${a.id}`,
-					tab: a.can_decide ? "you" : "fyi",
-					at: a.requested_at,
-					type: "approvals",
-					approval: a,
-				}),
-			),
-		...you.map(fromRow("you")),
-		...agent.map(fromRow("fyi")),
-	];
-	// a repeat in one endpoint's list (a refresh racing a page) shows once, where it first came
-	const seen = new Set<string>();
-	return all
-		.filter((i) => {
-			if (seen.has(i.key)) return false;
-			seen.add(i.key);
-			return true;
-		})
-		.sort(
-			(a, b) =>
-				Date.parse(b.at) - Date.parse(a.at) || a.key.localeCompare(b.key),
-		);
-}
-
-/** A tab's items, narrowed to one type when a chip is on. */
-export const inView = (
-	items: NeedsYouItem[],
-	tab: NeedsYouTab,
-	type?: NeedsYouType,
-) => items.filter((i) => i.tab === tab && (!type || i.type === type));
-
+/** The badges per tab, from `/v1/inbox/count`; none while it couldn't be loaded. */
 export const tabCounts = (
-	items: NeedsYouItem[],
+	count: InboxCount | null,
 ): Record<NeedsYouTab, number> => ({
-	you: inView(items, "you").length,
-	fyi: inView(items, "fyi").length,
+	you: count?.needs_you ?? 0,
+	fyi: count?.fyi ?? 0,
+	done: count?.done ?? 0,
 });
 
-/** A row's words: what it's for, who asked through which agent, and how it stands. */
-export function rowLine(item: NeedsYouItem): {
+/**
+ * The waiting approval an item names, from the ones the app frame already holds: the core has no
+ * one-approval read, and the inbox carries no arguments.
+ */
+export const approvalOf = (
+	item: InboxItem,
+	approvals: Approval[],
+): Approval | null =>
+	item.type === "approval"
+		? (approvals.find((a) => a.id === sourceOf(item)) ?? null)
+		: null;
+
+/** Where an item is handled, from the core's link, parsed into the app's own pages only. */
+export type Target =
+	| { to: "conversation"; id: string }
+	| { to: "request"; id: string }
+	| { to: "browser"; id: string }
+	| { to: "activity" }
+	| { to: "tools" };
+
+const targets: [RegExp, (id: string) => Target][] = [
+	[/^\/agent\/([^/?#]+)$/, (id) => ({ to: "conversation", id })],
+	[/^\/requests\/([^/?#]+)$/, (id) => ({ to: "request", id })],
+	[/^\/browser\/([^/?#]+)$/, (id) => ({ to: "browser", id })],
+];
+
+export function targetOf(link: string | null): Target | null {
+	if (link === "/activity") return { to: "activity" };
+	if (link === "/?settings=tools") return { to: "tools" };
+	for (const [re, make] of targets) {
+		const id = link?.match(re)?.[1];
+		if (id && ID.test(id)) return make(id);
+	}
+	// an approval's link comes back to this page; anything else unknown links nowhere
+	return null;
+}
+
+/** How a settled item ended, as the core names it. */
+const settledWords: Record<string, string> = {
+	approved: "Approved",
+	denied: "Denied",
+	used: "Approved and done",
+	expired: "Expired",
+	answered: "Answered",
+	declined: "Declined",
+	done: "Done",
+	failed: "Failed",
+	cancelled: "Cancelled",
+	later_run_started: "A later run started",
+	schedule_removed: "Schedule removed",
+};
+
+export function settledLine(item: InboxItem): string {
+	const r = item.resolution;
+	if (!r) return "";
+	const how = settledWords[r.how] ?? "Settled";
+	return r.by ? `${how} by ${r.by.name}` : how;
+}
+
+/** A row's words: what it's for, who it's from, and how it stands. */
+export function rowLine(
+	item: InboxItem,
+	approval: Approval | null = null,
+): {
 	title: string;
 	who: string;
 	status: string;
-	expires_at: string;
+	/** Null when it has no deadline, or has settled. */
+	expires_at: string | null;
 } {
-	if (item.type === "approvals") {
-		const a = item.approval;
+	const by = [item.agent?.name, item.team?.name].filter(Boolean).join(" · ");
+	const status =
+		item.tab === "done"
+			? settledLine(item)
+			: item.tab === "fyi" && item.type === "approval"
+				? "Waiting for an approver"
+				: "";
+	const expires_at = item.tab === "done" ? null : item.expires_at;
+	if (item.type === "approval") {
+		const wants = phrase(item.tool ?? "").wants;
 		return {
-			title: describeApproval(a),
-			who: `${a.requested_by.name} · ${agentName(a.agent)}`,
-			status: a.can_decide ? "" : "Waiting for an approver",
-			expires_at: a.expires_at,
+			title: approval ? describeApproval(approval) : wants,
+			who: approval
+				? `${approval.requested_by.name} · ${agentName(approval.agent)}`
+				: by,
+			status,
+			expires_at,
 		};
 	}
-	const { row, request: r } = item;
-	const who =
-		item.type === "handoffs"
-			? `Your agent · ${row.who}`
-			: row.action.to === "cancel"
-				? `Your agent asked ${row.name || "a teammate"}`
-				: r
-					? `${nameOf(r.from)} · ${nameOf(r.agent, "an agent")}`
-					: row.who;
-	return {
-		title: row.title,
-		who,
-		status: row.status,
-		expires_at: row.expires_at,
-	};
+	if (item.type === "grant_ending")
+		return {
+			title: `${item.tab === "done" ? "A grant ended" : "A grant ends soon"}: ${phrase(item.tool ?? "").wants}`,
+			who: by,
+			status,
+			expires_at,
+		};
+	return { title: item.summary, who: by, status, expires_at };
+}
+
+/**
+ * An opened question as a row of the Pending page, so its detail and action are today's: one asked
+ * of you, or one your agent asked a teammate (`me` is the signed-in person).
+ */
+export function questionRow(r: MemberRequest, me: string): WaitingRow | null {
+	const { you, agent } =
+		r.to.id === me
+			? waitingRows({ pending: [], inbox: [r], sent: null })
+			: waitingRows({
+					pending:
+						r.state === "waiting" || r.state === "working"
+							? [
+									{
+										id: r.id,
+										kind: "member_request",
+										state: r.state,
+										created_at: r.created_at,
+										expires_at: r.expires_at,
+									},
+								]
+							: [],
+					inbox: null,
+					sent: [r],
+				});
+	return you[0] ?? agent[0] ?? null;
 }

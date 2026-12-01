@@ -30,9 +30,11 @@ export const Route = createFileRoute("/_app")({
 	}),
 	// A lost session goes to /sign-in from the API module itself (src/lib/api/index.ts).
 	loader: keepOnFailedRefresh(async () => {
-		const [me, pending, asking, handedOver, agents] = await Promise.all([
+		const [me, pending, inbox, asking, handedOver, agents] = await Promise.all([
 			api.me(),
 			api.approvals.list("pending"),
+			// the inbox's badges, for the rail, Home and Needs you; without them no count shows
+			api.inbox.count().catch(() => null),
 			// teammates' questions for the tray and the count: a failure leaves them out rather than
 			// taking the app down
 			api.requests.list("inbox").then(
@@ -50,7 +52,14 @@ export const Route = createFileRoute("/_app")({
 				(): Agent[] => [],
 			),
 		]);
-		return { me, pending: pending.items, asking, handoffs: handedOver, agents };
+		return {
+			me,
+			pending: pending.items,
+			inbox,
+			asking,
+			handoffs: handedOver,
+			agents,
+		};
 	}),
 	errorComponent: AppUnavailable,
 	pendingComponent: AppLoading,
