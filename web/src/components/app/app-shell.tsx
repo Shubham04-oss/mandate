@@ -20,6 +20,10 @@ import {
 	useBrowserSessions,
 } from "#/components/agent/panels.tsx";
 import {
+	CommandPalette,
+	useCommandPalette,
+} from "#/components/app/command-palette.tsx";
+import {
 	HeaderActions,
 	NeedsYouAction,
 } from "#/components/app/header-actions.tsx";
@@ -137,7 +141,6 @@ type RailItem = {
 /** A page in the menu; every one is a link. */
 type Place = RailItem & { to: NonNullable<RailItem["to"]> };
 
-// ponytail: Search ⌘K joins after Activity with the palette (ORY-180).
 /**
  * The places at the top of the sidebar. Needs you is the only count: the asks the person can
  * decide, the questions waiting on them and the browsers handed to them, as its You tab lists them.
@@ -673,6 +676,7 @@ function HeaderMenu({
 	me,
 	items,
 	groups,
+	onSearch,
 	onApps,
 	onSettings,
 }: {
@@ -680,6 +684,7 @@ function HeaderMenu({
 	items: Place[];
 	/** Your teams and Agents, each under its title. */
 	groups: { label: string; items: Place[] }[];
+	onSearch: () => void;
 	onApps: () => void;
 	onSettings: () => void;
 }) {
@@ -727,6 +732,10 @@ function HeaderMenu({
 				<DropdownMenuGroup>
 					<DropdownMenuLabel>{me.org.name}</DropdownMenuLabel>
 					{items.map(row)}
+					<DropdownMenuItem onClick={onSearch}>
+						<Icon name="search" strokeWidth={1.8} />
+						Search
+					</DropdownMenuItem>
 				</DropdownMenuGroup>
 				{groups.map((g) =>
 					g.items.length ? (
@@ -879,6 +888,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 		if (!rightOpen) writePref(leftPref, false);
 	};
 	useShortcut("b", toggleSidebar);
+	const palette = useCommandPalette();
 
 	return (
 		<TooltipProvider>
@@ -923,6 +933,15 @@ export function AppShell({ children }: { children: ReactNode }) {
 						{items.map((item) => (
 							<RailButton key={item.label} item={item} expanded={expanded} />
 						))}
+						<RailButton
+							expanded={expanded}
+							item={{
+								label: "Search",
+								icon: "search",
+								onClick: () => palette.onOpenChange(true),
+								shortcut: shortcutLabel("k"),
+							}}
+						/>
 						<RailGroup
 							label={groups[0].label}
 							items={groups[0].items}
@@ -984,6 +1003,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 								me={me}
 								items={items}
 								groups={groups}
+								onSearch={() => palette.onOpenChange(true)}
 								onApps={() => showSettings("tools")}
 								onSettings={() => setSettings(true)}
 							/>
@@ -1068,6 +1088,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 				/>
 			</div>
 			<SettingsDialog section={settings} onSection={showSettings} />
+			<CommandPalette {...palette} viewer={me} />
 		</TooltipProvider>
 	);
 }

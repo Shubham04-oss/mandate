@@ -30,7 +30,6 @@ import {
 	usePref,
 	writePref,
 } from "#/lib/preferences.ts";
-import { useShortcut } from "#/lib/shortcuts.ts";
 
 const appRoute = getRouteApi("/_app");
 
@@ -82,7 +81,6 @@ function Home() {
 	const [since] = useState(() => readPref(lastVisit));
 	useEffect(() => writePref(lastVisit, new Date().toISOString()), []);
 	const askInput = useRef<HTMLInputElement>(null);
-	useShortcut("k", () => askInput.current?.focus());
 
 	const agent = ownAgent(agents ?? [], me.person.id)?.name ?? "Your agent";
 	const needsYou =

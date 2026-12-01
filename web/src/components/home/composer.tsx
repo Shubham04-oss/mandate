@@ -9,8 +9,6 @@ import {
 	InputGroupButton,
 	InputGroupInput,
 } from "#/components/ui/input-group.tsx";
-import { Kbd } from "#/components/ui/kbd.tsx";
-import { shortcutLabel } from "#/lib/shortcuts.ts";
 
 // Starters help someone new; after a few chats they're in the way.
 const STARTERS_UNDER = 3;
@@ -83,7 +81,6 @@ function AskBox({
 					className="text-read"
 				/>
 				<InputGroupAddon align="inline-end" className="gap-2.5 pr-0">
-					<Kbd className="max-sm:hidden">{shortcutLabel("k")}</Kbd>
 					<InputGroupButton
 						type="submit"
 						variant="default"
