@@ -723,6 +723,63 @@ async fn web_search_and_resolve_rank_for_the_signed_in_member() {
     assert_eq!(st, StatusCode::BAD_REQUEST);
 }
 
+/// ORY-180: an agent nobody named shows as "Atlas", so search finds it by that name; a named
+/// agent keeps its own name.
+#[tokio::test]
+#[ignore]
+async fn an_unnamed_agent_is_found_as_atlas() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let app = api_support::app(s.clone());
+    personal_agent(&s, &t, "bo-bot", "bo").await;
+    sqlx::query("update agents set name = 'Scout' where tenant_id = $1 and id = 'bo-bot'")
+        .bind(t.as_str())
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+
+    let (st, v) = web(
+        &app,
+        "GET",
+        "/v1/directory/search?q=atlas&kind=agent",
+        Some((&t, "ivy")),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    // Both are in Ivy's team, so they tie on tier; ranking order isn't what this checks.
+    let mut found = ids(&v["items"]);
+    found.sort();
+    assert_eq!(found, ["ana-shah-bot", "ivy-bot"], "{v}");
+    assert!(
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|n| n["name"] == "Atlas"),
+        "{v}"
+    );
+
+    let (_, v) = web(
+        &app,
+        "GET",
+        "/v1/directory/search?q=personal",
+        Some((&t, "ivy")),
+        None,
+    )
+    .await;
+    assert_eq!(ids(&v["items"]), Vec::<String>::new(), "{v}");
+    let (_, v) = web(
+        &app,
+        "GET",
+        "/v1/directory/search?q=scout",
+        Some((&t, "ivy")),
+        None,
+    )
+    .await;
+    assert_eq!(ids(&v["items"]), ["bo-bot"], "{v}");
+}
+
 /// A conversation `member` spoke in, in `space` if given.
 async fn spoke(t: &TenantId, conversation: Uuid, space: Option<&str>, member: &str) {
     let pool = admin_pool().await;

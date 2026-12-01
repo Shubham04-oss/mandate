@@ -29,7 +29,7 @@ pub(crate) const AGENT_JOINS: &str = "left join members om on om.tenant_id = g.t
 pub(crate) const DEFAULT_NAME: &str = "Atlas";
 /// What `ensure_personal_agent` names a new operator: a placeholder nobody chose.
 // ponytail: someone who names their agent exactly this sees "Atlas"; rows can't be backfilled (RLS).
-const PLACEHOLDER_NAME: &str = "Personal agent";
+pub(crate) const PLACEHOLDER_NAME: &str = "Personal agent";
 /// An agent name's longest, in characters.
 const MAX_NAME_CHARS: usize = 40;
 /// Renames per caller per minute.

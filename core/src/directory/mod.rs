@@ -295,6 +295,16 @@ fn like_escape(s: &str) -> String {
     out
 }
 
+/// A node's name as people see it: an agent nobody named is "Atlas" (`agents::display_name`),
+/// so searching and resolving find it by that name.
+fn shown() -> String {
+    use crate::api::agents::{DEFAULT_NAME, PLACEHOLDER_NAME};
+    format!(
+        "(case when n.kind = 'agent' and (btrim(n.name) = '' or n.name = '{PLACEHOLDER_NAME}') \
+         then '{DEFAULT_NAME}' else n.name end)"
+    )
+}
+
 /// Visible nodes whose name has a word starting with the mention's first token: never the asker,
 /// never a disabled agent, only this tenant (RLS and the filter both).
 async fn named(
@@ -304,14 +314,16 @@ async fn named(
     asker: &MemberId,
 ) -> Result<Vec<(Kind, String, String)>, StoreError> {
     let first = mention.tokens().next().unwrap_or_default();
+    let shown = shown();
+    // The asker's own agents first, so many "Atlas" agents never push theirs past the cap.
     let rows: Vec<(String, String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "select n.kind, n.id, n.name from directory_nodes n \
+        "select n.kind, n.id, {shown} from directory_nodes n \
          left join agents g on n.kind = 'agent' and g.tenant_id = n.tenant_id and g.id = n.id \
          where n.tenant_id = {TENANT} and ($1::text is null or n.kind = $1) \
-         and (' ' || lower(n.name)) like $2 escape '\\' \
+         and (' ' || lower({shown})) like $2 escape '\\' \
          and not (n.kind = 'member' and n.id = $3) \
          and (n.kind <> 'agent' or coalesce(not g.disabled, false)) \
-         order by n.kind, n.id limit {MAX_NAMED}"
+         order by coalesce(g.owner_member = $3, false) desc, n.kind, n.id limit {MAX_NAMED}"
     )))
     .bind(kind.map(Kind::as_str))
     .bind(format!("% {}%", like_escape(first)))
@@ -330,11 +342,12 @@ async fn visible(
     kind: Kind,
     ids: &[String],
 ) -> Result<Vec<(String, String)>, StoreError> {
+    let shown = shown();
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "select n.id, n.name from directory_nodes n \
+        "select n.id, {shown} from directory_nodes n \
          left join agents g on n.kind = 'agent' and g.tenant_id = n.tenant_id and g.id = n.id \
          where n.tenant_id = {TENANT} and n.kind = $1 and n.id = any($2) \
-         and (n.kind <> 'agent' or coalesce(not g.disabled, false)) order by n.name, n.id"
+         and (n.kind <> 'agent' or coalesce(not g.disabled, false)) order by 2, n.id"
     )))
     .bind(kind.as_str())
     .bind(ids)
@@ -1038,6 +1051,14 @@ mod tests {
             assert!(Mention::parse(bad).is_none(), "{bad:?}");
         }
         assert!(Mention::parse(&"a".repeat(64)).is_some());
+    }
+
+    #[test]
+    fn the_shown_name_sql_holds_no_quote_from_its_constants() {
+        use crate::api::agents::{DEFAULT_NAME, PLACEHOLDER_NAME};
+        // Both are spliced into SQL as literals, so a quote in either would break the query.
+        assert!(!DEFAULT_NAME.contains('\'') && !PLACEHOLDER_NAME.contains('\''));
+        assert!(shown().contains("then 'Atlas'"));
     }
 
     #[test]
