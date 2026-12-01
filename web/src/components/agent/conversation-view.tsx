@@ -50,6 +50,8 @@ import {
 import {
 	applyEvent,
 	approvalState,
+	type BrowserLink,
+	browserLinks,
 	currentAsks,
 	emptyView,
 	seenLive,
@@ -125,6 +127,7 @@ export function ConversationView({
 	// the core's log in the AI SDK's shape, which the chat's elements render
 	const messages = toMessages(view);
 	const approvals = approvalsById(view.steps);
+	const browser = browserLinks(view.steps);
 
 	const start = useStartConversation();
 	const firstAsk =
@@ -175,6 +178,7 @@ export function ConversationView({
 							failed={failed}
 							isLive={isLive}
 							approvals={approvals}
+							browser={browser}
 						/>
 						{state === "working" ? (
 							<Thinking label={thinkingLabel(view.steps)} />
@@ -234,6 +238,7 @@ export function ChatMessages({
 	failed,
 	isLive,
 	approvals,
+	browser,
 }: {
 	messages: ChatMessage[];
 	/** The current turn is still going. */
@@ -241,6 +246,8 @@ export function ChatMessages({
 	failed: boolean;
 	isLive: (key: string) => boolean;
 	approvals: Map<string, Approval>;
+	/** Each browser step's link to its session's page, by the step's key. */
+	browser: Map<string, BrowserLink>;
 }) {
 	return messages.map((m, n) => (
 		<Message key={m.id} from={m.role === "user" ? "user" : "assistant"}>
@@ -255,6 +262,7 @@ export function ChatMessages({
 					// only the last message is the current turn; an earlier turn's open step really died
 					going={going && n === messages.length - 1}
 					approvals={approvals}
+					browser={browser}
 				/>
 			))}
 		</Message>
@@ -269,6 +277,7 @@ function MessagePart({
 	live,
 	going,
 	approvals,
+	browser,
 }: {
 	part: ChatPart;
 	from: "user" | "assistant" | "system";
@@ -278,6 +287,7 @@ function MessagePart({
 	/** The turn is still going, so its open step is said by the thinking line instead. */
 	going: boolean;
 	approvals: Map<string, Approval>;
+	browser: Map<string, BrowserLink>;
 }) {
 	if (part.type === "text")
 		return from === "user" ? (
@@ -317,6 +327,7 @@ function MessagePart({
 			part={part}
 			unfinished={!going}
 			note={approval ? decidedNote(part) : undefined}
+			link={browser.get(part.toolCallId)}
 		/>
 	);
 }
