@@ -273,8 +273,27 @@ export type ConversationEvent = { id: number } & (
 	| { kind: "approval_done"; approval_id: string; state: ApprovalState }
 	| { kind: "error"; code: string; message: string }
 	| { kind: "done" }
+	| { kind: "document"; document: DocumentRef }
 );
 
+/**
+ * A page the agent read in a conversation (core/src/api/documents.rs): kept for the people in it.
+ * `url` is the page asked for, or a browser session's host only.
+ */
+export type DocumentRef = {
+	id: string;
+	title: string;
+	url: string | null;
+	source: "web";
+	/** eve's call id, once the call that read it settled. */
+	call: string | null;
+};
+export type DocumentFull = DocumentRef & {
+	conversation: string;
+	created_at: string;
+	/** The page's text, shown as plain text only. */
+	text: string;
+};
 /** What the directory finds (core/src/directory `Kind`). */
 export type DirectoryKind = "member" | "agent" | "team";
 /**
@@ -892,6 +911,17 @@ export const api = {
 				"POST",
 				`/v1/browser/sessions/${encodeURIComponent(id)}/release`,
 				{},
+			),
+	},
+	/** Pages the agent read in a conversation; 404 `not_found` for anyone else's. */
+	documents: {
+		get: (id: string) =>
+			call<DocumentFull>("GET", `/v1/documents/${encodeURIComponent(id)}`),
+		/** Newest first, without their text. */
+		list: (conversation: string) =>
+			call<{ documents: Omit<DocumentFull, "text">[] }>(
+				"GET",
+				`/v1/conversations/${encodeURIComponent(conversation)}/documents`,
 			),
 	},
 	/** Questions from teammates' agents (`inbox`), and the ones your agent asked (`sent`). */

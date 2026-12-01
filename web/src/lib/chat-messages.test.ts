@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { Approval, ConversationEvent } from "#/lib/api/index.ts";
-import { approvalsById, toMessages, toolPart } from "./chat-messages.ts";
+import {
+	approvalsById,
+	groupParts,
+	toMessages,
+	toolPart,
+} from "./chat-messages.ts";
 import { applyEvent, emptyView } from "./conversation.ts";
 
 const NOW = Date.parse("2026-11-30T10:00:00Z");
@@ -133,5 +138,79 @@ describe("a step as a tool part", () => {
 		expect(toolPart(step({ status: "denied" }), NOW).state).toBe(
 			"output-denied",
 		);
+	});
+});
+
+describe("tool calls in a row", () => {
+	const tool = (key: string, over: object = {}) =>
+		toolPart({ key, tool: "web.read_page", status: "completed", ...over }, NOW);
+	const text = { type: "text" as const, text: "Done.", state: "done" as const };
+
+	it("gather into one run that a new call joins, keyed where the run starts", () => {
+		const groups = groupParts([tool("1"), tool("2"), text, tool("4")]);
+		expect(groups).toHaveLength(3);
+		expect(groups[0]).toMatchObject({ type: "tool-run", at: 0 });
+		expect("type" in groups[0] && groups[0].parts).toHaveLength(2);
+		expect(groups[1]).toMatchObject({ at: 2 });
+		expect(groups[2]).toMatchObject({ type: "tool-run", at: 3 });
+	});
+
+	it("leave an ask waiting for your OK on its own, splitting the run", () => {
+		const ask = toolPart(
+			{
+				key: "2",
+				tool: "web.submit_form",
+				status: "requested",
+				approval: approval(),
+			},
+			NOW,
+		);
+		const groups = groupParts([tool("1"), ask, tool("3")]);
+		expect(groups.map((g) => ("type" in g ? "run" : g.part.type))).toEqual([
+			"run",
+			"dynamic-tool",
+			"run",
+		]);
+	});
+});
+
+describe("a page the agent read", () => {
+	const doc = {
+		id: "d1",
+		title: "Refund policy",
+		url: "https://help.acme.com/refunds",
+		source: "web" as const,
+		call: "c1",
+	};
+
+	it("comes right after the step that read it, inside the agent's reply", () => {
+		const view = fold([
+			{ kind: "message", role: "user", text: "Read the page" },
+			{ kind: "tool", name: "web.read_page", status: "requested" },
+			{ kind: "tool", name: "web.read_page", status: "completed" },
+			{ kind: "document", document: doc },
+			{ kind: "message", role: "assistant", text: "It says 30 days." },
+		]);
+		expect(view.documents).toEqual([{ key: "4", document: doc }]);
+		const reply = toMessages(view, NOW)[1];
+		expect(reply?.parts.map((p) => p.type)).toEqual([
+			"dynamic-tool",
+			"data-document",
+			"text",
+		]);
+	});
+
+	it("stays with its run of calls, so the run keeps its one line", () => {
+		const view = fold([
+			{ kind: "tool", name: "web.read_page", status: "requested" },
+			{ kind: "tool", name: "web.read_page", status: "completed" },
+			{ kind: "document", document: doc },
+			{ kind: "tool", name: "web.search", status: "requested" },
+			{ kind: "tool", name: "web.search", status: "completed" },
+		]);
+		const groups = groupParts(toMessages(view, NOW)[0]?.parts ?? []);
+		expect(groups).toHaveLength(1);
+		expect(groups[0]).toMatchObject({ type: "tool-run", documents: [doc] });
+		expect("type" in groups[0] && groups[0].parts).toHaveLength(2);
 	});
 });

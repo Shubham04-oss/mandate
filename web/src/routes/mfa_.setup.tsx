@@ -86,17 +86,17 @@ function MfaSetup() {
 							alt="QR code for your authenticator app"
 							width={112}
 							height={112}
-							className="shrink-0 rounded-item bg-white p-2"
+							className="shrink-0 rounded-item bg-[image:var(--tile-face)] p-2 shadow-app-tile"
 						/>
 					) : (
 						<Skeleton className="size-28 shrink-0 rounded-item" />
 					)}
-					<div className="flex flex-col gap-2 text-[12px] text-muted-foreground leading-normal">
+					<div className="flex flex-col gap-2 text-meta text-muted-foreground">
 						<span>Can't scan it? Enter this key instead.</span>
 						{setup ? (
 							<Badge
 								variant="secondary"
-								className="w-fit font-mono text-[12px] tracking-wide"
+								className="w-fit font-mono text-meta tabular-nums"
 							>
 								{setup.secret.replace(/(.{4})/g, "$1 ").trim()}
 							</Badge>

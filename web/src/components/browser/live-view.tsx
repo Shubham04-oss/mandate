@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { Shimmer } from "#/components/ui/shimmer.tsx";
 import type { DcvConnection } from "../../../vendor/dcv/dcv.js";
 
 /** Where the DCV client's decoder workers load their scripts from (public/dcv-sdk). */
@@ -130,19 +131,21 @@ export function LiveView({
 		<section
 			ref={box}
 			aria-label="Live view of the browser"
-			className="relative aspect-video w-full overflow-hidden rounded-[14px] bg-[#0b0b0b] shadow-[inset_0_0_0_1px_var(--border-quiet)]"
+			className="relative aspect-video w-full overflow-hidden rounded-section bg-background shadow-ring"
 		>
 			<div id={divId} />
 			{/* always present, so screen readers hear each change; empty and click-through while live */}
 			<p
 				aria-live="polite"
-				className="pointer-events-none absolute inset-0 m-0 grid place-items-center text-[13px] text-muted-foreground"
+				className="pointer-events-none absolute inset-0 m-0 grid place-items-center text-muted-foreground text-ui"
 			>
-				{status === "connecting"
-					? "Connecting to the browser…"
-					: status === "lost"
-						? "The live view dropped. Reconnecting…"
-						: ""}
+				{status === "connecting" ? (
+					<Shimmer>Connecting to the browser…</Shimmer>
+				) : status === "lost" ? (
+					<Shimmer>The live view dropped. Reconnecting…</Shimmer>
+				) : (
+					""
+				)}
 			</p>
 		</section>
 	);

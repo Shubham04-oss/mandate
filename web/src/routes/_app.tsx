@@ -13,15 +13,21 @@ import {
 import { Button } from "#/components/ui/button.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { ApiError, api } from "#/lib/api/index.ts";
+import { type PanelSearch, readPanelSearch } from "#/lib/panels.ts";
 import { handoffs } from "#/lib/pending.ts";
 
-type AppSearch = { settings?: SettingsSection };
+type AppSearch = { settings?: SettingsSection } & PanelSearch;
 
 export const Route = createFileRoute("/_app")({
 	// The session cookie belongs to the API host, so only the browser can load this data.
 	ssr: false,
-	validateSearch: (search: Record<string, unknown>): AppSearch =>
-		isSettingsSection(search.settings) ? { settings: search.settings } : {},
+	// Settings, and the agent page's side panel, are kept in the address
+	validateSearch: (search: Record<string, unknown>): AppSearch => ({
+		...(isSettingsSection(search.settings)
+			? { settings: search.settings }
+			: {}),
+		...readPanelSearch(search),
+	}),
 	// A lost session goes to /sign-in from the API module itself (src/lib/api/index.ts).
 	loader: keepOnFailedRefresh(async () => {
 		const [me, pending, asking, handedOver] = await Promise.all([
@@ -79,10 +85,10 @@ function AppUnavailable({ error }: ErrorComponentProps) {
 	return (
 		<div className="grid min-h-dvh place-items-center bg-background p-6 text-center text-foreground">
 			<div className="flex max-w-sm flex-col items-center gap-3">
-				<h1 className="m-0 font-semibold text-[17px]">
+				<h1 className="m-0 text-balance text-title">
 					oryxa can't load right now
 				</h1>
-				<p className="m-0 text-[13px] text-muted-foreground leading-normal">
+				<p className="m-0 text-muted-foreground text-ui">
 					{error instanceof ApiError
 						? error.message
 						: "Something went wrong. Try again."}

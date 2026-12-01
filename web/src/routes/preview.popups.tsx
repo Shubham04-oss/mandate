@@ -141,10 +141,8 @@ function Cell({
 }) {
 	return (
 		<section className="flex flex-col gap-2.5">
-			<span className="font-semibold text-[11px] text-muted-foreground uppercase tracking-[0.04em]">
-				<b className="mr-1.5 text-[12px] text-foreground normal-case tracking-normal">
-					{title}
-				</b>
+			<span className="font-label text-meta text-muted-foreground">
+				<b className="mr-1.5 font-label text-foreground">{title}</b>
 				{note}
 			</span>
 			{children}
@@ -170,7 +168,7 @@ function WelcomeDialog() {
 					variant="hero"
 					position="center 55%"
 				>
-					<Wordmark className="absolute top-[18px] left-[22px] z-10 text-white [text-shadow:0_1px_8px_rgba(0,0,0,0.25)]" />
+					<Wordmark className="absolute top-[18px] left-[22px] z-10 text-on-scene [text-shadow:0_1px_8px_var(--shade-66)]" />
 				</DialogScene>
 				<DialogBody className="[[data-slot=dialog-scene]+&]:-mt-[18px]">
 					<DialogHeader>
@@ -188,33 +186,31 @@ function WelcomeDialog() {
 								size="xs"
 								className={
 									step.done
-										? "h-[38px] rounded-md bg-canvas text-muted-foreground line-through"
-										: "h-[38px] rounded-md bg-canvas text-soft-foreground"
+										? "h-[38px] rounded-row bg-canvas text-muted-foreground line-through"
+										: "h-[38px] rounded-row bg-canvas text-soft-foreground"
 								}
 							>
 								<ItemMedia>
 									<span
 										className={
 											step.done
-												? "grid size-5 place-items-center rounded-full bg-ok-solid text-white"
-												: "grid size-5 place-items-center rounded-full bg-muted font-bold text-[10.5px] text-muted-foreground"
+												? "grid size-5 place-items-center rounded-full bg-ok-solid text-ok-ink"
+												: "grid size-5 place-items-center rounded-full bg-state-selected text-micro text-muted-foreground tabular-nums shadow-hair"
 										}
 									>
 										{step.done ? (
-											<Icon name="check" size={12} strokeWidth={3} />
+											<Icon name="check" size={14} strokeWidth={2.6} />
 										) : (
 											i + 1
 										)}
 									</span>
 								</ItemMedia>
-								<ItemContent className="text-[12.5px]">
-									{step.label}
-								</ItemContent>
+								<ItemContent className="text-ui">{step.label}</ItemContent>
 							</Item>
 						))}
 					</ol>
 					<DialogFooter>
-						<span className="flex-1 text-[12px] text-muted-foreground">
+						<span className="flex-1 text-meta text-muted-foreground tabular-nums">
 							1 of 3 done
 						</span>
 						<DialogClose render={<Button variant="outline" />}>
@@ -251,7 +247,7 @@ function InviteDialog() {
 					<InputGroup className="h-auto min-h-10 flex-wrap gap-1.5 px-2 py-[5px]">
 						<Badge
 							variant="secondary"
-							className="h-[26px] gap-1.5 rounded-full bg-muted pr-2 pl-[3px] text-[12px]"
+							className="h-[26px] gap-1.5 rounded-full bg-state-selected pr-2 pl-[3px] text-meta shadow-hair"
 						>
 							<Avatar className="size-5">
 								<AvatarImage src={sample.member.avatar} alt="" />
@@ -260,20 +256,20 @@ function InviteDialog() {
 						</Badge>
 						<Badge
 							variant="secondary"
-							className="h-[26px] rounded-full bg-muted px-2.5 text-[12px]"
+							className="h-[26px] rounded-full bg-state-selected px-2.5 text-meta shadow-hair"
 						>
 							maria@northwind.de
 						</Badge>
 						<InputGroupInput
 							aria-label="Add people or emails"
 							placeholder="Add people or emails"
-							className="h-7 w-auto min-w-36 px-1 text-[12.5px]"
+							className="h-7 w-auto min-w-36 px-1 text-ui"
 						/>
 					</InputGroup>
 					<Field orientation="horizontal">
 						<FieldLabel
 							htmlFor="invite-role"
-							className="flex-1 font-normal text-[12.5px] text-soft-foreground"
+							className="flex-1 font-normal text-soft-foreground text-ui"
 						>
 							Their role
 						</FieldLabel>
@@ -297,11 +293,11 @@ function InviteDialog() {
 						<FieldContent>
 							<FieldLabel
 								htmlFor="invite-email"
-								className="font-normal text-[12.5px] text-soft-foreground"
+								className="font-normal text-soft-foreground text-ui"
 							>
 								Send the invitation by email
 							</FieldLabel>
-							<FieldDescription className="text-[11.5px]">
+							<FieldDescription>
 								Or copy the link and share it yourself.
 							</FieldDescription>
 						</FieldContent>
@@ -333,7 +329,7 @@ function RemoveDialog() {
 				Remove
 			</AlertDialogTrigger>
 			<AlertDialogContent>
-				<AlertDialogMedia className="text-destructive">
+				<AlertDialogMedia className="text-danger-text">
 					<Icon name="trash" />
 				</AlertDialogMedia>
 				<AlertDialogHeader>
@@ -385,7 +381,7 @@ function TeamHoverCard() {
 		<HoverCard>
 			<HoverCardTrigger
 				href="#platform"
-				className="w-fit font-semibold text-[13px] text-foreground underline decoration-border underline-offset-4"
+				className="w-fit font-label text-foreground text-ui underline decoration-border underline-offset-4"
 			>
 				# {team}
 			</HoverCardTrigger>
@@ -401,8 +397,8 @@ function TeamHoverCard() {
 				<div className="-mt-[26px] relative flex flex-col gap-2.5 px-3.5 pb-3.5">
 					<DialogIconStatic />
 					<div className="flex flex-col gap-1">
-						<b className="text-[14px] text-foreground">{team}</b>
-						<p className="m-0 text-soft-foreground leading-normal">
+						<b className="font-label text-body text-foreground">{team}</b>
+						<p className="m-0 text-soft-foreground text-ui tabular-nums">
 							8 members · 4 agents
 						</p>
 					</div>
@@ -417,8 +413,8 @@ function TeamHoverCard() {
 							)}
 						</AvatarGroup>
 						<span className="flex-1" />
-						<span className="inline-flex items-center gap-1.5 font-semibold text-[11.5px] text-ok-foreground">
-							<i className="size-[7px] rounded-full bg-ok-solid" />2 agents
+						<span className="inline-flex items-center gap-1.5 font-label text-meta text-ok-text tabular-nums">
+							<i className="size-1.5 rounded-full bg-ok-solid" />2 agents
 							working
 						</span>
 					</div>
@@ -431,7 +427,7 @@ function TeamHoverCard() {
 function DialogIconStatic() {
 	return (
 		<span className="grid size-9 place-items-center">
-			<Icon name="user" size={16} />
+			<Icon name="user" size={18} />
 		</span>
 	);
 }
@@ -445,13 +441,15 @@ function NothingWaiting() {
 				style={{ backgroundImage: `url(${sceneUrl("eclipse-corona")})` }}
 			/>
 			<EmptyHeader className="relative">
-				<EmptyTitle className="text-white">Nothing waiting for you</EmptyTitle>
-				<EmptyDescription className="max-w-[280px] text-[#c9d6e6]">
+				<EmptyTitle className="text-on-scene">
+					Nothing waiting for you
+				</EmptyTitle>
+				<EmptyDescription className="max-w-[280px] text-on-scene-soft">
 					When an agent needs your approval, the request lands here.
 				</EmptyDescription>
 			</EmptyHeader>
 			<EmptyContent className="relative">
-				<Button className="mt-1.5 bg-white text-sea-deep hover:bg-white/90">
+				<Button className="mt-1.5 bg-on-scene text-sea-deep hover:bg-on-scene/90">
 					Ask your agent
 				</Button>
 			</EmptyContent>

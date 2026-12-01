@@ -92,7 +92,7 @@ export function RequestList({
 							?.querySelector<HTMLElement>(`[data-tab="${next}"]`)
 							?.focus();
 					}}
-					className="flex gap-0.5 self-start rounded-full bg-[color-mix(in_srgb,var(--text)_6%,transparent)] p-[3px] shadow-[inset_0_0_0_1px_var(--border-quiet)]"
+					className="inline-flex gap-0.5 self-start rounded-full bg-state-hover p-[3px] shadow-hair"
 				>
 					{tabs.map((t) => (
 						<button
@@ -105,11 +105,11 @@ export function RequestList({
 							aria-controls={`${tabsId}-panel`}
 							tabIndex={t.id === tab ? 0 : -1}
 							onClick={() => pickTab(t.id)}
-							className={`flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 px-3.5 font-medium text-[12px] transition-[background-color,color] duration-200 ${t.id === tab ? "bg-raised text-foreground shadow-raised" : "bg-transparent text-muted-foreground hover:text-foreground"}`}
+							className={`flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 px-3 font-label text-ui transition-[background-color,color,box-shadow] duration-140 ease-finish ${t.id === tab ? "bg-raised text-foreground shadow-raised" : "bg-transparent text-muted-foreground hover:text-foreground"}`}
 						>
 							{t.label}
 							{t.id === "inbox" && openCount ? (
-								<span className="grid h-4 min-w-4 place-items-center rounded-full bg-gold-deep px-1 font-bold text-[#111111] text-[9.5px]">
+								<span className="grid h-4 min-w-4 place-items-center rounded-full bg-gold-solid px-1 text-gold-ink text-micro tabular-nums leading-none">
 									{openCount}
 								</span>
 							) : null}
@@ -122,11 +122,11 @@ export function RequestList({
 					aria-labelledby={`${tabsId}-${tab}`}
 				>
 					{items === null ? (
-						<p className="m-0 px-3 py-6 text-[13px] text-muted-foreground">
+						<p className="m-0 px-3 py-4 text-muted-foreground text-ui">
 							Requests couldn't be loaded. Try again in a moment.
 						</p>
 					) : list.length === 0 ? (
-						<p className="m-0 px-3 py-6 text-[13px] text-muted-foreground">
+						<p className="m-0 px-3 py-4 text-muted-foreground text-ui">
 							{tab === "inbox"
 								? "No one has asked you anything."
 								: "Your agent hasn't asked anyone anything."}
@@ -160,7 +160,7 @@ export function RequestList({
 			{shown ? (
 				<RequestDetail key={shown.id} ref={detail} request={shown} tab={tab} />
 			) : linkMissing ? (
-				<output className="block flex-1 p-4 text-sm text-muted-foreground">
+				<output className="block flex-1 p-4 text-muted-foreground text-ui">
 					This request isn't available. It may have been removed, or it wasn't
 					asked of you or by you.
 				</output>
@@ -172,7 +172,9 @@ export function RequestList({
 function Initial({ name }: { name: string }) {
 	return (
 		<Avatar className="size-9">
-			<AvatarFallback className="text-[11px]">{name[0] ?? "?"}</AvatarFallback>
+			<AvatarFallback className="font-label text-meta">
+				{name[0] ?? "?"}
+			</AvatarFallback>
 		</Avatar>
 	);
 }
@@ -195,21 +197,19 @@ function RequestRow({
 			type="button"
 			aria-current={on ? "true" : undefined}
 			onClick={onPick}
-			className={`flex w-full cursor-pointer items-center gap-3 rounded-row border-0 px-3 py-2.5 text-left transition-colors duration-150 ${on ? "bg-raised shadow-raised" : "bg-transparent hover:bg-hover"}`}
+			className={`flex min-h-13 w-full cursor-pointer items-center gap-3 rounded-row border-0 px-3 py-2 text-left transition-[background-color] duration-140 ease-finish ${on ? "bg-raised shadow-raised" : "bg-transparent hover:bg-hover"}`}
 		>
-			<StatusMark mark={requestMark(r, tab)} size={15} className="flex-none" />
-			<span className="flex min-w-0 flex-1 flex-col">
-				<span
-					className={`truncate text-[13px] ${on ? "font-semibold text-foreground" : "text-soft-foreground"}`}
-				>
+			<StatusMark mark={requestMark(r, tab)} size={18} className="flex-none" />
+			<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+				<span className="truncate font-label text-foreground text-ui">
 					{r.question}
 				</span>
-				<span className="truncate text-[11.5px] text-muted-foreground">
+				<span className="truncate text-meta text-muted-foreground">
 					{who} · {requestStatus(r, tab)}
 				</span>
 			</span>
 			{isOpen(r.state) ? (
-				<span className="flex-none text-[11.5px] text-muted-foreground tabular-nums">
+				<span className="flex-none text-meta text-muted-foreground tabular-nums">
 					{timeLeft(r.expires_at)}
 				</span>
 			) : null}
@@ -231,7 +231,7 @@ function RequestDetail({
 	const asker = nameOf(r.from);
 	const asked = nameOf(r.to, "your teammate");
 	const open = isOpen(r.state);
-	const heading = "m-0 font-semibold text-[12px] text-muted-foreground";
+	const heading = "m-0 font-label text-meta text-muted-foreground";
 	return (
 		<article
 			ref={ref}
@@ -242,23 +242,23 @@ function RequestDetail({
 				<div className="flex items-center gap-3">
 					<Initial name={tab === "inbox" ? asker : asked} />
 					<div className="flex min-w-0 flex-1 flex-col">
-						<span className="truncate font-semibold text-[13.5px]">
+						<span className="truncate font-label text-foreground text-ui">
 							{tab === "inbox" ? asker : `You asked ${asked}`}
 						</span>
-						<span className="truncate text-[12px] text-muted-foreground">
+						<span className="truncate text-meta text-muted-foreground tabular-nums">
 							Through {nameOf(r.agent, "an agent")} ·{" "}
 							{formatWhen(r.created_at, timeFormat)}
 						</span>
 					</div>
 					<span
-						className={`flex-none rounded-full px-2.5 py-1 font-medium text-[11.5px] ${open && tab === "inbox" && r.state === "waiting" ? "bg-gold-soft text-foreground" : "bg-hover text-soft-foreground"}`}
+						className={`inline-flex h-[22px] flex-none items-center gap-1 rounded-full px-2 font-label text-meta tabular-nums leading-none ${open && tab === "inbox" && r.state === "waiting" ? "bg-gold-soft text-foreground shadow-ring-gold" : "bg-state-selected text-soft-foreground shadow-hair"}`}
 					>
 						{open ? timeLeft(r.expires_at) : requestStatus(r, tab)}
 					</span>
 				</div>
 				<h3
 					tabIndex={-1}
-					className="m-0 whitespace-pre-wrap font-semibold text-[18px] leading-snug tracking-[-0.01em] [overflow-wrap:anywhere]"
+					className="m-0 whitespace-pre-wrap text-title [overflow-wrap:anywhere]"
 				>
 					{r.question}
 				</h3>
@@ -272,7 +272,7 @@ function RequestDetail({
 							? "everyone in the thread sees it"
 							: `only ${tab === "inbox" ? asker : "you"} ${tab === "inbox" ? "sees" : "see"} it`}
 					</h4>
-					<p className="m-0 whitespace-pre-wrap text-[13.5px] leading-normal [overflow-wrap:anywhere]">
+					<p className="m-0 whitespace-pre-wrap text-body [overflow-wrap:anywhere]">
 						{r.answer.text}
 					</p>
 				</section>
@@ -282,7 +282,7 @@ function RequestDetail({
 				<AnswerForm request={r} />
 			) : r.state === "working" ? (
 				<section className="flex flex-col gap-2 border-border border-t pt-5">
-					<p className="m-0 text-[13px] text-soft-foreground">
+					<p className="m-0 text-body text-soft-foreground">
 						{tab === "inbox"
 							? "Your agent is drafting an answer. Nothing is sent until you approve the exact words."
 							: `${asked} handed it to their agent, which is drafting an answer for them to approve.`}
@@ -291,7 +291,7 @@ function RequestDetail({
 						<Link
 							to="/agent/$conversationId"
 							params={{ conversationId: r.conversation }}
-							className="w-fit text-[12.5px] text-soft-foreground underline underline-offset-2 hover:text-foreground"
+							className="w-fit text-soft-foreground text-ui underline underline-offset-2 transition-[color] duration-120 ease-finish hover:text-foreground"
 						>
 							Open the draft
 						</Link>
@@ -300,7 +300,7 @@ function RequestDetail({
 				</section>
 			) : tab === "sent" && open ? (
 				<section className="flex flex-col gap-3 border-border border-t pt-5">
-					<p className="m-0 text-[13px] text-soft-foreground">
+					<p className="m-0 text-body text-soft-foreground">
 						Your agent picks this up again once {asked} answers, and tells you
 						in the chat it came from.
 					</p>
@@ -341,7 +341,7 @@ function AnswerForm({ request: r }: { request: MemberRequest }) {
 		<section className="flex flex-col gap-3 border-border border-t pt-5">
 			<label
 				htmlFor={fieldId}
-				className="font-semibold text-[12px] text-muted-foreground"
+				className="font-label text-meta text-muted-foreground"
 			>
 				Your answer
 			</label>
@@ -353,7 +353,7 @@ function AnswerForm({ request: r }: { request: MemberRequest }) {
 				placeholder={`Write back to ${asker}`}
 				className="min-h-24"
 			/>
-			<fieldset className="m-0 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-0 p-0 text-[12.5px]">
+			<fieldset className="m-0 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-0 p-0 text-ui">
 				<legend className="sr-only">Who sees the answer</legend>
 				{(
 					[
@@ -409,12 +409,12 @@ function AnswerForm({ request: r }: { request: MemberRequest }) {
 					Decline
 				</Button>
 			</div>
-			<p className="m-0 text-[12px] text-muted-foreground">
+			<p className="m-0 text-meta text-muted-foreground">
 				Your agent drafts in a new chat with your access; you approve the exact
 				words before anything reaches {asker}.
 			</p>
 			{error ? (
-				<p role="alert" className="m-0 text-[12px] text-danger-foreground">
+				<p role="alert" className="m-0 text-danger-text text-ui">
 					{error}
 				</p>
 			) : null}
@@ -452,7 +452,7 @@ function CancelButton({ request: r }: { request: MemberRequest }) {
 				Cancel request
 			</Button>
 			{error ? (
-				<p role="alert" className="m-0 text-[12px] text-danger-foreground">
+				<p role="alert" className="m-0 text-danger-text text-ui">
 					{error}
 				</p>
 			) : null}

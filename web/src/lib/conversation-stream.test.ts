@@ -405,6 +405,34 @@ describe("listen", () => {
 });
 
 describe("parseEvent", () => {
+	it("reads a document card, and nothing that isn't one", () => {
+		const doc = {
+			id: "d1",
+			title: "Refund policy",
+			url: "https://help.acme.com/refunds",
+			source: "web",
+			call: "c1",
+		};
+		expect(
+			parseEvent("document", 7, JSON.stringify({ document: doc })),
+		).toEqual({ id: 7, kind: "document", document: doc });
+		// a host-only browser read, before its call is known
+		expect(
+			parseEvent(
+				"document",
+				8,
+				JSON.stringify({ document: { ...doc, url: null, call: null } }),
+			),
+		).toMatchObject({ document: { url: null, call: null } });
+		for (const bad of [
+			{},
+			{ document: { ...doc, id: 3 } },
+			{ document: { ...doc, source: "drive" } },
+			{ document: { id: "d1", source: "web" } },
+		])
+			expect(parseEvent("document", 9, JSON.stringify(bad))).toBeNull();
+	});
+
 	it("reads each kind the core sends", () => {
 		expect(parseEvent("done", 4, "{}")).toEqual({ id: 4, kind: "done" });
 		expect(

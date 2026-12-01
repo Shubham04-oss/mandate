@@ -26,17 +26,17 @@ function Chats() {
 				className="flex w-full max-w-[640px] flex-col"
 			>
 				<div className="flex items-center gap-2 px-3">
-					<h2 id="chats-h" className="m-0 font-semibold text-[17px]">
+					<h2 id="chats-h" className="m-0 text-title">
 						Your chats
 					</h2>
-					<span className="text-[12.5px] text-muted-foreground tabular-nums">
+					<span className="text-meta text-muted-foreground tabular-nums">
 						{conversations.length || null}
 					</span>
 					<Link
 						to="/agent"
-						className="tap-target relative ml-auto flex items-center gap-1.5 text-[12.5px] text-muted-foreground no-underline hover:text-foreground"
+						className="tap-target relative ml-auto flex items-center gap-1.5 text-muted-foreground text-ui no-underline transition-[color] duration-120 ease-finish hover:text-foreground"
 					>
-						<Icon name="pencil" size={14} strokeWidth={1.9} />
+						<Icon name="pencil" size={14} strokeWidth={1.8} />
 						New chat
 					</Link>
 				</div>

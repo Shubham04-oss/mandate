@@ -4,6 +4,7 @@
 use super::browser::{check_url, parse_url, reject_nul, tool_id};
 use super::{GrantRule, Standing, Tool, ToolError};
 use crate::assertion::Assertion;
+use crate::documents::{self, Read};
 use crate::events::TaskOutcome;
 use crate::ids::{MemberId, TenantId, ToolId};
 use crate::pending;
@@ -455,8 +456,19 @@ impl Sessions {
         let row = self.own(&mut tx, who, id, false).await?;
         let page = self.backend.read(&row.started(), &row.hosts).await?;
         Self::touch(&mut tx, id).await.map_err(db)?;
+        let out = page_json(page);
+        // kept for the reader to open beside the chat, under its host only, as the result says
+        let read = Read {
+            title: out["title"].as_str().unwrap_or_default(),
+            url: out["host"].as_str(),
+            body: out["text"].as_str().unwrap_or_default(),
+        };
+        let args = json!({ "session": id.to_string() });
+        documents::insert(&mut tx, who, &tool_id("web.session.read"), &args, &read)
+            .await
+            .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok(page_json(page))
+        Ok(out)
     }
 
     async fn act(

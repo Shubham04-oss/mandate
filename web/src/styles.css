@@ -17,9 +17,12 @@
 	color-scheme: dark;
 
 	/* surfaces */
-	--base: #111111;
-	--canvas: #1e1e1e;
+	/* the darkest under everything (sidebars, header, composer, tables, code), the page a step up */
+	--base: #0a0a0a;
+	--canvas: #101010;
 	--raised: #242424;
+	/* menus, popovers, hover cards, tooltips, toasts and dialogs: a step above raised */
+	--overlay: #2a2a2a;
 	--hover: #1d1d1d;
 	--selected: #262626;
 	--active: #303030;
@@ -31,8 +34,24 @@
 
 	/* text */
 	--text: #f2f2f2;
-	--text-soft: #a8a8a8;
-	--text-muted: #999999;
+	--text-soft: #c4c4c4;
+	--text-muted: #8c8c8c;
+
+	/* states on raised and overlay surfaces: translucent, so they lighten whatever they sit on */
+	--state-hover: rgb(255 255 255 / 0.04);
+	--state-selected: rgb(255 255 255 / 0.07);
+	--state-active: rgb(255 255 255 / 0.1);
+
+	/* a switch thumb */
+	--thumb: #f2f2f2;
+
+	/* text and scrims over a painted scene */
+	--on-scene: #f2f2f2;
+	--on-scene-soft: #c9d6e6;
+	--scene-scrim: rgb(10 18 30 / 0.55);
+
+	/* the face of an app logo tile, the same in both themes */
+	--tile-face: linear-gradient(180deg, #fafaf9, #ececef);
 
 	/* shadows and scrims */
 	--shade-66: #00000066;
@@ -46,24 +65,45 @@
 	--shade-card-2: #00000033;
 	--shade-card-3: #00000052;
 
-	/* status */
-	--ok-fill: #1f3329;
-	--ok-text: #9fdcb8;
-	--ok-solid: #3f9d63;
-	--danger: #d4544f;
-	--danger-text: #ef7a75;
-	--warn: #d9c27a;
+	/*
+	 * Colour roles (docs/design-finish.md §3): sea the agent, gold needs you, ok done, danger. Each has
+	 * a solid, its hover, the ink on it, a text colour for marks on surfaces, a soft fill and its hair.
+	 */
+	--sea-solid: #a9c1ea;
+	--sea-hover: #bcd0f0;
+	--sea-ink: #0a0a0a;
+	--sea-text: #a9c1ea;
+	--sea-soft: #1f2835;
+	--sea-hair: color-mix(in oklch, #a9c1ea 28%, transparent);
 
-	/* brand: the orange marks, it is never text */
+	--gold-solid: #d98e62;
+	--gold-hover: #e3a07a;
+	--gold-ink: #111111;
+	--gold-text: #d98e62;
+	--gold-soft: #3a2b21;
+	--gold-hair: color-mix(in oklch, #d98e62 45%, transparent);
+
+	--ok-solid: #2f7d4e;
+	--ok-hover: #3f9d63;
+	--ok-ink: #fafaf9;
+	--ok-text: #9fdcb8;
+	--ok-soft: #1f3329;
+	--ok-hair: color-mix(in oklch, #9fdcb8 24%, transparent);
+
+	--danger: #c2413c;
+	--danger-solid: #c2413c;
+	--danger-hover: #d4544f;
+	--danger-ink: #fafaf9;
+	--danger-text: #ef7a75;
+	--danger-soft: #35191a;
+	--danger-hair: color-mix(in oklch, #ef7a75 30%, transparent);
+
+	/* legacy names, kept for one release while work in flight moves to the role names */
+	--ok-fill: var(--ok-soft);
 	--gold-deep: #d98e62;
 	--gold: #f2b79f;
-
-	/* the agent: sky and sea */
-	--sky-soft: #1f2835;
-	/* the tile behind a tool that changes something: gold, faint (Oryxa Tools board) */
-	--gold-soft: #3a2b21;
+	--sky-soft: var(--sea-soft);
 	--sea: #a9c1ea;
-	--sea-soft: #1b2431;
 	--sea-deep: #1c3350;
 
 	/* the rim round cards and notices, and the glass round pop-ups (see .rim, .rim-glass) */
@@ -73,6 +113,23 @@
 	--glass: rgb(255 255 255 / 0.08);
 	--glass-ring: rgb(255 255 255 / 0.14);
 	--glass-top: rgb(255 255 255 / 0.24);
+
+	/*
+	 * Finish (Oryxa Website Language): edges are half-pixel hairlines you sense rather than see; on
+	 * night a raised thing also takes a dark ring outside, and lifts by lightness, never by a big
+	 * black shadow, so the layered shadows below are transparent here.
+	 */
+	--hair: rgb(255 255 255 / 0.08);
+	--edge-out: #00000033;
+	--press-1: rgb(0 0 0 / 0.08);
+	--press-2: rgb(0 0 0 / 0.06);
+	--press-3: rgb(0 0 0 / 0.04);
+	--press-4: rgb(0 0 0 / 0.02);
+	--lift-1: transparent;
+	--lift-2: transparent;
+	--lift-3: transparent;
+	/* the one long shadow, under overlays only */
+	--lift-overlay: rgb(0 0 0 / 0.4);
 }
 
 /* The website's own palette: page, card, ink, line, subtle, and warm shadows. */
@@ -82,6 +139,7 @@
 	--base: #f5f5f4;
 	--canvas: #fafaf9;
 	--raised: #ffffff;
+	--overlay: #ffffff;
 	--hover: #f0efed;
 	--selected: #ebe9e7;
 	--active: #e7e5e4;
@@ -94,6 +152,12 @@
 	--text-soft: #57534e;
 	--text-muted: #6f6a66;
 
+	--state-hover: rgb(26 20 15 / 0.04);
+	--state-selected: rgb(26 20 15 / 0.06);
+	--state-active: rgb(26 20 15 / 0.09);
+
+	--thumb: #ffffff;
+
 	--shade-66: #1a140f14;
 	--shade-99: #1a140f2e;
 
@@ -103,16 +167,38 @@
 	--shade-card-2: #1a140f0d;
 	--shade-card-3: #1a140f17;
 
-	--ok-fill: #e9f7f0;
-	--ok-text: #237a52;
-	--ok-solid: #237a52;
-	--danger-text: #b4342f;
-	--warn: #93761b;
+	--sea-solid: #3d6aa8;
+	--sea-hover: #345c93;
+	--sea-ink: #fafaf9;
+	--sea-text: #2f4c6e;
+	--sea-soft: #e8eef9;
+	--sea-hair: rgb(47 76 110 / 0.22);
 
-	--sky-soft: #e8eef9;
+	--gold-solid: #d98e62;
+	--gold-hover: #c97c50;
+	--gold-ink: #111111;
+	--gold-text: #a85a2c;
 	--gold-soft: #fbe6da;
+	--gold-hair: rgb(168 90 44 / 0.28);
+
+	--ok-solid: #237a52;
+	--ok-hover: #1d6a47;
+	--ok-ink: #fafaf9;
+	--ok-text: #237a52;
+	--ok-soft: #e9f7f0;
+	--ok-hair: rgb(35 122 82 / 0.24);
+
+	--danger: #c2413c;
+	--danger-solid: #c2413c;
+	--danger-hover: #a9352f;
+	--danger-ink: #fafaf9;
+	--danger-text: #b4342f;
+	--danger-soft: #fbe9e8;
+	--danger-hair: rgb(180 52 47 / 0.24);
+
+	--ok-fill: var(--ok-soft);
+	--sky-soft: var(--sea-soft);
 	--sea: #2f4c6e;
-	--sea-soft: #dfe6ef;
 
 	--rim: rgb(26 20 15 / 0.035);
 	--rim-ring: rgb(26 20 15 / 0.06);
@@ -120,6 +206,18 @@
 	--glass: rgb(255 255 255 / 0.42);
 	--glass-ring: rgb(26 20 15 / 0.08);
 	--glass-top: rgb(255 255 255 / 0.9);
+
+	/* moonlight: a warm-ink hairline, no dark ring, and the faint layered shadows of soft light */
+	--hair: rgb(26 20 15 / 0.08);
+	--edge-out: transparent;
+	--press-1: rgb(26 20 15 / 0.08);
+	--press-2: rgb(26 20 15 / 0.06);
+	--press-3: rgb(26 20 15 / 0.04);
+	--press-4: rgb(26 20 15 / 0.02);
+	--lift-1: rgb(26 20 15 / 0.016);
+	--lift-2: rgb(26 20 15 / 0.03);
+	--lift-3: rgb(26 20 15 / 0.08);
+	--lift-overlay: rgb(26 20 15 / 0.08);
 }
 
 /* shadcn's names, pointed at the oryxa roles */
@@ -129,7 +227,7 @@
 	--foreground: var(--text);
 	--card: var(--raised);
 	--card-foreground: var(--text);
-	--popover: var(--raised);
+	--popover: var(--overlay);
 	--popover-foreground: var(--text);
 	--primary: var(--text);
 	--primary-foreground: var(--canvas);
@@ -171,44 +269,132 @@
 	/* surface steps shadcn has no name for */
 	--color-canvas: var(--canvas);
 	--color-raised: var(--raised);
+	--color-overlay: var(--overlay);
+	--color-state-hover: var(--state-hover);
+	--color-state-selected: var(--state-selected);
+	--color-state-active: var(--state-active);
 	--color-hover: var(--hover);
 	--color-selected: var(--selected);
 	--color-active: var(--active);
 	--color-field: var(--field);
 	--color-border-strong: var(--border-strong);
 	--color-soft-foreground: var(--text-soft);
+
+	/* colour roles: solid, its hover, the ink on it, text on surfaces, soft fill */
+	--color-sea-solid: var(--sea-solid);
+	--color-sea-hover: var(--sea-hover);
+	--color-sea-ink: var(--sea-ink);
+	--color-sea-text: var(--sea-text);
+	--color-sea-soft: var(--sea-soft);
+	--color-gold-solid: var(--gold-solid);
+	--color-gold-hover: var(--gold-hover);
+	--color-gold-ink: var(--gold-ink);
+	--color-gold-text: var(--gold-text);
+	--color-gold-soft: var(--gold-soft);
+	--color-ok-solid: var(--ok-solid);
+	--color-ok-hover: var(--ok-hover);
+	--color-ok-ink: var(--ok-ink);
+	--color-ok-text: var(--ok-text);
+	--color-ok-soft: var(--ok-soft);
+	--color-danger-solid: var(--danger-solid);
+	--color-danger-hover: var(--danger-hover);
+	--color-danger-ink: var(--danger-ink);
+	--color-danger-text: var(--danger-text);
+	--color-danger-soft: var(--danger-soft);
+
+	/* over a painted scene */
+	--color-on-scene: var(--on-scene);
+	--color-on-scene-soft: var(--on-scene-soft);
+	--color-scene-scrim: var(--scene-scrim);
+
+	/* legacy aliases, kept for one release */
 	--color-ok: var(--ok-fill);
 	--color-ok-foreground: var(--ok-text);
-	--color-ok-solid: var(--ok-solid);
 	--color-danger-foreground: var(--danger-text);
-	--color-warn: var(--warn);
 	--color-gold-deep: var(--gold-deep);
 	--color-gold: var(--gold);
 	--color-sky-soft: var(--sky-soft);
-	--color-gold-soft: var(--gold-soft);
 	--color-sea: var(--sea);
-	--color-sea-soft: var(--sea-soft);
 	--color-sea-deep: var(--sea-deep);
 
-	/* radius scale from the tokens: button-sm, control, choice, card, panel, dialog */
+	/*
+	 * Type (docs/design-finish.md §1): four UI steps at tracking 0, display steps for headings only,
+	 * and micro for count and initial glyphs. Tailwind's xs..lg are re-pointed onto the four steps.
+	 */
+	--text-micro: 11px;
+	--text-micro--line-height: 12px;
+	--text-micro--font-weight: 600;
+	--text-meta: 12px;
+	--text-meta--line-height: 16px;
+	--text-ui: 13px;
+	--text-ui--line-height: 18px;
+	--text-body: 14px;
+	--text-body--line-height: 20px;
+	--text-read: 15px;
+	--text-read--line-height: 24px;
+	--text-title: 18px;
+	--text-title--line-height: 24px;
+	--text-title--font-weight: 600;
+	--text-title--letter-spacing: -0.01em;
+	--text-display: 22px;
+	--text-display--line-height: 28px;
+	--text-display--font-weight: 600;
+	--text-display--letter-spacing: -0.015em;
+	--text-hero: 28px;
+	--text-hero--line-height: 34px;
+	--text-hero--font-weight: 600;
+	--text-hero--letter-spacing: -0.02em;
+	--text-xs: 12px;
+	--text-xs--line-height: 16px;
+	--text-sm: 13px;
+	--text-sm--line-height: 18px;
+	--text-base: 14px;
+	--text-base--line-height: 20px;
+	--text-lg: 15px;
+	--text-lg--line-height: 24px;
+
+	/* labels, row titles, buttons and badges: between regular and semibold */
+	--font-weight-label: 550;
+
+	/* radii (docs/design-finish.md §4): 4 / 8 / 12 / 16 / 20 / 24, by role */
+	--radius-xs: 4px;
 	--radius-sm: 8px;
-	--radius-md: 10px;
-	--radius-lg: 12px;
-	--radius-xl: 14px;
-	--radius-2xl: 18px;
-	--radius-3xl: 22px;
-	--radius-item: 9px;
-	--radius-row: 11px;
+	--radius-md: 12px;
+	--radius-lg: 16px;
+	--radius-xl: 20px;
+	--radius-2xl: 24px;
+	--radius-3xl: 24px;
+	--radius-item: 8px;
+	--radius-row: 12px;
 	--radius-section: 16px;
 	--radius-card: 20px;
 	--radius-window: 24px;
 
-	/* depth is a 1px ring plus a short shadow; long shadows are for overlays only */
-	--shadow-ring: 0 0 0 1px var(--border-quiet);
-	--shadow-raised: 0 0 0 1px var(--border-quiet), 0 1px 3px var(--shade-66);
-	--shadow-card: 0 0 0 1px var(--border-quiet), 0 1px 2px var(--shade-card-1), 0 10px 30px var(--shade-card-2);
-	--shadow-card-hover: 0 0 0 1px var(--border-strong), 0 1px 2px var(--shade-card-2), 0 18px 40px var(--shade-card-3);
-	--shadow-tile: 0 0 0 1px var(--border-quiet), 0 4px 14px var(--shade-66);
+	/*
+	 * Depth, after Finish: a half-pixel hairline inside, a dark ring outside on night, and faint
+	 * layered shadows (Notion's card, a resting button's five steps); long shadows are for overlays.
+	 */
+	--shadow-ring: inset 0 0 0 0.5px var(--hair), 0 0 0 1px var(--edge-out);
+	--shadow-raised: inset 0 0 0 0.5px var(--hair), 0 0 0 1px var(--edge-out), 0 0.5px 1px var(--press-2), 0 1px 2px var(--press-3);
+	--shadow-press: inset 0 0 0 0.5px var(--hair), 0 0 0 1px var(--edge-out), 0 0.5px 0.5px var(--press-1), 0 1px 1px var(--press-2), 0 2px 2px var(--press-3), 0 4px 4px var(--press-4), 0 8px 8px transparent;
+	--shadow-card: inset 0 0 0 0.5px var(--hair), 0 0 0 1px var(--edge-out), 0 0.7px 1.5px var(--lift-1), 0 3px 9px var(--lift-2);
+	--shadow-card-hover: inset 0 0 0 0.5px var(--border-strong), 0 0 0 1px var(--edge-out), 0 0.7px 1.5px var(--lift-2), 0 6px 16px var(--lift-3);
+	--shadow-tile: inset 0 0 0 0.5px var(--hair), 0 0 0 1px var(--edge-out), 0 2px 6px var(--lift-2);
+	--shadow-hair: inset 0 0 0 0.5px var(--hair);
+	--shadow-ring-strong: inset 0 0 0 0.5px var(--border-strong), 0 0 0 1px var(--edge-out);
+	--shadow-ring-sea: inset 0 0 0 0.5px var(--sea-hair);
+	--shadow-ring-gold: inset 0 0 0 0.5px var(--gold-hair);
+	--shadow-ring-ok: inset 0 0 0 0.5px var(--ok-hair);
+	--shadow-ring-danger: inset 0 0 0 0.5px var(--danger-hair);
+	--shadow-overlay: inset 0 0 0 0.5px var(--hair), 0 0 0 1px var(--edge-out), 0 1px 1px var(--lift-1), 0 4px 8px -4px var(--lift-2), 0 16px 24px -8px var(--lift-overlay);
+	--shadow-dialog: inset 0 0 0 0.5px var(--hair), 0 0 0 1px var(--edge-out), 0 1px 1px var(--lift-1), 0 4px 8px -4px var(--lift-2), 0 24px 32px -8px var(--lift-overlay);
+	--shadow-composer-focus: inset 0 0 0 0.5px var(--border-strong), 0 0 0 1px var(--edge-out), 0 3px 9px var(--lift-2);
+	--shadow-app-tile: inset 0 0 0 0.5px rgb(26 20 15 / 0.1), inset 0 1px 0 rgb(255 255 255 / 0.9), 0 0 0 1px var(--edge-out), 0 1px 2px var(--press-1);
+
+	/* motion, after Finish: short, on the properties that change, one easing */
+	--ease-finish: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+	--default-transition-duration: 140ms;
+	--default-transition-timing-function: cubic-bezier(0.25, 0.46, 0.45, 0.94);
 	--shadow-field: inset 0 0 0 1px var(--border-quiet);
 	--shadow-field-focus: inset 0 0 0 1.5px var(--text), 0 0 0 4px var(--hover);
 	--shadow-field-invalid: inset 0 0 0 1.5px var(--danger);
@@ -230,13 +416,15 @@
 	background-clip: padding-box;
 	border: 4px solid var(--rim);
 	box-shadow:
-		inset 0 0 0 1px var(--border-quiet),
+		inset 0 0 0 0.5px var(--hair),
 		0 -1px 0 0 var(--rim-top),
-		0 0 0 1px var(--rim-ring);
+		0 0 0 1px var(--rim-ring),
+		0 0 0 2px var(--edge-out);
 
+	/* inside another rim: just the hairline, so edges never stack */
 	:is(.rim, .rim-lift, .rim-glass) & {
-		border: 1px solid var(--border-quiet);
-		box-shadow: none;
+		border: 0;
+		box-shadow: inset 0 0 0 0.5px var(--hair);
 	}
 }
 
@@ -244,35 +432,45 @@
 	background-clip: padding-box;
 	border: 4px solid var(--rim);
 	box-shadow:
-		inset 0 0 0 1px var(--border-quiet),
+		inset 0 0 0 0.5px var(--hair),
 		0 -1px 0 0 var(--rim-top),
 		0 0 0 1px var(--rim-ring),
-		0 1px 2px var(--shade-card-1),
-		0 16px 40px var(--shade-card-3);
+		0 0 0 2px var(--edge-out),
+		0 1px 2px var(--lift-2),
+		0 10px 28px var(--lift-3);
 
 	:is(.rim, .rim-lift, .rim-glass) & {
-		border: 1px solid var(--border-quiet);
-		box-shadow: none;
+		border: 0;
+		box-shadow: inset 0 0 0 0.5px var(--hair);
 	}
 }
 
 @utility rim-glass {
 	background-clip: padding-box;
 	border: 4px solid var(--glass);
-	-webkit-backdrop-filter: blur(22px) saturate(160%);
-	backdrop-filter: blur(22px) saturate(160%);
+	-webkit-backdrop-filter: saturate(180%) blur(20px);
+	backdrop-filter: saturate(180%) blur(20px);
 	box-shadow:
-		inset 0 0 0 1px var(--border-quiet),
+		inset 0 0 0 0.5px var(--hair),
 		0 -1px 0 0 var(--glass-top),
 		0 0 0 1px var(--glass-ring),
-		0 24px 64px var(--shade-66);
+		0 1px 1px var(--lift-1),
+		0 4px 8px -4px var(--lift-2),
+		0 16px 24px -8px var(--lift-overlay);
 
 	:is(.rim, .rim-lift, .rim-glass) & {
-		border: 1px solid var(--border-quiet);
+		border: 0;
 		-webkit-backdrop-filter: none;
 		backdrop-filter: none;
-		box-shadow: none;
+		box-shadow: inset 0 0 0 0.5px var(--hair);
 	}
+}
+
+/* Glass for the header and Home sheet: the overlay at 72%, saturated and blurred behind. */
+@utility glass-fill {
+	background-color: color-mix(in srgb, var(--overlay) 72%, transparent);
+	-webkit-backdrop-filter: saturate(180%) blur(20px);
+	backdrop-filter: saturate(180%) blur(20px);
 }
 
 @layer base {
@@ -289,6 +487,7 @@
 		margin: 0;
 		@apply bg-background font-sans text-foreground antialiased;
 		font-size: 13px;
+		line-height: 18px;
 		/* phones flash a blue box on every tap otherwise; our controls show their own press */
 		-webkit-tap-highlight-color: transparent;
 	}
@@ -368,25 +567,38 @@
 	}
 }
 
+/*
+ * A light passing over words while something is under way, after shadcn/ui's shimmer: muted text
+ * with a brighter band, as wide as the words are long (--shimmer-len, set by <Shimmer>), sweeping
+ * across, then a pause. Both ends of the sweep are off the words, so with calm motion they sit plain.
+ */
 .shimmer {
-	background: linear-gradient(
-			90deg,
-			var(--text-muted) 40%,
-			var(--text) 50%,
-			var(--text-muted) 60%
-		)
-		0 0 / 250% 100%;
+	--shimmer-spread: calc(var(--shimmer-len, 16) * 2.5px);
+	background:
+		linear-gradient(
+				90deg,
+				transparent calc(50% - var(--shimmer-spread)),
+				var(--text) 50%,
+				transparent calc(50% + var(--shimmer-spread))
+			)
+			100% 0 / 250% 100% no-repeat,
+		linear-gradient(var(--text-muted), var(--text-muted));
 	-webkit-background-clip: text;
 	background-clip: text;
 	color: transparent;
-	animation: shimmer 2s linear infinite;
+	animation: shimmer 2.4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
 @keyframes shimmer {
 	from {
-		background-position: 100% 0;
+		background-position:
+			100% 0,
+			0 0;
 	}
+	70%,
 	to {
-		background-position: 0 0;
+		background-position:
+			0 0,
+			0 0;
 	}
 }
 
@@ -435,10 +647,10 @@
 		align-items: center;
 		gap: 10px;
 		margin: 0;
-		font-size: 12.5px;
-		font-weight: 500;
+		font-size: 12px;
+		font-weight: 550;
 		line-height: 1;
-		letter-spacing: 0.01em;
+		letter-spacing: 0;
 		color: var(--text-soft);
 	}
 
@@ -533,4 +745,12 @@
 		right: -14px;
 		background: radial-gradient(circle at 100% 100%, transparent 13.5px, var(--base) 14px);
 	}
+}
+
+/* A highlighted token in a reply's code block: Shiki's colour for the theme in use. */
+.code-token {
+	color: var(--d);
+}
+.light .code-token {
+	color: var(--l);
 }

@@ -65,13 +65,13 @@ export function RequestReply({
 					maxLength={MAX_ANSWER}
 					onChange={(e) => setText(e.target.value)}
 					placeholder={`Reply to ${asker}`}
-					className="h-8 flex-1 text-[12.5px]"
+					className="h-8 flex-1 text-ui max-md:text-[16px]"
 				/>
 				<Button type="submit" size="sm" disabled={busy || !trimmed}>
 					Send
 				</Button>
 			</form>
-			<div className="flex flex-wrap items-center gap-x-1.5 text-[11.5px] text-muted-foreground">
+			<div className="flex flex-wrap items-center gap-x-1.5 text-meta text-muted-foreground">
 				<button
 					type="button"
 					disabled={busy}
@@ -85,7 +85,7 @@ export function RequestReply({
 							return "Your agent is drafting an answer.";
 						})
 					}
-					className="cursor-pointer border-0 bg-transparent p-0 text-soft-foreground underline-offset-2 hover:text-foreground hover:underline disabled:cursor-default"
+					className="cursor-pointer border-0 bg-transparent p-0 text-soft-foreground underline-offset-2 transition-[color] duration-120 ease-finish hover:text-foreground hover:underline disabled:cursor-default"
 				>
 					Let my agent draft it
 				</button>
@@ -99,7 +99,7 @@ export function RequestReply({
 							return `You declined ${asker}'s request.`;
 						})
 					}
-					className="cursor-pointer border-0 bg-transparent p-0 text-soft-foreground underline-offset-2 hover:text-foreground hover:underline disabled:cursor-default"
+					className="cursor-pointer border-0 bg-transparent p-0 text-soft-foreground underline-offset-2 transition-[color] duration-120 ease-finish hover:text-foreground hover:underline disabled:cursor-default"
 				>
 					Decline
 				</button>
@@ -107,7 +107,7 @@ export function RequestReply({
 				<span>Only {asker} sees it</span>
 			</div>
 			{error ? (
-				<p role="alert" className="m-0 text-[12px] text-danger-foreground">
+				<p role="alert" className="m-0 text-danger-text text-ui">
 					{error}
 				</p>
 			) : null}

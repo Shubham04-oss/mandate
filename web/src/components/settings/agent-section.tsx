@@ -21,7 +21,13 @@ import {
 import { Switch } from "#/components/ui/switch.tsx";
 import { ApiError, api, type Memory, type Schedule } from "#/lib/api/index.ts";
 import { errorText } from "#/lib/errors.ts";
-import { clock, formatWhen, usePref } from "#/lib/preferences.ts";
+import {
+	activityOpen,
+	clock,
+	formatWhen,
+	usePref,
+	writePref,
+} from "#/lib/preferences.ts";
 import { runModeLabel, whenText } from "#/lib/schedules.ts";
 
 const appRoute = getRouteApi("/_app");
@@ -38,6 +44,7 @@ export function AgentSection() {
 					: "Changes here are yours alone."}
 			</SettingsHeader>
 			<AskMe />
+			<ActivityRow />
 			<Remembers />
 			<Schedules viewer={me.person.id} />
 		</div>
@@ -64,6 +71,28 @@ function AskMe() {
 						/>
 					}
 					note={error ?? undefined}
+				/>
+			</SettingsCard>
+		</SettingsGroup>
+	);
+}
+
+/** Keeps the right sidebar's Activity list open in every chat, or tucked away until asked for. */
+function ActivityRow() {
+	const open = usePref(activityOpen);
+	return (
+		<SettingsGroup id="activity-h" title="In a chat">
+			<SettingsCard>
+				<SettingRow
+					title="Show the chat's activity in the right sidebar"
+					description="What your agent did, the pages it cited and the apps it used, as a timeline under Tools. Off, it stays tucked behind Activity until you open it."
+					control={
+						<Switch
+							aria-label="Show the chat's activity in the right sidebar"
+							checked={open}
+							onCheckedChange={(next) => writePref(activityOpen, next)}
+						/>
+					}
 				/>
 			</SettingsCard>
 		</SettingsGroup>
@@ -296,8 +325,6 @@ export function Schedules({ viewer }: { viewer: string }) {
 
 function Quiet({ children }: { children: React.ReactNode }) {
 	return (
-		<li className="px-4 py-3.5 text-[12.5px] text-muted-foreground">
-			{children}
-		</li>
+		<li className="px-4 py-3.5 text-muted-foreground text-ui">{children}</li>
 	);
 }

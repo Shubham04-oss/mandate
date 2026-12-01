@@ -47,20 +47,22 @@ export function RowItem({ row }: { row: Row }) {
 			// rows cut off long titles; the whole line is there on hover
 			title={`${row.title}\n${row.detail}`}
 			className={cn(
-				"min-h-12 rounded-lg px-2.5 py-1.5 no-underline",
-				row.conversationId && "hover:bg-hover",
+				"min-h-13 gap-3 rounded-row px-3 py-2 no-underline",
+				row.conversationId &&
+					// rows sit on raised sections, so the hover is the translucent state fill
+					"transition-[background-color] duration-140 ease-finish hover:bg-state-hover",
 			)}
 		>
 			<ItemMedia>{marks[row.kind]}</ItemMedia>
-			<ItemContent className="min-w-0 gap-0">
-				<ItemTitle className="block w-full truncate font-semibold text-[12.5px]">
+			<ItemContent className="min-w-0 gap-0.5">
+				<ItemTitle className="block w-full truncate font-label text-foreground text-ui">
 					{row.title}
 				</ItemTitle>
-				<ItemDescription className="truncate text-[11.5px]">
+				<ItemDescription className="truncate text-meta text-muted-foreground tabular-nums">
 					{row.detail}
 				</ItemDescription>
 			</ItemContent>
-			<ItemActions className="text-[11.5px] text-muted-foreground tabular-nums">
+			<ItemActions className="text-meta text-muted-foreground tabular-nums">
 				{row.when}
 			</ItemActions>
 		</Item>

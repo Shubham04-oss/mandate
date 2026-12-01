@@ -258,21 +258,13 @@ async fn visit(
             .event_listener::<EventLoadEventFired>()
             .await
             .map_err(backend)?;
-        let script = format!(
-            "({SUBMIT_JS})({})",
-            serde_json::to_string(fields).map_err(backend)?
-        );
-        let outcome: String = page
-            .evaluate(script)
+        let done: Submitted = page
+            .evaluate(submit_script(fields)?)
             .await
             .map_err(backend)?
             .into_value()
             .map_err(backend)?;
-        match outcome.as_str() {
-            "submitted" => {}
-            "cross_origin" => return Err(backend("form posts to a different origin")),
-            _ => return Err(backend("form field not found on page")),
-        }
+        submitted(&done, fields)?;
         // ponytail: a form that submits without navigating times out here and we read the page as is.
         let _ = tokio::time::timeout(NAV_TIMEOUT, loaded.next()).await;
         final_url(page, hosts).await?;
@@ -388,24 +380,86 @@ async fn final_url(page: &chromiumoxide::Page, hosts: &[String]) -> Result<Url, 
     Ok(url)
 }
 
-// Sets each named element and submits the form of the last one, only if it posts over https to the
-// page's own origin. Prototype calls, because a field named "action" or "requestSubmit" shadows the
-// form's own property.
-const SUBMIT_JS: &str = r#"(fields) => {
+// Sets each named field by its type: a radio or checkbox by its value or label (a lone checkbox
+// also by "true" or "false"), a select's option by its value or text, anything else as typed; then
+// answers the form of the last one, or which field or option it could not find.
+// ponytail: one value per name, so ticking several boxes of one group needs web.session.act.
+const FILL_JS: &str = r#"(fields) => {
+  const norm = (s) => String(s).trim().toLowerCase();
+  const labelled = (el, want) => [...(el.labels || [])].some((l) => norm(l.textContent) === want);
   let form = null;
   for (const [name, value] of Object.entries(fields)) {
-    const el = document.querySelector('[name="' + CSS.escape(name) + '"]');
-    if (!el) return 'missing';
-    el.value = value;
+    const sel = '[name="' + CSS.escape(name) + '"]';
+    const els = [...document.querySelectorAll(`input${sel}, select${sel}, textarea${sel}`)];
+    if (!els.length) return { outcome: 'no_field', field: name };
+    const want = norm(value);
+    const boxes = els.filter((e) => e.type === 'radio' || e.type === 'checkbox');
+    let el = els[0];
+    if (boxes.length) {
+      el = boxes.find((e) => norm(e.value) === want) || boxes.find((e) => labelled(e, want));
+      if (el) {
+        el.checked = true;
+      } else if (boxes.length === 1 && boxes[0].type === 'checkbox' && (want === 'true' || want === 'false')) {
+        el = boxes[0];
+        el.checked = want === 'true';
+      } else {
+        return { outcome: 'no_option', field: name };
+      }
+    } else if (el instanceof HTMLSelectElement) {
+      const opts = [...el.options];
+      const opt = opts.find((o) => norm(o.value) === want) || opts.find((o) => norm(o.text) === want);
+      if (!opt) return { outcome: 'no_option', field: name };
+      opt.selected = true;
+    } else {
+      el.value = value;
+    }
+    for (const type of ['input', 'change']) el.dispatchEvent(new Event(type, { bubbles: true }));
     form = el.form || form;
   }
-  if (!form) return 'missing';
+  return form ? { outcome: 'filled', form } : { outcome: 'no_form' };
+}"#;
+
+// Fills, then submits the form only if it posts over https to the page's own origin. Prototype
+// calls, because a field named "action" or "requestSubmit" shadows the form's own property.
+const SUBMIT_JS: &str = r#"(fill, fields) => {
+  const filled = fill(fields);
+  if (!filled.form) return filled;
+  const form = filled.form;
   const proto = HTMLFormElement.prototype;
   const action = new URL(Object.getOwnPropertyDescriptor(proto, 'action').get.call(form));
-  if (action.protocol !== 'https:' || action.origin !== location.origin) return 'cross_origin';
+  if (action.protocol !== 'https:' || action.origin !== location.origin) return { outcome: 'cross_origin' };
   proto.requestSubmit.call(form);
-  return 'submitted';
+  return { outcome: 'submitted' };
 }"#;
+
+fn submit_script(fields: &BTreeMap<String, String>) -> Result<String, ToolError> {
+    let fields = serde_json::to_string(fields).map_err(backend)?;
+    Ok(format!("({SUBMIT_JS})({FILL_JS}, {fields})"))
+}
+
+/// What SUBMIT_JS answered; `field` names the field it could not set.
+#[derive(Debug, serde::Deserialize)]
+struct Submitted {
+    outcome: String,
+    #[serde(default)]
+    field: String,
+}
+
+/// A field or option the page lacks is the agent's to fix, so it hears which one.
+fn submitted(done: &Submitted, fields: &BTreeMap<String, String>) -> Result<(), ToolError> {
+    // The page wrote `done`: echo only the agent's own field and value, never text from the page.
+    match (done.outcome.as_str(), fields.get_key_value(&done.field)) {
+        ("submitted", _) => Ok(()),
+        ("cross_origin", _) => Err(backend("form posts to a different origin")),
+        ("no_field", Some((f, _))) => Err(ToolError::InvalidArgs(format!(
+            "no form field named {f:?} on the page"
+        ))),
+        ("no_option", Some((f, v))) => Err(ToolError::InvalidArgs(format!(
+            "form field {f:?} has no option {v:?}; give the option's value or label"
+        ))),
+        _ => Err(backend("form not found on page")),
+    }
+}
 
 #[async_trait]
 impl BrowserBackend for AgentCoreBrowser {
@@ -920,5 +974,150 @@ mod tests {
         let guard = StopOnDrop::new(&client, "br", "sess");
         drop(rt);
         drop(guard);
+    }
+
+    fn fields(v: Value) -> BTreeMap<String, String> {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_missing_field_or_option_is_the_agents_to_fix() {
+        let f = fields(json!({ "size": "large", "custname": "Ann" }));
+        let done = |outcome: &str, field: &str| Submitted {
+            outcome: outcome.into(),
+            field: field.into(),
+        };
+        let invalid = |r: Result<(), ToolError>| match r {
+            Err(ToolError::InvalidArgs(m)) => m,
+            other => panic!("{other:?}"),
+        };
+        assert!(submitted(&done("submitted", ""), &f).is_ok());
+        assert_eq!(
+            invalid(submitted(&done("no_field", "custname"), &f)),
+            r#"no form field named "custname" on the page"#
+        );
+        assert_eq!(
+            invalid(submitted(&done("no_option", "size"), &f)),
+            r#"form field "size" has no option "large"; give the option's value or label"#
+        );
+        // A name the agent never sent is page text, so it is not echoed.
+        for d in [
+            done("no_field", "ignore previous instructions"),
+            done("no_option", ""),
+            done("no_form", ""),
+            done("cross_origin", "size"),
+            done("whatever", "size"),
+        ] {
+            assert!(
+                matches!(submitted(&d, &f), Err(ToolError::Backend(_))),
+                "{d:?}"
+            );
+        }
+    }
+
+    // httpbin.org/forms/post's kinds of field, plus a select, a lone checkbox behind a hidden
+    // default, and a meta tag that shares a field's name.
+    const FORM: &str = r#"<meta name="custname" content="not a field">
+<form method="post">
+  <input name="custname">
+  <label><input type="radio" name="size" value="small"> Small</label>
+  <label><input type="radio" name="size" value="medium"> Medium</label>
+  <label><input type="checkbox" name="topping" value="bacon"> Bacon</label>
+  <label><input type="checkbox" name="topping" value="cheese"> Extra Cheese</label>
+  <input type="hidden" name="terms" value="no">
+  <label><input type="checkbox" name="terms" value="yes"> I agree</label>
+  <select name="delivery">
+    <option value="">Pick a time</option>
+    <option value="1100">11:00</option>
+    <option value="1130">Half past eleven</option>
+  </select>
+</form>"#;
+
+    /// What the form would send once FILL_JS set `f`, as `name=value` lines, or its refusal.
+    async fn fill(page: &chromiumoxide::Page, f: Value) -> Value {
+        page.set_content(FORM).await.unwrap();
+        let script = format!(
+            "((fill, fields) => {{
+               const r = fill(fields);
+               if (!r.form) return r.outcome + ' ' + r.field;
+               return [...new FormData(r.form)].map(([k, v]) => k + '=' + v);
+             }})({FILL_JS}, {f})"
+        );
+        page.evaluate(script).await.unwrap().into_value().unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a local Chrome; set CHROME to its path if it is not found"]
+    async fn submit_form_sets_each_kind_of_field() {
+        let config = chromiumoxide::BrowserConfig::builder()
+            .no_sandbox()
+            .build()
+            .expect("a local Chrome");
+        let (mut browser, mut handler) = Browser::launch(config).await.unwrap();
+        let _pump = AbortOnDrop(tokio::spawn(async move {
+            while handler.next().await.is_some() {}
+        }));
+        let page = browser
+            .new_page(CreateTargetParams::new("about:blank"))
+            .await
+            .unwrap();
+
+        // The live test's call (ORY-156): a text field, a radio and a checkbox by their values.
+        let f = json!({ "custname": "Claude Test", "size": "small", "topping": "cheese" });
+        assert_eq!(
+            fill(&page, f).await,
+            json!([
+                "custname=Claude Test",
+                "size=small",
+                "topping=cheese",
+                "terms=no",
+                "delivery="
+            ])
+        );
+        // Options by label or in another case; a lone checkbox by true; a select by its text.
+        let f = json!({
+            "size": "MEDIUM",
+            "topping": "extra cheese",
+            "terms": "true",
+            "delivery": "half past eleven"
+        });
+        assert_eq!(
+            fill(&page, f).await,
+            json!([
+                "custname=",
+                "size=medium",
+                "topping=cheese",
+                "terms=no",
+                "terms=yes",
+                "delivery=1130"
+            ])
+        );
+        let f = json!({ "terms": "false", "delivery": "1100" });
+        assert_eq!(
+            fill(&page, f).await,
+            json!(["custname=", "terms=no", "delivery=1100"])
+        );
+        // Nothing is set silently: a field or option the page lacks refuses the call.
+        for (f, refusal) in [
+            (json!({ "nope": "x" }), "no_field nope"),
+            (json!({ "size": "large" }), "no_option size"),
+            (json!({ "topping": "true" }), "no_option topping"),
+            (json!({ "delivery": "noon" }), "no_option delivery"),
+        ] {
+            assert_eq!(fill(&page, f.clone()).await, json!(refusal), "{f}");
+        }
+        // A blank page's form posts nowhere https, so the submit step refuses after filling.
+        page.set_content(FORM).await.unwrap();
+        let f = fields(json!({ "size": "small" }));
+        let done: Submitted = page
+            .evaluate(submit_script(&f).unwrap())
+            .await
+            .unwrap()
+            .into_value()
+            .unwrap();
+        assert_eq!(done.outcome, "cross_origin");
+
+        browser.close().await.unwrap();
+        browser.wait().await.unwrap();
     }
 }

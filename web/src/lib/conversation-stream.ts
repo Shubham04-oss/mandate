@@ -35,6 +35,7 @@ const KINDS = [
 	"approval_done",
 	"error",
 	"done",
+	"document",
 ] as const;
 
 const TOOL_STATUSES = new Set<string>([
@@ -97,6 +98,23 @@ export function parseEvent(
 				: null;
 		case "done":
 			return { id, kind };
+		case "document": {
+			// only what the card shows; the text stays behind its own authorised route
+			const doc = d.document as Record<string, unknown> | undefined;
+			if (!doc || !str(doc.id) || !str(doc.title) || doc.source !== "web")
+				return null;
+			return {
+				id,
+				kind,
+				document: {
+					id: doc.id,
+					title: doc.title,
+					url: str(doc.url) ? doc.url : null,
+					source: "web",
+					call: str(doc.call) ? doc.call : null,
+				},
+			};
+		}
 		default:
 			return null;
 	}

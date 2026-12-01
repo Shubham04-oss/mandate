@@ -35,6 +35,7 @@ import type {
 	ConversationEvent,
 	DirectoryKind,
 	DirectoryNode,
+	DocumentFull,
 	Grant,
 	Invite,
 	Me,
@@ -730,6 +731,46 @@ function push(id: string, body: EventBody) {
 	for (const fn of watchers.get(id) ?? []) fn(event);
 }
 
+/** Pages the stand-in agent read, by id, as the core keeps them (core/src/documents.rs). */
+const documents = new Map<string, DocumentFull>();
+
+/** The refund page the stand-in agent reads, kept for the chat and shown as a card after its step. */
+function readRefundPage(conversation: string) {
+	const doc: DocumentFull = {
+		id: `doc_${Math.random().toString(36).slice(2, 10)}`,
+		conversation,
+		title: "Refund policy · Acme Help Center",
+		url: "https://help.acme.com/refunds",
+		source: "web",
+		call: `call_${Math.random().toString(36).slice(2, 8)}`,
+		created_at: new Date().toISOString(),
+		text: [
+			"Refund policy",
+			"",
+			"Last updated 1 November.",
+			"",
+			"Yearly plans",
+			"You can ask for a full refund within 30 days of paying for a yearly plan. After 30 days, we refund the unused months, pro rata.",
+			"",
+			"Monthly plans",
+			"Monthly plans can be refunded within 14 days of a payment. There are no partial refunds after that.",
+			"",
+			"Add-ons",
+			"Add-ons are refunded only together with the plan they belong to.",
+			"",
+			"How to ask for a refund",
+			"1. Open Billing in your account.",
+			"2. Choose Request a refund, and pick the invoice.",
+			"3. Refunds land in 5 to 7 working days.",
+			"",
+			"Plans bought before 1 November follow the old 14-day rule.",
+		].join("\n"),
+	};
+	documents.set(doc.id, doc);
+	const { text: _text, conversation: _c, created_at: _at, ...card } = doc;
+	push(conversation, { kind: "document", document: card });
+}
+
 const setState = (id: string, state: Conversation["state"]) => {
 	const c = conversations.get(id);
 	if (c) c.conversation.state = state;
@@ -811,8 +852,10 @@ function turn(id: string, message: string) {
 		() =>
 			push(id, { kind: "tool", name: "web.read_page", status: "requested" }),
 		() => push(id, { kind: "tool", name: "web.read_page", status: "running" }),
-		() =>
-			push(id, { kind: "tool", name: "web.read_page", status: "completed" }),
+		() => {
+			push(id, { kind: "tool", name: "web.read_page", status: "completed" });
+			readRefundPage(id);
+		},
 		() =>
 			push(id, {
 				kind: "message",
@@ -898,8 +941,26 @@ function resume(approval: Approval) {
 // An earlier conversation, so the list has something in it.
 {
 	const id = newConversation("Summarise the new refund policy page", "idle");
+	// the browser ask belongs to this chat, so its Tools rail has a browser to open
+	const act = approvals.find((a) => a.id === "apv_act");
+	if (act) act.conversation = id;
 	push(id, { kind: "tool", name: "web.read_page", status: "requested" });
 	push(id, { kind: "tool", name: "web.read_page", status: "completed" });
+	readRefundPage(id);
+	// a second call in the same run, which takes the first one's line in the chat
+	push(id, { kind: "tool", name: "web.search", status: "requested" });
+	push(id, { kind: "tool", name: "web.search", status: "completed" });
+	// a connected app's action, so the chat's activity lists an app it used
+	push(id, {
+		kind: "tool",
+		name: "composio.gmail.fetch_emails",
+		status: "requested",
+	});
+	push(id, {
+		kind: "tool",
+		name: "composio.gmail.fetch_emails",
+		status: "completed",
+	});
 	push(id, {
 		kind: "message",
 		role: "assistant",
@@ -909,9 +970,11 @@ function resume(approval: Approval) {
 			"## What changed",
 			"- **Yearly plans:** up from 14 days to 30.\n- **Monthly plans:** unchanged at 14 days.\n- **Add-ons:** refunded only with the plan they belong to.",
 			"## How to ask",
-			"1. Open *Billing* in the account.\n2. Choose **Request a refund** and pick the invoice.\n3. Refunds land in 5 to 7 working days.",
+			"1. Open *Billing* in the account ([billing help](https://help.acme.com/billing)).\n2. Choose **Request a refund** and pick the invoice.\n3. Refunds land in 5 to 7 working days.",
 			"| Plan | Window | Partial refunds |\n| --- | --- | --- |\n| Yearly | 30 days | Pro rata after 30 days |\n| Monthly | 14 days | None |",
 			"> Refunds for annual plans bought before 1 November follow the old 14-day rule.",
+			"The same rules as the billing API returns them:",
+			'```json\n{ "yearly": { "window_days": 30 }, "monthly": { "window_days": 14 } }\n```',
 			"The page is at https://acme.com/legal/refunds, and support's address is `refunds@acme.com`.",
 		].join("\n\n"),
 	});
@@ -1868,6 +1931,29 @@ const routes: [Method, RegExp, Handler][] = [
 			ins.agent = typeof b.agent === "string" ? b.agent : null;
 			keepSlack();
 			return json(204);
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/documents\/([^/?]+)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const d = documents.get(decodeURIComponent(m[1]));
+			return d ? json(200, d) : fail(404, "not_found", "Not found.");
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/conversations\/([^/?]+)\/documents$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const c = decodeURIComponent(m[1]);
+			if (!conversations.has(c)) return fail(404, "not_found", "Not found.");
+			const list = [...documents.values()]
+				.filter((d) => d.conversation === c)
+				.reverse()
+				.map(({ text: _text, ...rest }) => rest);
+			return json(200, { documents: list });
 		},
 	],
 	[

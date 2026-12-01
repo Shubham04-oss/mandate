@@ -378,6 +378,23 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   asked or were asked and every handoff they started, each with its event, at the commit that
   removes them; a late answer, decline or release is refused.
 
+## Documents (ORY-147)
+
+- **Kept for the reader alone.** A page `web.read_page` or `web.session.read` returns in a member's
+  conversation is recorded in `documents` (forced RLS) with its title, its address (a browser
+  session's host only, as its result already is) and its text, capped like the result. Nothing is
+  kept for a scheduled run or a call outside a conversation. Only the member whose call read it,
+  while they take part in the conversation, reads it; another participant in a shared thread does not (`GET /v1/documents/{id}`, `GET /v1/conversations/{id}/documents`); anyone else, another
+  tenant included, gets 404.
+- **Shown as text, never as a page.** The web shows the text as plain text: no HTML, no Markdown,
+  no images and no fetches, so a page's planted content cannot load anything or carry data off.
+  Its address opens only if it is `http(s)`, in a new tab, `noopener noreferrer`. The text is
+  served `no-store`. Pages are the member's own reads with their access, so they are not passed
+  through the output guard; anything that leaves the conversation still is.
+- **Ids only on the bus.** `document.recorded.v1` carries the document, agent, member and
+  conversation ids; the chat's `document` event carries the title and address to the
+  conversation's own log, never the text.
+
 ## Composio app tools (ORY-102)
 
 Composio covers the long tail of apps ([tools.md](tools.md) 18). It holds the people's app
@@ -418,8 +435,9 @@ key and Composio's account ids.
   on the bus; the agent reads the rest with gated tools, and a trigger run acts as the `agent`
   principal under the schedules run-mode ceiling, like a scheduled run.
 - **Skills (ORY-134).** `skills.find` sends Composio the use case the agent writes (after the
-  output guard) and the connected app slugs, and returns guidance that passes both screens. Nothing
-  runs through Composio's tool router: every step is one of our gated tools.
+  output guard: a block sends nothing, a mask only the masked copy) and the connected app slugs,
+  and returns guidance that passes both screens. Nothing runs through Composio's tool router:
+  every step is one of our gated tools.
 - **Errors carry no Composio text.** Composio's statuses reach the agent as fixed reasons and the
   operator log by status only; an app's own refusal reaches the agent cut to 500 characters. Results
   are cut at 32 KiB. Tool results are not screened for injection in this phase.

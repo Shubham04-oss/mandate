@@ -112,7 +112,9 @@ export function othersLose(
 	const names = members
 		.filter((m) => m.id !== chosen && !m.approver)
 		.map((m) => m.name);
-	if (names.length === 0) return "No one else loses the right to approve.";
+	// Approvers-only also holds for anyone who joins later, so never say no one loses anything.
+	if (names.length === 0)
+		return "Other members will no longer be able to approve.";
 	const shown =
 		names.length <= 3
 			? names

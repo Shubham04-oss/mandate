@@ -55,8 +55,9 @@ export function Composer({
 		<form
 			aria-label={label}
 			onSubmit={submit}
-			// a flat pill: one hairline, no drop shadow; the line darkens while you write
-			className="flex min-h-14 items-end gap-2 rounded-[28px] bg-raised py-[7px] pr-[7px] pl-5 shadow-[inset_0_0_0_1px_var(--field)] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--text)]"
+			// its own surface, the app's darkest (--base) like the sidebars, tables and code; after
+			// Finish, a hairline inside and a dark ring outside, the hairline firming while you write
+			className="flex min-h-14 items-end gap-2 rounded-full bg-background py-[7px] pr-[7px] pl-5 shadow-card transition-[box-shadow] duration-140 ease-finish focus-within:shadow-composer-focus"
 		>
 			<Textarea
 				aria-label={label}
@@ -71,22 +72,19 @@ export function Composer({
 						if (!stops) void send();
 					}
 				}}
-				className="max-h-48 min-h-0 flex-1 resize-none rounded-none border-0 bg-transparent px-0 py-2.5 text-[14.5px] leading-normal shadow-none focus-visible:ring-0 md:text-[14.5px] dark:bg-transparent"
+				className="max-h-48 min-h-0 flex-1 resize-none rounded-none border-0 bg-transparent px-0 py-2 text-read leading-6 shadow-none placeholder:text-muted-foreground focus-visible:ring-0 max-md:text-[16px] dark:bg-transparent"
 			/>
 			<Button
 				type="submit"
 				size="icon"
 				aria-label={stops ? "Stop" : "Send"}
 				disabled={!stops && (!text.trim() || sending)}
-				className="size-[42px] flex-none rounded-full"
+				className="size-[42px] flex-none rounded-full transition-[background-color,opacity] duration-120 ease-finish"
 			>
 				{stops ? (
-					<span
-						aria-hidden="true"
-						className="size-3 rounded-[3px] bg-current"
-					/>
+					<span aria-hidden="true" className="size-3 rounded-xs bg-current" />
 				) : (
-					<Icon name="send" size={16} />
+					<Icon name="send" size={18} />
 				)}
 			</Button>
 		</form>

@@ -1,6 +1,7 @@
 import { cn } from "cn";
-import type { ComponentProps } from "react";
+import { type ComponentProps, isValidElement, type ReactNode } from "react";
 import { type Components, Streamdown } from "streamdown";
+import { CodeBlock } from "#/components/ai-elements/code-block.tsx";
 
 /**
  * After AI Elements' Message: one message in the chat. Your words sit in a pill on the right;
@@ -34,7 +35,7 @@ export function MessageContent({
 		<div
 			className={cn(
 				from === "user"
-					? "max-w-[76%] whitespace-pre-wrap wrap-anywhere rounded-[22px] bg-selected px-4 py-2.5 text-[14px] leading-[1.6] shadow-[inset_0_0_0_1px_var(--border-quiet)]"
+					? "max-w-[76%] whitespace-pre-wrap wrap-anywhere rounded-card bg-selected px-4 py-2 text-read shadow-hair"
 					: "flex w-full min-w-0 flex-col gap-3 wrap-anywhere",
 				className,
 			)}
@@ -52,20 +53,20 @@ export function safeHref(url: string): string {
 const parts: Components = {
 	p: ({ children }) => <p className="m-0">{children}</p>,
 	h1: ({ children }) => (
-		<h3 className="m-0 mt-1 font-semibold text-[17px]">{children}</h3>
+		<h3 className="m-0 mt-2 text-balance text-title">{children}</h3>
 	),
 	h2: ({ children }) => (
-		<h3 className="m-0 mt-1 font-semibold text-[16px]">{children}</h3>
+		<h3 className="m-0 mt-2 text-balance font-semibold text-read">
+			{children}
+		</h3>
 	),
 	h3: ({ children }) => (
-		<h4 className="m-0 mt-1 font-semibold text-[15px]">{children}</h4>
+		<h4 className="m-0 text-balance font-label text-read">{children}</h4>
 	),
 	h4: ({ children }) => (
-		<h4 className="m-0 mt-1 font-semibold text-[15px]">{children}</h4>
+		<h4 className="m-0 text-balance font-label text-read">{children}</h4>
 	),
-	strong: ({ children }) => (
-		<strong className="font-semibold">{children}</strong>
-	),
+	strong: ({ children }) => <strong className="font-label">{children}</strong>,
 	ul: ({ children }) => (
 		<ul className="m-0 flex list-disc flex-col gap-1 pl-5 marker:text-muted-foreground">
 			{children}
@@ -98,39 +99,56 @@ const parts: Components = {
 	code: ({ children, className }) =>
 		// a fenced block carries a language-* class or spans lines; the pre around it sets the box
 		className || String(children).includes("\n") ? (
-			<code className="font-mono text-[13px]">{children}</code>
+			<code className="font-mono text-ui">{children}</code>
 		) : (
-			<code className="rounded-[5px] bg-hover px-1 py-px font-mono text-[0.88em]">
+			// code in a sentence, after Finish: a quiet chip, never a coloured block
+			<code className="rounded-xs bg-hover px-1.5 py-px font-mono text-[12px] leading-none shadow-hair">
 				{children}
 			</code>
 		),
+	// a fenced block: highlighted, with its language and a copy button, on the app's black
 	pre: ({ children }) => (
-		<pre className="m-0 overflow-x-auto rounded-[12px] bg-hover px-4 py-3 leading-[1.6]">
-			{children}
-		</pre>
+		<CodeBlock code={codeText(children)} lang={codeLanguage(children)} />
 	),
 	blockquote: ({ children }) => (
-		<blockquote className="m-0 flex flex-col gap-3 border-border-strong border-l-2 pl-4 text-soft-foreground">
+		// a quoted passage on a quiet fill with a hairline: no coloured bar down its side
+		<blockquote className="m-0 flex flex-col gap-3 rounded-row bg-state-hover px-4 py-3 text-soft-foreground shadow-hair">
 			{children}
 		</blockquote>
 	),
 	hr: () => <hr className="my-1 border-0 border-border border-t" />,
+	// a table on the app's darkest, as code and the composer are: its heading row on the hover fill,
+	// no line under the last row
 	table: ({ children }) => (
-		<div className="overflow-x-auto rounded-[12px] shadow-[inset_0_0_0_1px_var(--border-quiet)]">
-			<table className="w-full border-collapse text-[13.5px]">{children}</table>
+		<div className="overflow-x-auto rounded-row bg-background shadow-ring">
+			<table className="w-full border-collapse text-ui [&_tr:last-child>td]:border-b-0">
+				{children}
+			</table>
 		</div>
 	),
 	th: ({ children }) => (
-		<th className="border-border border-b px-3 py-2 text-left font-semibold">
+		<th className="border-border border-b bg-hover px-3 py-2 text-left font-label text-meta text-soft-foreground">
 			{children}
 		</th>
 	),
 	td: ({ children }) => (
-		<td className="border-[var(--border-quiet)] border-b px-3 py-2 align-top">
-			{children}
-		</td>
+		<td className="border-border border-b px-3 py-2 align-top">{children}</td>
 	),
 };
+
+/** A fenced block's text, from the code element inside its pre, without the closing newline. */
+export function codeText(children: ReactNode): string {
+	if (!isValidElement<{ children?: ReactNode }>(children)) return "";
+	const inner = children.props.children;
+	const text = Array.isArray(inner) ? inner.join("") : String(inner ?? "");
+	return text.replace(/\n$/, "");
+}
+
+/** The language a fenced block names (```ts), from its code element's class, for the block's strip. */
+export function codeLanguage(children: ReactNode): string | undefined {
+	if (!isValidElement<{ className?: string }>(children)) return undefined;
+	return /language-([\w+#-]+)/.exec(children.props.className ?? "")?.[1];
+}
 
 /**
  * After AI Elements' MessageResponse: your agent's words as Markdown, through Streamdown so a
@@ -150,7 +168,7 @@ export function MessageResponse({
 	return (
 		<Streamdown
 			className={cn(
-				"flex flex-col gap-3 text-[15px] leading-[1.72] [overflow-wrap:anywhere]",
+				"flex flex-col gap-3 text-read [overflow-wrap:anywhere] [text-wrap:pretty]",
 				caret && "agent-caret",
 			)}
 			mode={caret ? "streaming" : "static"}

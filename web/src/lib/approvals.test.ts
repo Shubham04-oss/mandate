@@ -145,6 +145,29 @@ describe("an ask's details", () => {
 		]);
 	});
 
+	it("lists a form's fields one per line, never as raw JSON", () => {
+		const rows = approvalRows({
+			tool: "web.submit_form",
+			args: {
+				url: "https://httpbin.org/forms/post",
+				fields: { size: "small", topping: "cheese", custname: "Claude Test" },
+			},
+		});
+		expect(rows).toEqual([
+			["Page", "httpbin.org/forms/post"],
+			["Fields", "size: small\ntopping: cheese\ncustname: Claude Test"],
+		]);
+		expect(rows.flat().join(" ")).not.toMatch(/[{}"]/);
+	});
+
+	it("keeps a line break inside a field from reading as another field", () => {
+		const rows = approvalRows({
+			tool: "web.submit_form",
+			args: { fields: { note: "hi\ntopping: bacon", "a\u2028b": "c" } },
+		});
+		expect(rows).toEqual([["Fields", "note: hi ↵ topping: bacon\na ↵ b: c"]]);
+	});
+
 	it("words a schedule as Settings does, never as raw JSON", () => {
 		const when = { at: "2026-12-20T09:00:00+05:30" };
 		const rows = approvalRows(

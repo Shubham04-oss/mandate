@@ -47,15 +47,11 @@ export function FormField({
 	return (
 		<div className="flex flex-col gap-2">
 			{group ? (
-				<span id={labelId} className="font-semibold text-[12.5px]">
+				<span id={labelId} className="font-label text-ui">
 					{name}
 				</span>
 			) : (
-				<label
-					id={labelId}
-					htmlFor={id}
-					className="font-semibold text-[12.5px]"
-				>
+				<label id={labelId} htmlFor={id} className="font-label text-ui">
 					{name}
 				</label>
 			)}
@@ -67,7 +63,10 @@ export function FormField({
 				...(group ? { "aria-labelledby": labelId } : {}),
 			})}
 			{hint ? (
-				<span id={hintId} className="text-[11.5px] text-muted-foreground">
+				<span
+					id={hintId}
+					className="text-meta text-muted-foreground tabular-nums"
+				>
 					{hint}
 				</span>
 			) : null}
@@ -91,7 +90,7 @@ export function InlineError({
 		<p
 			id={id}
 			role="alert"
-			className={cn("m-0 text-[12.5px] text-danger-foreground", className)}
+			className={cn("m-0 text-danger-text text-ui", className)}
 		>
 			{children}
 		</p>

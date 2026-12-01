@@ -93,7 +93,7 @@ export function SlackSection() {
 			</SettingsHeader>
 			{outcome ? (
 				<output
-					className={`m-0 block rounded-lg px-3 py-2.5 text-[12.5px] ${outcome.ok ? "bg-hover text-foreground" : "bg-hover text-danger-foreground"}`}
+					className={`m-0 block rounded-row px-3 py-2.5 text-ui ${outcome.ok ? "bg-ok-soft text-ok-text shadow-ring-ok" : "bg-danger-soft text-danger-text shadow-ring-danger"}`}
 				>
 					{outcome.text}
 				</output>

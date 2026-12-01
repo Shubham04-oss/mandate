@@ -71,7 +71,7 @@ export function AuthLayout({ scenes, sceneCard, children }: AuthLayoutProps) {
 		<div className="flex min-h-dvh flex-col bg-background pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] text-foreground split:grid split:h-dvh split:min-h-[640px] split:grid-cols-[minmax(0,1.15fr)_minmax(420px,1fr)]">
 			<div
 				aria-hidden="true"
-				className="scene scene-soft scene-sky relative m-3 mr-0 hidden overflow-hidden rounded-3xl split:block after:absolute after:inset-0 after:bg-linear-to-b after:from-50% after:from-[rgba(10,18,30,0)] after:to-[rgba(10,18,30,0.55)]"
+				className="scene scene-soft scene-sky relative m-3 mr-0 hidden overflow-hidden rounded-window split:block after:absolute after:inset-0 after:bg-linear-to-b after:from-50% after:from-transparent after:to-scene-scrim"
 				style={picture("wide")}
 			>
 				{sceneCard && (
@@ -85,7 +85,7 @@ export function AuthLayout({ scenes, sceneCard, children }: AuthLayoutProps) {
 				// the band is never wider than the split width, so a phone loads the smaller plate
 				style={picture("narrow")}
 			>
-				<Wordmark className="absolute top-[max(54px,calc(env(safe-area-inset-top)+12px))] left-[22px] text-white [text-shadow:0_1px_8px_rgba(0,0,0,0.25)]" />
+				<Wordmark className="absolute top-[max(54px,calc(env(safe-area-inset-top)+12px))] left-[22px] text-on-scene [text-shadow:0_1px_8px_var(--shade-66)]" />
 			</div>
 
 			<div className="-mt-11 relative flex flex-1 flex-col px-[22px] pb-6 split:mt-0 split:px-10 split:py-7">
@@ -93,7 +93,7 @@ export function AuthLayout({ scenes, sceneCard, children }: AuthLayoutProps) {
 				<main className="flex w-full flex-1 flex-col split:m-auto split:max-w-[360px] split:flex-none">
 					{children}
 				</main>
-				<footer className="mt-8 flex gap-4 text-[11.5px] text-muted-foreground split:mt-0">
+				<footer className="mt-8 flex gap-4 text-meta text-muted-foreground split:mt-0">
 					<span className="flex-1">
 						© {new Date().getFullYear()} {brand.name}
 					</span>
@@ -182,27 +182,19 @@ export function AuthStatus({
 }
 
 export function Title({ children }: { children: ReactNode }) {
-	return (
-		<h1 className="m-0 font-bold text-[26px] tracking-[-0.02em] split:text-[28px]">
-			{children}
-		</h1>
-	);
+	return <h1 className="m-0 text-balance text-hero">{children}</h1>;
 }
 
 export function Lead({ children }: { children: ReactNode }) {
 	return (
-		<p className="-mt-1.5 mb-1.5 text-[13.5px] text-muted-foreground leading-normal">
-			{children}
-		</p>
+		<p className="-mt-1.5 mb-1.5 text-muted-foreground text-ui">{children}</p>
 	);
 }
 
 /** The quiet line under a form: "New to oryxa? Create an account". */
 export function Aside({ children }: { children: ReactNode }) {
 	return (
-		<p className="m-0 text-center text-[12.5px] text-muted-foreground">
-			{children}
-		</p>
+		<p className="m-0 text-center text-muted-foreground text-ui">{children}</p>
 	);
 }
 
@@ -220,8 +212,8 @@ export function TextLink({
 			className={cn(
 				"tap-target relative no-underline hover:underline",
 				tone === "strong"
-					? "font-semibold text-foreground"
-					: "font-medium text-muted-foreground",
+					? "font-label text-foreground"
+					: "text-muted-foreground",
 				className,
 			)}
 			{...props}
@@ -231,8 +223,8 @@ export function TextLink({
 
 const statusTones = {
 	neutral: "bg-raised text-foreground shadow-tile",
-	ok: "bg-ok text-ok-foreground",
-	danger: "bg-destructive/15 text-danger-foreground",
+	ok: "bg-ok-soft text-ok-text shadow-ring-ok",
+	danger: "bg-danger-soft text-danger-text shadow-ring-danger",
 };
 
 /** The tile at the top of a status screen ("Check your inbox", "Email verified"). */
@@ -246,7 +238,7 @@ export function StatusIcon({
 	return (
 		<span
 			className={cn(
-				"grid size-14 place-items-center rounded-2xl",
+				"grid size-14 place-items-center rounded-section",
 				statusTones[tone],
 			)}
 		>
@@ -266,11 +258,11 @@ export function SceneCard({
 	line: string;
 }) {
 	return (
-		<div className="flex items-center gap-2.5 rounded-section bg-[rgba(12,20,34,0.34)] py-2.5 pr-3.5 pl-2.5 text-[12px] text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)] backdrop-blur-[14px] backdrop-saturate-[1.2]">
+		<div className="flex items-center gap-2.5 rounded-section bg-scene-scrim/60 py-2.5 pr-3.5 pl-2.5 text-meta text-on-scene shadow-[inset_0_0_0_0.5px_color-mix(in_srgb,var(--on-scene)_24%,transparent)] backdrop-blur-[20px] backdrop-saturate-[1.8]">
 			{mark}
 			<div>
-				<b className="block text-[12.5px]">{title}</b>
-				<span className="text-white/80">{line}</span>
+				<b className="block font-label text-ui">{title}</b>
+				<span className="text-on-scene-soft">{line}</span>
 			</div>
 		</div>
 	);

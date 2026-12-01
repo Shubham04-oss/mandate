@@ -1,5 +1,6 @@
 import { Link, useRouter } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { ArgRows } from "#/components/ai-elements/tool.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { track, waitedMs } from "#/lib/analytics.ts";
 import { ApiError, type Approval, api } from "#/lib/api/index.ts";
@@ -12,16 +13,7 @@ const shownApprovals = new Set<string>();
 /** An ask's arguments as a two-column list, in plain words where the tool has them. */
 export function ApprovalDetails({ approval }: { approval: Approval }) {
 	const timeFormat = usePref(clock);
-	return (
-		<dl className="m-0 grid grid-cols-[76px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[12.5px] leading-normal">
-			{approvalRows(approval, timeFormat).map(([k, v]) => (
-				<div key={k} className="contents">
-					<dt className="text-muted-foreground">{k}</dt>
-					<dd className="m-0 [overflow-wrap:anywhere]">{v}</dd>
-				</div>
-			))}
-		</dl>
-	);
+	return <ArgRows rows={approvalRows(approval, timeFormat)} />;
 }
 
 /** What a waiting approval would do, and Approve / Deny for someone who can decide it. */
@@ -87,7 +79,7 @@ export function Decide({
 				<Link
 					to="/browser/$sessionId"
 					params={{ sessionId: browser }}
-					className="w-fit text-[12.5px] text-soft-foreground underline underline-offset-2 hover:text-foreground"
+					className="w-fit text-soft-foreground text-ui underline underline-offset-2 transition-[color] duration-120 ease-finish hover:text-foreground"
 				>
 					Watch live
 				</Link>
@@ -96,7 +88,7 @@ export function Decide({
 				<output
 					ref={said}
 					tabIndex={-1}
-					className="m-0 block text-[12px] text-muted-foreground"
+					className="m-0 block text-muted-foreground text-ui"
 				>
 					{outcome}
 				</output>
@@ -114,12 +106,12 @@ export function Decide({
 					</Button>
 				</div>
 			) : (
-				<p className="m-0 text-[12px] text-muted-foreground">
+				<p className="m-0 text-muted-foreground text-ui">
 					Someone who can decide has been asked.
 				</p>
 			)}
 			{error ? (
-				<p role="alert" className="m-0 text-[12px] text-danger-foreground">
+				<p role="alert" className="m-0 text-danger-text text-ui">
 					{error}
 				</p>
 			) : null}

@@ -1,4 +1,5 @@
 import {
+	type CSSProperties,
 	type ReactNode,
 	useCallback,
 	useEffect,
@@ -47,7 +48,11 @@ const modeLabel: Record<ToolAppMode, string> = {
 	org: "shared account",
 };
 
-/** A Composio app's logo on a light tile; its first letter if the CDN has none. */
+/**
+ * A Composio app's logo as an app icon: a squircle tile (corners at 22.4% of its size, as iOS
+ * draws them) with a soft white face, a bright top edge, a hairline and a shadow that grows with
+ * the tile; its first letter if the CDN has none. Composio's logo itself is shown unaltered.
+ */
 export function AppLogo({
 	slug,
 	name,
@@ -58,35 +63,47 @@ export function AppLogo({
 	size?: number;
 }) {
 	const [failed, setFailed] = useState(false);
+	const mark = Math.round(size * 0.6);
 	return (
 		<span
-			style={{ width: size, height: size }}
-			className="grid flex-none place-items-center overflow-hidden rounded-[12px] bg-white font-semibold text-[#111111] text-[14px] shadow-[inset_0_0_0_1px_rgb(0_0_0/0.06)]"
+			style={appTile(size)}
+			className="grid flex-none place-items-center overflow-hidden bg-[image:var(--tile-face)] font-label text-gold-ink shadow-app-tile"
 		>
 			{failed ? (
-				name[0]?.toUpperCase()
+				<span style={{ fontSize: Math.max(8, Math.round(size * 0.42)) }}>
+					{name[0]?.toUpperCase()}
+				</span>
 			) : (
 				<img
 					src={logoUrl(slug)}
 					alt=""
-					width={Math.round(size * 0.65)}
-					height={Math.round(size * 0.65)}
+					width={mark}
+					height={mark}
 					loading="lazy"
 					// the CDN needn't learn which page asked
 					referrerPolicy="no-referrer"
 					onError={() => setFailed(true)}
 					className="object-contain"
-					style={{ width: size * 0.65, height: size * 0.65 }}
+					style={{ width: mark, height: mark }}
 				/>
 			)}
 		</span>
 	);
 }
 
+/** The tile's size and squircle corners; its face and edge come from `--tile-face` and `shadow-app-tile`. */
+export function appTile(size: number): CSSProperties {
+	return {
+		width: size,
+		height: size,
+		borderRadius: Math.round(size * 0.224),
+	};
+}
+
 function Chip({ tone, children }: { tone: "on" | "off"; children: ReactNode }) {
 	return (
 		<span
-			className={`inline-flex h-[22px] items-center gap-1 whitespace-nowrap rounded-full px-2 text-[11.5px] ${tone === "on" ? "bg-sky-soft text-sea" : "bg-hover text-muted-foreground"}`}
+			className={`inline-flex h-[22px] items-center gap-1 whitespace-nowrap rounded-full px-2 font-label text-meta tabular-nums leading-none [&>svg]:size-3.5 ${tone === "on" ? "bg-sea-soft text-sea-text shadow-ring-sea" : "bg-state-selected text-soft-foreground shadow-hair"}`}
 		>
 			{children}
 		</span>
@@ -102,7 +119,7 @@ function StateChips({ app }: { app: ToolApp }) {
 			</Chip>
 			{app.state.connected ? (
 				<Chip tone="on">
-					<Icon name="check" size={12} strokeWidth={2.2} />
+					<Icon name="check" size={14} strokeWidth={2.2} />
 					Connected
 				</Chip>
 			) : null}
@@ -193,13 +210,10 @@ export function AppsSection({
 	if (error instanceof ApiError && error.code === "unavailable" && !page) {
 		return (
 			<section aria-labelledby="apps-h" className="flex flex-col gap-2.5">
-				<h4
-					id="apps-h"
-					className="m-0 font-semibold text-[12.5px] text-soft-foreground"
-				>
+				<h4 id="apps-h" className="m-0 font-label text-soft-foreground text-ui">
 					Apps
 				</h4>
-				<p className="m-0 rounded-[18px] bg-raised px-4 py-3.5 text-[12.5px] text-muted-foreground shadow-[inset_0_0_0_1px_var(--border-quiet)]">
+				<p className="m-0 rounded-section bg-raised px-4 py-3.5 text-muted-foreground text-ui shadow-ring">
 					{errorText(error)}
 				</p>
 			</section>
@@ -218,20 +232,15 @@ export function AppsSection({
 	return (
 		<section aria-labelledby="apps-h" className="flex flex-col gap-2.5">
 			<div className="flex items-baseline gap-2">
-				<h4
-					id="apps-h"
-					className="m-0 font-semibold text-[12.5px] text-soft-foreground"
-				>
+				<h4 id="apps-h" className="m-0 font-label text-soft-foreground text-ui">
 					Apps
 				</h4>
-				<span className="text-[11.5px] text-muted-foreground">
-					via Composio
-				</span>
+				<span className="text-meta text-muted-foreground">via Composio</span>
 			</div>
 			<div className="relative">
 				<Icon
 					name="search"
-					size={15}
+					size={14}
 					className="-translate-y-1/2 pointer-events-none absolute top-1/2 left-3.5 text-muted-foreground"
 				/>
 				<Input
@@ -244,17 +253,14 @@ export function AppsSection({
 				/>
 			</div>
 			{notice ? (
-				<output className="m-0 block text-[12.5px] text-soft-foreground">
+				<output className="m-0 block text-soft-foreground text-ui">
 					{notice}
 				</output>
 			) : null}
 			{error && !page ? (
 				<div className="rim flex flex-wrap items-center gap-3 rounded-window bg-raised px-5 py-4">
 					<StatusMark mark="error" size={18} />
-					<p
-						role="alert"
-						className="m-0 flex-1 text-[13px] text-soft-foreground"
-					>
+					<p role="alert" className="m-0 flex-1 text-soft-foreground text-ui">
 						{errorText(error)}
 					</p>
 					<Button variant="outline" onClick={refresh}>
@@ -266,14 +272,12 @@ export function AppsSection({
 					className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
 					aria-busy="true"
 				>
-					<Skeleton className="h-[104px] rounded-[18px]" />
-					<Skeleton className="h-[104px] rounded-[18px]" />
-					<Skeleton className="h-[104px] rounded-[18px]" />
+					<Skeleton className="h-[104px] rounded-section" />
+					<Skeleton className="h-[104px] rounded-section" />
+					<Skeleton className="h-[104px] rounded-section" />
 				</div>
 			) : shown.length === 0 ? (
-				<p className="m-0 text-[12.5px] text-muted-foreground">
-					No app matches.
-				</p>
+				<p className="m-0 text-muted-foreground text-ui">No app matches.</p>
 			) : (
 				<ul className="m-0 grid list-none grid-cols-1 gap-3 p-0 sm:grid-cols-2 lg:grid-cols-3">
 					{shown.map((app) => {
@@ -284,22 +288,22 @@ export function AppsSection({
 									type="button"
 									aria-pressed={on}
 									onClick={() => setChosen(on ? null : app.slug)}
-									className={`flex min-h-[104px] w-full cursor-pointer flex-col justify-between gap-3 rounded-[18px] border-0 bg-raised p-3.5 text-left transition-[box-shadow,background-color] duration-150 ${on ? "shadow-[inset_0_0_0_1.5px_var(--text)]" : "shadow-[inset_0_0_0_1px_var(--border-quiet)] hover:bg-hover"}`}
+									className={`flex min-h-[104px] w-full cursor-pointer flex-col justify-between gap-3 rounded-section border-0 bg-raised p-3.5 text-left transition-[box-shadow] duration-140 ease-finish ${on ? "shadow-[inset_0_0_0_1.5px_var(--text)]" : "shadow-ring hover:shadow-ring-strong"}`}
 								>
 									<span className="flex items-center gap-3">
 										<AppLogo slug={app.slug} name={app.name} />
 										<span className="flex min-w-0 flex-col">
-											<span className="truncate font-semibold text-[13.5px]">
+											<span className="truncate font-label text-foreground text-ui">
 												{app.name}
 											</span>
-											<span className="line-clamp-1 text-[11.5px] text-muted-foreground">
+											<span className="line-clamp-1 text-meta text-muted-foreground">
 												{app.description}
 											</span>
 										</span>
 									</span>
 									<span className="flex items-end justify-between gap-2">
 										<StateChips app={app} />
-										<span className="flex-none text-[11.5px] text-muted-foreground tabular-nums">
+										<span className="flex-none text-meta text-muted-foreground tabular-nums">
 											{app.actions} actions
 										</span>
 									</span>
@@ -406,11 +410,11 @@ function AppPanel({
 				aria-busy={!error}
 			>
 				{error ? (
-					<p role="alert" className="m-0 text-[13px] text-soft-foreground">
+					<p role="alert" className="m-0 text-soft-foreground text-ui">
 						{error}
 					</p>
 				) : (
-					<Skeleton className="h-24 rounded-[14px]" />
+					<Skeleton className="h-24 rounded-row" />
 				)}
 			</section>
 		);
@@ -432,7 +436,7 @@ function AppPanel({
 				<AppLogo slug={app.slug} name={app.name} />
 				<div className="flex min-w-[200px] flex-1 flex-col gap-0.5">
 					<span className="flex flex-wrap items-center gap-2">
-						<h4 id={headingId} className="m-0 font-semibold text-[14px]">
+						<h4 id={headingId} className="m-0 font-label text-body">
 							{app.name}
 						</h4>
 						{mode ? (
@@ -441,12 +445,12 @@ function AppPanel({
 							<Chip tone="off">Off</Chip>
 						)}
 					</span>
-					<span className="flex items-center gap-1 text-[12px] text-muted-foreground">
-						<Icon name="lock" size={12} />
+					<span className="flex items-center gap-1 text-meta text-muted-foreground">
+						<Icon name="lock" size={14} />
 						Credentials held by Composio, a third party
 					</span>
 				</div>
-				<span className="text-[12px] text-muted-foreground tabular-nums">
+				<span className="text-meta text-muted-foreground tabular-nums">
 					{detail.actions.length} actions
 				</span>
 			</div>
@@ -459,8 +463,8 @@ function AppPanel({
 				<div className={divider}>
 					<div className="flex flex-wrap items-start justify-between gap-2">
 						<div className="flex flex-col gap-0.5">
-							<b className="font-semibold text-[13px]">Availability</b>
-							<span className="text-[12px] text-muted-foreground">
+							<b className="font-label text-foreground text-ui">Availability</b>
+							<span className="text-meta text-muted-foreground">
 								{mode
 									? "Switching removes the connections made the other way."
 									: app.connectable
@@ -472,7 +476,7 @@ function AppPanel({
 							<BusyButton
 								variant="outline"
 								size="sm"
-								className="text-danger-foreground"
+								className="text-danger-text"
 								busy={busy}
 								onClick={() => setConfirm("off")}
 							>
@@ -508,7 +512,7 @@ function AppPanel({
 								// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
 								<label
 									key={value}
-									className="flex cursor-pointer items-start gap-2.5 rounded-[14px] p-3 shadow-[inset_0_0_0_1px_var(--border-quiet)] has-data-checked:shadow-[inset_0_0_0_1.5px_var(--text)]"
+									className="flex cursor-pointer items-start gap-2.5 rounded-row p-3 shadow-ring transition-[box-shadow] duration-140 ease-finish has-data-checked:shadow-[inset_0_0_0_1.5px_var(--text)]"
 								>
 									<RadioGroupItem
 										value={value}
@@ -516,8 +520,10 @@ function AppPanel({
 										className="mt-0.5"
 									/>
 									<span className="flex flex-col gap-0.5">
-										<span className="font-semibold text-[13px]">{title}</span>
-										<span className="text-[12px] text-muted-foreground leading-normal">
+										<span className="font-label text-foreground text-ui">
+											{title}
+										</span>
+										<span className="text-meta text-muted-foreground">
 											{about}
 										</span>
 									</span>
@@ -530,20 +536,20 @@ function AppPanel({
 
 			{mode ? (
 				<div className={divider}>
-					<b className="font-semibold text-[13px]">
+					<b className="font-label text-foreground text-ui">
 						{mode === "org" ? "Shared account" : "Your connection"}
 					</b>
-					<div className="mt-2.5 flex flex-wrap items-center gap-3 rounded-[14px] px-3.5 py-3 shadow-[inset_0_0_0_1px_var(--border-quiet)]">
-						<StatusMark mark={connection ? "done" : "idle"} size={16} />
+					<div className="mt-2.5 flex flex-wrap items-center gap-3 rounded-row px-3.5 py-3 shadow-ring">
+						<StatusMark mark={connection ? "done" : "idle"} size={18} />
 						<span className="flex min-w-[180px] flex-1 flex-col">
-							<span className="font-medium text-[13px]">
+							<span className="font-label text-foreground text-ui">
 								{connection
 									? mode === "org"
 										? `Connected for ${app.name}`
 										: `Connected as your ${app.name}`
 									: "Not connected"}
 							</span>
-							<span className="text-[11.5px] text-muted-foreground">
+							<span className="text-meta text-muted-foreground">
 								{connection
 									? mode === "org"
 										? "Agents with a grant use this account."
@@ -601,7 +607,7 @@ function AppPanel({
 			) : null}
 
 			{mode ? (
-				<p className="m-0 border-border border-t px-4 py-3 text-[12px] text-muted-foreground leading-normal">
+				<p className="m-0 border-border border-t px-4 py-3 text-meta text-muted-foreground leading-normal">
 					Agents can look up Composio's skills for {app.name}: tested plans with
 					their steps and pitfalls. Each step is still one of the actions above.
 				</p>
@@ -609,8 +615,8 @@ function AppPanel({
 
 			{mode ? (
 				<div className={divider}>
-					<b className="font-semibold text-[13px]">Who can use it</b>
-					<p className="m-0 mt-0.5 text-[12px] text-muted-foreground leading-normal">
+					<b className="font-label text-foreground text-ui">Who can use it</b>
+					<p className="m-0 mt-0.5 text-meta text-muted-foreground">
 						{mode === "member"
 							? `Each member's own agent can use their own ${app.name}, asking each time. Team bots and other agents need a grant.`
 							: `Every agent needs a grant to use the shared ${app.name} account.`}
@@ -699,9 +705,9 @@ function AllowList({
 		const visible = all ? items : items.slice(0, FOLD);
 		const reads = key === "read" ? items.map((a) => a.id) : [];
 		return (
-			<div className="flex flex-col gap-1 rounded-[14px] p-3 shadow-[inset_0_0_0_1px_var(--border-quiet)]">
+			<div className="flex flex-col gap-1 rounded-section p-3 shadow-ring">
 				<div className="mb-1 flex items-center justify-between gap-2">
-					<span className="font-semibold text-[12.5px]">
+					<span className="font-label text-ui">
 						{title}{" "}
 						<span className="font-normal text-muted-foreground tabular-nums">
 							{items.length}
@@ -714,14 +720,14 @@ function AllowList({
 							onClick={() => {
 								if (!busy) onSave([...new Set([...allowed, ...reads])].sort());
 							}}
-							className="cursor-pointer border-0 bg-transparent p-0 text-[12px] text-sea aria-disabled:cursor-default aria-disabled:opacity-50"
+							className="cursor-pointer border-0 bg-transparent p-0 font-label text-meta text-sea-text aria-disabled:cursor-default aria-disabled:opacity-50"
 						>
 							Allow all reads
 						</button>
 					) : null}
 				</div>
 				{visible.length === 0 ? (
-					<span className="text-[12px] text-muted-foreground">None.</span>
+					<span className="text-meta text-muted-foreground">None.</span>
 				) : null}
 				{visible.map((a) => {
 					const locked = a.column === "destructive";
@@ -731,11 +737,11 @@ function AllowList({
 							<div
 								key={a.id}
 								title={a.description}
-								className="flex items-center gap-2.5 rounded-[8px] px-1 py-1 text-[13px] text-muted-foreground"
+								className="flex items-center gap-2.5 rounded-item px-1 py-1 text-muted-foreground text-ui"
 							>
 								<Icon name="lock" size={14} className="flex-none" />
 								<span className="min-w-0 flex-1 truncate">{a.name}</span>
-								<span className="rounded-full bg-hover px-2 py-0.5 text-[11px]">
+								<span className="inline-flex h-[18px] items-center rounded-full bg-state-selected px-1.5 font-label text-meta text-soft-foreground leading-none shadow-hair">
 									Always asks
 								</span>
 							</div>
@@ -744,7 +750,7 @@ function AllowList({
 						<label
 							key={a.id}
 							title={a.description}
-							className={`flex items-center gap-2.5 rounded-[8px] px-1 py-1 text-[13px] ${admin ? "cursor-pointer hover:bg-hover" : ""}`}
+							className={`flex items-center gap-2.5 rounded-item px-1 py-1 text-ui transition-[background-color] duration-140 ease-finish ${admin ? "cursor-pointer hover:bg-state-hover" : ""}`}
 						>
 							<input
 								type="checkbox"
@@ -752,13 +758,11 @@ function AllowList({
 								disabled={!admin}
 								aria-disabled={busy || undefined}
 								onChange={(e) => save(toggled(allowed, a.id, e.target.checked))}
-								className="size-[15px] flex-none accent-[var(--text)] aria-disabled:opacity-50"
+								className="size-3.5 flex-none accent-[var(--text)] aria-disabled:opacity-50"
 							/>
 							<span className="min-w-0 flex-1 truncate">{a.name}</span>
 							{on ? (
-								<span className="text-[11px] text-muted-foreground">
-									No ask
-								</span>
+								<span className="text-meta text-muted-foreground">No ask</span>
 							) : null}
 						</label>
 					);
@@ -767,7 +771,7 @@ function AllowList({
 					<button
 						type="button"
 						onClick={() => setOpen({ ...open, [key]: true })}
-						className="mt-1 cursor-pointer self-start border-0 bg-transparent p-0 text-[12px] text-soft-foreground"
+						className="mt-1 cursor-pointer self-start border-0 bg-transparent p-0 text-meta text-soft-foreground tabular-nums"
 					>
 						Show all {items.length}
 					</button>
@@ -780,15 +784,17 @@ function AllowList({
 		<div className="border-border border-t px-4 py-4">
 			<div className="flex flex-wrap items-start justify-between gap-2">
 				<div className="flex flex-col gap-0.5">
-					<b className="font-semibold text-[13px]">Runs without asking</b>
-					<span className="text-[12px] text-muted-foreground leading-normal">
+					<b className="font-label text-foreground text-ui">
+						Runs without asking
+					</b>
+					<span className="text-meta text-muted-foreground">
 						Every {name} action asks first.{" "}
 						{admin
 							? "Tick the ones agents may run without asking."
 							: "Admins choose the ones agents may run without asking."}
 					</span>
 				</div>
-				<span className="text-[12px] text-muted-foreground tabular-nums">
+				<span className="text-meta text-muted-foreground tabular-nums">
 					{allowed.length} of {detail.actions.length} ticked
 				</span>
 			</div>
