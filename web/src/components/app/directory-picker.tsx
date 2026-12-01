@@ -130,7 +130,7 @@ export function DirectoryPicker({
 	const note = "m-0 px-2.5 py-2 text-ui text-muted-foreground";
 	return (
 		<div className="flex flex-col gap-2">
-			<label id={`${id}-label`} htmlFor={id} className="font-semibold text-ui">
+			<label id={`${id}-label`} htmlFor={id} className="font-label text-ui">
 				{label}
 			</label>
 			<Input
@@ -151,7 +151,7 @@ export function DirectoryPicker({
 				onKeyDown={onKeyDown}
 				className="h-10"
 			/>
-			<div className="max-h-44 overflow-y-auto rounded-[14px] p-1 shadow-[inset_0_0_0_1px_var(--border-quiet)]">
+			<div className="max-h-44 overflow-y-auto rounded-row p-1 shadow-ring">
 				<div
 					id={`${id}-list`}
 					role="listbox"
@@ -176,7 +176,7 @@ export function DirectoryPicker({
 									setActive(i);
 									onChange(n);
 								}}
-								className={`flex cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-ui hover:bg-hover aria-selected:bg-hover ${i === active ? "bg-hover ring-2 ring-ring/50 ring-inset" : ""}`}
+								className={`flex cursor-pointer items-center gap-2.5 rounded-item px-2.5 py-2 text-ui transition-[background-color] duration-140 ease-finish hover:bg-state-hover aria-selected:bg-state-selected ${i === active ? "bg-state-hover ring-2 ring-ring/50 ring-inset" : ""}`}
 							>
 								<span className="flex min-w-0 flex-1 flex-col">
 									<span className="truncate">{nodeName(n)}</span>
