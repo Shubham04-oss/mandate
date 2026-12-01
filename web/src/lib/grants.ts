@@ -113,6 +113,29 @@ export function actionColumns<T extends { name: string; column: string }>(
 	};
 }
 
+/**
+ * What an app's allow list lets run without asking, as a sentence for its summary lines; null when
+ * every action asks. Only shown: a destructive action always asks, so a tick on one isn't counted.
+ */
+export function unaskedSummary(
+	actions: { id: string; column: string }[],
+	allowed: string[],
+): string | null {
+	const on = new Set(allowed);
+	const ticked = actions.filter(
+		(a) => a.column !== "destructive" && on.has(a.id),
+	);
+	if (ticked.length === 0) return null;
+	const changes = ticked.filter((a) => a.column === "write").length;
+	const runs = (n: number) => (n === 1 ? "runs" : "run");
+	if (changes > 0)
+		return `${ticked.length} of ${actions.length} actions ${runs(ticked.length)} without asking, including ${changes} ${changes === 1 ? "change" : "changes"}.`;
+	const reads = actions.filter((a) => a.column === "read").length;
+	return ticked.length === reads
+		? "Reads run without asking; changes ask first."
+		: `${ticked.length} of ${reads} reads ${runs(ticked.length)} without asking; changes ask first.`;
+}
+
 /** The allow list with one action ticked or unticked, sorted as the core returns it. */
 export function toggled(allowed: string[], id: string, on: boolean): string[] {
 	const next = new Set(allowed);
