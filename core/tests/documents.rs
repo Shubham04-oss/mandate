@@ -175,6 +175,36 @@ async fn no_one_outside_the_conversation_or_the_tenant_reads_it() {
         let (status, _) = call(&app, "GET", &uri, Some((&t, "bob")), None).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
     }
+    // a teammate who took part in the same conversation still cannot read Ann's page
+    let mut tx = s.begin(&t).await.unwrap();
+    sqlx::query(
+        "insert into conversation_turns (tenant_id, conversation, turn_id, principal_kind, member) \
+         values (current_setting('mandate.tenant'), $1, 'bob-turn', 'member', 'bob')",
+    )
+    .bind(c)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let (status, _) = call(
+        &app,
+        "GET",
+        &format!("/v1/documents/{id}"),
+        Some((&t, "bob")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, list) = call(
+        &app,
+        "GET",
+        &format!("/v1/conversations/{c}/documents"),
+        Some((&t, "bob")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["documents"], json!([]));
     // the same member id in another organization
     let other = tenant();
     seed(&s, &other).await;

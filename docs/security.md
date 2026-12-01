@@ -383,8 +383,8 @@ mediates every call; eve holds no AWS credentials and calls none of these.
 - **Kept for the reader alone.** A page `web.read_page` or `web.session.read` returns in a member's
   conversation is recorded in `documents` (forced RLS) with its title, its address (a browser
   session's host only, as its result already is) and its text, capped like the result. Nothing is
-  kept for a scheduled run or a call outside a conversation. Only the conversation's participants
-  read it (`GET /v1/documents/{id}`, `GET /v1/conversations/{id}/documents`); anyone else, another
+  kept for a scheduled run or a call outside a conversation. Only the member whose call read it,
+  while they take part in the conversation, reads it; another participant in a shared thread does not (`GET /v1/documents/{id}`, `GET /v1/conversations/{id}/documents`); anyone else, another
   tenant included, gets 404.
 - **Shown as text, never as a page.** The web shows the text as plain text: no HTML, no Markdown,
   no images and no fetches, so a page's planted content cannot load anything or carry data off.

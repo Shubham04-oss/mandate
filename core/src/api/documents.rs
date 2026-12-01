@@ -1,6 +1,6 @@
 //! `/v1/documents/{id}` and `/v1/conversations/{id}/documents` (ORY-147): the pages the agent read
-//! in a conversation, for that conversation's participants only. Anyone else's is 404. The text is
-//! sent `no-store` and is shown by the web as plain text.
+//! in a conversation, for the member whose call read it, while they take part in it. Anyone else,
+//! another participant included, gets 404. The text is sent `no-store` and is shown as plain text.
 use super::conversations::PARTICIPANT;
 use super::session::Session;
 use super::{ApiError, ApiState};
@@ -54,7 +54,7 @@ fn meta((id, conversation, title, url, source, created, call): &Row) -> Value {
     })
 }
 
-/// One document with its text, if the caller takes part in its conversation.
+/// One document with its text: only its reader's, since a page read with their access is unguarded.
 async fn get_one(
     State(api): State<Arc<ApiState>>,
     session: Session,
@@ -79,7 +79,7 @@ async fn get_one(
              from documents d join conversations c \
                on c.tenant_id = d.tenant_id and c.id = d.conversation \
              where d.tenant_id = current_setting('mandate.tenant', true) and d.id = $1 \
-               and {PARTICIPANT}"
+               and d.member = $2 and {PARTICIPANT}"
     )))
     .bind(id)
     .bind(session.member.as_str())
@@ -96,7 +96,7 @@ async fn get_one(
     Ok(res)
 }
 
-/// A conversation's documents, newest first, without their text.
+/// The caller's own documents in a conversation, newest first, without their text.
 async fn list(
     State(api): State<Arc<ApiState>>,
     session: Session,
@@ -118,9 +118,10 @@ async fn list(
     let rows: Vec<Row> = sqlx::query_as(
         "select id, conversation, title, url, source, created_at, call_id from documents \
          where tenant_id = current_setting('mandate.tenant', true) and conversation = $1 \
-         order by created_at desc, id limit $2",
+         and member = $2 order by created_at desc, id limit $3",
     )
     .bind(conversation)
+    .bind(session.member.as_str())
     .bind(LIST)
     .fetch_all(&mut *tx)
     .await?;
