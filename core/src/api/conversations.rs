@@ -1,6 +1,7 @@
 //! Your agent in the web app. The core starts eve turns for the signed-in member's personal
-//! operator, relays eve's events to the browser as server-sent events, and resumes a turn when
-//! its approval is decided. eve is untrusted: its stream is translated, never passed through.
+//! operator, or a bot of one of their teams (ORY-194), relays eve's events to the browser as
+//! server-sent events, and resumes a turn when its approval is decided. eve is untrusted: its
+//! stream is translated, never passed through.
 use crate::api::session::{self, Session};
 use crate::api::{ApiError, ApiState, Input, approvals, ratelimit};
 use crate::assertion::{Assertion, Purpose, TTL_SECS, sign};
@@ -60,6 +61,16 @@ const EVE_DOWN: ApiError = ApiError::new(
 );
 const NO_AGENT: ApiError =
     ApiError::new(StatusCode::FORBIDDEN, "no_access", "You have no agent yet.");
+const NOT_YOUR_AGENT: ApiError = ApiError::new(
+    StatusCode::FORBIDDEN,
+    "no_access",
+    "You can't use this agent.",
+);
+const AGENT_PAUSED: ApiError = ApiError::new(
+    StatusCode::FORBIDDEN,
+    "agent_paused",
+    "This agent is paused.",
+);
 const TOO_MANY_STREAMS: ApiError = ApiError::new(
     StatusCode::TOO_MANY_REQUESTS,
     "rate_limited",
@@ -1270,6 +1281,7 @@ async fn conversation_json(tx: &mut Tx, id: Uuid, viewer: &MemberId) -> Result<V
                and u.kind = 'message' and u.data->>'role' = 'user'), 0) \
              order by e.seq desc limit 1), false) then 'expired' else c.state end, \
            'channel', c.channel, \
+           'agent', case when g.id is not null then json_build_object('id', g.id, 'name', g.name) end, \
            'pinned', c.member = $2 and c.pinned_at is not null, \
            'archived', c.member = $2 and c.archived_at is not null, \
            'continued_from', case when h.id is null then null \
@@ -1281,13 +1293,20 @@ async fn conversation_json(tx: &mut Tx, id: Uuid, viewer: &MemberId) -> Result<V
          from conversations c left join conversations h \
            on h.tenant_id = c.tenant_id and h.id = c.handoff_from \
          left join schedule_runs r on r.tenant_id = c.tenant_id and r.id = c.schedule_run \
+         left join agents g on g.tenant_id = c.tenant_id and g.id = c.agent \
          where c.tenant_id = current_setting('mandate.tenant', true) and c.id = $1"
     );
-    sqlx::query_scalar(sqlx::AssertSqlSafe(q))
+    let mut json: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(q))
         .bind(id)
         .bind(viewer.as_str())
         .fetch_one(&mut **tx)
-        .await
+        .await?;
+    // The agent's display name, by the one rule (ORY-176): never its id.
+    if let Some(agent) = json.get_mut("agent").filter(|a| a.is_object()) {
+        let stored = agent["name"].as_str().map(str::to_owned);
+        agent["name"] = Value::from(crate::api::agents::display_name(stored));
+    }
+    Ok(json)
 }
 
 /// The `agent-resume` consumer: `approval.decided.v1` and `approval.expired.v1` resume the turns
@@ -1491,8 +1510,16 @@ struct MessageBody {
     message: String,
 }
 
-fn message(b: &MessageBody) -> Result<&str, ApiError> {
-    let m = b.message.trim();
+#[derive(Deserialize)]
+struct StartBody {
+    message: String,
+    /// The agent to speak to (ORY-194): a bot of one of the caller's teams. Without it, their
+    /// personal operator.
+    agent: Option<String>,
+}
+
+fn message(raw: &str) -> Result<&str, ApiError> {
+    let m = raw.trim();
     if m.is_empty() || m.len() > MAX_MESSAGE_BYTES {
         return Err(ApiError::invalid_input());
     }
@@ -1507,9 +1534,9 @@ async fn start(
     State(api): State<Arc<ApiState>>,
     Extension(s): Extension<Arc<Conversations>>,
     session: Session,
-    Input(body): Input<MessageBody>,
+    Input(body): Input<StartBody>,
 ) -> Result<Response, ApiError> {
-    let text = message(&body)?;
+    let text = message(&body.message)?;
     let key = format!("conversation-start:{}:{}", session.tenant, session.member);
     if let Some(secs) = ratelimit::hit(
         &api.store,
@@ -1522,7 +1549,14 @@ async fn start(
         return Err(ApiError::rate_limited(secs));
     }
     let mut tx = api.store.begin(&session.tenant).await?;
-    let agent = personal_agent(&mut tx, &session.member).await?;
+    let agent = match &body.agent {
+        None => personal_agent(&mut tx, &session.member).await?,
+        Some(raw) => {
+            let agent = AgentId::parse(raw).map_err(|_| ApiError::not_found())?;
+            usable(&mut tx, &session.member, &agent).await?;
+            agent
+        }
+    };
 
     // Row, message and event are committed before eve is called: no transaction waits on eve.
     let id = Uuid::new_v4();
@@ -1559,7 +1593,7 @@ async fn start(
     Ok((StatusCode::CREATED, Json(json)).into_response())
 }
 
-/// The member's personal operator: the agent every web conversation speaks to.
+/// The member's personal operator: the agent a web conversation speaks to unless it names a bot.
 async fn personal_agent(tx: &mut Tx, member: &MemberId) -> Result<AgentId, ApiError> {
     let agent: Option<String> = sqlx::query_scalar(
         "select id from agents where tenant_id = current_setting('mandate.tenant', true) \
@@ -1573,6 +1607,24 @@ async fn personal_agent(tx: &mut Tx, member: &MemberId) -> Result<AgentId, ApiEr
         .transpose()
         .map_err(StoreError::from)?
         .ok_or(NO_AGENT)
+}
+
+/// The caller may speak to `agent` now: their own operator or a bot of a team they belong to, the
+/// rule the gate applies (`store::may_use_agent`). Another tenant's is 404; a disabled one
+/// `agent_paused`, anyone else's `no_access`.
+async fn usable(tx: &mut Tx, member: &MemberId, agent: &AgentId) -> Result<(), ApiError> {
+    let disabled: Option<bool> = sqlx::query_scalar(
+        "select disabled from agents where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+    )
+    .bind(agent.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+    match disabled {
+        None => Err(ApiError::not_found()),
+        Some(true) => Err(AGENT_PAUSED),
+        Some(false) if store::may_use_agent(tx, member, agent).await? => Ok(()),
+        Some(false) => Err(NOT_YOUR_AGENT),
+    }
 }
 
 /// Opens eve's session for a web conversation already committed (row, first message at `seq`,
@@ -2284,7 +2336,7 @@ async fn send(
     Path(raw): Path<String>,
     Input(body): Input<MessageBody>,
 ) -> Result<StatusCode, ApiError> {
-    let text = message(&body)?;
+    let text = message(&body.message)?;
     let id = conversation_id(&raw)?;
     let c = mine(&api.store, &session, id, true).await?;
     let key = format!("conversation-send:{}:{}", session.tenant, session.member);
@@ -2306,6 +2358,8 @@ async fn send(
     if state_in(&mut tx, id).await?.as_deref() == Some("waiting") {
         return Err(WAITING);
     }
+    // Someone who left the bot's team, or a bot paused since, takes no new turn (ORY-194).
+    usable(&mut tx, &session.member, &c.agent).await?;
     let seq = push(
         &mut tx,
         id,
