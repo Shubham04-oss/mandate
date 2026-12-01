@@ -35,20 +35,21 @@ function ItemSeparator({
 }
 
 const itemVariants = cva(
-	"group/item flex w-full flex-wrap items-center rounded-section border-0 text-left text-[13px] text-foreground transition-[background-color,box-shadow] duration-150 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 [a,button]:cursor-pointer [a,button]:active:translate-y-px",
+	"group/item flex w-full flex-wrap items-center rounded-section border-0 text-left text-ui text-foreground transition-[background-color,box-shadow] duration-140 ease-finish outline-none focus-visible:ring-3 focus-visible:ring-ring/50 [a,button]:cursor-pointer [a,button]:active:translate-y-px",
 	{
 		variants: {
 			variant: {
 				default: "border-transparent",
 				outline: "border-border",
-				muted: "border-transparent bg-muted/50",
+				muted: "border-transparent bg-state-hover",
 				// a choice on its own raised tile
 				raised:
-					"bg-raised shadow-raised hover:shadow-[0_0_0_1px_var(--border-strong)]",
+					// the state layer paints over raised, so hover lightens the tile instead of replacing its fill
+					"bg-raised shadow-raised hover:bg-[image:linear-gradient(var(--state-hover),var(--state-hover))] hover:shadow-ring-strong",
 			},
 			size: {
 				default: "gap-2.5 px-3 py-2.5",
-				sm: "gap-2.5 px-3 py-2.5",
+				sm: "gap-2 px-2.5 py-2",
 				xs: "gap-2 px-2.5 py-2 in-data-[slot=dropdown-menu-content]:p-0",
 			},
 		},
@@ -89,9 +90,9 @@ const itemMediaVariants = cva(
 		variants: {
 			variant: {
 				default: "bg-transparent",
-				icon: "[&_svg:not([class*='size-'])]:size-4",
+				icon: "[&_svg:not([class*='size-'])]:size-[18px]",
 				image:
-					"size-10 overflow-hidden rounded-sm group-data-[size=sm]/item:size-8 group-data-[size=xs]/item:size-6 [&_img]:size-full [&_img]:object-cover",
+					"size-10 overflow-hidden rounded-item group-data-[size=sm]/item:size-8 group-data-[size=xs]/item:size-6 [&_img]:size-full [&_img]:object-cover",
 			},
 		},
 		defaultVariants: {
@@ -133,7 +134,7 @@ function ItemTitle({ className, ...props }: React.ComponentProps<"div">) {
 		<div
 			data-slot="item-title"
 			className={cn(
-				"line-clamp-1 flex w-fit items-center gap-2 text-[13.5px] leading-snug font-semibold underline-offset-4",
+				"line-clamp-1 flex w-fit items-center gap-2 text-ui font-label underline-offset-4",
 				className,
 			)}
 			{...props}
@@ -146,7 +147,7 @@ function ItemDescription({ className, ...props }: React.ComponentProps<"p">) {
 		<p
 			data-slot="item-description"
 			className={cn(
-				"line-clamp-2 text-left text-[12px] leading-normal font-normal text-muted-foreground group-data-[size=xs]/item:text-xs [&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary",
+				"line-clamp-2 text-left text-meta font-normal text-muted-foreground [&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary",
 				className,
 			)}
 			{...props}

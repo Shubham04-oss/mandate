@@ -6,7 +6,7 @@ function Empty({ className, ...props }: React.ComponentProps<"div">) {
 		<div
 			data-slot="empty"
 			className={cn(
-				"relative flex w-full min-w-0 flex-1 flex-col items-center justify-center gap-4 overflow-hidden rounded-2xl p-6 text-center text-balance",
+				"relative flex w-full min-w-0 flex-1 flex-col items-center justify-center gap-4 overflow-hidden rounded-section p-6 text-center text-balance",
 				className,
 			)}
 			{...props}
@@ -58,7 +58,7 @@ function EmptyTitle({ className, ...props }: React.ComponentProps<"div">) {
 	return (
 		<div
 			data-slot="empty-title"
-			className={cn("text-[15px] font-bold", className)}
+			className={cn("text-body font-label text-foreground", className)}
 			{...props}
 		/>
 	);
@@ -69,7 +69,7 @@ function EmptyDescription({ className, ...props }: React.ComponentProps<"p">) {
 		<div
 			data-slot="empty-description"
 			className={cn(
-				"text-[12.5px]/normal text-soft-foreground [&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary",
+				"max-w-80 text-ui text-muted-foreground [&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary",
 				className,
 			)}
 			{...props}
@@ -82,7 +82,7 @@ function EmptyContent({ className, ...props }: React.ComponentProps<"div">) {
 		<div
 			data-slot="empty-content"
 			className={cn(
-				"flex w-full max-w-sm min-w-0 flex-col items-center gap-2.5 text-sm text-balance",
+				"flex w-full max-w-sm min-w-0 flex-col items-center gap-2.5 text-ui text-balance",
 				className,
 			)}
 			{...props}

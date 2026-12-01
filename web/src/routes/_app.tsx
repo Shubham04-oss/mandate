@@ -85,10 +85,10 @@ function AppUnavailable({ error }: ErrorComponentProps) {
 	return (
 		<div className="grid min-h-dvh place-items-center bg-background p-6 text-center text-foreground">
 			<div className="flex max-w-sm flex-col items-center gap-3">
-				<h1 className="m-0 font-semibold text-[17px]">
+				<h1 className="m-0 text-balance text-title">
 					oryxa can't load right now
 				</h1>
-				<p className="m-0 text-[13px] text-muted-foreground leading-normal">
+				<p className="m-0 text-muted-foreground text-ui">
 					{error instanceof ApiError
 						? error.message
 						: "Something went wrong. Try again."}

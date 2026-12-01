@@ -79,18 +79,18 @@ export function Thinking({ label }: { label: string }) {
 		return () => clearInterval(t);
 	}, []);
 	return (
-		<output className="m-0 flex items-center gap-2.5 text-[13px]">
+		<output className="m-0 flex h-5 items-center gap-2 text-ui">
 			<svg
 				aria-hidden="true"
-				width="20"
-				height="20"
+				width="16"
+				height="16"
 				viewBox="0 0 24 24"
 				fill="none"
 				stroke="currentColor"
 				strokeWidth={1.6}
 				strokeLinecap="round"
 				strokeLinejoin="round"
-				className="flex-none overflow-visible text-sea"
+				className="size-4 flex-none overflow-visible text-sea-text"
 			>
 				{/* a new key starts the drawing over for each doodle */}
 				<g key={index} className="doodle">

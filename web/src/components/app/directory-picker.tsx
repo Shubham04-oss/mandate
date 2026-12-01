@@ -123,14 +123,10 @@ export function DirectoryPicker({
 		}
 	};
 
-	const note = "m-0 px-2.5 py-2 text-[12.5px] text-muted-foreground";
+	const note = "m-0 px-2.5 py-2 text-ui text-muted-foreground";
 	return (
 		<div className="flex flex-col gap-2">
-			<label
-				id={`${id}-label`}
-				htmlFor={id}
-				className="font-semibold text-[12.5px]"
-			>
+			<label id={`${id}-label`} htmlFor={id} className="font-semibold text-ui">
 				{label}
 			</label>
 			<Input
@@ -173,17 +169,17 @@ export function DirectoryPicker({
 									setActive(i);
 									onChange(n);
 								}}
-								className={`flex cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-[13px] hover:bg-hover aria-selected:bg-hover ${i === active ? "bg-hover ring-2 ring-ring/50 ring-inset" : ""}`}
+								className={`flex cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-ui hover:bg-hover aria-selected:bg-hover ${i === active ? "bg-hover ring-2 ring-ring/50 ring-inset" : ""}`}
 							>
 								<span className="flex min-w-0 flex-1 flex-col">
 									<span className="truncate">{nodeName(n)}</span>
 									{hint ? (
-										<span className="truncate text-[11.5px] text-muted-foreground">
+										<span className="truncate text-meta text-muted-foreground">
 											{hint}
 										</span>
 									) : null}
 								</span>
-								<span className="text-[11.5px] text-muted-foreground">
+								<span className="text-meta text-muted-foreground">
 									{kindLabel[n.kind]}
 								</span>
 								{selected ? <Icon name="check" size={14} /> : null}
@@ -203,7 +199,7 @@ export function DirectoryPicker({
 					<div className="flex flex-wrap items-center gap-2 px-2.5 py-2">
 						<p
 							role="alert"
-							className="m-0 flex-1 text-[12.5px] text-danger-foreground"
+							className="m-0 flex-1 text-ui text-danger-foreground"
 						>
 							{found.message}
 						</p>

@@ -29,14 +29,14 @@ const signs: Record<Exclude<Mark, "working" | "lost">, string> = {
 };
 
 const tones: Record<Mark, string> = {
-	working: "text-sea",
+	working: "text-sea-text",
 	// the orange belongs to what needs the person, nothing else
-	"needs-you": "text-gold-deep",
-	done: "text-ok-foreground",
-	failed: "text-danger-foreground",
+	"needs-you": "text-gold-text",
+	done: "text-ok-text",
+	failed: "text-danger-text",
 	idle: "text-muted-foreground",
-	info: "text-sea",
-	error: "text-danger-foreground",
+	info: "text-sea-text",
+	error: "text-danger-text",
 	lost: "text-muted-foreground",
 };
 
@@ -48,7 +48,7 @@ const tones: Record<Mark, string> = {
 export function StatusMark({
 	mark,
 	label,
-	size = 16,
+	size = 18,
 	className,
 }: {
 	mark: Mark;

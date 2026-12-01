@@ -44,6 +44,34 @@ function inputRows(input: unknown): [string, string][] {
 		.sort(([a], [b]) => (a === "Page" ? -1 : b === "Page" ? 1 : 0));
 }
 
+/** Named values as a two-column list, keys in the quiet ink: a call's input, an ask's details. */
+export function ArgRows({
+	rows,
+	className = "",
+}: {
+	rows: [string, string][];
+	className?: string;
+}) {
+	return (
+		<dl
+			className={`m-0 grid grid-cols-[72px_minmax(0,1fr)] gap-x-3 gap-y-1 text-ui ${className}`}
+		>
+			{rows.map(([k, v]) => (
+				<div key={k} className="contents">
+					<dt className="truncate text-muted-foreground">{k}</dt>
+					{/* a value may span lines (a form's chosen options), so its breaks are kept */}
+					<dd className="m-0 whitespace-pre-line [overflow-wrap:anywhere]">
+						{v}
+					</dd>
+				</div>
+			))}
+		</dl>
+	);
+}
+
+/** One line's grammar, shared by tool calls, the thinking line and the run's steps. */
+const LINE = "flex h-5 items-center gap-2 text-muted-foreground text-ui";
+
 /**
  * After AI Elements' Tool: one thing your agent did, as one quiet line in the chat, that opens to
  * what it was given when there is something to show.
@@ -70,7 +98,7 @@ export function Tool({
 			<Link
 				to="/browser/$sessionId"
 				params={{ sessionId: link.session }}
-				className="ml-7 w-fit text-[12.5px] text-soft-foreground underline underline-offset-2 hover:text-foreground"
+				className="ml-7 w-fit text-ui text-soft-foreground underline underline-offset-2 hover:text-foreground"
 			>
 				{link.label}
 			</Link>
@@ -95,47 +123,39 @@ function ToolLine({
 		: stepLabel({ tool: part.toolName, status });
 	const line = (
 		<>
-			<span className="grid size-5 flex-none place-items-center">
+			<span className="grid size-4 flex-none place-items-center">
 				{cut ? (
-					<StatusMark mark="lost" label="Didn't finish" size={15} />
+					<StatusMark mark="lost" label="Didn't finish" size={14} />
 				) : (
 					<ToolMark status={status} />
 				)}
 			</span>
-			<span className="text-soft-foreground">{label}</span>
+			<span className="min-w-0 truncate text-soft-foreground">{label}</span>
 			{note ? (
 				<>
 					<span aria-hidden="true">·</span>
-					<span className="text-[12px]">{note}</span>
+					<span className="flex-none text-muted-foreground text-ui">
+						{note}
+					</span>
 				</>
 			) : null}
 		</>
 	);
-	if (rows.length === 0)
-		return (
-			<div className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
-				{line}
-			</div>
-		);
+	if (rows.length === 0) return <div className={LINE}>{line}</div>;
 	return (
 		<Collapsible>
-			<CollapsibleTrigger className="group flex cursor-pointer items-center gap-2 rounded-row border-0 bg-transparent p-0 text-left text-[12.5px] text-muted-foreground hover:text-foreground">
+			<CollapsibleTrigger
+				className={`group ${LINE} max-w-full cursor-pointer rounded-row border-0 bg-transparent p-0 text-left transition-[color] duration-120 ease-finish hover:text-foreground`}
+			>
 				{line}
 				<Icon
 					name="chevron-right"
-					size={12}
-					className="transition-transform duration-150 ease-finish group-data-[panel-open]:rotate-90"
+					size={14}
+					className="flex-none transition-transform duration-120 ease-finish group-data-[panel-open]:rotate-90"
 				/>
 			</CollapsibleTrigger>
 			<CollapsibleContent>
-				<dl className="m-0 mt-2 ml-7 grid grid-cols-[76px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[12.5px] leading-normal">
-					{rows.map(([k, v]) => (
-						<div key={k} className="contents">
-							<dt className="text-muted-foreground">{k}</dt>
-							<dd className="m-0 [overflow-wrap:anywhere]">{v}</dd>
-						</div>
-					))}
-				</dl>
+				<ArgRows rows={rows} className="mt-2 ml-6" />
 			</CollapsibleContent>
 		</Collapsible>
 	);
@@ -143,14 +163,14 @@ function ToolLine({
 
 function ToolMark({ status }: { status: ToolStatus }) {
 	if (status === "requested" || status === "running")
-		return <StatusMark mark="working" label="Under way" size={15} />;
+		return <StatusMark mark="working" label="Under way" size={14} />;
 	if (status === "completed")
-		return <StatusMark mark="done" label="Done" size={15} />;
+		return <StatusMark mark="done" label="Done" size={14} />;
 	return (
 		<StatusMark
 			mark="failed"
 			label={status === "denied" ? "Not done" : "Failed"}
-			size={15}
+			size={14}
 			className="text-muted-foreground"
 		/>
 	);
@@ -206,12 +226,13 @@ export function ToolRun({
 						link={linkFor?.(latest)}
 					/>
 				</div>
-				<CollapsibleTrigger className="group flex flex-none cursor-pointer items-center gap-1 rounded-full border-0 bg-hover px-2 py-0.5 text-[11.5px] text-muted-foreground tabular-nums hover:text-foreground">
+				{/* the small neutral pill */}
+				<CollapsibleTrigger className="group inline-flex h-[18px] flex-none cursor-pointer items-center gap-1 rounded-full border-0 bg-state-selected px-1.5 font-label text-meta text-soft-foreground tabular-nums leading-none shadow-hair transition-[color] duration-120 ease-finish hover:text-foreground [&>svg]:size-3.5">
 					{parts.length} steps
 					<Icon
 						name="chevron-right"
-						size={11}
-						className="transition-transform duration-150 ease-finish group-data-[panel-open]:rotate-90"
+						size={14}
+						className="transition-transform duration-120 ease-finish group-data-[panel-open]:rotate-90"
 					/>
 				</CollapsibleTrigger>
 			</div>
@@ -222,7 +243,7 @@ export function ToolRun({
 							key={`${l.session}:${l.label}`}
 							to="/browser/$sessionId"
 							params={{ sessionId: l.session }}
-							className="w-fit text-[12.5px] text-soft-foreground underline underline-offset-2 hover:text-foreground"
+							className="w-fit text-meta text-soft-foreground underline underline-offset-2 hover:text-foreground"
 						>
 							{l.label}
 						</Link>
@@ -230,8 +251,19 @@ export function ToolRun({
 				</div>
 			) : null}
 			<CollapsibleContent>
-				<ol className="m-0 mt-2 ml-2.5 flex list-none flex-col gap-1.5 border-[var(--border-quiet)] border-l p-0 pl-3">
-					{parts.map((p) => (
+				{/* the activity timeline's grammar: each step joined to the next by a 1px x 8px
+				    connector in the line colour, centred under the 16px marks */}
+				<ol className="m-0 mt-2 flex list-none flex-col p-0">
+					{parts.flatMap((p, i) => [
+						...(i === 0
+							? []
+							: [
+									<li
+										key={`join-${p.toolCallId}`}
+										aria-hidden="true"
+										className="ml-[7.5px] h-2 w-px bg-border"
+									/>,
+								]),
 						<li key={p.toolCallId}>
 							<Tool
 								part={p}
@@ -239,8 +271,8 @@ export function ToolRun({
 								note={noteFor(p)}
 								link={linkFor?.(p)}
 							/>
-						</li>
-					))}
+						</li>,
+					])}
 				</ol>
 			</CollapsibleContent>
 		</Collapsible>
