@@ -8,6 +8,7 @@ import {
 	type HomeScope,
 	usePref,
 } from "#/lib/preferences.ts";
+import { runLine, runState } from "#/lib/run-state.ts";
 import type { DayCounts } from "./briefing.ts";
 import { CardNote, cardLink, HomeCard, Rows } from "./home-card.tsx";
 
@@ -83,23 +84,13 @@ export function chatRow(
 	agent: string,
 	timeFormat: Clock,
 ): Row {
-	const detail = {
-		working: "Working",
-		waiting: "Waiting for you",
-		expired: "Waited for an OK too long",
-		failed: "Couldn't start",
-		idle: `With ${agent}`,
-	}[c.state];
+	const run = runState(c.state);
 	return {
 		id: c.id,
-		kind:
-			c.state === "failed"
-				? "refused"
-				: c.state === "working" || c.state === "waiting"
-					? c.state
-					: "done",
+		kind: run.state,
+		// a finished chat says who it's with; the rest say how the run stands, as everywhere
+		detail: run.state === "done" ? `With ${agent}` : runLine(run),
 		title: c.title,
-		detail,
 		when: formatWhen(c.updated_at, timeFormat),
 		conversationId: c.id,
 	};

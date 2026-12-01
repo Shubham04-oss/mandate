@@ -92,7 +92,7 @@ describe("activityRow", () => {
 		expect(ask("expired")).toMatchObject({ kind: "refused" });
 		expect(ask("pending")).toMatchObject({
 			kind: "waiting",
-			detail: "Waiting for approval",
+			detail: "Waiting for you",
 		});
 		// an ask from before outcomes were recorded may have ended long ago: it must not look pending
 		expect(ask(null)).toMatchObject({
@@ -386,7 +386,15 @@ describe("foldActivity", () => {
 			read({ decision: "ask", approval_id: "apv_6", outcome: "pending" }),
 		]);
 		expect(feedOutcome(ask)).toBe("needs-you");
-		expect(feedRow(ask, "m9").detail).toBe("Waiting for approval");
+		// someone else's ask waits on others; your own reads as yours, in the run-state words
+		expect(feedRow(ask, "m9")).toMatchObject({
+			kind: "waiting-others",
+			detail: "Waiting for others",
+		});
+		expect(feedRow(ask, ada.id)).toMatchObject({
+			kind: "waiting",
+			detail: "Waiting for you",
+		});
 		const [run] = foldActivity([entry({})]);
 		expect(feedRow(run, ada.id).detail).toBe("For you");
 		expect(feedRow(run, "m9").detail).toBe("For Ada");

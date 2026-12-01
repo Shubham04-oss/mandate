@@ -203,7 +203,7 @@ describe("Working now", () => {
 		say("a", { id: 2, kind: "tool", name: "web.read_page", status: "running" });
 		await settle();
 		expect(text()).toContain("Chat a");
-		expect(text()).toContain("Atlas · Reading a web page");
+		expect(text()).toContain("Atlas · Running: Reading a web page");
 		// the first turn started with the chat, two minutes ago
 		expect(text()).toContain("2 min");
 		expect(text()).not.toContain("agt_");
@@ -219,7 +219,7 @@ describe("Working now", () => {
 		expect(text()).toContain("Nothing is running");
 		say("b", { id: 1, kind: "message", role: "user", text: "Read it" });
 		await settle();
-		expect(text()).toContain("Atlas · Thinking");
+		expect(text()).toContain("Atlas · Running: Thinking");
 		expect(text()).not.toContain("Nothing is running");
 	});
 
@@ -256,7 +256,7 @@ describe("Working now", () => {
 		expect(text()).not.toContain("Nothing is running");
 		// the fourth goes by the list, which can't say its step or when its turn began
 		expect(host.querySelectorAll("li")[3]?.textContent).toContain(
-			"Atlas · Thinking",
+			"Atlas · Running: Thinking",
 		);
 	});
 
@@ -268,6 +268,6 @@ describe("Working now", () => {
 			}),
 		);
 		await settle();
-		expect(text()).toContain("Atlas · Waiting for your OK");
+		expect(text()).toContain("Atlas · Waiting for you");
 	});
 });

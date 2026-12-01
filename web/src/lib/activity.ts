@@ -1,6 +1,7 @@
 import type { Activity, Approval } from "#/lib/api/index.ts";
 import { actionWords, composioApp } from "#/lib/grants.ts";
 import { type Clock, formatTime, formatWhen } from "#/lib/preferences.ts";
+import { runStateWords } from "#/lib/run-state.ts";
 import { lower, toolWords } from "#/lib/tool-words.ts";
 
 /** How a tool reads in a sentence, for what happened and for what was only tried. */
@@ -72,14 +73,20 @@ const asked: Record<
 	approved: { detail: "Approved", kind: "approved" },
 	denied: { detail: "Denied", kind: "refused" },
 	expired: { detail: "Expired before anyone decided", kind: "refused" },
-	pending: { detail: "Waiting for approval", kind: "waiting" },
+	pending: { detail: runStateWords["waiting-you"], kind: "waiting" },
 	// recorded before outcomes were: it may have ended long ago, so it must not look pending
 	unknown: { detail: "Asked for approval", kind: "asked" },
 };
 
 export type ActivityRow = {
 	id: string;
-	kind: "done" | "refused" | "approved" | "waiting" | "asked";
+	kind:
+		| "done"
+		| "refused"
+		| "approved"
+		| "waiting"
+		| "waiting-others"
+		| "asked";
 	title: string;
 	detail: string;
 	when: string;
@@ -140,7 +147,19 @@ function baseRow(
 	}
 	if (a.decision === "ask") {
 		const ended = asked[a.outcome ?? "unknown"];
-		return { id: a.id, title: `${name} ${p.asked}`, ...ended, when };
+		// ponytail: Activity doesn't say who may decide; an ask for someone else waits on others
+		const others = a.outcome === "pending" && me && a.member.id !== me;
+		return {
+			id: a.id,
+			title: `${name} ${p.asked}`,
+			...(others
+				? {
+						kind: "waiting-others" as const,
+						detail: runStateWords["waiting-others"],
+					}
+				: ended),
+			when,
+		};
 	}
 	// A run that spent an approval says who gave it.
 	return {
