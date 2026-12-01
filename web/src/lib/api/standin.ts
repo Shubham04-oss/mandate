@@ -43,6 +43,7 @@ import type {
 	Memory,
 	Method,
 	Org,
+	PendingItem,
 	Person,
 	Role,
 	Schedule,
@@ -402,7 +403,23 @@ const browsers = new Map<string, BrowserSession>([
 		"brs_desk",
 		{ state: "open", host: "help.acme.com", expires_at: inMinutes(24) },
 	],
+	// handed to Ada to sign in (below): a handoff turns the agent's driving off at once
+	[
+		"brs_portal",
+		{ state: "human", host: "portal.northwind.com", expires_at: inMinutes(27) },
+	],
 ]);
+
+/** Ada's agent handed her its browser to sign in to the supplier portal (web.session.handoff). */
+const handoffs = [
+	{
+		id: "tsk_portal",
+		session: "brs_portal",
+		state: "waiting" as "waiting" | "done",
+		created_at: minutesAgo(3),
+		expires_at: inMinutes(27),
+	},
+];
 
 const named = (p: Person) => ({ id: p.id, name: p.name });
 
@@ -1836,7 +1853,47 @@ const routes: [Method, RegExp, Handler][] = [
 					"The browser session is not in that state.",
 				);
 			b.state = m[2] === "takeover" ? "human" : "open";
+			// as the core does: giving the browser back completes its handoff
+			for (const h of handoffs)
+				if (m[2] === "release" && h.session === decodeURIComponent(m[1]))
+					h.state = "done";
 			return json(204);
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/pending$/,
+		() => {
+			if (!signedIn()) return signedOut();
+			// as the core does: what Ada is still waiting on, newest first; a handoff names its browser
+			const asks: PendingItem[] = requests
+				.filter(
+					(r) =>
+						r.from.id === ada.id &&
+						(r.state === "waiting" || r.state === "working"),
+				)
+				.map((r) => ({
+					id: r.id,
+					kind: "member_request",
+					state: r.state === "working" ? "working" : "waiting",
+					created_at: r.created_at,
+					expires_at: r.expires_at,
+				}));
+			const tasks: PendingItem[] = handoffs
+				.filter((h) => h.state === "waiting")
+				.map((h) => ({
+					id: h.id,
+					kind: "tool_task",
+					state: "waiting",
+					created_at: h.created_at,
+					expires_at: h.expires_at,
+					session: h.session,
+					host: browsers.get(h.session)?.host ?? null,
+				}));
+			const items = [...asks, ...tasks].sort((a, b) =>
+				b.created_at.localeCompare(a.created_at),
+			);
+			return json(200, { items });
 		},
 	],
 	[
