@@ -2,16 +2,20 @@ import { describe, expect, it } from "vitest";
 import type {
 	Agent,
 	Approval,
+	InboxCount,
+	InboxItem,
 	MemberRequest,
-	PendingItem,
 } from "#/lib/api/index.ts";
 import {
-	inView,
-	type NeedsYouItem,
-	needsYouItems,
+	approvalOf,
+	chipOf,
+	questionRow,
 	readNeedsYouSearch,
 	rowLine,
+	settledLine,
+	sourceOf,
 	tabCounts,
+	targetOf,
 } from "./needs-you.ts";
 
 const at = (min: number) => new Date(Date.now() + min * 60_000).toISOString();
@@ -42,16 +46,20 @@ const approval = (id: string, more: Partial<Approval> = {}): Approval => ({
 	...more,
 });
 
-const item = (
-	id: string,
-	kind: PendingItem["kind"],
-	more: Partial<PendingItem> = {},
-): PendingItem => ({
+const inbox = (id: string, more: Partial<InboxItem> = {}): InboxItem => ({
 	id,
-	kind,
-	state: "waiting",
+	type: id.split(":")[0] as InboxItem["type"],
+	tab: "needs_you",
 	created_at: at(-5),
-	expires_at: at(30),
+	expires_at: at(55),
+	agent: { id: "agt_support", name: "Support bot" },
+	owner: null,
+	team: { id: "team_support", name: "Support" },
+	summary: "Approve web.submit_form",
+	tool: null,
+	grant: null,
+	link: null,
+	resolution: null,
 	...more,
 });
 
@@ -64,255 +72,217 @@ const request = (
 	from: { id: "priya", name: "Priya" },
 	to: { id: "ada", name: "Ada" },
 	agent: { id: "agt_priya", name: "Priya's agent" },
-	question: `Question ${id}?`,
+	question: "Is the Q4 deck final?",
 	created_at: at(-10),
 	expires_at: at(60 * 20),
 	...more,
 });
 
-const handoff = item("tsk_1", "tool_task", {
-	created_at: at(-2),
-	session: "brs_1",
-	host: "portal.acme.com",
-});
-const asked = item("req_sent", "member_request", { created_at: at(-30) });
-const sent = request("req_sent", {
-	from: { id: "ada", name: "Ada" },
-	to: { id: "kenji", name: "Kenji" },
-	created_at: at(-30),
-});
-
-const keys = (items: NeedsYouItem[]) => items.map((i) => i.key);
-
-describe("one list of what needs you", () => {
-	it("merges what you can decide, questions to answer and browsers handed to you, newest first", () => {
-		const items = needsYouItems({
-			approvals: [approval("apv_1")],
-			pending: [handoff],
-			inbox: [request("req_in")],
-			sent: [],
-		});
-		expect(keys(items)).toEqual([
-			"handoffs:tsk_1",
-			"approvals:apv_1",
-			"questions:req_in",
-		]);
-		expect(items.every((i) => i.tab === "you")).toBe(true);
-	});
-
-	it("sorts by when each was asked, whichever endpoint it came from", () => {
-		const items = needsYouItems({
-			approvals: [
-				approval("apv_old", { requested_at: at(-90) }),
-				approval("apv_new", { requested_at: at(-1) }),
-			],
-			pending: [handoff],
-			inbox: [request("req_in", { created_at: at(-45) })],
-			sent: [],
-		});
-		expect(keys(items)).toEqual([
-			"approvals:apv_new",
-			"handoffs:tsk_1",
-			"questions:req_in",
-			"approvals:apv_old",
-		]);
-	});
-
-	it("puts what waits on your agent or on someone else under For your information", () => {
-		const items = needsYouItems({
-			// your own ask, waiting on a team's approvers
-			approvals: [approval("apv_theirs", { can_decide: false })],
-			pending: [asked],
-			// handed to your agent, which is drafting
-			inbox: [request("req_drafting", { state: "working" })],
-			sent: [sent],
-		});
-		expect(items.map((i) => [i.key, i.tab])).toEqual([
-			["approvals:apv_theirs", "fyi"],
-			["questions:req_drafting", "fyi"],
-			["questions:req_sent", "fyi"],
-		]);
-	});
-
-	it("lists each item once, even when an endpoint repeats it or two endpoints describe it", () => {
-		const items = needsYouItems({
-			approvals: [approval("apv_1"), approval("apv_1")],
-			pending: [handoff, handoff, asked],
-			inbox: [request("req_in"), request("req_in")],
-			// the sent box only gives your agent's question its words: still one row
-			sent: [sent],
-		});
-		expect(keys(items).sort()).toEqual([
-			"approvals:apv_1",
-			"handoffs:tsk_1",
-			"questions:req_in",
-			"questions:req_sent",
-		]);
-		const ownAsk = items.find((i) => i.key === "questions:req_sent");
-		expect(ownAsk && rowLine(ownAsk).title).toBe("Question req_sent?");
-	});
-
-	it("leaves out what's settled and browsers it can't name", () => {
-		const items = needsYouItems({
-			approvals: [approval("apv_done", { state: "approved" })],
-			pending: [item("tsk_lost", "tool_task")],
-			inbox: [
-				request("req_answered", { state: "answered" }),
-				request("req_declined", { state: "declined" }),
-			],
-			// a closed ask of yours is no longer on the pending list
-			sent: [sent],
-		});
-		expect(items).toEqual([]);
-	});
-
-	it("still lists the rest when the questions couldn't be loaded", () => {
-		const items = needsYouItems({
-			approvals: [approval("apv_1")],
-			pending: [handoff, asked],
-			inbox: null,
-			sent: null,
-		});
-		expect(keys(items)).toEqual([
-			"handoffs:tsk_1",
-			"approvals:apv_1",
-			"questions:req_sent",
-		]);
-	});
-});
-
-describe("tabs and type chips", () => {
-	const items = needsYouItems({
-		approvals: [
-			approval("apv_1"),
-			approval("apv_theirs", { can_decide: false }),
-		],
-		pending: [handoff, asked],
-		inbox: [request("req_in")],
-		sent: [sent],
-	});
-
-	it("shows a tab's items, narrowed to one type when a chip is on", () => {
-		expect(keys(inView(items, "you"))).toEqual([
-			"handoffs:tsk_1",
-			"approvals:apv_1",
-			"questions:req_in",
-		]);
-		expect(keys(inView(items, "you", "approvals"))).toEqual([
-			"approvals:apv_1",
-		]);
-		expect(keys(inView(items, "you", "questions"))).toEqual([
-			"questions:req_in",
-		]);
-		expect(keys(inView(items, "you", "handoffs"))).toEqual(["handoffs:tsk_1"]);
-		expect(keys(inView(items, "fyi", "approvals"))).toEqual([
-			"approvals:apv_theirs",
-		]);
-	});
-
-	it("counts each tab", () => {
-		expect(tabCounts(items)).toEqual({ you: 3, fyi: 2 });
-	});
-
-	it("counts one waiting approval as Home's needs-your-OK does", () => {
-		const approvals = [approval("apv_1")];
-		const one = needsYouItems({ approvals, pending: [], inbox: [], sent: [] });
-		expect(tabCounts(one).you).toBe(
-			approvals.filter((a) => a.can_decide).length,
-		);
-	});
-});
-
-describe("the address", () => {
-	it("keeps a known type and the For your information tab", () => {
-		expect(readNeedsYouSearch({ type: "approvals" })).toEqual({
-			type: "approvals",
-		});
-		expect(readNeedsYouSearch({ type: "questions", view: "fyi" })).toEqual({
-			type: "questions",
+describe("the Needs you address", () => {
+	it("keeps a known chip, the second and third tabs and a well-formed approval id", () => {
+		expect(
+			readNeedsYouSearch({ type: "runs", view: "done", open: "apv_1" }),
+		).toEqual({ type: "runs", view: "done", open: "apv_1" });
+		expect(readNeedsYouSearch({ type: "grants", view: "fyi" })).toEqual({
+			type: "grants",
 			view: "fyi",
 		});
 	});
 
-	it("drops anything else, so a bad link opens the whole list", () => {
-		expect(readNeedsYouSearch({ type: "all", view: "you" })).toEqual({});
-		expect(readNeedsYouSearch({ type: ["approvals"], view: 1 })).toEqual({});
+	it("opens the whole Needs you list for anything else", () => {
+		expect(
+			readNeedsYouSearch({ type: "nope", view: "you", open: "../x" }),
+		).toEqual({});
+	});
+});
+
+describe("inbox items", () => {
+	it("are named by their own id after the type", () => {
+		expect(sourceOf(inbox("approval:6f1c-2"))).toBe("6f1c-2");
+		expect(sourceOf(inbox("question:req_1"))).toBe("req_1");
 	});
 
-	it("keeps an approval to open from its own link, only when it is an id", () => {
-		const id = "0b6f6c1e-3f0a-4c55-9d43-6f1f3a9e2b10";
-		expect(readNeedsYouSearch({ type: "approvals", open: id })).toEqual({
-			type: "approvals",
-			open: id,
+	it("fall under the chip of their type, and under none for a type not shown yet", () => {
+		expect(chipOf("approval")).toBe("approvals");
+		expect(chipOf("question")).toBe("questions");
+		expect(chipOf("handoff")).toBe("handoffs");
+		expect(chipOf("run_failed")).toBe("runs");
+		expect(chipOf("grant_ending")).toBe("grants");
+		expect(chipOf("standing_suggestion")).toBeUndefined();
+	});
+
+	it("take the badges from the inbox's count, and none when it didn't load", () => {
+		const count = {
+			needs_you: 4,
+			fyi: 2,
+			done: 9,
+		} as InboxCount;
+		expect(tabCounts(count)).toEqual({ you: 4, fyi: 2, done: 9 });
+		expect(tabCounts(null)).toEqual({ you: 0, fyi: 0, done: 0 });
+	});
+
+	it("find their approval among the waiting ones only for an approval", () => {
+		const a = approval("apv_1");
+		expect(approvalOf(inbox("approval:apv_1"), [a])).toBe(a);
+		expect(approvalOf(inbox("approval:apv_2"), [a])).toBeNull();
+		expect(approvalOf(inbox("question:apv_1"), [a])).toBeNull();
+	});
+});
+
+describe("an item's link", () => {
+	it("goes to the app's own pages", () => {
+		expect(targetOf("/agent/cnv_1")).toEqual({
+			to: "conversation",
+			id: "cnv_1",
 		});
-		for (const open of ["", "a/b", "<x>", "a".repeat(65), 7, ["apv_1"]])
-			expect(readNeedsYouSearch({ type: "approvals", open })).toEqual({
-				type: "approvals",
-			});
+		expect(targetOf("/requests/req_1")).toEqual({ to: "request", id: "req_1" });
+		expect(targetOf("/browser/brs_1")).toEqual({ to: "browser", id: "brs_1" });
+		expect(targetOf("/activity")).toEqual({ to: "activity" });
+		expect(targetOf("/?settings=tools")).toEqual({ to: "tools" });
+	});
+
+	it("goes nowhere when it is unknown, malformed, or an approval's own (this page)", () => {
+		expect(targetOf(null)).toBeNull();
+		expect(targetOf("/approvals/apv_1")).toBeNull();
+		expect(targetOf("https://evil.example/agent/x")).toBeNull();
+		expect(targetOf("/agent/a%2F..")).toBeNull();
+		expect(targetOf("/agent/x/y")).toBeNull();
 	});
 });
 
 describe("a row's words", () => {
-	it("says what an approval is for, who asked through which agent, and when it ends", () => {
-		const ask = approval("apv_1");
-		const [row] = needsYouItems({
-			approvals: [ask],
-			pending: [],
-			inbox: [],
-			sent: [],
-		});
-		expect(rowLine(row)).toEqual({
+	it("say an approval in full when its approval is at hand, and by its tool otherwise", () => {
+		const item = inbox("approval:apv_1", { tool: "web.submit_form" });
+		expect(rowLine(item, approval("apv_1"))).toEqual({
 			title: "Submit a form on help.acme.com",
 			who: "Priya · Support bot",
 			status: "",
-			expires_at: ask.expires_at,
+			expires_at: item.expires_at,
 		});
+		const bare = rowLine(item);
+		expect(bare.title).toBe("Submit a form");
+		expect(bare.who).toBe("Support bot · Support");
 	});
 
-	it("says an approval you can't decide waits for an approver", () => {
-		const [row] = needsYouItems({
-			approvals: [approval("apv_1", { can_decide: false })],
-			pending: [],
-			inbox: [],
-			sent: [],
-		});
-		expect(rowLine(row).status).toBe("Waiting for an approver");
-	});
-
-	it("names a question's asker and their agent, and says when your agent is drafting", () => {
-		const items = needsYouItems({
-			approvals: [],
-			pending: [],
-			inbox: [
-				request("req_in"),
-				request("req_drafting", { state: "working", created_at: at(-20) }),
-			],
-			sent: [],
-		});
+	it("say an approval for your information waits on an approver", () => {
 		expect(
-			items.map(rowLine).map(({ title, who, status }) => [title, who, status]),
-		).toEqual([
-			["Question req_in?", "Priya · Priya's agent", ""],
-			[
-				"Question req_drafting?",
-				"Priya · Priya's agent",
-				"Your agent is drafting",
-			],
-		]);
+			rowLine(inbox("approval:apv_1", { tab: "fyi", tool: "web.submit_form" }))
+				.status,
+		).toBe("Waiting for an approver");
 	});
 
-	it("says whom your agent asked, and that a browser was handed to you on which site", () => {
-		const items = needsYouItems({
-			approvals: [],
-			pending: [handoff, asked],
-			inbox: [],
-			sent: [sent],
+	it("give questions, handoffs and failed runs the inbox's own summary, never message text", () => {
+		const q = inbox("question:req_1", {
+			summary: "A teammate asked you a question",
+			team: null,
 		});
+		expect(rowLine(q)).toEqual({
+			title: "A teammate asked you a question",
+			who: "Support bot",
+			status: "",
+			expires_at: q.expires_at,
+		});
+		const run = inbox("run_failed:run_1", {
+			summary: "A scheduled run of your agent failed",
+			expires_at: null,
+		});
+		expect(rowLine(run).title).toBe("A scheduled run of your agent failed");
+		expect(rowLine(run).expires_at).toBeNull();
+	});
+
+	it("say a grant is ending, or ended, in the tool's words", () => {
+		const g = inbox("grant_ending:grt_1", {
+			tool: "web.submit_form",
+			summary: "Grant for web.submit_form ends soon",
+		});
+		expect(rowLine(g).title).toBe("A grant ends soon: Submit a form");
 		expect(
-			items.map(rowLine).map(({ title, who, status }) => [title, who, status]),
-		).toEqual([
-			["Your agent handed you the browser", "Your agent · portal.acme.com", ""],
-			["Question req_sent?", "Your agent asked Kenji", "Waiting for an answer"],
-		]);
+			rowLine({
+				...g,
+				tab: "done",
+				resolution: { how: "expired", by: null, at: at(-1) },
+			}).title,
+		).toBe("A grant ended: Submit a form");
+	});
+
+	it("say how a settled item ended, and by whom, with no time left", () => {
+		const done = inbox("approval:apv_1", {
+			tab: "done",
+			tool: "web.submit_form",
+			resolution: {
+				how: "approved",
+				by: { id: "ada", name: "Ada" },
+				at: at(-2),
+			},
+		});
+		expect(rowLine(done).status).toBe("Approved by Ada");
+		expect(rowLine(done).expires_at).toBeNull();
+		expect(
+			settledLine({
+				...done,
+				resolution: { how: "later_run_started", by: null, at: null },
+			}),
+		).toBe("A later run started");
+		// a way of ending the page doesn't know yet still reads as ended
+		expect(
+			settledLine({
+				...done,
+				resolution: { how: "something_new", by: null, at: null },
+			}),
+		).toBe("Settled");
+		expect(settledLine(inbox("approval:apv_2"))).toBe("");
+	});
+});
+
+describe("an opened question", () => {
+	it("asked of you and waiting, is yours to answer", () => {
+		const row = questionRow(request("req_in"), "ada");
+		expect(row).toMatchObject({
+			title: "Is the Q4 deck final?",
+			name: "Priya",
+			status: "",
+			action: { to: "request", request: "req_in" },
+		});
+	});
+
+	it("asked of you and with your agent, opens its draft", () => {
+		const row = questionRow(
+			request("req_in", { state: "working", conversation: "cnv_draft" }),
+			"ada",
+		);
+		expect(row).toMatchObject({
+			status: "Your agent is drafting",
+			action: { to: "conversation", conversation: "cnv_draft" },
+		});
+	});
+
+	it("asked by your agent, can be cancelled while it waits", () => {
+		const sent = request("req_sent", {
+			from: { id: "ada", name: "Ada" },
+			to: { id: "kenji", name: "Kenji" },
+		});
+		expect(questionRow(sent, "ada")).toMatchObject({
+			who: "To Kenji",
+			status: "Waiting for an answer",
+			action: { to: "cancel", id: "req_sent" },
+		});
+		expect(questionRow({ ...sent, state: "working" }, "ada")?.status).toBe(
+			"Kenji's agent is drafting",
+		);
+	});
+
+	it("that settled since the list loaded, has no row", () => {
+		expect(questionRow(request("req_in", { state: "answered" }), "ada")).toBe(
+			null,
+		);
+		expect(
+			questionRow(
+				request("req_sent", {
+					from: { id: "ada", name: "Ada" },
+					state: "cancelled",
+				}),
+				"ada",
+			),
+		).toBeNull();
 	});
 });

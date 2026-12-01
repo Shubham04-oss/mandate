@@ -8,23 +8,30 @@ import {
 	ItemMedia,
 	ItemTitle,
 } from "#/components/ui/item.tsx";
-import { type NeedsYouItem, rowLine } from "#/lib/needs-you.ts";
+import type { Approval, InboxItem } from "#/lib/api/index.ts";
+import { approvalOf, chipOf, rowLine } from "#/lib/needs-you.ts";
 import { clock, formatWhen, usePref } from "#/lib/preferences.ts";
 import { CardNote, cardLink, HomeCard } from "./home-card.tsx";
 
 const SHOWN = 3;
 
 /**
- * The newest of what waits on you, from the same merge as the Needs you page, with the total.
- * `items` is null when what's pending couldn't be loaded, so an outage never reads as nothing.
- * Under Whole org, it adds how many asks wait across the org.
+ * The newest of what waits on you, from the core's inbox as the Needs you page lists it, with the
+ * inbox's count. `items` is null when the inbox couldn't be loaded, so an outage never reads as
+ * nothing. Under Whole org, it adds how many asks wait across the org.
  */
 export function NeedsYouCard({
 	items,
+	count,
+	approvals,
 	orgWaiting,
 }: {
-	/** The page's "Needs you" tab, newest first. */
-	items: NeedsYouItem[] | null;
+	/** The inbox's Needs you tab, newest first. */
+	items: InboxItem[] | null;
+	/** `/v1/inbox/count`'s Needs you, the rail's badge; the list's length when it didn't load. */
+	count?: number;
+	/** Waiting approvals, from the app frame, for an approval's words. */
+	approvals: Approval[];
 	/** Asks waiting across the org, under Whole org only. */
 	orgWaiting?: number;
 }) {
@@ -32,7 +39,7 @@ export function NeedsYouCard({
 		<HomeCard
 			id="needs-you-h"
 			title="Needs you"
-			count={items?.length}
+			count={items === null ? undefined : (count ?? items.length)}
 			more={
 				<Link to="/needs-you" className={cardLink}>
 					Open all
@@ -48,8 +55,8 @@ export function NeedsYouCard({
 			) : (
 				<ul className="m-0 flex list-none flex-col p-0">
 					{items.slice(0, SHOWN).map((item) => (
-						<li key={item.key}>
-							<NeedsYouRow item={item} />
+						<li key={item.id}>
+							<NeedsYouRow item={item} approval={approvalOf(item, approvals)} />
 						</li>
 					))}
 				</ul>
@@ -68,14 +75,21 @@ export function NeedsYouCard({
 	);
 }
 
-/** One waiting item; it opens Needs you on its type, where it is decided. */
-function NeedsYouRow({ item }: { item: NeedsYouItem }) {
+/** One waiting item; it opens Needs you on its type, where it is handled. */
+function NeedsYouRow({
+	item,
+	approval,
+}: {
+	item: InboxItem;
+	approval: Approval | null;
+}) {
 	const timeFormat = usePref(clock);
-	const line = rowLine(item);
+	const line = rowLine(item, approval);
+	const type = chipOf(item.type);
 	return (
 		<Item
 			size="xs"
-			render={<Link to="/needs-you" search={{ type: item.type }} />}
+			render={<Link to="/needs-you" search={type ? { type } : {}} />}
 			title={`${line.title}\n${line.who}`}
 			className="min-h-13 gap-3 rounded-row px-3 py-2 no-underline transition-[background-color] duration-140 ease-finish hover:bg-state-hover"
 		>
@@ -91,7 +105,7 @@ function NeedsYouRow({ item }: { item: NeedsYouItem }) {
 				</ItemDescription>
 			</ItemContent>
 			<ItemActions className="text-meta text-muted-foreground tabular-nums">
-				{formatWhen(item.at, timeFormat)}
+				{formatWhen(item.created_at, timeFormat)}
 			</ItemActions>
 		</Item>
 	);

@@ -6,8 +6,8 @@ import type {
 	Approval,
 	Conversation,
 	ConversationEvent,
+	InboxItem,
 } from "#/lib/api/index.ts";
-import { needsYouItems } from "#/lib/needs-you.ts";
 
 // Each chat's stream, by id, so a test speaks for the core.
 const streams = vi.hoisted(
@@ -136,17 +136,33 @@ const approval = (id: string, min: number): Approval => ({
 	conversation: null,
 });
 
+const inboxItem = (id: string, min: number): InboxItem => ({
+	id,
+	type: id.split(":")[0] as InboxItem["type"],
+	tab: "needs_you",
+	created_at: at(min),
+	expires_at: at(55),
+	agent: { id: "agt_support", name: "Support bot" },
+	owner: null,
+	team: null,
+	summary: "Approve web.submit_form",
+	tool: "web.submit_form",
+	grant: null,
+	link: null,
+	resolution: null,
+});
+
 describe("Needs you on Home", () => {
-	it("shows the newest three with the total, never a line saying nothing waits", () => {
-		const items = needsYouItems({
-			approvals: [1, 2, 3, 4].map((n) => approval(`apv_${n}`, -n)),
-			pending: [],
-			inbox: [],
-			sent: [],
-		});
-		show(createElement(NeedsYouCard, { items }));
+	it("shows the newest three with the inbox's count, never a line saying nothing waits", () => {
+		const approvals = [1, 2, 3, 4].map((n) => approval(`apv_${n}`, -n));
+		const items = [1, 2, 3, 4].map((n) => inboxItem(`approval:apv_${n}`, -n));
+		show(createElement(NeedsYouCard, { items, count: 9, approvals }));
 		expect(host.querySelectorAll("li")).toHaveLength(3);
-		expect(host.querySelector("h2 + span")?.textContent).toBe("4");
+		// the inbox's count, as the rail's badge, though only a page of items loaded
+		expect(host.querySelector("h2 + span")?.textContent).toBe("9");
+		expect(host.querySelector("li")?.textContent).toContain(
+			"Submit a form on help.acme.com",
+		);
 		expect(text()).not.toMatch(/Nothing/);
 		expect(host.querySelector("li a")?.getAttribute("href")).toBe(
 			"/needs-you?type=approvals",
@@ -160,16 +176,38 @@ describe("Needs you on Home", () => {
 		).toBe(true);
 	});
 
+	it("opens a failed run or an ending grant on its own chip", () => {
+		show(
+			createElement(NeedsYouCard, {
+				items: [
+					{
+						...inboxItem("run_failed:run_1", -1),
+						summary: "A scheduled run of your agent failed",
+					},
+				],
+				approvals: [],
+			}),
+		);
+		expect(text()).toContain("A scheduled run of your agent failed");
+		expect(host.querySelector("li a")?.getAttribute("href")).toBe(
+			"/needs-you?type=runs",
+		);
+		// the list's length when the count didn't load
+		expect(host.querySelector("h2 + span")?.textContent).toBe("1");
+	});
+
 	it("says nothing needs you only when nothing does, and an outage isn't nothing", () => {
-		show(createElement(NeedsYouCard, { items: [] }));
+		show(createElement(NeedsYouCard, { items: [], approvals: [] }));
 		expect(text()).toContain("Nothing needs you.");
-		show(createElement(NeedsYouCard, { items: null }));
+		show(createElement(NeedsYouCard, { items: null, approvals: [] }));
 		expect(text()).not.toContain("Nothing needs you");
 		expect(host.querySelector("[role=alert]")).not.toBeNull();
 	});
 
 	it("adds the org's waiting asks under Whole org", () => {
-		show(createElement(NeedsYouCard, { items: [], orgWaiting: 2 }));
+		show(
+			createElement(NeedsYouCard, { items: [], approvals: [], orgWaiting: 2 }),
+		);
 		expect(text()).toContain("2 asks wait for an OK across the org");
 	});
 });
