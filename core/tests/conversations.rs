@@ -3503,3 +3503,395 @@ async fn without_channels_eve_reports_its_turn_and_renews_its_token() {
     let (status, _) = post_private(&app, "/private/v1/assertions/renew", &expired, renew).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+// ---- titles, pins, archive and search (ORY-177) ----
+
+async fn patch(app: &Who, id: &str, body: Value) -> (StatusCode, Value) {
+    call(app, "PATCH", &format!("/v1/conversations/{id}"), Some(body)).await
+}
+
+async fn titles(app: &Who, query: &str) -> Vec<String> {
+    let (status, list) = call(app, "GET", &format!("/v1/conversations{query}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["title"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The `conversation.changed.v1` events in the outbox, as their `change` values.
+async fn changes(h: &Harness, t: &TenantId) -> Vec<String> {
+    outbox(&h.store, t)
+        .await
+        .into_iter()
+        .filter(|(k, _)| k == "conversation.changed.v1")
+        .map(|(_, d)| d["change"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_owner_renames_pins_and_archives_a_chat() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let id = start(&h, &t, "hi there").await;
+    let ann = h.app(&t, "ann").await;
+
+    let (status, body) = patch(&ann, &id, json!({ "title": "  Trip to Goa  " })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["id"], id);
+    assert_eq!(body["title"], "Trip to Goa");
+    assert_eq!(
+        (body["pinned"].clone(), body["archived"].clone()),
+        (json!(false), json!(false))
+    );
+
+    let (status, body) = patch(&ann, &id, json!({ "pinned": true })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pinned"], true);
+    // Pinning a pinned chat changes nothing and says nothing.
+    let (status, _) = patch(&ann, &id, json!({ "pinned": true })).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Archiving hides the chat from the default list; nothing of what happened in it is deleted.
+    sqlx::query(
+        "insert into audit (tenant_id, agent, member, tool, args_hash, decision, reason) \
+         values ($1, 'ann-op', 'ann', 'web.read_page', '\\x00', 'allow', 'test')",
+    )
+    .bind(t.as_str())
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+    let kept = |h: &Harness, t: &TenantId| {
+        let (store, t) = (h.store.clone(), t.clone());
+        async move {
+            let mut tx = store.begin(&t).await.unwrap();
+            sqlx::query_as::<_, (i64, i64)>(
+                "select (select count(*) from audit), (select count(*) from conversation_events)",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap()
+        }
+    };
+    let before = kept(&h, &t).await;
+    let (status, body) = patch(&ann, &id, json!({ "archived": true })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["archived"], true);
+    assert!(titles(&ann, "").await.is_empty());
+    assert_eq!(titles(&ann, "?archived=true").await, vec!["Trip to Goa"]);
+    assert_eq!(kept(&h, &t).await, before);
+    // An archived chat still opens.
+    let (status, _) = call(&ann, "GET", &format!("/v1/conversations/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = patch(&ann, &id, json!({ "archived": false, "pinned": false })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (body["pinned"].clone(), body["archived"].clone()),
+        (json!(false), json!(false))
+    );
+    assert_eq!(titles(&ann, "").await, vec!["Trip to Goa"]);
+    assert!(titles(&ann, "?archived=true").await.is_empty());
+
+    assert_eq!(
+        changes(&h, &t).await,
+        vec!["renamed", "pinned", "archived", "unpinned", "unarchived"]
+    );
+    let (_, data) = outbox(&h.store, &t)
+        .await
+        .into_iter()
+        .find(|(k, _)| k == "conversation.changed.v1")
+        .unwrap();
+    assert_eq!(
+        data,
+        json!({ "conversation": id, "change": "renamed", "by": "ann" })
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_chat_title_is_one_to_eighty_characters() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let id = start(&h, &t, "hi there").await;
+    let ann = h.app(&t, "ann").await;
+    for bad in [
+        json!({ "title": "" }),
+        json!({ "title": "   " }),
+        json!({ "title": "x".repeat(81) }),
+        json!({ "title": "two\nlines" }),
+        json!({ "title": "Pay\u{202e}lanigiro" }),
+        json!({ "title": "zero\u{200b}width" }),
+        json!({ "title": 5 }),
+        json!({ "pinned": "yes" }),
+        json!({ "colour": "red" }),
+        json!({}),
+    ] {
+        let (status, body) = patch(&ann, &id, bad.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad} {body}");
+    }
+    // Eighty characters, not bytes.
+    let long = "é".repeat(80);
+    let (status, body) = patch(&ann, &id, json!({ "title": format!(" {long} ") })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["title"], long);
+}
+
+#[tokio::test]
+#[ignore]
+async fn only_the_owner_changes_a_chat() {
+    let h = harness().await;
+    let t = tenant();
+    // Ann's Slack chat, in which bob also spoke: he sees it but may not change it.
+    let shared = slack_conversation(&t).await.to_string();
+    let mine = start(&h, &t, "hi there").await;
+    let bob = h.app(&t, "bob").await;
+    for body in [
+        json!({ "title": "Bob's now" }),
+        json!({ "pinned": true }),
+        json!({ "archived": true }),
+    ] {
+        let (status, _) = patch(&bob, &shared, body.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        // A chat he never saw is not there at all.
+        let (status, _) = patch(&bob, &mine, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    // Another tenant's ann can't reach this tenant's chat either.
+    let other = tenant();
+    seed(&other).await;
+    let (status, _) = patch(
+        &h.app(&other, "ann").await,
+        &mine,
+        json!({ "pinned": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = patch(&bob, "not-a-uuid", json!({ "pinned": true })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = patch(&h.anon(), &mine, json!({ "pinned": true })).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let ann = h.app(&t, "ann").await;
+    assert_eq!(titles(&ann, "").await, vec!["hi there", "in slack"]);
+    assert!(changes(&h, &t).await.is_empty());
+    // The owner may change a chat on another channel too.
+    let (status, body) = patch(&ann, &shared, json!({ "title": "Launch plan" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_owners_pin_and_archive_leave_other_participants_lists_alone() {
+    let h = harness().await;
+    let t = tenant();
+    // Ann's Slack chat, in which bob also spoke.
+    let shared = slack_conversation(&t).await.to_string();
+    let bob = h.app(&t, "bob").await;
+    let mine = {
+        let (status, body) = call(&bob, "GET", "/v1/conversations", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["items"].as_array().unwrap().len()
+    };
+    assert_eq!(mine, 1);
+    let ann = h.app(&t, "ann").await;
+    for body in [json!({ "pinned": true }), json!({ "archived": true })] {
+        let (status, body) = patch(&ann, &shared, body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    assert!(titles(&ann, "").await.is_empty());
+    assert_eq!(titles(&ann, "?archived=true").await, vec!["in slack"]);
+    // Bob still sees it in his default list, neither pinned nor archived, and not under archived.
+    let (status, list) = call(&bob, "GET", "/v1/conversations", None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let row = &list["items"][0];
+    assert_eq!(row["id"], shared);
+    assert_eq!(
+        (row["pinned"].clone(), row["archived"].clone()),
+        (json!(false), json!(false))
+    );
+    assert!(titles(&bob, "?archived=true").await.is_empty());
+    let (status, one) = call(&bob, "GET", &format!("/v1/conversations/{shared}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{one}");
+    assert_eq!(one["archived"], false);
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_list_puts_pinned_chats_first_and_searches_titles_and_first_messages() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let ann = h.app(&t, "ann").await;
+    let alpha = start(&h, &t, "alpha one").await;
+    start(&h, &t, "beta two").await;
+    let gamma = start(&h, &t, "gamma three").await;
+    assert_eq!(
+        titles(&ann, "").await,
+        vec!["gamma three", "beta two", "alpha one"]
+    );
+    let (status, _) = patch(&ann, &alpha, json!({ "pinned": true })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        titles(&ann, "").await,
+        vec!["alpha one", "gamma three", "beta two"]
+    );
+    // Case-insensitive, anywhere in the title; `%` and `_` are plain characters.
+    assert_eq!(titles(&ann, "?q=BETA").await, vec!["beta two"]);
+    assert_eq!(titles(&ann, "?q=%25").await, Vec::<String>::new());
+    assert_eq!(titles(&ann, "?q=_").await, Vec::<String>::new());
+    // A renamed chat is still found by its first message.
+    patch(&ann, &gamma, json!({ "title": "Renamed" })).await;
+    assert_eq!(titles(&ann, "?q=gamma").await, vec!["Renamed"]);
+    // A blank search is no search.
+    assert_eq!(titles(&ann, "?q=%20").await.len(), 3);
+    let (status, _) = call(
+        &ann,
+        "GET",
+        &format!("/v1/conversations?q={}", "x".repeat(201)),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Bob searches only his own.
+    assert!(titles(&h.app(&t, "bob").await, "?q=alpha").await.is_empty());
+}
+
+/// eve's title for its own conversation's first reply, signed as the turn token it holds.
+fn turn_token(t: &TenantId, member: &str, conversation: &str, expires_in: i64) -> String {
+    assertion::sign(
+        &Assertion {
+            tenant: t.clone(),
+            principal: None,
+            member: Some(MemberId::parse(member).unwrap()),
+            agent: AgentId::parse("ann-op").unwrap(),
+            run: None,
+            space: None,
+            conversation: Some(Uuid::parse_str(conversation).unwrap()),
+            thread: None,
+            body: None,
+            purpose: Some(assertion::Purpose::Turn),
+            expires_at: OffsetDateTime::now_utc().unix_timestamp() + expires_in,
+        },
+        &key(),
+    )
+}
+
+async fn title_of(h: &Harness, t: &TenantId, id: &str) -> String {
+    let (_, body) = call(
+        &h.app(t, "ann").await,
+        "GET",
+        &format!("/v1/conversations/{id}"),
+        None,
+    )
+    .await;
+    body["title"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+#[ignore]
+async fn eve_titles_a_new_chat_once_unless_its_owner_renamed_it() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let app = registry_routes(h.conv.clone());
+    let path = "/private/v1/conversations/title";
+    let id = start(&h, &t, "can you sum up https://example.com for me please").await;
+    let token = turn_token(&t, "ann", &id, 300);
+
+    let (status, body) = post_private(
+        &app,
+        path,
+        &token,
+        json!({ "title": "  Summary of example.com " }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(title_of(&h, &t, &id).await, "Summary of example.com");
+    // Once only: a later suggestion changes nothing.
+    let (status, _) = post_private(&app, path, &token, json!({ "title": "Another" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(title_of(&h, &t, &id).await, "Summary of example.com");
+    assert_eq!(changes(&h, &t).await, vec!["titled"]);
+
+    // The owner's own title wins over eve's.
+    let renamed = start(&h, &t, "hello again").await;
+    patch(
+        &h.app(&t, "ann").await,
+        &renamed,
+        json!({ "title": "Mine" }),
+    )
+    .await;
+    let token = turn_token(&t, "ann", &renamed, 300);
+    let (status, _) = post_private(&app, path, &token, json!({ "title": "Eve's" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(title_of(&h, &t, &renamed).await, "Mine");
+}
+
+#[tokio::test]
+#[ignore]
+async fn eves_title_is_guarded_and_checked() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let app = registry_routes(h.conv.clone());
+    let path = "/private/v1/conversations/title";
+    let id = start(&h, &t, "first words").await;
+    let token = turn_token(&t, "ann", &id, 300);
+
+    // A title the guard blocks, or an invalid one, keeps the old title.
+    let (status, _) = post_private(&app, path, &token, json!({ "title": "The SECRET plan" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    for bad in [
+        json!({ "title": "" }),
+        json!({ "title": "x".repeat(81) }),
+        json!({}),
+    ] {
+        let (status, _) = post_private(&app, path, &token, bad.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    assert_eq!(title_of(&h, &t, &id).await, "first words");
+    // Not eve's to title: another member's token, an expired one, a forward token, none at all,
+    // or a call through the tunnel.
+    let bob = turn_token(&t, "bob", &id, 300);
+    let (status, _) = post_private(&app, path, &bob, json!({ "title": "Bob's" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let expired = turn_token(&t, "ann", &id, -1);
+    let (status, _) = post_private(&app, path, &expired, json!({ "title": "Late" })).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let mut forward = assertion::verify(&token, &key().verifying_key(), 0).unwrap();
+    forward.purpose = Some(assertion::Purpose::Forward);
+    let forward = assertion::sign(&forward, &key());
+    let (status, _) = post_private(&app, path, &forward, json!({ "title": "Fwd" })).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = post_private(&app, path, "", json!({ "title": "None" })).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let mut req = Request::post(path)
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(Body::from(json!({ "title": "Tunnel" }).to_string()))
+        .unwrap();
+    let tunnel: std::net::SocketAddr = "127.0.0.1:41000".parse().unwrap();
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(tunnel));
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(title_of(&h, &t, &id).await, "first words");
+    assert!(changes(&h, &t).await.is_empty());
+
+    // A title the guard masks is stored as its masked copy.
+    let (status, _) = post_private(
+        &app,
+        path,
+        &token,
+        json!({ "title": "Mail ann@example.com" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(title_of(&h, &t, &id).await, "Mail {EMAIL}");
+}

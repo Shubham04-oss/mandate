@@ -411,6 +411,23 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   conversation ids; the chat's `document` event carries the title and address to the
   conversation's own log, never the text.
 
+## Chats (ORY-177)
+
+- **Only the owner changes a chat.** The member who started it renames, pins or archives it
+  (`PATCH /v1/conversations/{id}`); another participant gets 403, anyone else (another tenant
+  included) 404. Archiving only hides a chat from the default list: its events and the audit of what
+  was done in it stay. Pin and archive are the owner's own view: another participant's list and
+  the flags they read ignore them.
+- **Titles are plain text on one line:** 1 to 80 characters, no control, bidi or zero-width
+  characters. A title the member types is their own words and, like their messages, is not run
+  through the output guard.
+- **eve suggests a title; the core decides.** After a web chat's first reply eve posts a title to
+  `/private/v1/conversations/title` with an unexpired turn token, from eve's address only. The token
+  alone names the tenant, chat and speaker. The title lands once, only on that speaker's web chat
+  with that agent while it is still titled by its first message, and only after the output guard: a
+  block or a guard error keeps the old title, a mask stores the masked copy. Titles never reach an
+  event, a span or a log; `conversation.changed.v1` carries the change as an enum.
+
 ## Composio app tools (ORY-102)
 
 Composio covers the long tail of apps ([tools.md](tools.md) 18). It holds the people's app

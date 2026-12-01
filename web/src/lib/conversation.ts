@@ -9,6 +9,7 @@ import {
 	type DocumentRef,
 	type ToolStatus,
 } from "#/lib/api/index.ts";
+import { errorText } from "#/lib/errors.ts";
 import { waitFor } from "#/lib/people.ts";
 import { toolWords } from "#/lib/tool-words.ts";
 
@@ -282,6 +283,57 @@ export function chatGroups(
 			chats: sorted.filter((c) => at(c) < yesterday),
 		},
 	].filter((g) => g.chats.length > 0);
+}
+
+/** Your chats as the list shows them: the pinned ones on top in the core's order, the rest by day. */
+export function chatSections(
+	chats: Conversation[],
+	now = new Date(),
+): {
+	label: "Pinned" | "Today" | "Yesterday" | "Earlier";
+	chats: Conversation[];
+}[] {
+	const pinned = chats.filter((c) => c.pinned);
+	return [
+		...(pinned.length ? [{ label: "Pinned" as const, chats: pinned }] : []),
+		...chatGroups(
+			chats.filter((c) => !c.pinned),
+			now,
+		),
+	];
+}
+
+/** The chats page's address: words to search for, and whether it shows the archived ones. */
+export type ChatsSearch = { q?: string; archived?: true };
+
+export function readChatsSearch(search: Record<string, unknown>): ChatsSearch {
+	// the router reads `?q=2024` as a number
+	const q =
+		typeof search.q === "string" || typeof search.q === "number"
+			? String(search.q).slice(0, 200)
+			: "";
+	return {
+		...(q.trim() ? { q } : {}),
+		...(search.archived === true || search.archived === 1
+			? { archived: true as const }
+			: {}),
+	};
+}
+
+/** The title a rename saves: trimmed, or null to leave it as it was (empty or unchanged). */
+export function renamedTitle(draft: string, current: string): string | null {
+	const title = draft.trim();
+	return title && title !== current ? title : null;
+}
+
+/** Why renaming, pinning or archiving a chat was refused, in plain words. */
+export function chatChangeError(e: unknown): string {
+	// a 401 is a lost session, which the shared words say
+	if (e instanceof ApiError && e.status === 403)
+		return "Only the person who started this chat can change it.";
+	return errorText(e, {
+		invalid_input: "Use 1 to 80 characters, on one line.",
+	});
 }
 
 /** Why a conversation offers Continue here instead of a reply. */

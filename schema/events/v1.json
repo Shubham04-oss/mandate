@@ -526,6 +526,42 @@
       ]
     },
     {
+      "description": "A chat's title, pin or archive changed; `by` is absent when its agent titled it.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "conversation.changed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "conversation": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "change": {
+              "$ref": "#/$defs/ConversationChange"
+            },
+            "by": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "conversation",
+            "change"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
       "type": "object",
       "properties": {
         "type": {
@@ -2213,6 +2249,18 @@
       "enum": [
         "guard_blocked",
         "guard_error"
+      ]
+    },
+    "ConversationChange": {
+      "description": "What changed about a chat (ORY-177): its owner renamed, pinned or archived it (or undid one),\nor its agent titled it after the first reply.",
+      "type": "string",
+      "enum": [
+        "renamed",
+        "titled",
+        "pinned",
+        "unpinned",
+        "archived",
+        "unarchived"
       ]
     },
     "Mode": {
