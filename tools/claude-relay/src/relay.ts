@@ -110,6 +110,8 @@ async function fire(t: Target, issue: string): Promise<number> {
         "content-type": "application/json",
       },
       body: JSON.stringify({ text: issue }),
+      // Linear gives up on slow deliveries; a hung worker must not stall failover.
+      signal: AbortSignal.timeout(8_000),
     });
     return res.status;
   } catch {
@@ -132,8 +134,11 @@ export default {
     }
     const picked = pick(event, env);
     if (!picked) return new Response(null, { status: 204 });
-    // Failover: a worker at its run limit or down hands the issue to the next one.
-    for (const t of targets(picked, env)) {
+    const list = targets(picked, env);
+    if (list.length === 0) console.log(JSON.stringify({ fired: picked.issue, worker: null, status: "no worker configured" }));
+    // Failover: a worker at its run limit or down hands the issue to the next one. A fire that
+    // errors after starting a run can start a second one; the routines' Linear claim settles it.
+    for (const t of list) {
       const status = await fire(t, picked.issue);
       // Ids and status only: no tokens or issue text in logs.
       console.log(JSON.stringify({ fired: picked.issue, worker: t.worker, status }));

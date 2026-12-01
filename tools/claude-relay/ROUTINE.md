@@ -15,10 +15,14 @@ Read `AGENTS.md`, `docs/design.md` and `docs/security.md` first and follow them.
 ## Which issue
 
 - **Fired with an id** (the message is `ORY-N`): work that issue.
-- **Scheduled run** (no id): first resume any issue you claimed whose PR is still open (go to
-  "Lifecycle", step 5). Then pick at most one open issue in the project labelled `claude-auto`,
-  not claimed, whose number mod `<COUNT>` equals `<SLOT>`. Issues labelled `claude-core` are picked
-  only by worker `1`, whatever their number.
+- **Scheduled run** (no id), in this order, at most one issue:
+  1. An issue you claimed whose PR is open and **not** labelled `needs-review`: resume it at
+     "Lifecycle", step 4 (re-check the sensitive paths first). A `needs-review` PR belongs to the
+     lead; never touch it.
+  2. (Worker `1` only) an issue you queued with `Queued behind ORY-M` once ORY-M is merged or closed.
+  3. An open issue in the project labelled `claude-auto`, not claimed, whose number mod `<COUNT>`
+     equals `<SLOT>`. Issues labelled `claude-core` are picked only by worker `1`, whatever their
+     number.
 - One issue per run. If nothing qualifies, stop.
 
 ## Claim before anything else
@@ -34,8 +38,11 @@ Read `AGENTS.md`, `docs/design.md` and `docs/security.md` first and follow them.
 
 An issue is core if it is labelled `claude-core` or the change touches `core/sql`, `migrations/`,
 `policies/`, auth, identity, the gate, assertions, approvals or `channels/`.
-- Run one core issue at a time. If another core issue is In Progress with an open PR you opened,
-  comment `Queued behind ORY-M` and stop. Your scheduled run picks it up later.
+- **Workers 2-4:** if you find an issue is core before opening a PR, add the `claude-core` label,
+  comment `Core: handing to worker 1`, remove your claim comment and stop. Worker 1's scheduled
+  run picks it up.
+- **Worker 1:** run one core issue at a time. If any other core issue carries your claim and is not
+  yet merged or closed (with or without a PR), comment `Queued behind ORY-M` and stop.
 - A new migration takes the next free number after everything on `main` and in open PRs. Write it
   in the issue comment before you create the file.
 
@@ -55,8 +62,9 @@ An issue is core if it is labelled `claude-core` or the change touches `core/sql
      or weaken a test to go green.
    - Still red after three fix attempts, or not finished after 60 minutes: comment on the PR and
      the issue with what is failing and stop. Your next scheduled run resumes it.
-6. **Merge** (squash) only when every check finished and passed. Never merge on red, pending or
-   cancelled checks.
+6. **Merge** (squash) only when the repo's CI workflow ran on the PR's latest commit and every
+   check finished and passed. Zero checks is not green. Never merge on red, pending or cancelled
+   checks, or a PR labelled `needs-review`.
 7. After merging, comment on the issue `Merged in #PR, waiting for deploy` and leave it In
    Progress. It moves to Done only after it is checked live.
 
