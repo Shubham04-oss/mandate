@@ -1620,8 +1620,8 @@ offers no triggers.
    (2xx, so Composio stops retrying) and dropped with a log line of ids only.
 3. **Once:** the run's unique key `(tenant, trigger, event_id)` on `webhook-id` makes a retry a
    no-op.
-4. **Limits:** 10 runs an hour per trigger and 60 per org; an event over either is recorded as
-   skipped, with no run.
+4. **Limits:** 10 runs an hour per trigger and 60 per org; an event over either starts nothing and
+   leaves no row (logged by id), acknowledged so Composio does not retry it.
 5. **Summary:** up to 8 of the event's top-level text or number fields, preferring `from`,
    `sender`, `subject`, `title` and `name`, each cut to 120 characters and 600 in all. The
    injection screen and the output guard must pass it (`screen_stored`); if either refuses, the

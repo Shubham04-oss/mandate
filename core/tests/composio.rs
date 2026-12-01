@@ -1115,7 +1115,7 @@ async fn trigger_runs_are_capped_and_a_withheld_summary_still_starts_one() {
     );
     let runs = trigger_runs(&t, trigger).await;
     assert_eq!((runs[0].1.as_str(), runs[0].2.clone()), ("started", None));
-    // Nine more fill the hour; the eleventh is recorded as skipped, with no run started.
+    // Nine more fill the hour; the eleventh starts nothing and leaves no row.
     let app = hooks(&s, &fake, true);
     for i in 1..=10 {
         let id = format!("msg_{i}");
@@ -1129,8 +1129,8 @@ async fn trigger_runs_are_capped_and_a_withheld_summary_still_starts_one() {
         .into_iter()
         .map(|r| r.1)
         .collect();
-    assert_eq!(outcomes.iter().filter(|o| *o == "started").count(), 10);
-    assert_eq!(outcomes.iter().filter(|o| *o == "skipped_limit").count(), 1);
+    assert_eq!(outcomes.len(), 10, "{outcomes:?}");
+    assert!(outcomes.iter().all(|o| o == "started"), "{outcomes:?}");
 }
 
 async fn trigger_count(t: &TenantId) -> i64 {

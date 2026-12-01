@@ -314,7 +314,11 @@ impl Hooks {
         .bind(now - time::Duration::hours(1))
         .fetch_one(&mut *tx)
         .await?;
-        let limited = mine >= PER_TRIGGER_PER_HOUR || all >= PER_ORG_PER_HOUR;
+        if mine >= PER_TRIGGER_PER_HOUR || all >= PER_ORG_PER_HOUR {
+            // Over the cap: no run and no row; acknowledged, so Composio does not retry it.
+            tracing::info!(trigger = %trigger, "trigger run over its hourly cap; skipped");
+            return Ok(Outcome::Limited);
+        }
         let run: Option<Uuid> = sqlx::query_scalar(
             "insert into schedule_runs (tenant_id, id, trigger, event_id, scheduled_for, outcome, summary) \
              values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5, $6) \
@@ -324,17 +328,13 @@ impl Hooks {
         .bind(trigger)
         .bind(event_id)
         .bind(now)
-        .bind(if limited { "skipped_limit" } else { "started" })
+        .bind("started")
         .bind(&text)
         .fetch_optional(&mut *tx)
         .await?;
         let Some(run) = run else {
             return Ok(Outcome::Duplicate);
         };
-        if limited {
-            tx.commit().await?;
-            return Ok(Outcome::Limited);
-        }
         events::publish(&mut tx, Event::ToolTriggerFired { trigger, run }).await?;
         // The run's web conversation commits with it; `trigger-run` starts eve on it.
         let own = crate::schedules::parse_mode(&live.run_mode);

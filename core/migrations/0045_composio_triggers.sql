@@ -53,9 +53,6 @@ alter table schedule_runs add column summary text;
 alter table schedule_runs add constraint schedule_runs_one_origin
   check (num_nonnulls(schedule, trigger) = 1 and (trigger is null) = (event_id is null));
 alter table schedule_runs add constraint schedule_runs_trigger_event unique (tenant_id, trigger, event_id);
-alter table schedule_runs drop constraint schedule_runs_outcome_check;
-alter table schedule_runs add constraint schedule_runs_outcome_check check (outcome in
-  ('started', 'skipped_overlap', 'skipped_inactive', 'skipped_limit', 'failed'));
 create index schedule_runs_trigger_recent on schedule_runs (tenant_id, trigger, started_at desc)
   where trigger is not null;
 
