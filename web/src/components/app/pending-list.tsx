@@ -170,7 +170,7 @@ function Row({
 	);
 }
 
-function RowAction({
+export function RowAction({
 	row,
 	onCancel,
 }: {
@@ -233,7 +233,7 @@ function RowAction({
 }
 
 /** Cancelling can't be undone, so it's asked once more; a refusal keeps it open and says why. */
-function CancelDialog({
+export function CancelDialog({
 	row,
 	onClose,
 }: {
