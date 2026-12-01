@@ -432,7 +432,8 @@ async fn seed(t: &TenantId) {
     .unwrap();
 }
 
-/// Blocks any text containing "SECRET"; fails every check when `broken`; panics once when `panic_once`.
+/// Blocks any text containing "SECRET", masks `ann@example.com` as `{EMAIL}`; fails every check
+/// when `broken`; panics once when `panic_once`.
 #[derive(Default)]
 struct FakeGuard {
     broken: bool,
@@ -452,6 +453,8 @@ impl Guard for FakeGuard {
         }
         Ok(if text.contains("SECRET") {
             Verdict::Block
+        } else if text.contains("ann@example.com") {
+            Verdict::Mask(text.replace("ann@example.com", "{EMAIL}"))
         } else {
             Verdict::Pass
         })
@@ -1163,6 +1166,30 @@ async fn blocked_message_is_replaced_and_audited() {
     assert_eq!(
         *h.guard.seen.lock().unwrap(),
         vec!["Sure: SECRET-abc123".to_owned()]
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn masked_message_shows_only_the_masked_text_and_is_audited() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    turn(&h.fake, 0, "who wrote?", "Ann wrote from ann@example.com");
+    let id = start(&h, &t, "who wrote?").await;
+    h.settle(&t, &id).await;
+    let got = read_sse(&h.app(&t, "ann").await, &id, None, 3).await;
+    assert_eq!(
+        got[1].data,
+        json!({ "role": "assistant", "text": "Ann wrote from {EMAIL}" })
+    );
+    // The original is never stored, so no reconnect can replay it.
+    assert!(!stored_text(&h, &t).await.contains("ann@example.com"));
+    assert_eq!(guard_audit(&h, &t).await, vec![("masked".into(), None)]);
+    let withheld = outbox(&h.store, &t).await;
+    assert!(
+        !withheld.iter().any(|(k, _)| k == "message.withheld.v1"),
+        "{withheld:?}"
     );
 }
 

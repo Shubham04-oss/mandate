@@ -76,7 +76,7 @@ struct Blocked {
 }
 
 /// One message eve edits or streams: the text so far (guarded), when it was last guarded, and
-/// whether it was withheld. `latest` lets a newer `chat.update` supersede a waiting one.
+/// whether it was withheld or masked. `latest` lets a newer `chat.update` supersede a waiting one.
 struct Slot {
     latest: AtomicU64,
     created: Instant,
@@ -88,6 +88,8 @@ struct Msg {
     text: String,
     last: Option<Instant>,
     withheld: bool,
+    /// The guard masked it: a piece can't carry the masks, so the rest is held for the stop.
+    masked: bool,
 }
 
 type MsgKey = (Uuid, String, String);
@@ -314,21 +316,34 @@ impl Proxy {
         if rule.stream || rule.name == "chat.update" {
             return self.piece(inst, rule, &channel, body, text).await;
         }
-        if rule.guarded
-            && !text.trim().is_empty()
-            && let Err(reason) = screen(self.guard.as_ref(), &text).await
-        {
+        if rule.guarded && !text.trim().is_empty() {
             let thread_ts = body.str("thread_ts").map(str::to_owned);
-            self.withhold(inst, &channel, thread_ts.as_deref(), reason, &hash(&text))
-                .await?;
-            if matches!(rule.name, "chat.postMessage" | "chat.postEphemeral") {
-                for f in ["blocks", "attachments", "markdown_text"] {
-                    body.fields.remove(f);
+            let post = matches!(rule.name, "chat.postMessage" | "chat.postEphemeral");
+            let reason = match screen(self.guard.as_ref(), &text).await {
+                Ok(None) => None,
+                Ok(Some(masked)) if post => {
+                    self.masked(inst, &channel, thread_ts.as_deref(), &hash(&text))
+                        .await?;
+                    show_only(body, &masked);
+                    let answer = self.send(inst, rule.name, body).await?;
+                    return Ok(("masked", Json(answer).into_response()));
                 }
-                body.fields.insert("text".into(), json!(NOTICE));
-                self.send(inst, rule.name, body).await?;
+                // Only a post's text can be swapped whole; elsewhere a mask withholds (fail closed).
+                Ok(Some(_)) => Some("guard_blocked"),
+                Err(reason) => Some(reason),
+            };
+            if let Some(reason) = reason {
+                self.withhold(inst, &channel, thread_ts.as_deref(), reason, &hash(&text))
+                    .await?;
+                if post {
+                    for f in ["blocks", "attachments", "markdown_text"] {
+                        body.fields.remove(f);
+                    }
+                    body.fields.insert("text".into(), json!(NOTICE));
+                    self.send(inst, rule.name, body).await?;
+                }
+                return Ok(("withheld", refused("withheld")));
             }
-            return Ok(("withheld", refused("withheld")));
         }
         let mut answer = self.send(inst, rule.name, body).await?;
         if rule.name == "files.getUploadURLExternal" && !self.rewrite_upload(inst, &mut answer) {
@@ -452,9 +467,10 @@ impl Proxy {
             false => format!("{}{text}", msg.text),
         };
         let stop = rule.name == "chat.stopStream";
-        if streaming == Streaming::Off && !edit && !stop {
+        if (streaming == Streaming::Off || msg.masked) && !edit && !stop {
             msg.text = full;
-            return Ok(("withheld", held()));
+            let outcome = if msg.masked { "masked" } else { "withheld" };
+            return Ok((outcome, held()));
         }
         if let Some(last) = msg.last {
             let wait = self.pace.saturating_sub(last.elapsed());
@@ -466,25 +482,54 @@ impl Proxy {
                 return Ok(("withheld", held()));
             }
         }
-        if !full.trim().is_empty()
-            && let Err(reason) = screen(self.guard.as_ref(), &full).await
-        {
-            msg.withheld = true;
-            self.withhold(inst, channel, None, reason, &hash(&full))
-                .await?;
-            self.replace_with_notice(inst, channel, &ts, rule.stream)
-                .await;
-            return Ok(("withheld", refused("withheld")));
+        let masked = match full.trim().is_empty() {
+            true => None,
+            false => match screen(self.guard.as_ref(), &full).await {
+                Ok(m) => m,
+                Err(reason) => {
+                    msg.withheld = true;
+                    self.withhold(inst, channel, None, reason, &hash(&full))
+                        .await?;
+                    self.replace_with_notice(inst, channel, &ts, rule.stream)
+                        .await;
+                    return Ok(("withheld", refused("withheld")));
+                }
+            },
+        };
+        let now_masked = masked.is_some();
+        if now_masked && !msg.masked {
+            // Once per message, by the hash of the first text masked.
+            self.masked(inst, channel, None, &hash(&full)).await?;
+            msg.masked = true;
         }
+        let outcome = if msg.masked { "masked" } else { "sent" };
+        if now_masked && !edit && !stop {
+            msg.text = full;
+            return Ok((outcome, held()));
+        }
+        let out = masked.unwrap_or_else(|| full.clone());
         if streaming == Streaming::Off && stop {
             // Every piece was held: the guarded whole goes out once, with the stop.
             body.fields.remove("chunks");
-            body.fields.insert("markdown_text".into(), json!(full));
+            if msg.masked {
+                strip_shown(body);
+            }
+            body.fields.insert("markdown_text".into(), json!(out));
+        } else if stop && msg.masked {
+            // The stream showed only what passed: stop it bare and put the masked whole in its place.
+            strip_shown(body);
+            msg.text = full;
+            let answer = self.send(inst, rule.name, body).await?;
+            self.send(inst, "chat.update", &replacement(channel, &ts, &out))
+                .await?;
+            return Ok((outcome, Json(answer).into_response()));
+        } else if edit && now_masked {
+            show_only(body, &out);
         }
         msg.text = full;
         msg.last = Some(Instant::now());
         let answer = self.send(inst, rule.name, body).await?;
-        Ok(("sent", Json(answer).into_response()))
+        Ok((outcome, Json(answer).into_response()))
     }
 
     async fn start_stream(
@@ -495,16 +540,27 @@ impl Proxy {
         text: String,
         streaming: Streaming,
     ) -> Result<(&'static str, Response), ChannelError> {
+        let thread_ts = body.str("thread_ts").map(str::to_owned);
+        let mut masked = false;
         if streaming == Streaming::Off {
             body.fields.remove("markdown_text");
             body.fields.remove("chunks");
-        } else if !text.trim().is_empty()
-            && let Err(reason) = screen(self.guard.as_ref(), &text).await
-        {
-            let thread_ts = body.str("thread_ts").map(str::to_owned);
-            self.withhold(inst, channel, thread_ts.as_deref(), reason, &hash(&text))
-                .await?;
-            return Ok(("withheld", refused("withheld")));
+        } else if !text.trim().is_empty() {
+            match screen(self.guard.as_ref(), &text).await {
+                Ok(None) => {}
+                // It starts empty; the masked whole goes out with the stop.
+                Ok(Some(_)) => {
+                    self.masked(inst, channel, thread_ts.as_deref(), &hash(&text))
+                        .await?;
+                    strip_shown(body);
+                    masked = true;
+                }
+                Err(reason) => {
+                    self.withhold(inst, channel, thread_ts.as_deref(), reason, &hash(&text))
+                        .await?;
+                    return Ok(("withheld", refused("withheld")));
+                }
+            }
         }
         let answer = self.send(inst, "chat.startStream", body).await?;
         if let Some(ts) = answer["ts"].as_str() {
@@ -512,8 +568,10 @@ impl Proxy {
             let mut msg = slot.state.lock().await;
             msg.text = text;
             msg.last = (streaming == Streaming::On).then(Instant::now);
+            msg.masked = masked;
         }
-        Ok(("sent", Json(answer).into_response()))
+        let outcome = if masked { "masked" } else { "sent" };
+        Ok((outcome, Json(answer).into_response()))
     }
 
     /// Stops a withheld stream and puts the guard's notice in its place; failures are logged,
@@ -525,24 +583,18 @@ impl Proxy {
         ts: &str,
         stream: bool,
     ) {
-        let base = |extra: &[(&str, Value)]| {
-            let mut f = Map::new();
-            f.insert("channel".into(), json!(channel));
-            f.insert("ts".into(), json!(ts));
-            for (k, v) in extra {
-                f.insert((*k).into(), v.clone());
-            }
-            ApiBody::json(f)
-        };
+        let mut stop = Map::new();
+        stop.insert("channel".into(), json!(channel));
+        stop.insert("ts".into(), json!(ts));
         if stream
             && self
-                .send(inst, "chat.stopStream", &base(&[]))
+                .send(inst, "chat.stopStream", &ApiBody::json(stop))
                 .await
                 .is_err()
         {
             tracing::warn!("could not stop a withheld stream");
         }
-        let notice = base(&[("text", json!(NOTICE)), ("blocks", json!([]))]);
+        let notice = replacement(channel, ts, NOTICE);
         if self.send(inst, "chat.update", &notice).await.is_err() {
             tracing::warn!("could not replace a withheld message with the notice");
         }
@@ -562,6 +614,31 @@ impl Proxy {
             "guard_blocked" => WithheldReason::GuardBlocked,
             _ => WithheldReason::GuardError,
         };
+        self.audit(inst, channel, thread_ts, Some(reason), hash)
+            .await
+    }
+
+    /// The audit row of a message sent masked (decision `masked`, by hash only); no event.
+    async fn masked(
+        &self,
+        inst: &Installation,
+        channel: &str,
+        thread_ts: Option<&str>,
+        hash: &[u8; 32],
+    ) -> Result<(), StoreError> {
+        self.audit(inst, channel, thread_ts, None, hash).await
+    }
+
+    /// The guard's audit row, named for the agent and the latest speaker of the thread: withheld
+    /// with `reason` (and `message.withheld.v1` in the same transaction), or masked if `None`.
+    async fn audit(
+        &self,
+        inst: &Installation,
+        channel: &str,
+        thread_ts: Option<&str>,
+        reason: Option<WithheldReason>,
+        hash: &[u8; 32],
+    ) -> Result<(), StoreError> {
         let key = thread_ts.map(|t| format!("slack:{channel}:{t}"));
         let mut tx = self.store.begin(&inst.tenant).await?;
         let thread: Option<(String, Option<Uuid>, String)> = sqlx::query_as(
@@ -577,7 +654,7 @@ impl Proxy {
         .fetch_optional(&mut *tx)
         .await?;
         let Some((agent, conversation, space)) = thread else {
-            tracing::warn!("withheld a message in a channel with no thread");
+            tracing::warn!("guarded a message in a channel with no thread");
             return Ok(());
         };
         let member: Option<String> = match conversation {
@@ -603,21 +680,28 @@ impl Proxy {
                 member: m.clone(),
                 tool: ToolId::parse("guard.output")?,
                 args_hash: *hash,
-                decision: "withheld".into(),
-                reason: Some(reason.as_str().to_owned()),
+                decision: if reason.is_some() {
+                    "withheld"
+                } else {
+                    "masked"
+                }
+                .into(),
+                reason: reason.map(|r| r.as_str().to_owned()),
                 approval_id: None,
                 approved_by: None,
             };
             store::audit_in(&mut tx, &entry, SpaceId::parse(&space).ok().as_ref()).await?;
         }
-        let event = Event::MessageWithheld {
-            agent,
-            kind: ChannelKind::Slack,
-            reason,
-            member,
-            conversation,
-        };
-        events::publish(&mut tx, event).await?;
+        if let Some(reason) = reason {
+            let event = Event::MessageWithheld {
+                agent,
+                kind: ChannelKind::Slack,
+                reason,
+                member,
+                conversation,
+            };
+            events::publish(&mut tx, event).await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -680,7 +764,13 @@ impl Proxy {
         };
         // eve has no sandbox, so only text is uploaded; anything else is withheld.
         let verdict = match std::str::from_utf8(&bytes) {
-            Ok(text) => screen(self.guard.as_ref(), text).await,
+            // ponytail: Slack fixed the upload's length with its URL, so a masked snippet is
+            // withheld rather than resized.
+            Ok(text) => match screen(self.guard.as_ref(), text).await {
+                Ok(None) => Ok(()),
+                Ok(Some(_)) => Err("guard_blocked"),
+                Err(reason) => Err(reason),
+            },
             Err(_) => Err("guard_blocked"),
         };
         if let Err(reason) = verdict {
@@ -710,6 +800,35 @@ impl Proxy {
             Err(_) => StatusCode::BAD_GATEWAY.into_response(),
         }
     }
+}
+
+/// Puts `shown` in place of everything a message shows: in `markdown_text` if it used that,
+/// else in `text`.
+// ponytail: a masked message goes out as its plain guarded text; its blocks and layout are dropped.
+fn show_only(body: &mut ApiBody, shown: &str) {
+    let field = match body.fields.contains_key("markdown_text") {
+        true => "markdown_text",
+        false => "text",
+    };
+    strip_shown(body);
+    body.fields.insert(field.into(), json!(shown));
+}
+
+/// Removes every field of a message or stream piece that shows text.
+fn strip_shown(body: &mut ApiBody) {
+    for f in ["text", "markdown_text", "blocks", "attachments", "chunks"] {
+        body.fields.remove(f);
+    }
+}
+
+/// A `chat.update` that replaces a message's whole content with `text`.
+fn replacement(channel: &str, ts: &str, text: &str) -> ApiBody {
+    let mut f = Map::new();
+    f.insert("channel".into(), json!(channel));
+    f.insert("ts".into(), json!(ts));
+    f.insert("text".into(), json!(text));
+    f.insert("blocks".into(), json!([]));
+    ApiBody::json(f)
 }
 
 /// The text hash a withheld message is audited by (the text itself is never stored).
