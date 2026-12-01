@@ -51,6 +51,8 @@
   that is gone or inactive ends the session. Admin rights can lag a WorkOS change by that window.
 - If WorkOS can't be reached, the stored membership is used for up to 1 hour after the last good
   check, then requests answer 503 until WorkOS answers again. So stale admin rights last at most 1 hour.
+- One request makes each window's check. Past that hour, requests that arrive while it runs wait
+  up to 5 seconds for its answer (the role it found, or signed out) instead of answering 503 (ORY-160).
 - The org picker comes before sign-in finishes, so it shows no tenant data: its orgs carry `summary: null`.
   After sign-in, `/v1/me` counts people and agents only in the session's own tenant; the other orgs
   carry `summary: null`, since reading them would cross tenants.
