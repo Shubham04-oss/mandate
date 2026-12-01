@@ -438,15 +438,16 @@ async fn approval_details_show_the_exact_args_to_the_tenant_only() {
 
 #[tokio::test]
 #[ignore]
-async fn app_role_cannot_insert_agents_or_rewrite_grants() {
+async fn app_role_inserts_only_team_bots_and_never_rewrites_grants() {
     let s = app_store().await;
     let t = tenant();
-    // Grants are created (by admins, through the API) and revoked, never rewritten; agents are
-    // created by admins, and personal operators only through `ensure_personal_agent`.
+    // Grants are created (by admins, through the API) and revoked, never rewritten; personal
+    // operators are made only through `ensure_personal_agent`, and a team bot starts enabled.
     for q in [
         "update grants set expires_at = now() + interval '1 year' where tenant_id = $1",
-        "insert into agents (tenant_id, id, kind, owner_team) values ($1, 'bot', 'team', 'eng')",
         "insert into agents (tenant_id, id, kind, owner_member) values ($1, 'bot', 'personal', 'ann')",
+        "insert into agents (tenant_id, id, kind, owner_team, owner_member) values ($1, 'bot', 'team', 'eng', 'ann')",
+        "insert into agents (tenant_id, id, kind, owner_team, disabled) values ($1, 'bot', 'team', 'eng', true)",
     ] {
         let mut tx = s.begin(&t).await.unwrap();
         let err = sqlx::query(q)
@@ -456,6 +457,17 @@ async fn app_role_cannot_insert_agents_or_rewrite_grants() {
             .unwrap_err();
         assert!(err.to_string().contains("permission denied"), "{q}: {err}");
     }
+    // Team admins create team bots through the API (ORY-193).
+    let mut tx = s.begin(&t).await.unwrap();
+    sqlx::query(
+        "insert into agents (tenant_id, id, kind, owner_team, name, description) \
+         values ($1, 'bot', 'team', 'eng', 'Helper', 'Answers questions')",
+    )
+    .bind(t.as_str())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
 }
 
 #[tokio::test]
