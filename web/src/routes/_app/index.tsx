@@ -556,9 +556,14 @@ function AgentList({
 					access={
 						grants === null
 							? null
-							: agentGrants(agent.id, grants)
-									.map((g) => `${toolTitle(g.tool)} until ${day(g.expires_at)}`)
-									.join(" · ") || "No grants of its own"
+							: // a Set, so "Use a browser"'s five grants read once
+								[
+									...new Set(
+										agentGrants(agent.id, grants).map(
+											(g) => `${toolTitle(g.tool)} until ${day(g.expires_at)}`,
+										),
+									),
+								].join(" · ") || "No grants of its own"
 					}
 				/>
 			))}
