@@ -702,18 +702,6 @@
 }
 
 @layer components {
-	/* Home's galaxy card: the bright core at the middle, its violet arms framing the panel */
-	.galaxy-card {
-		background: #04050f url("./assets/scenes/galaxy-tilted-close-2048.webp") center 50% / cover no-repeat;
-	}
-
-	/* below the split the card is at most a tablet wide, so the smaller plate is enough */
-	@media (width < 800px) {
-		.galaxy-card {
-			background-image: url("./assets/scenes/galaxy-tilted-close-1280.webp");
-		}
-	}
-
 	/* an auth frame's ground while its picture is chosen and loading: the scenes' near-black sky */
 	.scene-sky {
 		background-color: #04050f;
