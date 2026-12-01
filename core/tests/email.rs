@@ -332,10 +332,10 @@ async fn emails_each_decider_once_with_escaped_names_and_ids_only_tags() {
 
 #[tokio::test]
 #[ignore]
-async fn names_come_from_people_and_teams_and_read_right_mid_sentence() {
+async fn an_unnamed_agent_is_atlas_and_a_nameless_requester_comes_from_workos() {
     let s = app_store().await;
     let t = org(&s).await;
-    // Eve has no saved name but one in WorkOS; neither agent has a name of its own.
+    // Eve has no saved name but one in WorkOS.
     exec(
         &s,
         &t,
@@ -343,14 +343,9 @@ async fn names_come_from_people_and_teams_and_read_right_mid_sentence() {
         &[],
     )
     .await;
-    admin_exec(
-        "update agents set name = null where tenant_id = $1",
-        &[t.as_str()],
-    )
-    .await;
     let r = rig(s.clone());
 
-    // A personal agent is decided only by its owner, so to them it is "your agent".
+    // Ann's operator still has the placeholder nobody chose, so it is "Atlas" (ORY-190).
     let id = ask(&s, &t, "ann-bot", "eve", json!({ "n": 1 })).await;
     assert_eq!(
         r.deliver(&r.delivery(&t, id, "ann-bot")).await,
@@ -361,13 +356,19 @@ async fn names_come_from_people_and_teams_and_read_right_mid_sentence() {
     assert!(
         sent[0]
             .text
-            .starts_with("ann@example.com|Eve Ito|Your agent|your agent|"),
+            .starts_with("ann@example.com|Eve Ito|Atlas|Atlas|"),
         "{}",
         sent[0].text
     );
-    assert_eq!(sent[0].subject, "Your agent is waiting for your yes");
+    assert_eq!(sent[0].subject, "Atlas is waiting for your yes");
 
-    // A team agent goes to the team; a requester with no name anywhere is "A teammate".
+    // A team agent with no name at all is "Atlas" too; a requester with no name anywhere is
+    // "A teammate".
+    admin_exec(
+        "update agents set name = null where tenant_id = $1",
+        &[t.as_str()],
+    )
+    .await;
     exec(
         &s,
         &t,
@@ -385,7 +386,7 @@ async fn names_come_from_people_and_teams_and_read_right_mid_sentence() {
     assert!(
         to_cy
             .text
-            .starts_with("cy@example.com|A teammate|The eng team's agent|the eng team's agent|"),
+            .starts_with("cy@example.com|A teammate|Atlas|Atlas|"),
         "{}",
         to_cy.text
     );

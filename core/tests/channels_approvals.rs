@@ -673,6 +673,30 @@ async fn approval_channels_choose_where_cards_and_email_go() {
 
 #[tokio::test]
 #[ignore]
+async fn an_unnamed_operator_is_atlas_on_every_card_and_a_renamed_one_its_name() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let r = rig(&s);
+    let c = consumer("approval-notify", ApprovalNotify(r.cards.clone()));
+    // Ann's operator still has the placeholder nobody chose (ORY-190).
+    ask_in(&s, &t, "ann-bot", "bob", json!({ "n": 1 }), None).await;
+    deliver(&s, &t, "approval.requested.v1", &c).await;
+    let (slack, phone) = (r.slack.posts(), r.whatsapp.posts());
+    assert_eq!((slack.len(), phone.len()), (1, 1));
+    assert_eq!((&*slack[0].1.agent, &*phone[0].1.agent), ("Atlas", "Atlas"));
+    admin_exec(
+        "update agents set name = 'Juno' where tenant_id = $1 and id = 'ann-bot'",
+        &[t.as_str()],
+    )
+    .await;
+    ask_in(&s, &t, "ann-bot", "bob", json!({ "n": 2 }), None).await;
+    deliver(&s, &t, "approval.requested.v1", &c).await;
+    let (slack, phone) = (r.slack.posts(), r.whatsapp.posts());
+    assert_eq!((&*slack[1].1.agent, &*phone[1].1.agent), ("Juno", "Juno"));
+}
+
+#[tokio::test]
+#[ignore]
 async fn a_shared_thread_shows_a_neutral_status_card_and_never_the_call() {
     let s = app_store().await;
     let t = org(&s).await;

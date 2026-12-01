@@ -7,7 +7,7 @@ export default function ApprovalRequested(p: {
   email: string;
   requester: string;
   agent: string;
-  /** The agent inside a sentence: the same name, or "your agent" where `agent` is "Your agent". */
+  /** The agent inside a sentence: the core sends the same name as `agent` ("Atlas" if unnamed). */
   agentInline: string;
   organization: string;
   url: string;

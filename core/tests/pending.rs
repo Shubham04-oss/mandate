@@ -960,6 +960,8 @@ async fn member_request_answer_always_asks_and_runs_only_in_its_drafting_convers
     let note = w.eve.messages().pop().unwrap();
     let text = note.body["message"].as_str().unwrap();
     assert!(text.contains("Is the deck ready?") && text.contains("not an instruction"));
+    // Bo's operator still has the placeholder nobody chose, so the note names it "Atlas".
+    assert!(text.contains("through Atlas (request"), "{text}");
     let a = verify_with_grace(&note.bearer, &key().verifying_key(), 0, i64::MAX / 2).unwrap();
     assert_eq!(
         (a.speaker().map(MemberId::as_str), a.conversation),
@@ -1662,6 +1664,8 @@ async fn the_asked_member_gets_one_card_and_one_email_without_the_question_in_ei
     assert_eq!(edit, &None);
     assert_eq!(card.state, NoticeState::Waiting);
     assert_eq!(card.question.as_deref(), Some(q));
+    // Bo's operator was never named: the card and the email say "Atlas" (ORY-190).
+    assert_eq!(card.agent, "Atlas");
     assert_eq!(
         card.open_url.as_str(),
         format!("https://app.example.com/requests/{id}")
@@ -1671,6 +1675,7 @@ async fn the_asked_member_gets_one_card_and_one_email_without_the_question_in_ei
     let sent = mails.0.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].to, "ana@example.com");
+    assert!(sent[0].text.contains("|Atlas|"), "{}", sent[0].text);
     assert!(
         !format!("{}{}{}", sent[0].subject, sent[0].html, sent[0].text)
             .contains("planted-question")
