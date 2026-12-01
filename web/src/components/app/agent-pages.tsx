@@ -1,20 +1,26 @@
-import { Link, useRouter } from "@tanstack/react-router";
+import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { type FormEvent, useId, useRef, useState } from "react";
 import { BusyButton, FormField } from "#/components/app/form.tsx";
 import { RowItem } from "#/components/app/row-item.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { type Mark, StatusMark } from "#/components/icons/status-mark.tsx";
 import { SettingRow, SettingsCard } from "#/components/settings/parts.tsx";
+import { MandateLines } from "#/components/team/mandate-lines.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Input } from "#/components/ui/input.tsx";
-import { feedRow, groupByDay } from "#/lib/activity.ts";
+import { Textarea } from "#/components/ui/textarea.tsx";
+import { describeApproval, feedRow, groupByDay } from "#/lib/activity.ts";
 import { MAX_AGENT_NAME, RENAME_RULE, renameError } from "#/lib/agent-name.ts";
 import {
 	type AgentStatus,
 	agentFeed,
 	agentStatus,
+	asksBot,
+	botMandates,
+	botTeam,
 	isOwn,
 	lastActive,
+	managesBot,
 	offersRename,
 	ownerLine,
 	type ProfileTab,
@@ -22,6 +28,7 @@ import {
 	statusLabel,
 	weekCounts,
 } from "#/lib/agent-profile.ts";
+import { lengthBucket, track } from "#/lib/analytics.ts";
 import {
 	type Activity,
 	type Agent,
@@ -29,23 +36,27 @@ import {
 	type Approval,
 	api,
 	type Conversation,
+	type Grant,
 	type Me,
 	type Schedule,
+	type Team,
 } from "#/lib/api/index.ts";
-import { arrowTab } from "#/lib/approvals.ts";
+import { arrowTab, outcome } from "#/lib/approvals.ts";
+import { errorText } from "#/lib/errors.ts";
 import { clock, formatWhen, usePref } from "#/lib/preferences.ts";
 import { runModeLabel, whenText } from "#/lib/schedules.ts";
 
 /**
- * The agent pages, read-only but for a rename (ORY-196): a profile for any agent, the viewer's own
- * or a team bot, and All agents. The core decides what each viewer sees and may change; these only
- * show it.
+ * The agent pages (ORY-196, ORY-205): a profile for any agent, the viewer's own or a team bot, and
+ * All agents. The core decides what each viewer sees and may change; these only show it.
  */
 
 /** The activity back to a week ago; null when it didn't load. */
 export type Week = { items: Activity[]; complete: boolean } | null;
 /** The agent's schedules; "off" where the core has none set up, null when they didn't load. */
 export type AgentSchedules = Schedule[] | "off" | null;
+/** A bot's grants, or why they didn't load; null for any other agent. */
+export type AgentGrants = { items: Grant[] } | { error: unknown } | null;
 
 const page = "flex flex-1 flex-col items-center px-4 pt-8 pb-12";
 const column = "flex w-full max-w-[640px] flex-col gap-6";
@@ -63,6 +74,7 @@ const marks: Record<AgentStatus, Mark> = {
 	running: "working",
 	waiting: "needs-you",
 	idle: "idle",
+	paused: "idle",
 	disabled: "idle",
 };
 
@@ -192,39 +204,61 @@ export function AgentsList({
 	);
 }
 
-const tabs: { id: ProfileTab | "overview"; label: string }[] = [
-	{ id: "overview", label: "Overview" },
-	{ id: "runs", label: "Runs" },
-	{ id: "schedules", label: "Schedules" },
-	{ id: "settings", label: "Settings" },
-];
+type TabId = ProfileTab | "overview";
+const tabLabel: Record<TabId, string> = {
+	overview: "Overview",
+	runs: "Runs",
+	schedules: "Schedules",
+	mandates: "Mandates",
+	approvals: "Approvals",
+	settings: "Settings",
+};
+/** Mandates are a team bot's own grants; any other agent acts on its person's. */
+const tabsOf = (agent: Agent): TabId[] =>
+	botTeam(agent)
+		? ["overview", "runs", "schedules", "mandates", "approvals", "settings"]
+		: ["overview", "runs", "schedules", "approvals", "settings"];
 
-/** One agent: who it is, what it did this week, its schedules, and its name. */
+/** One agent: who it is, what it did this week, its schedules, mandates, asks and settings. */
 export function AgentProfile({
 	agent,
 	week,
 	schedules,
 	chats,
+	teams = null,
+	grants = null,
+	approvals = [],
 	pending,
 	me,
-	tab = "overview",
+	tab: asked = "overview",
 	onTab,
 }: {
 	agent: Agent;
 	week: Week;
 	schedules: AgentSchedules;
 	chats: Conversation[];
+	/** The org's teams, for whether the viewer manages a bot's; null when they didn't load. */
+	teams?: Team[] | null;
+	grants?: AgentGrants;
+	/** Its asks, newest first; null when they didn't load. */
+	approvals?: Approval[] | null;
 	pending: Approval[];
 	me: Me;
-	tab?: ProfileTab | "overview";
+	tab?: TabId;
 	onTab: (tab: ProfileTab | undefined) => void;
 }) {
 	const viewer = me.person.id;
 	const status = agentStatus(agent, pending, chatsOf(agent, viewer, chats));
 	const ids = useId();
 	const tabList = useRef<HTMLDivElement>(null);
-	const pick = (t: ProfileTab | "overview") =>
-		onTab(t === "overview" ? undefined : t);
+	const tabs = tabsOf(agent);
+	// a link to Mandates on an agent without them opens the overview
+	const tab = tabs.includes(asked) ? asked : "overview";
+	const pick = (t: TabId) => onTab(t === "overview" ? undefined : t);
+	const [asking, setAsking] = useState(false);
+	// the core's hint offers the bot's controls; once it refuses one, they all go
+	const [refused, setRefused] = useState(false);
+	const manage = managesBot(agent, teams) && !refused;
 	return (
 		<div className={page}>
 			<article aria-labelledby="agent-h" className={column}>
@@ -246,8 +280,22 @@ export function AgentProfile({
 							<Status status={status} />
 						</span>
 					</div>
-					<Ask agent={agent} viewer={viewer} />
+					<div className="flex flex-wrap items-start gap-2">
+						{manage ? (
+							<PauseResume agent={agent} onRefused={() => setRefused(true)} />
+						) : null}
+						<Ask agent={agent} me={me} onAsk={() => setAsking(true)} />
+					</div>
 				</header>
+				{refused ? (
+					<p className="m-0 text-meta text-muted-foreground">
+						Only this team's admins, or an org owner or admin, can change this
+						bot.
+					</p>
+				) : null}
+				{asking ? (
+					<AskBot agent={agent} onCancel={() => setAsking(false)} />
+				) : null}
 
 				<div className="flex flex-col gap-4">
 					<div
@@ -256,11 +304,7 @@ export function AgentProfile({
 						aria-label="About this agent"
 						// arrow keys move between the tabs, as on Approvals
 						onKeyDown={(e) => {
-							const next = arrowTab(
-								tabs.map((t) => t.id),
-								tab,
-								e.key,
-							);
+							const next = arrowTab(tabs, tab, e.key);
 							if (!next) return;
 							e.preventDefault();
 							pick(next);
@@ -272,18 +316,18 @@ export function AgentProfile({
 					>
 						{tabs.map((t) => (
 							<button
-								key={t.id}
+								key={t}
 								type="button"
 								role="tab"
-								id={`${ids}-${t.id}`}
-								data-tab={t.id}
-								aria-selected={t.id === tab}
+								id={`${ids}-${t}`}
+								data-tab={t}
+								aria-selected={t === tab}
 								aria-controls={`${ids}-panel`}
-								tabIndex={t.id === tab ? 0 : -1}
-								onClick={() => pick(t.id)}
-								className={`flex h-7 flex-none cursor-pointer items-center rounded-full border-0 px-3 font-label text-ui transition-[background-color,color,box-shadow] duration-140 ease-finish ${t.id === tab ? "bg-raised text-foreground shadow-raised" : "bg-transparent text-muted-foreground hover:text-foreground"}`}
+								tabIndex={t === tab ? 0 : -1}
+								onClick={() => pick(t)}
+								className={`flex h-7 flex-none cursor-pointer items-center rounded-full border-0 px-3 font-label text-ui transition-[background-color,color,box-shadow] duration-140 ease-finish ${t === tab ? "bg-raised text-foreground shadow-raised" : "bg-transparent text-muted-foreground hover:text-foreground"}`}
 							>
-								{t.label}
+								{tabLabel[t]}
 							</button>
 						))}
 					</div>
@@ -304,8 +348,18 @@ export function AgentProfile({
 							<Runs agent={agent} week={week} viewer={viewer} />
 						) : tab === "schedules" ? (
 							<Schedules agent={agent} schedules={schedules} viewer={viewer} />
+						) : tab === "mandates" ? (
+							<BotMandates agent={agent} grants={grants} me={me} />
+						) : tab === "approvals" ? (
+							<AgentApprovals approvals={approvals} />
 						) : (
-							<AgentSettings key={agent.id} agent={agent} me={me} />
+							<AgentSettings
+								key={agent.id}
+								agent={agent}
+								me={me}
+								manage={manage}
+								onRefused={() => setRefused(true)}
+							/>
 						)}
 					</div>
 				</div>
@@ -314,20 +368,42 @@ export function AgentProfile({
 	);
 }
 
-/** Ask opens a chat with the viewer's own agent; anyone else's can't be asked from here yet. */
-function Ask({ agent, viewer }: { agent: Agent; viewer: string }) {
+/**
+ * Ask opens a chat with the viewer's own agent, or a box to start one with a bot of their team;
+ * anyone else's agent can't be asked from here.
+ */
+function Ask({
+	agent,
+	me,
+	onAsk,
+}: {
+	agent: Agent;
+	me: Me;
+	onAsk: () => void;
+}) {
 	const hintId = useId();
-	if (isOwn(agent, viewer) && agent.enabled)
+	if (isOwn(agent, me.person.id) && agent.enabled)
 		return (
 			<Button nativeButton={false} render={<Link to="/agent" />}>
 				<Icon name="chat" size={16} strokeWidth={1.8} />
 				Ask
 			</Button>
 		);
+	if (asksBot(agent, me) && agent.enabled)
+		return (
+			<Button onClick={onAsk}>
+				<Icon name="chat" size={16} strokeWidth={1.8} />
+				Ask
+			</Button>
+		);
 	const why = !agent.enabled
-		? "This agent is turned off."
+		? agent.paused
+			? "This bot is paused."
+			: "This agent is turned off."
 		: agent.kind === "team"
-			? "Asking a team bot here is coming soon."
+			? agent.owner
+				? `Only members of ${agent.owner.name} can ask this bot.`
+				: "This agent can't be asked."
 			: agent.owner
 				? `Ask your own agent to reach ${agent.owner.name}.`
 				: "This agent can't be asked.";
@@ -347,6 +423,219 @@ function Ask({ agent, viewer }: { agent: Agent; viewer: string }) {
 				{why}
 			</span>
 		</div>
+	);
+}
+
+/** The first message to a team bot; sending it starts the chat and opens it. */
+function AskBot({ agent, onCancel }: { agent: Agent; onCancel: () => void }) {
+	const navigate = useNavigate();
+	const [text, setText] = useState("");
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const send = async (e: FormEvent) => {
+		e.preventDefault();
+		const message = text.trim();
+		if (busy || !message) return;
+		setBusy(true);
+		setError(null);
+		try {
+			const c = await api.conversations.start(message, agent.id);
+			// The core counts the conversation; this counts the message, as its length only.
+			track("message_sent", { length: lengthBucket(message), first: true });
+			await navigate({
+				to: "/agent/$conversationId",
+				params: { conversationId: c.id },
+			});
+		} catch (err) {
+			setError(errorText(err));
+			setBusy(false);
+		}
+	};
+	return (
+		<form
+			onSubmit={send}
+			className="rim flex flex-col gap-2 rounded-window bg-raised px-4 py-3.5"
+		>
+			<FormField id="agent-ask" label={`Ask ${agent.name}`} error={error}>
+				{(control) => (
+					<Textarea
+						{...control}
+						// it opens because the person asked to type
+						autoFocus
+						value={text}
+						onChange={(e) => setText(e.target.value)}
+						placeholder="What should it do?"
+					/>
+				)}
+			</FormField>
+			<div className="flex justify-end gap-2">
+				<Button type="button" variant="outline" onClick={onCancel}>
+					Cancel
+				</Button>
+				<BusyButton type="submit" busy={busy} saving="Sending…">
+					Send
+				</BusyButton>
+			</div>
+		</form>
+	);
+}
+
+/** Pause or Resume for whoever may manage the bot's team; a 403 hides it. */
+function PauseResume({
+	agent,
+	onRefused,
+}: {
+	agent: Agent;
+	onRefused: () => void;
+}) {
+	const router = useRouter();
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const team = botTeam(agent);
+	// a bot turned off outside its team can't be resumed here
+	if (!team || (!agent.enabled && !agent.paused)) return null;
+	const pause = agent.enabled;
+	const toggle = async () => {
+		if (busy) return;
+		setBusy(true);
+		setError(null);
+		try {
+			await api.org.team.updateBot(team, agent.id, { paused: pause });
+			await router.invalidate();
+		} catch (e) {
+			if (e instanceof ApiError && e.status === 403) onRefused();
+			else setError(errorText(e));
+		} finally {
+			setBusy(false);
+		}
+	};
+	return (
+		<div className="flex flex-col items-start gap-1 sm:items-end">
+			<BusyButton
+				variant="outline"
+				busy={busy}
+				saving={pause ? "Pausing…" : "Resuming…"}
+				onClick={toggle}
+			>
+				{pause ? "Pause" : "Resume"}
+			</BusyButton>
+			{error ? (
+				<span role="alert" className="text-meta text-muted-foreground">
+					{error}
+				</span>
+			) : null}
+		</div>
+	);
+}
+
+/** A bot's own grants, read-only, and where its team's are. */
+function BotMandates({
+	agent,
+	grants,
+	me,
+}: {
+	agent: Agent;
+	grants: AgentGrants;
+	me: Me;
+}) {
+	const router = useRouter();
+	const team = botTeam(agent);
+	if (grants === null || !team) return null;
+	if ("error" in grants) {
+		if (grants.error instanceof ApiError && grants.error.status === 403)
+			return (
+				<div className="rim flex items-start gap-3 rounded-window bg-raised px-4 py-3.5">
+					<span className="grid size-5 flex-none place-items-center text-muted-foreground">
+						<Icon name="lock" size={16} strokeWidth={1.8} />
+					</span>
+					<p className="m-0 text-soft-foreground text-ui">
+						Only admins of {me.org.name} can see mandates for now. If this bot
+						needs a tool, ask one of them.
+					</p>
+				</div>
+			);
+		return (
+			<div className={`${empty} flex flex-col items-start gap-2`}>
+				<p role="alert" className="m-0">
+					{errorText(grants.error)}
+				</p>
+				<Button size="xs" variant="outline" onClick={() => router.invalidate()}>
+					Try again
+				</Button>
+			</div>
+		);
+	}
+	return (
+		<>
+			<div className={card}>
+				<MandateLines mandates={botMandates(grants.items, agent)} />
+			</div>
+			<p className="m-0 text-meta text-muted-foreground">
+				Grants to {agent.owner?.name ?? "its team"} reach this bot too.{" "}
+				<Link
+					to="/teams/$teamId"
+					params={{ teamId: team }}
+					search={{ tab: "mandates" }}
+					className="text-soft-foreground underline underline-offset-3 hover:text-foreground"
+				>
+					See the team's mandates
+				</Link>
+			</p>
+		</>
+	);
+}
+
+const approvalMarks: Record<Approval["state"], Mark> = {
+	pending: "needs-you",
+	approved: "done",
+	used: "done",
+	denied: "failed",
+	expired: "failed",
+};
+
+/** The agent's asks, newest first, each opening its approval. */
+function AgentApprovals({ approvals }: { approvals: Approval[] | null }) {
+	const timeFormat = usePref(clock);
+	const router = useRouter();
+	if (approvals === null)
+		return (
+			<div className={`${empty} flex flex-col items-start gap-2`}>
+				<p role="alert" className="m-0">
+					This agent's approvals couldn't be loaded.
+				</p>
+				<Button size="xs" variant="outline" onClick={() => router.invalidate()}>
+					Try again
+				</Button>
+			</div>
+		);
+	if (approvals.length === 0)
+		return <p className={empty}>No asks for approval you can see yet.</p>;
+	return (
+		<ul className={`${card} gap-0.5 p-1.5`} aria-label="Approvals">
+			{approvals.map((a) => (
+				<li key={a.id}>
+					<Link
+						to="/approvals/$approvalId"
+						params={{ approvalId: a.id }}
+						className="flex min-h-13 items-center gap-3 rounded-row px-3 py-2 no-underline transition-[background-color] duration-140 ease-finish hover:bg-state-hover"
+					>
+						<StatusMark mark={approvalMarks[a.state]} size={18} />
+						<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+							<span className="truncate font-label text-foreground text-ui">
+								{describeApproval(a)}
+							</span>
+							<span className="truncate text-meta text-muted-foreground tabular-nums">
+								{[
+									`Asked by ${a.requested_by.name}`,
+									outcome(a),
+									formatWhen(a.requested_at, timeFormat),
+								].join(" · ")}
+							</span>
+						</span>
+					</Link>
+				</li>
+			))}
+		</ul>
 	);
 }
 
@@ -564,8 +853,21 @@ function Schedules({
 	);
 }
 
-/** The agent's name, for whoever the core lets rename it; read-only for anyone else. */
-function AgentSettings({ agent, me }: { agent: Agent; me: Me }) {
+/**
+ * The agent's name, for whoever the core lets rename it, and a bot's description for whoever
+ * manages its team; read-only for anyone else.
+ */
+function AgentSettings({
+	agent,
+	me,
+	manage,
+	onRefused,
+}: {
+	agent: Agent;
+	me: Me;
+	manage: boolean;
+	onRefused: () => void;
+}) {
 	const router = useRouter();
 	const [name, setName] = useState(agent.name);
 	const [error, setError] = useState<string | null>(null);
@@ -649,7 +951,103 @@ function AgentSettings({ agent, me }: { agent: Agent; me: Me }) {
 					/>
 				</SettingsCard>
 			)}
+			{botTeam(agent) ? (
+				<BotDescription agent={agent} manage={manage} onRefused={onRefused} />
+			) : null}
 		</section>
+	);
+}
+
+/** The core's longest description (core/src/api/team_agents.rs `MAX_DESCRIPTION_CHARS`). */
+const MAX_DESCRIPTION = 280;
+
+/** What a bot is for, in a line its team reads; empty clears it. */
+function BotDescription({
+	agent,
+	manage,
+	onRefused,
+}: {
+	agent: Agent;
+	manage: boolean;
+	onRefused: () => void;
+}) {
+	const router = useRouter();
+	const [text, setText] = useState(agent.description ?? "");
+	const [error, setError] = useState<string | null>(null);
+	const [saved, setSaved] = useState("");
+	const [busy, setBusy] = useState(false);
+	const team = botTeam(agent);
+	if (!manage || !team)
+		return (
+			<SettingsCard>
+				<SettingRow
+					title="Description"
+					description={agent.description || "None yet."}
+					control={null}
+					note="Only this team's admins, or an org owner or admin, can change it."
+				/>
+			</SettingsCard>
+		);
+	const save = async (e: FormEvent) => {
+		e.preventDefault();
+		if (busy) return;
+		setSaved("");
+		setBusy(true);
+		setError(null);
+		try {
+			const bot = await api.org.team.updateBot(team, agent.id, {
+				description: text,
+			});
+			setText(bot.description ?? "");
+			setSaved(
+				bot.description ? "Saved." : "Saved. It has no description now.",
+			);
+			void router.invalidate();
+		} catch (err) {
+			if (err instanceof ApiError && err.status === 403) onRefused();
+			else
+				setError(
+					errorText(err, {
+						invalid_input: `Up to ${MAX_DESCRIPTION} characters, on one line.`,
+					}),
+				);
+		} finally {
+			setBusy(false);
+		}
+	};
+	return (
+		<form
+			onSubmit={save}
+			className="rim flex flex-col gap-2 rounded-window bg-raised px-4 py-3.5"
+		>
+			<FormField
+				id="agent-profile-description"
+				label="Description"
+				optional
+				hint="What this bot is for, so its team knows when to ask it."
+				error={error}
+			>
+				{(control) => (
+					<Textarea
+						{...control}
+						value={text}
+						maxLength={MAX_DESCRIPTION}
+						onChange={(e) => {
+							setText(e.target.value);
+							setSaved("");
+						}}
+					/>
+				)}
+			</FormField>
+			<div className="flex items-center gap-3">
+				<output className="flex-1 text-meta text-muted-foreground">
+					{saved}
+				</output>
+				<BusyButton type="submit" busy={busy} saving="Saving…">
+					Save
+				</BusyButton>
+			</div>
+		</form>
 	);
 }
 

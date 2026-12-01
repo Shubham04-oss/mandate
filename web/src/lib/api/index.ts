@@ -89,6 +89,10 @@ export type Agent = {
 	kind: "personal" | "team" | null;
 	owner: Person | TeamRef | null;
 	enabled: boolean;
+	/** A team bot's description; null when it has none. */
+	description?: string | null;
+	/** Turned off by a pause, which its team's admins can undo; any other off is for good. */
+	paused?: boolean;
 };
 export type ApprovalState =
 	| "pending"
@@ -847,6 +851,18 @@ export const api = {
 					"DELETE",
 					`/v1/org/teams/${encodeURIComponent(id)}/members/${encodeURIComponent(member)}`,
 				),
+			/** Describes, pauses or resumes one of its bots (core/src/api/team_agents.rs); 409 to
+			 * resume a bot turned off outside its team. An empty description clears it. */
+			updateBot: (
+				id: string,
+				agent: string,
+				change: { description?: string; paused?: boolean },
+			) =>
+				call<Agent>(
+					"PATCH",
+					`/v1/org/teams/${encodeURIComponent(id)}/agents/${encodeURIComponent(agent)}`,
+					change,
+				),
 		},
 		/** Owners and admins only; only an owner invites, resends or revokes an owner. */
 		invites: {
@@ -1083,8 +1099,13 @@ export const api = {
 		get: (id: string) =>
 			call<Conversation>("GET", `/v1/conversations/${encodeURIComponent(id)}`),
 		/** 403 `no_access` when the person has no agent yet. */
-		start: (message: string) =>
-			call<Conversation>("POST", "/v1/conversations", { message }),
+		/** With your own agent, or with `agent`, a bot of one of your teams (ORY-194). */
+		start: (message: string, agent?: string) =>
+			call<Conversation>(
+				"POST",
+				"/v1/conversations",
+				agent ? { message, agent } : { message },
+			),
 		/** Rename, pin or archive; the owner only (403 for one you only took part in). */
 		update: (id: string, change: ConversationChange) =>
 			call<Conversation>(

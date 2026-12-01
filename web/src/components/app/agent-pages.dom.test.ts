@@ -7,19 +7,31 @@ import type {
 	Agent,
 	Approval,
 	Conversation,
+	Grant,
 	Me,
 	Role,
 	Schedule,
+	Team,
 } from "#/lib/api/index.ts";
 
 const mocks = vi.hoisted(() => ({
 	rename: vi.fn(),
 	invalidate: vi.fn(),
+	navigate: vi.fn(),
+	updateBot: vi.fn(),
+	start: vi.fn(),
 }));
 
 vi.mock("#/lib/api/index.ts", async (real) => {
 	const mod = await real<typeof import("#/lib/api/index.ts")>();
-	return { ...mod, api: { agent: { rename: mocks.rename } } };
+	return {
+		...mod,
+		api: {
+			agent: { rename: mocks.rename },
+			org: { team: { updateBot: mocks.updateBot } },
+			conversations: { start: mocks.start },
+		},
+	};
 });
 // A link as the router would write its address, so the test reads where each one goes.
 vi.mock("@tanstack/react-router", async (real) => ({
@@ -51,6 +63,7 @@ vi.mock("@tanstack/react-router", async (real) => ({
 			children,
 		),
 	useRouter: () => ({ invalidate: mocks.invalidate }),
+	useNavigate: () => mocks.navigate,
 }));
 
 const { AgentProfile, AgentsList, AgentUnavailable } = await import(
@@ -127,8 +140,7 @@ let host: HTMLElement;
 let root: Root;
 
 beforeEach(() => {
-	mocks.rename.mockReset();
-	mocks.invalidate.mockReset();
+	for (const m of Object.values(mocks)) m.mockReset();
 });
 
 afterEach(async () => {
@@ -159,6 +171,30 @@ const profile = (
 	});
 
 const header = () => host.querySelector("header")?.textContent ?? "";
+const button = (text: string) =>
+	[...host.querySelectorAll("button")].find((b) => b.textContent === text);
+const hintOf = (el: Element | undefined) =>
+	document.getElementById(el?.getAttribute("aria-describedby") ?? "")
+		?.textContent;
+const team = (can_manage: boolean): Team => ({
+	id: "eng",
+	name: "Engineering",
+	source: "manual",
+	members: 3,
+	approvals: "any_member",
+	is_admin: can_manage,
+	can_manage,
+});
+async function type(el: HTMLTextAreaElement | null, to: string) {
+	if (!el) throw new Error("no field");
+	await act(async () => {
+		Object.getOwnPropertyDescriptor(
+			HTMLTextAreaElement.prototype,
+			"value",
+		)?.set?.call(el, to);
+		el.dispatchEvent(new Event("input", { bubbles: true }));
+	});
+}
 const tiles = () =>
 	Object.fromEntries(
 		[...host.querySelectorAll("dl > div")].map((d) => [
@@ -208,20 +244,19 @@ describe("an agent's profile", () => {
 		});
 	});
 
-	it("shows a team bot, whose Ask is off and says it's coming", async () => {
+	it("shows a team bot of another team, whose Ask is off and says why", async () => {
 		await render(
-			profile({ agent: ops, pending: [{ agent: ops } as Approval] }),
+			profile({
+				agent: ops,
+				pending: [{ agent: ops } as Approval],
+				me: { ...me("member"), teams: [] },
+			}),
 		);
 		expect(header()).toContain("Bot of Engineering");
 		expect(header()).toContain("Waiting for approval");
-		const ask = [...host.querySelectorAll("button")].find(
-			(b) => b.textContent === "Ask",
-		);
+		const ask = button("Ask");
 		expect(ask?.getAttribute("aria-disabled")).toBe("true");
-		const hint = document.getElementById(
-			ask?.getAttribute("aria-describedby") ?? "",
-		);
-		expect(hint?.textContent).toBe("Asking a team bot here is coming soon.");
+		expect(hintOf(ask)).toBe("Only members of Engineering can ask this bot.");
 		expect(tiles()).toEqual({
 			Runs: "1",
 			Asks: "0",
@@ -254,6 +289,7 @@ describe("an agent's profile", () => {
 			"Overview",
 			"Runs",
 			"Schedules",
+			"Approvals",
 			"Settings",
 		]);
 		expect(tabs[0].getAttribute("aria-selected")).toBe("true");
@@ -341,6 +377,244 @@ describe("an agent's Settings", () => {
 		expect(nameField()).toBeNull();
 		expect(host.textContent).toContain(
 			"Only its owner, or an org owner or admin, can rename this agent.",
+		);
+	});
+});
+
+describe("a team bot's controls", () => {
+	it("lets a team admin pause a bot, and refreshes the page", async () => {
+		mocks.updateBot.mockResolvedValue({ ...ops, enabled: false, paused: true });
+		await render(profile({ agent: ops, teams: [team(true)] }));
+		await act(async () => button("Pause")?.click());
+		expect(mocks.updateBot).toHaveBeenCalledWith("eng", "agt_ops", {
+			paused: true,
+		});
+		expect(mocks.invalidate).toHaveBeenCalled();
+	});
+
+	it("shows a paused bot as paused, with Resume and Ask off", async () => {
+		mocks.updateBot.mockResolvedValue(ops);
+		const paused = { ...ops, enabled: false, paused: true };
+		await render(profile({ agent: paused, teams: [team(true)] }));
+		expect(header()).toContain("Paused");
+		expect(button("Pause")).toBeUndefined();
+		const ask = button("Ask");
+		expect(ask?.getAttribute("aria-disabled")).toBe("true");
+		expect(hintOf(ask)).toBe("This bot is paused.");
+		await act(async () => button("Resume")?.click());
+		expect(mocks.updateBot).toHaveBeenCalledWith("eng", "agt_ops", {
+			paused: false,
+		});
+	});
+
+	it("offers no Pause or Resume to a bot turned off outside its team", async () => {
+		await render(
+			profile({ agent: { ...ops, enabled: false }, teams: [team(true)] }),
+		);
+		expect(header()).toContain("Disabled");
+		expect(button("Pause")).toBeUndefined();
+		expect(button("Resume")).toBeUndefined();
+	});
+
+	it("shows a plain member no Pause, and no description form", async () => {
+		await render(profile({ agent: ops, teams: [team(false)] }));
+		expect(button("Pause")).toBeUndefined();
+		await act(async () => root.unmount());
+		host.remove();
+		await render(
+			profile({ agent: ops, teams: [team(false)], tab: "settings" }),
+		);
+		expect(document.getElementById("agent-profile-description")).toBeNull();
+		expect(host.textContent).toContain("None yet.");
+	});
+
+	it("turns read-only once the core refuses a pause with a 403", async () => {
+		mocks.updateBot.mockRejectedValue(
+			new ApiError("forbidden", "Forbidden.", 403),
+		);
+		await render(profile({ agent: ops, teams: [team(true)] }));
+		await act(async () => button("Pause")?.click());
+		expect(button("Pause")).toBeUndefined();
+		expect(host.textContent).toContain("Only this team's admins");
+		expect(mocks.invalidate).not.toHaveBeenCalled();
+	});
+
+	it("says why a resume was refused", async () => {
+		mocks.updateBot.mockRejectedValue(
+			new ApiError(
+				"conflict",
+				"This bot was turned off outside its team.",
+				409,
+			),
+		);
+		const paused = { ...ops, enabled: false, paused: true };
+		await render(profile({ agent: paused, teams: [team(true)] }));
+		await act(async () => button("Resume")?.click());
+		expect(host.querySelector("[role=alert]")?.textContent).toBeTruthy();
+		expect(button("Resume")).toBeDefined();
+	});
+
+	it("saves a bot's description for a team admin", async () => {
+		mocks.updateBot.mockResolvedValue({ ...ops, description: "Ships it" });
+		await render(profile({ agent: ops, teams: [team(true)], tab: "settings" }));
+		await type(
+			document.getElementById(
+				"agent-profile-description",
+			) as HTMLTextAreaElement,
+			"Ships it",
+		);
+		const form = document
+			.getElementById("agent-profile-description")
+			?.closest("form");
+		await act(async () => form?.requestSubmit());
+		expect(mocks.updateBot).toHaveBeenCalledWith("eng", "agt_ops", {
+			description: "Ships it",
+		});
+		expect(form?.querySelector("output")?.textContent).toBe("Saved.");
+	});
+});
+
+describe("asking a team bot", () => {
+	it("starts a chat with the bot and opens it", async () => {
+		mocks.start.mockResolvedValue({ id: "cnv_7" });
+		await render(profile({ agent: ops }));
+		await act(async () => button("Ask")?.click());
+		await type(
+			document.getElementById("agent-ask") as HTMLTextAreaElement,
+			"  Deploy the docs  ",
+		);
+		await act(async () => button("Send")?.click());
+		expect(mocks.start).toHaveBeenCalledWith("Deploy the docs", "agt_ops");
+		expect(mocks.navigate).toHaveBeenCalledWith({
+			to: "/agent/$conversationId",
+			params: { conversationId: "cnv_7" },
+		});
+	});
+
+	it("says why a chat didn't start, and keeps what was typed", async () => {
+		mocks.start.mockRejectedValue(
+			new ApiError("agent_paused" as never, "This agent is paused.", 409),
+		);
+		await render(profile({ agent: ops }));
+		await act(async () => button("Ask")?.click());
+		const box = document.getElementById("agent-ask") as HTMLTextAreaElement;
+		await type(box, "Deploy");
+		await act(async () => button("Send")?.click());
+		expect(document.getElementById("agent-ask-error")?.textContent).toContain(
+			"This agent is paused.",
+		);
+		expect(box.value).toBe("Deploy");
+		expect(mocks.navigate).not.toHaveBeenCalled();
+	});
+});
+
+describe("a bot's Mandates and Approvals", () => {
+	const grant = (over: Partial<Grant>): Grant =>
+		({
+			id: "grt_1",
+			principal: { kind: "agent", id: "agt_ops" },
+			tool: "web.read_page",
+			standing: true,
+			state: "active",
+			expires_at: "2099-01-31T00:00:00Z",
+			...over,
+		}) as Grant;
+
+	it("shows the bot's own grants, read-only, and links its team's", async () => {
+		await render(
+			profile({
+				agent: ops,
+				tab: "mandates",
+				grants: {
+					items: [
+						grant({}),
+						grant({ id: "grt_2", principal: { kind: "agent", id: "agt_x" } }),
+					],
+				},
+			}),
+		);
+		const lines = Object.fromEntries(
+			[...host.querySelectorAll("dl > div")].map((d) => [
+				d.querySelector("dt")?.textContent,
+				d.querySelector("dd")?.textContent,
+			]),
+		);
+		expect(lines["Runs alone"]).toContain("until");
+		expect(lines["Asks first"]).toBe("Nothing.");
+		expect(host.querySelector("button[aria-label^=Revoke]")).toBeNull();
+		const link = [...host.querySelectorAll("a")].find(
+			(a) => a.textContent === "See the team's mandates",
+		);
+		expect(link?.getAttribute("href")).toBe("/teams/eng");
+		expect(link?.getAttribute("data-search")).toBe(
+			JSON.stringify({ tab: "mandates" }),
+		);
+	});
+
+	it("says who can see mandates when the core refuses them", async () => {
+		await render(
+			profile({
+				agent: ops,
+				tab: "mandates",
+				grants: { error: new ApiError("forbidden", "No.", 403) },
+			}),
+		);
+		expect(host.textContent).toContain(
+			"Only admins of Acme can see mandates for now.",
+		);
+	});
+
+	it("has no Mandates tab for a personal agent", async () => {
+		await render(profile({ tab: "mandates" }));
+		expect(
+			[...host.querySelectorAll("[role=tab]")].map((t) => t.textContent),
+		).not.toContain("Mandates");
+		expect(host.querySelector("[aria-selected=true]")?.textContent).toBe(
+			"Overview",
+		);
+	});
+
+	it("lists the agent's asks, each opening its approval", async () => {
+		const ask = (id: string, state: Approval["state"]): Approval =>
+			({
+				id,
+				agent: ops,
+				tool: "web.read_page",
+				args: { url: "https://acme.com" },
+				effect: "read",
+				requested_by: bob,
+				requested_at: minutesAgo(5),
+				expires_at: minutesAgo(-60),
+				state,
+				decided_by: state === "pending" ? null : ann,
+				decided_at: null,
+				can_decide: false,
+				conversation: null,
+			}) as Approval;
+		await render(
+			profile({
+				agent: ops,
+				tab: "approvals",
+				approvals: [ask("apr_2", "pending"), ask("apr_1", "denied")],
+			}),
+		);
+		const links = [...host.querySelectorAll("li a")];
+		expect(links.map((a) => a.getAttribute("href"))).toEqual([
+			"/approvals/apr_2",
+			"/approvals/apr_1",
+		]);
+		expect(links[1].textContent).toContain("Denied by Ann");
+		expect(links[0].textContent).toContain("Asked by Bob");
+	});
+
+	it("says when there are none, and when they didn't load", async () => {
+		await render(profile({ agent: ops, tab: "approvals", approvals: [] }));
+		expect(host.textContent).toContain("No asks for approval you can see yet.");
+		await act(async () => root.unmount());
+		host.remove();
+		await render(profile({ agent: ops, tab: "approvals", approvals: null }));
+		expect(host.querySelector("[role=alert]")?.textContent).toBe(
+			"This agent's approvals couldn't be loaded.",
 		);
 	});
 });
