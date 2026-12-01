@@ -17,7 +17,7 @@ import {
 } from "#/components/ui/select.tsx";
 import { type Agent, ApiError, api, type Channel } from "#/lib/api/index.ts";
 import { errorText } from "#/lib/errors.ts";
-import { takeSlackOutcome } from "#/lib/slack.ts";
+import { agentError, takeSlackOutcome } from "#/lib/slack.ts";
 
 const appRoute = getRouteApi("/_app");
 
@@ -66,13 +66,16 @@ export function SlackSection() {
 			);
 	}, [refresh, me.is_admin]);
 
-	const run = async (go: () => Promise<void>) => {
+	const run = async (
+		go: () => Promise<void>,
+		words: (e: unknown) => string = errorText,
+	) => {
 		setBusy(true);
 		setProblem(null);
 		try {
 			await go();
 		} catch (e) {
-			setProblem(errorText(e));
+			setProblem(words(e));
 		} finally {
 			setBusy(false);
 			void refresh();
@@ -155,8 +158,10 @@ export function SlackSection() {
 											onChange={(v) => {
 												const id = slack.installation?.id;
 												if (id)
-													void run(() =>
-														api.channels.setAgent(id, v === OWN ? null : v),
+													void run(
+														() =>
+															api.channels.setAgent(id, v === OWN ? null : v),
+														agentError,
 													);
 											}}
 										/>
