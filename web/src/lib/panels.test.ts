@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	closeTab,
 	openBrowser,
+	openDocument,
 	readPanelSearch,
 	togglePanel,
 } from "./panels.ts";
@@ -46,5 +47,16 @@ describe("the agent page's panels in the address", () => {
 			tab: "a",
 		});
 		expect(togglePanel(s, "apps").panel).toBe("apps");
+	});
+
+	it("opens a document by its id, and never a document panel without one", () => {
+		const s = openDocument({ panel: "browser", tabs: ["a"], tab: "a" }, "d1");
+		expect(s).toEqual({ panel: "document", doc: "d1", tabs: ["a"], tab: "a" });
+		expect(readPanelSearch({ panel: "document", doc: "d1" })).toEqual({
+			panel: "document",
+			doc: "d1",
+		});
+		expect(readPanelSearch({ panel: "document" })).toEqual({});
+		expect(readPanelSearch({ panel: "document", doc: "../x" })).toEqual({});
 	});
 });

@@ -90,6 +90,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `channel_identity.unlinked.v1` | `member`, `kind`, `actor` | `channels::identity` (unlink; member removal in directory sync) | `posthog` |
 | `notification.sent.v1` | `kind`, `cause`, + optional `member`, `approval` | `channels::notify` and `pending::notify` (member-request cards, no `approval`), once the provider accepts a card or its edit (`cause` is the event that asked; no `member` is a thread card) | `posthog` |
 | `message.withheld.v1` | `agent`, `kind`, `reason`, + optional `member`, `conversation` | `channels::proxy`; `api::conversations` (relay) | `posthog` |
+| `document.recorded.v1` | `document`, `agent`, `member`, `conversation` | `documents` (a page `web.read_page` or `web.session.read` returned) | `posthog` |
 | `memory.written.v1` | `record`, `scope`, `agent`, + optional `member`, `space` | `tools::memory` (save) | `posthog` |
 | `memory.removed.v1` | `record`, `actor` | `tools::memory` (forget), `api::memory` (delete) | `memory-purge`, `posthog` |
 | `schedule.created.v1` | `schedule`, `agent`, `by`, `run_mode`, `target` | `tools::schedule` (create) | `schedule-sync`, `posthog` |

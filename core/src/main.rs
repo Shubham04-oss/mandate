@@ -12,6 +12,7 @@ use mandate::channels::notify::{ApprovalNotify, CardUpdate, Cards};
 use mandate::channels::slack::{SlackAdapter, SlackApi, SlackDeliver, SlackHttp, SlackRevoke};
 use mandate::channels::twilio::Twilio;
 use mandate::channels::{CoreActions, CredentialStore, Deliver, Secret, gateway, proxy};
+use mandate::documents::Documents;
 use mandate::eve::EveClient;
 use mandate::events::email::Email;
 use mandate::events::posthog::Posthog;
@@ -234,7 +235,11 @@ async fn serve() -> Result<()> {
     });
     let memory = memory(&store, &aws);
     let mut tools: Vec<Arc<dyn Tool>> = vec![
-        Arc::new(ReadPage::new(backend.clone(), hosts)),
+        Arc::new(
+            ReadPage::new(backend.clone(), hosts).with_documents(Arc::new(Documents {
+                store: store.clone(),
+            })),
+        ),
         Arc::new(SubmitForm::new(backend)),
     ];
     tools.extend(session::tools(sessions.clone()));

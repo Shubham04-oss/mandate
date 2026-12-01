@@ -6,6 +6,7 @@ use crate::api::{ApiError, ApiState, Input, approvals, ratelimit};
 use crate::assertion::{Assertion, Purpose, TTL_SECS, sign};
 use crate::channels::ChannelKind;
 use crate::channels::registry::{self, Kick, Registry};
+use crate::documents;
 use crate::eve::{EveClient, EveError, EveSessionId, Fact, Record, StartTarget};
 use crate::events::{self, Decision as Decided, Envelope, Handler, HandlerError, Source};
 use crate::gate::{self, args_hash};
@@ -793,6 +794,13 @@ async fn apply(
                 _ => "failed",
             };
             push(tx, id, "tool", json!({ "name": tool, "status": status })).await?;
+            // a page the call read shows as a card right after its step (ORY-147)
+            if status == "completed"
+                && let Some(call) = d["callId"].as_str().filter(|c| valid_eve_id(c))
+                && let Some(doc) = documents::settle(tx, id, call, &tool, &args).await?
+            {
+                push(tx, id, "document", json!({ "document": doc })).await?;
+            }
         }
         ("interaction.opened", Prepared::Approval(decision)) => {
             let Some(interaction) = d["interactionId"].as_str().filter(|i| valid_eve_id(i)) else {
@@ -1154,7 +1162,7 @@ fn consumed_text(d: &Value) -> Option<String> {
 
 /// Anyone who took part (a turn) or started it may read a conversation; only the starter writes
 /// to it from the web. `$1` is the conversation, `$2` the member; `c` the conversations row.
-const PARTICIPANT: &str = "(c.member = $2 or exists (select 1 from conversation_turns t \
+pub(crate) const PARTICIPANT: &str = "(c.member = $2 or exists (select 1 from conversation_turns t \
      where t.tenant_id = c.tenant_id and t.conversation = c.id and t.member = $2))";
 
 /// The caller's own conversation with an eve session: one eve never started or one that has

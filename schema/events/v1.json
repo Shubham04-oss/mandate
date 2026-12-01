@@ -1099,6 +1099,45 @@
       ]
     },
     {
+      "description": "The agent read a page in a member's conversation; the core keeps it for them to open.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "document.recorded.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "document": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "member": {
+              "type": "string"
+            },
+            "conversation": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "document",
+            "agent",
+            "member",
+            "conversation"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
       "description": "The core wrote a screened memory record; `member` or `space` is whose it is.",
       "type": "object",
       "properties": {

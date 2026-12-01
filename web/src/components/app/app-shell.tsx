@@ -196,7 +196,7 @@ function RailButton({
 	// The icon keeps the same spot in both widths, so nothing jumps as the rail opens.
 	// The current place is marked as Settings marks its section: a raised row, its words in bold.
 	const look =
-		"relative h-9 w-full justify-start gap-2.5 overflow-hidden rounded-row px-[11px] font-normal text-[13px] text-soft-foreground transition-[background-color,box-shadow,color] duration-150 [&>svg]:text-muted-foreground [&>svg]:transition-colors hover:bg-hover hover:text-foreground hover:[&>svg]:text-foreground data-[status=active]:bg-raised data-[status=active]:font-semibold data-[status=active]:text-foreground data-[status=active]:shadow-raised data-[status=active]:hover:bg-raised data-[status=active]:[&>svg]:text-foreground";
+		"relative h-9 w-full justify-start gap-2.5 overflow-hidden rounded-row px-[11px] font-normal text-[13px] text-soft-foreground transition-[background-color,box-shadow,color] duration-150 ease-finish [&>svg]:text-muted-foreground [&>svg]:transition-colors hover:bg-hover hover:text-foreground hover:[&>svg]:text-foreground data-[status=active]:bg-raised data-[status=active]:font-semibold data-[status=active]:text-foreground data-[status=active]:shadow-raised data-[status=active]:hover:bg-raised data-[status=active]:[&>svg]:text-foreground";
 
 	return (
 		// open, the label says it all
@@ -796,7 +796,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 									/>
 								) : (
 									<span className="flex h-full items-center px-3 font-semibold text-[13px] text-soft-foreground">
-										Apps
+										{panel === "document" ? "Document" : "Apps"}
 									</span>
 								)}
 							</div>

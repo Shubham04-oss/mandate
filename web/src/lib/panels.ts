@@ -3,7 +3,7 @@
  * and the browser's tabs, live in the address, so a reload, Back and a shared link keep them.
  * A new tool adds its id here and its panel in components/agent/panels.tsx.
  */
-export const panels = ["browser", "apps"] as const;
+export const panels = ["browser", "apps", "document"] as const;
 export type Panel = (typeof panels)[number];
 
 export type PanelSearch = {
@@ -12,6 +12,8 @@ export type PanelSearch = {
 	tab?: string;
 	/** Every open browser tab, in the order they were opened. */
 	tabs?: string[];
+	/** The document the document panel shows: a document's id. */
+	doc?: string;
 };
 
 // the core's ids: letters, digits, `-` and `_` (a UUID for a browser session)
@@ -25,8 +27,18 @@ export function readPanelSearch(search: Record<string, unknown>): PanelSearch {
 	const tabs = (Array.isArray(search.tabs) ? search.tabs : []).filter(id);
 	if (tabs.length) out.tabs = [...new Set(tabs)].slice(0, 10);
 	if (id(search.tab) && out.tabs?.includes(search.tab)) out.tab = search.tab;
+	if (id(search.doc)) out.doc = search.doc;
+	// the document panel shows one document, so it needs one
+	if (out.panel === "document" && !out.doc) delete out.panel;
 	return out;
 }
+
+/** Opens the document panel on this document; the browser's tabs stay listed for later. */
+export const openDocument = (s: PanelSearch, doc: string): PanelSearch => ({
+	...s,
+	panel: "document",
+	doc,
+});
 
 /** Opens the browser panel with these tabs added, the first new one (or the asked one) in front. */
 export function openBrowser(

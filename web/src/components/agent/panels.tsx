@@ -1,5 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { documentHost } from "#/components/agent/document-card.tsx";
 import { BrowserPage } from "#/components/browser/browser-page.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
@@ -10,6 +11,7 @@ import {
 	ApiError,
 	api,
 	type BrowserSession,
+	type DocumentFull,
 	type ToolApp,
 } from "#/lib/api/index.ts";
 import { closeTab, type PanelSearch } from "#/lib/panels.ts";
@@ -67,11 +69,19 @@ export function AgentPanel({
 }) {
 	return (
 		<section
-			aria-label={search.panel === "browser" ? "Browser" : "Apps"}
+			aria-label={
+				search.panel === "browser"
+					? "Browser"
+					: search.panel === "document"
+						? "Document"
+						: "Apps"
+			}
 			className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto border-[var(--border-quiet)] border-l"
 		>
 			{search.panel === "browser" ? (
 				<BrowserPanel search={search} sessions={sessions} reload={reload} />
+			) : search.panel === "document" && search.doc ? (
+				<DocumentPanel key={search.doc} id={search.doc} />
 			) : (
 				<AppsPanel onClose={onClose} />
 			)}
@@ -118,6 +128,129 @@ function BrowserPanel({
 			embedded
 			onChange={reload}
 		/>
+	);
+}
+
+/** A file name from a document's title: safe characters only, never empty. */
+export function documentFileName(title: string): string {
+	const base = title
+		.replace(/[^\p{L}\p{N} ._-]+/gu, " ")
+		.trim()
+		.replace(/\s+/g, " ")
+		.slice(0, 80);
+	return `${base || "document"}.txt`;
+}
+
+/** An address that may open in a new tab: a web page's, never a script or another scheme. */
+const webUrl = (url: string | null) =>
+	url && /^https?:\/\//i.test(url) ? url : null;
+
+/**
+ * A page the agent read, beside the chat: its title and site, Copy, Download and Open original,
+ * then its text. The text is a page's, so it shows as plain text only: no markup is read, no link
+ * or picture in it loads anything.
+ */
+function DocumentPanel({ id }: { id: string }) {
+	const [doc, setDoc] = useState<DocumentFull | "gone" | "failed" | null>(null);
+	const [copied, setCopied] = useState(false);
+	useEffect(() => {
+		let live = true;
+		api.documents.get(id).then(
+			(d) => {
+				if (live) setDoc(d);
+			},
+			(e) => {
+				if (live)
+					setDoc(e instanceof ApiError && e.status === 404 ? "gone" : "failed");
+			},
+		);
+		return () => {
+			live = false;
+		};
+	}, [id]);
+	useEffect(() => {
+		if (!copied) return;
+		const t = setTimeout(() => setCopied(false), 1500);
+		return () => clearTimeout(t);
+	}, [copied]);
+	if (doc === null)
+		return (
+			<p className="m-0 p-4 text-[13px] text-muted-foreground">
+				<Shimmer>Opening the document…</Shimmer>
+			</p>
+		);
+	if (doc === "gone")
+		return (
+			<Empty icon="browser" title="This document isn't yours to see">
+				It was read in someone else's chat, or the link is wrong.
+			</Empty>
+		);
+	if (doc === "failed")
+		return (
+			<Empty icon="browser" title="The document couldn't be opened">
+				Try again in a moment.
+			</Empty>
+		);
+	const original = webUrl(doc.url);
+	const download = () => {
+		const href = URL.createObjectURL(
+			new Blob([doc.text], { type: "text/plain;charset=utf-8" }),
+		);
+		const a = document.createElement("a");
+		a.href = href;
+		a.download = documentFileName(doc.title);
+		a.click();
+		URL.revokeObjectURL(href);
+	};
+	return (
+		<div className="flex min-h-0 flex-col">
+			<header className="sticky top-0 z-10 flex flex-wrap items-center gap-x-3 gap-y-2 border-[var(--border-quiet)] border-b bg-canvas px-4 py-3">
+				<div className="flex min-w-0 flex-1 flex-col">
+					<h2 className="m-0 truncate font-semibold text-[14px]">
+						{doc.title || "A web page"}
+					</h2>
+					<span className="truncate text-[11.5px] text-muted-foreground">
+						{documentHost(doc.url) ?? "Read by your agent"}
+					</span>
+				</div>
+				<div className="flex flex-none items-center gap-1.5">
+					<Button
+						size="sm"
+						variant="ghost"
+						onClick={() =>
+							navigator.clipboard.writeText(doc.text).then(
+								() => setCopied(true),
+								() => {},
+							)
+						}
+					>
+						<Icon name={copied ? "check" : "copy"} size={13} />
+						{copied ? "Copied" : "Copy"}
+					</Button>
+					<Button size="sm" variant="ghost" onClick={download}>
+						Download
+					</Button>
+					{original ? (
+						<a
+							href={original}
+							target="_blank"
+							rel="noopener noreferrer nofollow"
+							className="flex h-[30px] items-center gap-1 rounded-full px-3 text-[12px] text-soft-foreground no-underline hover:bg-hover hover:text-foreground"
+						>
+							Open original
+							<Icon name="arrow-right" size={12} />
+						</a>
+					) : null}
+					<output className="sr-only">
+						{copied ? "Copied to clipboard" : ""}
+					</output>
+				</div>
+			</header>
+			{/* plain text on purpose: a page's own markup, links and pictures never run here */}
+			<div className="whitespace-pre-wrap px-5 py-4 text-[14px] text-foreground leading-[1.7] [overflow-wrap:anywhere]">
+				<div className="max-w-[68ch]">{doc.text}</div>
+			</div>
+		</div>
 	);
 }
 

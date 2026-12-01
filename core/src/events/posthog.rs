@@ -303,6 +303,17 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             }
             ("settings_changed", Some(by.as_str()))
         }
+        Event::DocumentRecorded {
+            document,
+            agent,
+            member,
+            conversation,
+        } => {
+            props.insert("document_id".into(), id(document));
+            props.insert("agent_id".into(), agent.as_str().into());
+            props.insert("conversation_id".into(), id(conversation));
+            ("document_recorded", Some(member.as_str()))
+        }
         Event::MemoryWritten {
             record,
             scope,

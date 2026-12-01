@@ -594,6 +594,16 @@ pub enum Event {
         member: MemberId,
         template: EmailTemplate,
     },
+    /// The agent read a page in a member's conversation; the core keeps it for them to open.
+    #[serde(rename = "document.recorded.v1")]
+    DocumentRecorded {
+        document: Uuid,
+        #[schemars(with = "String")]
+        agent: AgentId,
+        #[schemars(with = "String")]
+        member: MemberId,
+        conversation: Uuid,
+    },
     /// The core wrote a screened memory record; `member` or `space` is whose it is.
     #[serde(rename = "memory.written.v1")]
     MemoryWritten {
@@ -797,6 +807,7 @@ impl Event {
             Event::EmailSent { .. } => "email.sent.v1",
             Event::EmailBounced { .. } => "email.bounced.v1",
             Event::EmailComplained { .. } => "email.complained.v1",
+            Event::DocumentRecorded { .. } => "document.recorded.v1",
             Event::MemoryWritten { .. } => "memory.written.v1",
             Event::MemoryRemoved { .. } => "memory.removed.v1",
             Event::ScheduleCreated { .. } => "schedule.created.v1",
@@ -1059,6 +1070,12 @@ pub(crate) fn samples() -> Vec<Event> {
             member: m.clone(),
             template: EmailTemplate::MemberRequest,
         },
+        Event::DocumentRecorded {
+            document: u,
+            agent: AgentId::parse("a1").unwrap(),
+            member: m.clone(),
+            conversation: u,
+        },
         Event::MemoryWritten {
             record: u,
             scope: MemoryScope::Member,
@@ -1179,7 +1196,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 56, "add every new variant to samples()");
+        assert_eq!(all.len(), 57, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1270,6 +1287,8 @@ mod tests {
             // Teams (ORY-93 step 4): the team id and where it comes from.
             "team",
             "source",
+            // Documents (ORY-147): the document's id; never its title, address or text.
+            "document",
         ];
         fn walk(v: &Value) {
             match v {
