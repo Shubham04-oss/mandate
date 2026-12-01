@@ -92,6 +92,7 @@ export function SettingsDialog({
 	const shown = useRef(section);
 	if (section) shown.current = section;
 	const Page = shown.current ? pages[shown.current] : null;
+	const openButton = useRef<HTMLButtonElement>(null);
 	return (
 		<Dialog
 			open={section !== undefined}
@@ -99,12 +100,23 @@ export function SettingsDialog({
 				if (!open) onSection(undefined);
 			}}
 		>
-			{/* On a phone the sections scroll sideways under the close button, which keeps the strip's
-			    colour and fades it out on its left so the two never overlap. */}
-			<DialogContent className="h-[min(760px,calc(100dvh-2rem))] w-[min(1080px,calc(100%-2rem))] max-w-none rounded-[28px] max-[720px]:h-dvh max-[720px]:w-full max-[720px]:max-w-full max-[720px]:rounded-none max-[720px]:border-0 max-[720px]:pb-[env(safe-area-inset-bottom)] min-[721px]:flex-row max-[720px]:[&>[data-slot=dialog-close]]:bg-background max-[720px]:[&>[data-slot=dialog-close]]:shadow-[-14px_0_10px_2px_var(--base)]">
+			<DialogContent
+				// Focus starts on the open section, first centred in a phone's strip: one opened from
+				// elsewhere (Apps opens Tools) may sit past its edge, and the popup is still zooming in.
+				initialFocus={() => {
+					openButton.current?.scrollIntoView({
+						block: "nearest",
+						inline: "center",
+					});
+					return openButton.current ?? true;
+				}}
+				className="h-[min(760px,calc(100dvh-2rem))] w-[min(1080px,calc(100%-2rem))] max-w-none rounded-[28px] max-[720px]:h-dvh max-[720px]:w-full max-[720px]:max-w-full max-[720px]:rounded-none max-[720px]:border-0 max-[720px]:pb-[env(safe-area-inset-bottom)] min-[721px]:flex-row"
+			>
+				{/* On a phone the sections scroll sideways in a strip that ends short of the close button,
+				    so the button sits on the band's own colour and never covers a section. */}
 				<nav
 					aria-label="Settings"
-					className="flex flex-none flex-col gap-4 bg-background px-3 pt-5 pb-3 max-[720px]:flex-row max-[720px]:items-center max-[720px]:gap-1 max-[720px]:overflow-x-auto max-[720px]:pt-3 max-[720px]:pr-14 min-[721px]:m-2 min-[721px]:mr-0 min-[721px]:w-56 min-[721px]:rim min-[721px]:rounded-card min-[721px]:px-2"
+					className="flex flex-none flex-col gap-4 bg-background px-3 pt-5 pb-3 max-[720px]:pt-3 max-[720px]:pr-14 min-[721px]:m-2 min-[721px]:mr-0 min-[721px]:w-56 min-[721px]:rim min-[721px]:rounded-card min-[721px]:px-2"
 				>
 					<div className="px-2.5 max-[720px]:hidden">
 						<DialogTitle className="text-title">Settings</DialogTitle>
@@ -112,43 +124,46 @@ export function SettingsDialog({
 							{me.org.name}
 						</DialogDescription>
 					</div>
-					{groups(me.org.name).map((group) => (
-						<div
-							key={group.id}
-							className="flex flex-col gap-0.5 max-[720px]:flex-row"
-						>
-							<span className="px-2.5 pb-1 text-meta text-muted-foreground max-[720px]:hidden">
-								{group.title}
-							</span>
-							{group.sections.map((item) => {
-								const built = isSettingsSection(item.id);
-								const current = item.id === section;
-								return (
-									<button
-										key={item.id}
-										type="button"
-										disabled={!built}
-										aria-current={current ? "page" : undefined}
-										title={built ? undefined : "Not built yet"}
-										onClick={() => {
-											if (isSettingsSection(item.id)) onSection(item.id);
-										}}
-										className={cn(
-											"tap-target relative flex h-8 shrink-0 items-center gap-2 rounded-item border-0 bg-transparent px-2.5 text-left text-soft-foreground text-ui transition-[background-color,color] duration-120 ease-finish [&_svg]:text-muted-foreground",
-											built
-												? "cursor-pointer hover:bg-hover hover:text-foreground"
-												: "cursor-not-allowed opacity-55 max-[720px]:hidden",
-											current &&
-												"bg-selected text-foreground hover:bg-selected [&_svg]:text-foreground",
-										)}
-									>
-										<Icon name={item.icon} size={18} strokeWidth={1.8} />
-										{item.label}
-									</button>
-								);
-							})}
-						</div>
-					))}
+					<div className="flex flex-col gap-4 max-[720px]:flex-row max-[720px]:items-center max-[720px]:gap-1 max-[720px]:overflow-x-auto">
+						{groups(me.org.name).map((group) => (
+							<div
+								key={group.id}
+								className="flex flex-col gap-0.5 max-[720px]:shrink-0 max-[720px]:flex-row"
+							>
+								<span className="px-2.5 pb-1 text-meta text-muted-foreground max-[720px]:hidden">
+									{group.title}
+								</span>
+								{group.sections.map((item) => {
+									const built = isSettingsSection(item.id);
+									const current = item.id === section;
+									return (
+										<button
+											key={item.id}
+											ref={current ? openButton : undefined}
+											type="button"
+											disabled={!built}
+											aria-current={current ? "page" : undefined}
+											title={built ? undefined : "Not built yet"}
+											onClick={() => {
+												if (isSettingsSection(item.id)) onSection(item.id);
+											}}
+											className={cn(
+												"tap-target relative flex h-8 shrink-0 items-center gap-2 rounded-item border-0 bg-transparent px-2.5 text-left text-soft-foreground text-ui transition-[background-color,color] duration-120 ease-finish [&_svg]:text-muted-foreground",
+												built
+													? "cursor-pointer hover:bg-hover hover:text-foreground"
+													: "cursor-not-allowed opacity-55 max-[720px]:hidden",
+												current &&
+													"bg-selected text-foreground hover:bg-selected [&_svg]:text-foreground",
+											)}
+										>
+											<Icon name={item.icon} size={18} strokeWidth={1.8} />
+											{item.label}
+										</button>
+									);
+								})}
+							</div>
+						))}
+					</div>
 				</nav>
 				<div className="min-h-0 flex-1 overflow-y-auto px-8 pt-8 pb-10 max-[720px]:px-4 max-[720px]:pt-4">
 					<div className="mx-auto max-w-[760px]">{Page ? <Page /> : null}</div>
