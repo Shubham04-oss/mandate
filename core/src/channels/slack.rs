@@ -650,7 +650,7 @@ const METHODS: &[(&str, bool, bool, bool)] = &[
 ];
 
 // The fields of a guarded method a person sees; `blocks` and friends are walked in full.
-const VISIBLE_FIELDS: &[&str] = &[
+pub const VISIBLE_FIELDS: &[&str] = &[
     "text",
     "markdown_text",
     "blocks",
@@ -843,15 +843,22 @@ pub fn card_blocks(card: &Card) -> (String, Value) {
         "type": "section",
         "text": { "type": "mrkdwn", "text": format!("*{preview}*\n{state}") },
     })];
+    let open = json!({
+        "type": "context",
+        "elements": [{ "type": "mrkdwn", "text": format!("<{}|Open in Mandate to see this request>", card.open_url) }],
+    });
     match &card.detail {
-        Some(d) => blocks.push(json!({
-            "type": "section",
-            "text": { "type": "mrkdwn", "text": format!("`{}`\n{}", escape(&d.tool), escape(&d.args_summary)) },
-        })),
-        None => blocks.push(json!({
-            "type": "context",
-            "elements": [{ "type": "mrkdwn", "text": format!("<{}|Open in Mandate to see this request>", card.open_url) }],
-        })),
+        Some(d) => {
+            blocks.push(json!({
+                "type": "section",
+                "text": { "type": "mrkdwn", "text": format!("`{}`\n{}", escape(&d.tool), escape(&d.args_summary)) },
+            }));
+            // A masked summary hides what the decider approves: the full request is one click away.
+            if d.masked {
+                blocks.push(open);
+            }
+        }
+        None => blocks.push(open),
     }
     if !card.buttons.is_empty() {
         let buttons: Vec<Value> = card
@@ -1493,10 +1500,25 @@ mod tests {
         assert!(s.contains("&lt;!channel&gt;"));
         assert!(s.contains("Open in Mandate"));
         assert!(s.contains("mandate:decide"));
+        // A masked summary keeps the link, so the full request is one click from the buttons.
+        let masked = Card {
+            detail: Some(CardDetail {
+                tool: "web.send".into(),
+                args_summary: r#"{"to":"{EMAIL}"}"#.into(),
+                masked: true,
+            }),
+            ..card.clone()
+        };
+        let s = card_blocks(&masked).1.to_string();
+        assert!(s.contains("web.send"));
+        assert!(s.contains("Open in Mandate"));
+        assert!(s.contains("https://app.example/approvals/1"));
+        assert!(s.contains("mandate:decide"));
         let detailed = Card {
             detail: Some(CardDetail {
                 tool: "web.read_page".into(),
                 args_summary: "a page".into(),
+                masked: false,
             }),
             buttons: vec![],
             state: CardState::Approved {
@@ -1509,6 +1531,7 @@ mod tests {
         assert!(!preview.contains("web.read_page"));
         assert!(blocks.to_string().contains("Approved by Bo on WhatsApp"));
         assert!(!blocks.to_string().contains("actions"));
+        assert!(!blocks.to_string().contains("Open in Mandate"));
     }
 
     #[test]

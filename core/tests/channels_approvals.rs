@@ -541,6 +541,7 @@ async fn every_decider_gets_a_card_on_each_linked_channel_once() {
         .expect("a decider's own card shows the call");
     assert_eq!(detail.tool, "web.submit_form");
     assert!(detail.args_summary.contains("x@y.z"));
+    assert!(!detail.masked);
     // Its buttons are Cy's: they verify for Cy, this approval, and its expiry.
     assert_eq!(card.buttons.len(), 2);
     let now = OffsetDateTime::now_utc().unix_timestamp();
@@ -804,6 +805,8 @@ async fn a_masked_summary_shows_only_the_masked_copy() {
     for (_, card) in all {
         let detail = card.detail.expect("a masked summary is still shown");
         assert_eq!(detail.args_summary, r#"{"to":"{EMAIL}"}"#);
+        // Marked masked, so the card keeps the link to the full request.
+        assert!(detail.masked);
     }
 }
 

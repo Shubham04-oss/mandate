@@ -230,13 +230,11 @@ impl Cards {
             summary.push('…');
         }
         // A masked summary shows only the masked copy.
-        let summary = screen(self.guard.as_ref(), &summary)
-            .await
-            .ok()?
-            .unwrap_or(summary);
+        let masked = screen(self.guard.as_ref(), &summary).await.ok()?;
         Some(CardDetail {
             tool: a.tool.to_string(),
-            args_summary: summary,
+            masked: masked.is_some(),
+            args_summary: masked.unwrap_or(summary),
         })
     }
 
