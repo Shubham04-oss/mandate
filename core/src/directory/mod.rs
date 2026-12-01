@@ -315,6 +315,7 @@ async fn named(
 ) -> Result<Vec<(Kind, String, String)>, StoreError> {
     let first = mention.tokens().next().unwrap_or_default();
     let shown = shown();
+    // The asker's own agents first, so many "Atlas" agents never push theirs past the cap.
     let rows: Vec<(String, String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select n.kind, n.id, {shown} from directory_nodes n \
          left join agents g on n.kind = 'agent' and g.tenant_id = n.tenant_id and g.id = n.id \
@@ -322,7 +323,7 @@ async fn named(
          and (' ' || lower({shown})) like $2 escape '\\' \
          and not (n.kind = 'member' and n.id = $3) \
          and (n.kind <> 'agent' or coalesce(not g.disabled, false)) \
-         order by n.kind, n.id limit {MAX_NAMED}"
+         order by coalesce(g.owner_member = $3, false) desc, n.kind, n.id limit {MAX_NAMED}"
     )))
     .bind(kind.map(Kind::as_str))
     .bind(format!("% {}%", like_escape(first)))
@@ -1050,6 +1051,14 @@ mod tests {
             assert!(Mention::parse(bad).is_none(), "{bad:?}");
         }
         assert!(Mention::parse(&"a".repeat(64)).is_some());
+    }
+
+    #[test]
+    fn the_shown_name_sql_holds_no_quote_from_its_constants() {
+        use crate::api::agents::{DEFAULT_NAME, PLACEHOLDER_NAME};
+        // Both are spliced into SQL as literals, so a quote in either would break the query.
+        assert!(!DEFAULT_NAME.contains('\'') && !PLACEHOLDER_NAME.contains('\''));
+        assert!(shown().contains("then 'Atlas'"));
     }
 
     #[test]
