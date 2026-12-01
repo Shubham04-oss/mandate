@@ -15,8 +15,8 @@ export function documentHost(url: string | null): string | null {
 }
 
 /**
- * A page the agent read, as a compact card after the step that read it: its title and site, and
- * Open, which shows it beside the chat. The card carries no text: the panel asks the core for it.
+ * A page the agent read, as one line after the step that read it: its title and site; a click opens
+ * it as a tab beside the chat. The card carries no text: the panel asks the core for it.
  */
 export function DocumentCard({ document: d }: { document: DocumentRef }) {
 	const navigate = useNavigate();
@@ -30,27 +30,31 @@ export function DocumentCard({ document: d }: { document: DocumentRef }) {
 			}),
 		});
 	return (
+		// one quiet line under its step: the page's title, its site, and where it opens
 		<button
 			type="button"
 			onClick={open}
 			aria-label={`Open ${d.title || "the page"} beside the chat`}
-			className="rim group flex w-full max-w-[420px] cursor-pointer items-center gap-3 rounded-[14px] border-0 bg-background px-3 py-2.5 text-left transition-colors duration-150 hover:bg-hover"
+			className="rim group flex h-9 w-full max-w-[420px] cursor-pointer items-center gap-2.5 rounded-[11px] border-0 bg-background px-3 text-left text-[13px] transition-colors duration-150 hover:bg-hover"
 		>
-			<span className="grid size-8 flex-none place-items-center rounded-[9px] bg-selected text-soft-foreground shadow-[inset_0_0_0_0.5px_var(--border-quiet)]">
-				<Icon name="globe" size={16} />
-			</span>
-			<span className="flex min-w-0 flex-1 flex-col">
-				<span className="truncate font-medium text-[13px] text-foreground">
+			<Icon
+				name="globe"
+				size={14}
+				className="flex-none text-muted-foreground"
+			/>
+			<span className="min-w-0 flex-1 truncate">
+				<span className="text-foreground">
 					{d.title || host || "A web page"}
 				</span>
-				<span className="truncate text-[11.5px] text-muted-foreground">
-					{host ? `${host} · read by your agent` : "Read by your agent"}
-				</span>
+				{host && d.title ? (
+					<span className="text-muted-foreground"> · {host}</span>
+				) : null}
 			</span>
-			<span className="flex flex-none items-center gap-1 text-[12px] text-muted-foreground group-hover:text-foreground">
-				Open
-				<Icon name="chevron-right" size={12} />
-			</span>
+			<Icon
+				name="chevron-right"
+				size={13}
+				className="flex-none text-muted-foreground transition-colors duration-150 group-hover:text-foreground"
+			/>
 		</button>
 	);
 }

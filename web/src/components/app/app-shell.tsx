@@ -16,7 +16,7 @@ import {
 } from "#/components/agent/chat-activity.tsx";
 import {
 	AgentPanel,
-	BrowserTabs,
+	PanelTabs,
 	useBrowserSessions,
 } from "#/components/agent/panels.tsx";
 import {
@@ -63,6 +63,8 @@ import {
 	type ToolApp,
 } from "#/lib/api/index.ts";
 import {
+	browserIds,
+	frontTab,
 	openBrowser,
 	type Panel,
 	type PanelSearch,
@@ -264,6 +266,23 @@ function PageTitle({
 }
 
 /**
+ * What a right-sidebar tool does when clicked. Browser brings the agent's browser to the front,
+ * adding it as a tab, and closes the tabs only when a browser is already in front; any other tool
+ * opens its panel, or closes it when it's the one showing.
+ */
+export function railClick(
+	search: PanelSearch,
+	panel: Panel,
+	known: string[],
+): PanelSearch {
+	if (panel !== "browser") return togglePanel(search, panel);
+	if (search.panel === "browser" && frontTab(search)?.kind !== "document")
+		return togglePanel(search, panel);
+	const browser = known[0] ?? browserIds(search)[0];
+	return openBrowser(search, known, browser);
+}
+
+/**
  * The right sidebar on every page, the left one's mirror: the same widths, rows and look, with the
  * agent's tools for this chat instead of places. Only one of the two is open at a time.
  */
@@ -361,14 +380,7 @@ function ToolsRail({
 						item={{
 							...t,
 							active: search.panel === t.panel,
-							onClick: () =>
-								onSearch(
-									search.panel === t.panel
-										? togglePanel(search, t.panel)
-										: t.panel === "browser"
-											? openBrowser(search, known)
-											: togglePanel(search, t.panel),
-								),
+							onClick: () => onSearch(railClick(search, t.panel, known)),
 						}}
 					/>
 				))}
@@ -686,7 +698,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 				? openBrowser({}, [browserId], browserId)
 				: {};
 	const tabs = useBrowserSessions(
-		panel === "browser" ? (search.tabs ?? []) : [],
+		panel === "browser" ? browserIds(search) : [],
 	);
 	const toggleSidebar = () => {
 		writePref(leftPref, !expanded);
@@ -789,14 +801,14 @@ export function AppShell({ children }: { children: ReactNode }) {
 									<PageTitle title={title} chat={inChat} slot={setSlot} />
 								</div>
 								{panel === "browser" ? (
-									<BrowserTabs
+									<PanelTabs
 										search={search}
 										sessions={tabs.sessions}
 										onChange={setPanel}
 									/>
 								) : (
 									<span className="flex h-full items-center px-3 font-semibold text-[13px] text-soft-foreground">
-										{panel === "document" ? "Document" : "Apps"}
+										Apps
 									</span>
 								)}
 							</div>

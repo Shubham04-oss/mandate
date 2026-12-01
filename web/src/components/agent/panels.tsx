@@ -14,7 +14,13 @@ import {
 	type DocumentFull,
 	type ToolApp,
 } from "#/lib/api/index.ts";
-import { closeTab, type PanelSearch } from "#/lib/panels.ts";
+import {
+	closeAll,
+	closeTab,
+	frontTab,
+	type PanelSearch,
+	parseTab,
+} from "#/lib/panels.ts";
 
 /** How often open tabs check whether the agent closed or handed over their browser. */
 const REFRESH_MS = 10_000;
@@ -55,7 +61,7 @@ export function useBrowserSessions(ids: string[]): {
 	return { sessions, reload };
 }
 
-/** The open panel beside the chat; the right sidebar chose it, the address keeps it. */
+/** The open panel beside the chat; the right sidebar or a card chose it, the address keeps it. */
 export function AgentPanel({
 	search,
 	sessions,
@@ -67,46 +73,37 @@ export function AgentPanel({
 	reload: () => void;
 	onClose: () => void;
 }) {
+	const front = frontTab(search);
 	return (
 		<section
-			aria-label={
-				search.panel === "browser"
-					? "Browser"
-					: search.panel === "document"
-						? "Document"
-						: "Apps"
-			}
+			aria-label={search.panel === "browser" ? "Tabs" : "Apps"}
 			className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto border-[var(--border-quiet)] border-l"
 		>
-			{search.panel === "browser" ? (
-				<BrowserPanel search={search} sessions={sessions} reload={reload} />
-			) : search.panel === "document" && search.doc ? (
-				<DocumentPanel key={search.doc} id={search.doc} />
-			) : (
+			{search.panel !== "browser" ? (
 				<AppsPanel onClose={onClose} />
+			) : !front ? (
+				<Empty icon="browser" title="Nothing open beside the chat">
+					Your agent's browser and the pages it reads open here as tabs.
+				</Empty>
+			) : front.kind === "document" ? (
+				<DocumentPanel key={front.id} id={front.id} />
+			) : (
+				<BrowserPanel id={front.id} sessions={sessions} reload={reload} />
 			)}
 		</section>
 	);
 }
 
 function BrowserPanel({
-	search,
+	id,
 	sessions,
 	reload,
 }: {
-	search: PanelSearch;
+	id: string;
 	sessions: Sessions;
 	reload: () => void;
 }) {
-	const tab = search.tab;
-	const session = tab ? sessions[tab] : undefined;
-	if (!tab)
-		return (
-			<Empty icon="browser" title="No browser open in this chat yet">
-				When your agent opens a page in its browser, or asks you to step in, it
-				opens here as a tab.
-			</Empty>
-		);
+	const session = sessions[id];
 	if (session === "gone")
 		return (
 			<Empty icon="browser" title="This browser isn't yours to see">
@@ -122,13 +119,36 @@ function BrowserPanel({
 		);
 	return (
 		<BrowserPage
-			key={tab}
-			id={tab}
+			key={id}
+			id={id}
 			session={session}
 			embedded
 			onChange={reload}
 		/>
 	);
+}
+
+/**
+ * Titles of documents already opened, so their tabs are named without fetching each page again.
+ * ponytail: kept for the page's life only; a tab restored from the address names itself once its
+ * document loads in front.
+ */
+const titles = new Map<string, string>();
+const titleListeners = new Set<() => void>();
+function rememberTitle(id: string, title: string) {
+	titles.set(id, title);
+	for (const fn of titleListeners) fn();
+}
+function useTitles() {
+	const [, bump] = useState(0);
+	useEffect(() => {
+		const fn = () => bump((n) => n + 1);
+		titleListeners.add(fn);
+		return () => {
+			titleListeners.delete(fn);
+		};
+	}, []);
+	return titles;
 }
 
 /** A file name from a document's title: safe characters only, never empty. */
@@ -157,6 +177,7 @@ function DocumentPanel({ id }: { id: string }) {
 		let live = true;
 		api.documents.get(id).then(
 			(d) => {
+				rememberTitle(id, d.title || "A web page");
 				if (live) setDoc(d);
 			},
 			(e) => {
@@ -204,41 +225,42 @@ function DocumentPanel({ id }: { id: string }) {
 	};
 	return (
 		<div className="flex min-h-0 flex-col">
-			<header className="sticky top-0 z-10 flex flex-wrap items-center gap-x-3 gap-y-2 border-[var(--border-quiet)] border-b bg-canvas px-4 py-3">
+			<header className="sticky top-0 z-10 flex items-center gap-3 border-[var(--border-quiet)] border-b bg-canvas px-4 py-2.5">
 				<div className="flex min-w-0 flex-1 flex-col">
-					<h2 className="m-0 truncate font-semibold text-[14px]">
+					<h2 className="m-0 truncate font-semibold text-[13px]">
 						{doc.title || "A web page"}
 					</h2>
-					<span className="truncate text-[11.5px] text-muted-foreground">
+					<span className="truncate text-[12px] text-muted-foreground">
 						{documentHost(doc.url) ?? "Read by your agent"}
 					</span>
 				</div>
-				<div className="flex flex-none items-center gap-1.5">
-					<Button
-						size="sm"
-						variant="ghost"
+				<div className="flex flex-none items-center gap-0.5">
+					<ToolbarButton
+						label={copied ? "Copied" : "Copy text"}
+						icon={copied ? "check" : "copy"}
 						onClick={() =>
 							navigator.clipboard.writeText(doc.text).then(
 								() => setCopied(true),
 								() => {},
 							)
 						}
-					>
-						<Icon name={copied ? "check" : "copy"} size={13} />
-						{copied ? "Copied" : "Copy"}
-					</Button>
-					<Button size="sm" variant="ghost" onClick={download}>
-						Download
-					</Button>
+					/>
+					<ToolbarButton
+						label="Download as text"
+						icon="arrow-right"
+						iconClass="rotate-90"
+						onClick={download}
+					/>
 					{original ? (
 						<a
 							href={original}
 							target="_blank"
 							rel="noopener noreferrer nofollow"
-							className="flex h-[30px] items-center gap-1 rounded-full px-3 text-[12px] text-soft-foreground no-underline hover:bg-hover hover:text-foreground"
+							aria-label="Open the original page"
+							title="Open the original page"
+							className="grid size-8 place-items-center rounded-full text-muted-foreground no-underline transition-colors duration-150 hover:bg-hover hover:text-foreground"
 						>
-							Open original
-							<Icon name="arrow-right" size={12} />
+							<Icon name="link" size={15} />
 						</a>
 					) : null}
 					<output className="sr-only">
@@ -251,6 +273,31 @@ function DocumentPanel({ id }: { id: string }) {
 				<div className="max-w-[68ch]">{doc.text}</div>
 			</div>
 		</div>
+	);
+}
+
+/** A quiet icon button for a panel's toolbar; its words show on hover and to screen readers. */
+function ToolbarButton({
+	label,
+	icon,
+	iconClass,
+	onClick,
+}: {
+	label: string;
+	icon: "copy" | "check" | "arrow-right";
+	iconClass?: string;
+	onClick: () => void;
+}) {
+	return (
+		<button
+			type="button"
+			aria-label={label}
+			title={label}
+			onClick={onClick}
+			className="grid size-8 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted-foreground transition-colors duration-150 hover:bg-hover hover:text-foreground"
+		>
+			<Icon name={icon} size={15} className={iconClass} />
+		</button>
 	);
 }
 
@@ -401,10 +448,11 @@ function Empty({
 }
 
 /**
- * The browser's tabs, in the header where a browser keeps them: one per open browser, its site
- * and who's driving, chosen with a click and closed with ×. Closing a tab only hides it here.
+ * The tabs beside the chat, in the header where a browser keeps them: the agent's browsers and the
+ * pages it read, each chosen with a click and closed with ×, and one × at the end that closes them
+ * all. Closing a tab only takes it off the strip; nothing the agent has is stopped.
  */
-export function BrowserTabs({
+export function PanelTabs({
 	search,
 	sessions,
 	onChange,
@@ -413,62 +461,83 @@ export function BrowserTabs({
 	sessions: Sessions;
 	onChange: (next: PanelSearch) => void;
 }) {
-	const tabs = search.tabs ?? [];
+	const named = useTitles();
+	const keys = search.tabs ?? [];
 	return (
-		<div
-			role="tablist"
-			aria-label="Browser tabs"
-			className="flex h-full min-w-0 items-end gap-1 overflow-x-auto px-1"
-		>
-			{tabs.map((id) => {
-				const s = sessions[id];
-				const front = id === search.tab;
-				const name =
-					s === "gone"
-						? "Not available"
-						: s
-							? (s.host ?? "Browser")
-							: "Loading…";
-				return (
-					<div
-						key={id}
-						className={`group flex h-9 max-w-[220px] flex-none items-center gap-1.5 rounded-t-[10px] pr-1 pl-2.5 text-[12.5px] ${front ? "bg-canvas text-foreground" : "text-soft-foreground hover:bg-hover"}`}
-					>
-						<button
-							type="button"
-							role="tab"
-							aria-selected={front}
-							onClick={() => onChange({ ...search, panel: "browser", tab: id })}
-							className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-inherit"
+		<div className="flex h-full min-w-0 flex-1 items-end gap-1">
+			<div
+				role="tablist"
+				aria-label="Tabs beside the chat"
+				className="flex h-full min-w-0 items-end gap-1 overflow-x-auto px-1"
+			>
+				{keys.map((key) => {
+					const tab = parseTab(key);
+					if (!tab) return null;
+					const front = key === search.tab;
+					const s = tab.kind === "browser" ? sessions[tab.id] : undefined;
+					const name =
+						tab.kind === "document"
+							? (named.get(tab.id) ?? "Document")
+							: s === "gone"
+								? "Not available"
+								: s
+									? (s.host ?? "Browser")
+									: "Browser";
+					return (
+						<div
+							key={key}
+							className={`flex h-9 w-[180px] min-w-[120px] flex-shrink items-center gap-2 rounded-t-[10px] pr-1 pl-3 text-[13px] transition-colors duration-150 ${front ? "bg-canvas text-foreground" : "text-muted-foreground hover:bg-hover hover:text-soft-foreground"}`}
 						>
-							{s && s !== "gone" ? (
-								<StatusMark
-									mark={
-										s.state === "closed"
-											? "done"
-											: s.state === "human"
-												? "needs-you"
-												: "working"
-									}
-									size={12}
-									className="flex-none"
-								/>
-							) : (
-								<Icon name="browser" size={13} className="flex-none" />
-							)}
-							<span className="truncate">{name}</span>
-						</button>
-						<button
-							type="button"
-							aria-label={`Close ${name}`}
-							onClick={() => onChange(closeTab(search, id))}
-							className="grid size-5 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted-foreground hover:bg-active hover:text-foreground"
-						>
-							<Icon name="cross-circle" size={13} />
-						</button>
-					</div>
-				);
-			})}
+							<button
+								type="button"
+								role="tab"
+								aria-selected={front}
+								title={name}
+								onClick={() =>
+									onChange({ ...search, panel: "browser", tab: key })
+								}
+								className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-inherit"
+							>
+								{tab.kind === "browser" &&
+								s &&
+								s !== "gone" &&
+								s.state !== "closed" ? (
+									<StatusMark
+										mark={s.state === "human" ? "needs-you" : "working"}
+										size={13}
+										className="flex-none"
+									/>
+								) : (
+									<Icon
+										name={tab.kind === "document" ? "copy" : "browser"}
+										size={14}
+										className="flex-none"
+									/>
+								)}
+								<span className="truncate">{name}</span>
+							</button>
+							<button
+								type="button"
+								aria-label={`Close ${name}`}
+								title="Close tab"
+								onClick={() => onChange(closeTab(search, key))}
+								className="grid size-6 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted-foreground transition-colors duration-150 hover:bg-active hover:text-foreground"
+							>
+								<Icon name="close" size={13} />
+							</button>
+						</div>
+					);
+				})}
+			</div>
+			<button
+				type="button"
+				aria-label="Close all tabs"
+				title="Close all tabs"
+				onClick={() => onChange(closeAll(search))}
+				className="mb-1.5 grid size-7 flex-none cursor-pointer place-items-center self-end rounded-full border-0 bg-transparent text-muted-foreground transition-colors duration-150 hover:bg-hover hover:text-foreground"
+			>
+				<Icon name="close" size={14} />
+			</button>
 		</div>
 	);
 }
