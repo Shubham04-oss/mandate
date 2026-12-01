@@ -173,6 +173,9 @@ export type Channel = {
 	installation?: { id: string; agent: string | null };
 };
 
+/** The channels a person links by phone, with a code the core texts them. */
+export type PhoneKind = Exclude<Channel["kind"], "slack">;
+
 /** A browser session the agent opened (core/src/api/browser.rs): it drives, or you do. */
 export type BrowserSession = {
 	state: "open" | "human" | "closed";
@@ -422,6 +425,13 @@ export type ErrorCode =
 	| "internal"
 	// Apps aren't set up, or Composio could not be reached (core/src/api/tools.rs).
 	| "unavailable"
+	// Channels and phone links (core/src/channels/identity.rs, twilio.rs).
+	| "not_installed"
+	| "installed"
+	| "wrong_code"
+	| "taken"
+	| "daily_limit"
+	| "phone_locked"
 	// A reply from the web to another channel's conversation; continuing it to a channel that isn't
 	// built yet (core/src/api/conversations.rs).
 	| "other_channel"
@@ -445,6 +455,12 @@ const contractCodes = new Set<string>([
 	"conflict",
 	"internal",
 	"unavailable",
+	"not_installed",
+	"installed",
+	"wrong_code",
+	"taken",
+	"daily_limit",
+	"phone_locked",
 	"other_channel",
 	"handoff_unavailable",
 ]);
@@ -817,6 +833,20 @@ export const api = {
 			call<{ url: string }>("POST", "/v1/channels/slack/install"),
 		/** Slack's sign-in page that links your Slack account; 409 `not_installed` before install. */
 		linkSlack: () => call<{ url: string }>("POST", "/v1/channels/slack/link"),
+		/** Admins: turns WhatsApp or SMS on for the org; 409 `installed` when it's on already. */
+		enable: (kind: PhoneKind) =>
+			call<{ installation: string }>("POST", `/v1/channels/${kind}/enable`),
+		/** Texts a 6-digit code to the phone; 404 where the core has no such channel. */
+		linkPhone: (kind: PhoneKind, phone: string) =>
+			call<{ pending: string }>("POST", `/v1/channels/${kind}/link`, {
+				phone,
+			}),
+		/** The code proves the phone, which links it; 400 `wrong_code` for a wrong or expired one. */
+		verifyPhone: (kind: PhoneKind, pending: string, code: string) =>
+			call<void>("POST", `/v1/channels/${kind}/link/verify`, {
+				pending,
+				code,
+			}),
 		unlink: (kind: Channel["kind"]) =>
 			call<void>("DELETE", `/v1/channels/identities/${kind}`),
 		/** Admins: turns the channel off for everyone. */
