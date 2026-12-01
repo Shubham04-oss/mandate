@@ -34,7 +34,12 @@ import {
 	type ToolAppPage,
 } from "#/lib/api/index.ts";
 import { errorText } from "#/lib/errors.ts";
-import { actionColumns, logoUrl, toggled } from "#/lib/grants.ts";
+import {
+	actionColumns,
+	logoUrl,
+	toggled,
+	unaskedSummary,
+} from "#/lib/grants.ts";
 import { scrollBehavior } from "#/lib/preferences.ts";
 
 /** How many actions a column shows before "Show all". */
@@ -425,6 +430,8 @@ function AppPanel({
 	const connection = mode === "org" ? detail.org_connection : detail.connection;
 	const mayConnect = mode === "member" || (mode === "org" && admin);
 	const divider = "border-border border-t px-4 py-4";
+	// What the core holds, so the summary lines match the ticks below them.
+	const unasked = unaskedSummary(detail.actions, detail.allowed);
 
 	return (
 		<section
@@ -552,8 +559,10 @@ function AppPanel({
 							<span className="text-meta text-muted-foreground">
 								{connection
 									? mode === "org"
-										? "Agents with a grant use this account."
-										: "Your own agent can use it, asking each time."
+										? `Agents with a grant use this account.${unasked ? ` ${unasked}` : ""}`
+										: unasked
+											? `Your own agent can use it. ${unasked}`
+											: "Your own agent can use it, asking each time."
 									: mayConnect
 										? `You'll sign in to ${app.name} on a Composio page.`
 										: "An admin connects the shared account."}
@@ -618,8 +627,8 @@ function AppPanel({
 					<b className="font-label text-foreground text-ui">Who can use it</b>
 					<p className="m-0 mt-0.5 text-meta text-muted-foreground">
 						{mode === "member"
-							? `Each member's own agent can use their own ${app.name}, asking each time. Team bots and other agents need a grant.`
-							: `Every agent needs a grant to use the shared ${app.name} account.`}
+							? `Each member's own agent can use their own ${app.name}${unasked ? `. ${unasked}` : ", asking each time."} Team bots and other agents need a grant.`
+							: `Every agent needs a grant to use the shared ${app.name} account.${unasked ? ` ${unasked}` : ""}`}
 						{admin ? "" : " Ask an admin if a team bot needs it too."}
 					</p>
 					{admin ? whoCanUse(detail) : null}
