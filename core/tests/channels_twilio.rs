@@ -199,13 +199,27 @@ async fn set_day(key: &str, count: i32) {
         .unwrap()
         .midnight()
         .assume_utc();
+    set_count(key, end, count).await;
+}
+
+/// Sets `key`'s count for this clock minute and the next, as `ratelimit::hit` windows it, so a
+/// minute boundary passing mid-test finds the same count (ORY-140).
+async fn set_minute(key: &str, count: i32) {
+    let t = OffsetDateTime::now_utc().unix_timestamp();
+    let start = t - t.rem_euclid(60);
+    for w in [start, start + 60] {
+        set_count(key, OffsetDateTime::from_unix_timestamp(w).unwrap(), count).await;
+    }
+}
+
+async fn set_count(key: &str, window_start: OffsetDateTime, count: i32) {
     let digest: [u8; 32] = Sha256::digest(key.as_bytes()).into();
     sqlx::query(
         "insert into rate_limits (key, window_start, count) values ($1, $2, $3) \
          on conflict (key, window_start) do update set count = excluded.count",
     )
     .bind(digest.as_slice())
-    .bind(end)
+    .bind(window_start)
     .bind(count)
     .execute(&common::admin_pool().await)
     .await
@@ -918,8 +932,12 @@ async fn five_wrong_tries_spend_a_code_and_sends_are_rate_limited() {
         verify(&e, "bob", "whatsapp", &pending, &code).await.0,
         StatusCode::BAD_REQUEST
     );
-    // Two sends a minute per member; the third waits.
+    // Two sends a minute per member; the third waits. Counts are set, not sent, before each check,
+    // so a minute boundary passing mid-test can't reset them.
+    let bob = format!("phone-link:{}:bob", e.t);
+    set_minute(&bob, 1).await;
     start_link(&e, "bob", "whatsapp", &new_phone()).await;
+    set_minute(&bob, 2).await;
     let (status, v) = call(
         &e,
         "POST",
@@ -932,8 +950,10 @@ async fn five_wrong_tries_spend_a_code_and_sends_are_rate_limited() {
     // And two a minute per phone, whoever asks.
     add_member(&e.s, &e.t, "dee", "Dee", false).await;
     let phone = new_phone();
+    let to = format!("phone-link-to:{phone}");
+    set_minute(&to, 1).await;
     start_link(&e, "ann", "whatsapp", &phone).await;
-    start_link(&e, "ann", "whatsapp", &phone).await;
+    set_minute(&to, 2).await;
     let (status, _) = call(
         &e,
         "POST",
