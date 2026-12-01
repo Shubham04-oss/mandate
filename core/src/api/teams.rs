@@ -225,8 +225,8 @@ struct NewTeam {
     name: String,
 }
 
-/// `POST /v1/org/teams`: 201 with the new, empty team. Org owners and admins only; 409 if
-/// another team made in Mandate has the name (any case).
+/// `POST /v1/org/teams`: 201 with the new team, its creator in it as a team admin. Org owners and
+/// admins only; 409 if another team made in Mandate has the name (any case).
 #[tracing::instrument(name = "teams.create", skip_all, fields(member = %session.member, team = tracing::field::Empty))]
 async fn create(
     State(s): State<Arc<ApiState>>,
@@ -243,6 +243,21 @@ async fn create(
         .await
         .map_err(team_error)?;
     tracing::Span::current().record("team", id.as_str());
+    // The creator joins as a hand add would, so they see and manage its bots from the start.
+    let team = teams::lock(&mut tx, &id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    let creator = &session.member;
+    teams::add_member(
+        &mut tx,
+        &team,
+        creator,
+        TeamRole::Admin,
+        false,
+        actor(&session),
+    )
+    .await
+    .map_err(team_error)?;
     let v = detail_view(&mut tx, &session, &id).await?;
     tx.commit().await.map_err(StoreError::from)?;
     Ok((StatusCode::CREATED, Json(v)).into_response())

@@ -77,9 +77,11 @@
 - **Who manages a team** is read from the database in the request's transaction, never from the
   session: org owners and admins manage every team, and only they create or delete one; a team
   admin (a Mandate role on `team_members`) renames their own team, adds and removes its members,
-  and sets its admins, approvers and approvals rule. Members get 403. An org admin demoted in
-  WorkOS keeps these rights until the session re-check follows the role (at most 5 minutes, or 1
-  hour while WorkOS is down), as for every admin route.
+  and sets its admins, approvers and approvals rule. Whoever creates a team joins it as a team
+  admin in the same transaction (ORY-198), so they keep managing it if they stop being an org
+  admin, until they are removed from it like any other member. Members get 403. An org admin
+  demoted in WorkOS keeps these rights until the session re-check follows the role (at most 5
+  minutes, or 1 hour while WorkOS is down), as for every admin route.
 - **Directory teams** keep their name and members in the directory: changing either here answers
   409. Their admins, approvers and approvals rule are Mandate's. The directory sync never takes
   over or deletes a team made in Mandate, even if a group's id maps to the same team id.
