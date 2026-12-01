@@ -82,3 +82,8 @@ export function SettingRow({
 		</li>
 	);
 }
+
+/** A page's whole state in one quiet line: loading, not set up, couldn't load. */
+export function Quiet({ children }: { children: ReactNode }) {
+	return <p className="m-0 text-[13px] text-muted-foreground">{children}</p>;
+}
