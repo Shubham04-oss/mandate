@@ -1334,9 +1334,25 @@ async fn an_org_trigger_needs_an_admin_and_an_agent_and_unticking_its_type_ends_
     assert_eq!(fake.deleted_triggers.lock().unwrap().len(), 1);
 }
 
+/// Masks a six-digit code the way the guardrail does (ORY-143); passes anything else.
+struct MaskCodes;
+
+#[async_trait]
+impl Guard for MaskCodes {
+    async fn check(&self, text: &str) -> Result<Verdict, GuardError> {
+        Ok(match text.replace("482913", "{PIN}") {
+            masked if masked != text => Verdict::Mask(masked),
+            _ => Verdict::Pass,
+        })
+    }
+}
+
 fn mcp_with_skills(store: &Store, fake: &Arc<Fake>) -> axum::Router {
-    let c = Composio::new(fake.clone(), store.clone())
-        .with_screens(Arc::new(Pass(true)), Arc::new(Pass(true)));
+    mcp_with_skills_guarded(store, fake, Arc::new(Pass(true)))
+}
+
+fn mcp_with_skills_guarded(store: &Store, fake: &Arc<Fake>, guard: Arc<dyn Guard>) -> axum::Router {
+    let c = Composio::new(fake.clone(), store.clone()).with_screens(Arc::new(Pass(true)), guard);
     router(Arc::new(AppState {
         store: store.clone(),
         policy: policy(),
@@ -1393,6 +1409,30 @@ async fn skills_find_needs_a_connection_and_names_only_our_own_tools() {
         fake.searched.lock().unwrap()[0],
         ("triage my inbox".to_owned(), vec!["gmail".to_owned()])
     );
+}
+
+#[tokio::test]
+#[ignore]
+async fn skills_find_sends_composio_only_the_masked_use_case() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let fake = Arc::new(Fake::default());
+    let app = mcp_with_skills_guarded(&s, &fake, Arc::new(MaskCodes));
+    let ann = token(&t, "ann", "ann-bot");
+    enable(&t, "member").await;
+    connected(&t, "member", Some("ann"), "ca_ann").await;
+    let out = rpc(
+        &app,
+        &ann,
+        "tools/call",
+        json!({ "name": "skills.find", "arguments": { "use_case": "sign in with code 482913" } }),
+    )
+    .await;
+    assert_ne!(out["result"]["isError"], true, "{out}");
+    // The guard masked the code: only its copy leaves for Composio, never the original.
+    let searched = fake.searched.lock().unwrap();
+    assert_eq!(searched.len(), 1);
+    assert_eq!(searched[0].0, "sign in with code {PIN}");
 }
 
 #[tokio::test]
