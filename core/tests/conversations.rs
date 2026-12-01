@@ -17,12 +17,13 @@ use mandate::api::approvals::{Decision, decide_approval};
 use mandate::api::conversations::{Conversations, Internal, Resume, registry_routes, routes};
 use mandate::api::{self, ApiState};
 use mandate::assertion::{self, Assertion};
+use mandate::documents::{Documents, Read};
 use mandate::eve::{EveClient, EveSessionId, Record};
 use mandate::events::consume::Outcome;
 use mandate::events::sign::{Keyring, Signer};
 use mandate::events::{Envelope, EventType, Source, consumer};
 use mandate::guard::{Guard, GuardError, NOTICE, Verdict};
-use mandate::ids::{AgentId, MemberId, TenantId};
+use mandate::ids::{AgentId, MemberId, TenantId, ToolId};
 use mandate::mcp::AppState;
 use mandate::policy::Policy;
 use mandate::schedules::run::{StartError, WebRuns};
@@ -1978,6 +1979,73 @@ async fn browser_steps_name_their_session_only_for_its_opener() {
             step("web.read_page", "requested", None),
             step("web.read_page", "completed", None),
         ]
+    );
+}
+
+/// A page the agent read in Ann's call shows as a card right after its settled step, to Ann
+/// alone: another participant in the thread reads no title or address of it (ORY-158).
+#[tokio::test]
+#[ignore]
+async fn a_settled_read_shows_its_document_card_to_its_reader_only() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let id = start(&h, &t, "hello").await;
+    let conversation = Uuid::parse_str(&id).unwrap();
+    took_part(&t, conversation, "bob").await;
+    let args = json!({ "url": "https://docs.test/refunds" });
+    // What `web.read_page` records when eve's MCP call runs in Ann's turn.
+    let ann = Assertion {
+        tenant: t.clone(),
+        member: Some(MemberId::parse("ann").unwrap()),
+        agent: AgentId::parse("ann-op").unwrap(),
+        space: None,
+        principal: None,
+        run: None,
+        conversation: Some(conversation),
+        thread: None,
+        body: None,
+        purpose: None,
+        expires_at: 0,
+    };
+    let read = Read {
+        title: "Refund policy",
+        url: Some("https://docs.test/refunds"),
+        body: "Yearly plans: 30 days.",
+    };
+    Documents {
+        store: h.store.clone(),
+    }
+    .record(&ann, &ToolId::parse("web.read_page").unwrap(), &args, &read)
+    .await;
+    h.fake.push(fact_line(json!([
+        { "type": "turn.started", "data": { "turnId": "turn_0" } },
+        { "type": "call.requested", "data": { "callId": "call_1",
+            "capability": { "kind": "tool", "name": "mandate__web.read_page" }, "input": args } },
+        { "type": "call.settled", "data": { "callId": "call_1", "outcome": "completed" } },
+        { "type": "turn.settled", "data": { "turnId": "turn_0", "outcome": "completed" } }
+    ])));
+    h.settle(&t, &id).await;
+    let kinds = |got: &[Sse]| got.iter().map(|e| e.event.clone()).collect::<Vec<_>>();
+
+    let got = read_sse(&h.app(&t, "ann").await, &id, None, 5).await;
+    assert_eq!(
+        kinds(&got),
+        vec!["message", "tool", "tool", "document", "done"]
+    );
+    let doc = &got[3].data["document"];
+    assert_eq!(doc["title"], "Refund policy");
+    assert_eq!(doc["url"], "https://docs.test/refunds");
+    assert_eq!(doc["call"], "call_1");
+    assert!(doc.get("text").is_none());
+
+    // Bob takes part in the thread, but the page was Ann's read: no card, no title, no address.
+    let got = read_sse(&h.app(&t, "bob").await, &id, None, 4).await;
+    assert_eq!(kinds(&got), vec!["message", "tool", "tool", "done"]);
+    let text = serde_json::to_string(&got.iter().map(|e| &e.data).collect::<Vec<_>>()).unwrap();
+    assert!(
+        !text.contains("Refund") && !text.contains("refunds"),
+        "{text}"
     );
 }
 
