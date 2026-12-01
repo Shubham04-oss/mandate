@@ -153,21 +153,33 @@ async fn approvals(
     me: &MemberId,
     now: OffsetDateTime,
 ) -> Result<Vec<Item>, StoreError> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "select a.id, a.agent, a.tool, a.requested_at, a.expires_at, a.approved_by, a.denied_by, \
-         a.used_at, a.expired_at, coalesce(a.approved_at, a.denied_at) as decided_at, \
-         {MAY_DECIDE} as may_decide from approvals a \
-         where a.tenant_id = current_setting('mandate.tenant', true) \
-         and (a.requested_by = $2 or {MAY_DECIDE}) \
-         and (({PENDING} and a.expires_at > $1) \
-           or coalesce(a.approved_at, a.denied_at, a.used_at, a.expired_at, a.expires_at) > $1 - $3::interval) \
-         order by a.requested_at desc, a.id desc limit {PER_SOURCE}"
-    )))
-    .bind(now)
-    .bind(me.as_str())
-    .bind(pg_interval(DONE_FOR))
-    .fetch_all(&mut **tx)
-    .await?;
+    // Open and settled are read apart, each with its own limit, so settled ones never crowd out
+    // what still waits on a decision; a settled one counts from its latest settling time.
+    let open = format!("{PENDING} and a.expires_at > $1");
+    let closed = format!(
+        "not ({PENDING} and a.expires_at > $1) and greatest(a.approved_at, a.denied_at, \
+         a.used_at, a.expired_at, case when a.expires_at <= $1 then a.expires_at end) \
+         > $1 - $3::interval"
+    );
+    let mut rows = Vec::new();
+    for filter in [open, closed] {
+        rows.extend(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "select a.id, a.agent, a.tool, a.requested_at, a.expires_at, a.approved_by, \
+                 a.denied_by, a.used_at, a.expired_at, \
+                 coalesce(a.approved_at, a.denied_at) as decided_at, \
+                 {MAY_DECIDE} as may_decide from approvals a \
+                 where a.tenant_id = current_setting('mandate.tenant', true) \
+                 and (a.requested_by = $2 or {MAY_DECIDE}) and {filter} \
+                 order by a.requested_at desc, a.id desc limit {PER_SOURCE}"
+            )))
+            .bind(now)
+            .bind(me.as_str())
+            .bind(pg_interval(DONE_FOR))
+            .fetch_all(&mut **tx)
+            .await?,
+        );
+    }
     let mut out = Vec::with_capacity(rows.len());
     for r in &rows {
         let state = state_of(r, now)?;
@@ -183,16 +195,14 @@ async fn approvals(
             Tab::Fyi => format!("Waiting for an approver: {tool}"),
             Tab::Done => format!("{tool} {}", state.as_str()),
         };
-        let resolution = (tab == Tab::Done).then(|| {
-            let at = match state {
-                ApprovalState::Expired => Some(expires_at),
-                _ => r.try_get("decided_at").ok().flatten(),
-            };
-            Resolution {
-                how: state.as_str(),
-                by: decided_by,
-                at,
-            }
+        let at = match state {
+            ApprovalState::Expired => Some(expires_at),
+            _ => r.try_get("decided_at")?,
+        };
+        let resolution = (tab == Tab::Done).then_some(Resolution {
+            how: state.as_str(),
+            by: decided_by,
+            at,
         });
         out.push(Item {
             kind: Kind::Approval,
@@ -283,24 +293,24 @@ async fn handoffs(
         Option<OffsetDateTime>,
         Uuid,
     );
-    let rows: Vec<HandoffRow> =
-        sqlx::query_as(
-            "select p.id, p.agent, p.state, p.created_at, p.expires_at, p.settled_at, b.id \
+    let rows: Vec<HandoffRow> = sqlx::query_as(
+        "select p.id, p.agent, p.state, p.created_at, p.expires_at, p.settled_at, b.id \
              from pending_items p \
              join tool_tasks t on t.tenant_id = p.tenant_id and t.id = p.id \
              join browser_sessions b on b.tenant_id = p.tenant_id \
                and b.id = t.browser_session and b.member = p.requested_by \
              where p.tenant_id = current_setting('mandate.tenant', true) and p.kind = 'tool_task' \
              and p.requested_by = $1 \
-             and (p.state in ('waiting', 'working') or coalesce(p.settled_at, p.expires_at) > $2 - $3::interval) \
-             order by p.created_at desc, p.id desc limit $4",
-        )
-        .bind(me.as_str())
-        .bind(now)
-        .bind(pg_interval(DONE_FOR))
-        .bind(PER_SOURCE)
-        .fetch_all(&mut **tx)
-        .await?;
+             and coalesce(p.settled_at, p.expires_at) > $2 - $3::interval \
+             order by (p.state in ('waiting', 'working') and p.expires_at > $2) desc, \
+               p.created_at desc, p.id desc limit $4",
+    )
+    .bind(me.as_str())
+    .bind(now)
+    .bind(pg_interval(DONE_FOR))
+    .bind(PER_SOURCE)
+    .fetch_all(&mut **tx)
+    .await?;
     let mut out = Vec::with_capacity(rows.len());
     for (id, agent, state, created_at, expires_at, settled_at, session) in rows {
         let Some(state) = PendingState::parse(&state) else {
@@ -402,33 +412,26 @@ async fn failed_runs(
         .collect())
 }
 
-/// Grants ending within three days: org admins, who renew them, are needed; the member the grant
-/// is for (directly, through their agent, or as a team admin) is told. An ended one is done.
+/// Grants ending within three days, for org admins only, who see and renew grants (`/v1/grants`).
+/// An ended one is done.
 // ponytail: renewing replaces the ended row (`POST /v1/grants`), so a renewed grant leaves the
 // list instead of showing under done; revoking one does the same.
 async fn grants_ending(
     tx: &mut Tx,
-    me: &MemberId,
     admin: bool,
     now: OffsetDateTime,
 ) -> Result<Vec<Item>, StoreError> {
-    let rows: Vec<(Uuid, String, String, String, OffsetDateTime, Option<String>)> = sqlx::query_as(
-        "select r.id, r.principal_kind, r.principal_id, r.tool, r.expires_at, \
-         case when r.principal_kind = 'team' then r.principal_id else g.owner_team end \
-         from grants r left join agents g on r.principal_kind = 'agent' \
-           and g.tenant_id = r.tenant_id and g.id = r.principal_id \
+    if !admin {
+        return Ok(vec![]);
+    }
+    // Ending soonest first, so the limit keeps what still needs renewing over what has ended.
+    let rows: Vec<(Uuid, String, String, String, OffsetDateTime)> = sqlx::query_as(
+        "select r.id, r.principal_kind, r.principal_id, r.tool, r.expires_at from grants r \
          where r.tenant_id = current_setting('mandate.tenant', true) \
-         and r.expires_at > $2 - $4::interval and r.expires_at <= $2 + $5::interval \
-         and ($3 or (r.principal_kind = 'member' and r.principal_id = $1) \
-           or g.owner_member = $1 \
-           or exists (select 1 from team_members tm where tm.tenant_id = r.tenant_id \
-             and tm.member_id = $1 and tm.role = 'admin' \
-             and tm.team_id = case when r.principal_kind = 'team' then r.principal_id else g.owner_team end)) \
-         order by r.expires_at, r.id limit $6",
+         and r.expires_at > $1 - $2::interval and r.expires_at <= $1 + $3::interval \
+         order by r.expires_at <= $1, r.expires_at, r.id limit $4",
     )
-    .bind(me.as_str())
     .bind(now)
-    .bind(admin)
     .bind(pg_interval(DONE_FOR))
     .bind(pg_interval(GRANT_WARNING))
     .bind(PER_SOURCE)
@@ -436,21 +439,17 @@ async fn grants_ending(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, kind, principal, tool, expires_at, team)| {
+        .map(|(id, kind, principal, tool, expires_at)| {
             let ended = expires_at <= now;
             Item {
                 kind: Kind::GrantEnding,
                 source: id.to_string(),
-                tab: match (ended, admin) {
-                    (true, _) => Tab::Done,
-                    (false, true) => Tab::NeedsYou,
-                    (false, false) => Tab::Fyi,
-                },
+                tab: if ended { Tab::Done } else { Tab::NeedsYou },
                 // When it started needing someone: the warning window's start.
                 created_at: expires_at - GRANT_WARNING,
                 expires_at: Some(expires_at),
-                agent: (kind == "agent").then_some(principal),
-                team: if kind == "team" { team } else { None },
+                agent: (kind == "agent").then(|| principal.clone()),
+                team: (kind == "team").then_some(principal),
                 summary: if ended {
                     format!("Grant for {tool} ended")
                 } else {
@@ -487,7 +486,7 @@ async fn gather(
     items.extend(questions(tx, me, now).await?);
     items.extend(handoffs(tx, me, now).await?);
     items.extend(failed_runs(tx, me, now).await?);
-    items.extend(grants_ending(tx, me, admin, now).await?);
+    items.extend(grants_ending(tx, admin, now).await?);
     sort(&mut items);
     Ok(items)
 }

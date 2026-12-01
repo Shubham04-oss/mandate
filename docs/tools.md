@@ -982,7 +982,7 @@ Errors use `{ "error": { "code", "message" } }`; messages never echo input. Web 
 | `POST /v1/requests/{id}/decline` | target | `{}` | 204 | 404; 409 | T3 |
 | `GET /v1/pending` | member | — | their waiting items; a browser handoff adds its `session` and `host` | 401 | T3 |
 | `POST /v1/pending/{id}/cancel` | requester | `{}` | 204 | 404; 409 | T3 |
-| `GET /v1/inbox?tab=needs_you\|fyi\|done&type=&team=&cursor=` | member | — | `{ "items": [{ "id": "<type>:<source>", "type", "tab", "created_at", "expires_at", "agent", "owner", "team", "summary", "tool", "grant", "link", "resolution": { "how", "by", "at" } }], "next" }`: approvals, questions and handoffs by the rules of the routes above, failed scheduled runs, and grants ending within 3 days; settled items under `done` for 7 days (ORY-184) | 400; 401 | — |
+| `GET /v1/inbox?tab=needs_you\|fyi\|done&type=&team=&cursor=` | member | — | `{ "items": [{ "id": "<type>:<source>", "type", "tab", "created_at", "expires_at", "agent", "owner", "team", "summary", "tool", "grant", "link", "resolution": { "how", "by", "at" } }], "next" }`: approvals, questions and handoffs by the rules of the routes above, failed scheduled runs, and, for org admins, grants ending within 3 days; settled items under `done` for 7 days (ORY-184) | 400; 401 | — |
 | `GET /v1/inbox/count?team=` | member | — | `{ "needs_you", "fyi", "done", "needs_you_by_type": {...} }`, equal to the list | 400; 401 | — |
 
 Settings use the existing `/v1/settings` routes; agent-scope settings take `id` = the agent and

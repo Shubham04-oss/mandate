@@ -204,8 +204,8 @@ async fn each_type_reaches_the_right_member_only() {
 
     let [needs, fyi, _] = tabs(&app, &t, "cy").await;
     assert_eq!(needs, [format!("approval:{team}")]);
-    // Her grant ends soon, but only an admin renews it.
-    assert_eq!(fyi, [format!("grant_ending:{cy_grant}")]);
+    // Grants are seen by org admins only, as in `/v1/grants`: not by the member they are for.
+    assert!(fyi.is_empty(), "{fyi:?}");
 
     let [needs, ..] = tabs(&app, &t, "dee").await;
     assert_eq!(
@@ -412,4 +412,70 @@ async fn the_team_filter_and_the_cursor_narrow_and_page_the_list() {
     }
     let (st, _) = call(&app, "GET", "/v1/inbox", None, None).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _) = call(
+        &app,
+        "GET",
+        "/v1/inbox/count?team=a%20b",
+        Some((&t, "ann")),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // A cursor past the last item is an empty last page.
+    let past = format!("?cursor=0.approval:{}", Uuid::nil());
+    let (st, body) = call(
+        &app,
+        "GET",
+        &format!("/v1/inbox{past}"),
+        Some((&t, "ann")),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["items"], json!([]));
+    assert_eq!(body["next"], Value::Null);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_disabled_agents_approval_stays_with_its_requester_only() {
+    let s = app_store().await;
+    let app = app(s.clone());
+    let t = org(&s).await;
+    let team = ask(&s, &t, "eng-bot", "ann", json!({})).await;
+    admin_exec(
+        "update agents set disabled = true where tenant_id = $1 and id = 'eng-bot'",
+        &[t.as_str()],
+    )
+    .await;
+    // Nobody may decide it now, as in `/v1/approvals`: Cy no longer sees it, Ann still waits.
+    assert!(tabs(&app, &t, "cy").await.iter().all(Vec::is_empty));
+    let [needs, fyi, _] = tabs(&app, &t, "ann").await;
+    assert!(needs.is_empty());
+    assert_eq!(fyi, [format!("approval:{team}")]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn many_settled_approvals_never_hide_a_pending_one() {
+    let s = app_store().await;
+    let app = app(s.clone());
+    let t = org(&s).await;
+    let old = ask(&s, &t, "ann-bot", "ann", json!({ "n": "old" })).await;
+    for n in 0..205 {
+        ask(&s, &t, "ann-bot", "ann", json!({ "n": n })).await;
+    }
+    exec(
+        &s,
+        &t,
+        "update approvals set denied_by = 'ann', denied_at = now() where tenant_id = $1 and id <> $2::uuid",
+        &[&old.to_string()],
+    )
+    .await;
+    let needs = ids(&inbox(&app, &t, "ann", "").await);
+    assert_eq!(needs, [format!("approval:{old}")]);
+    let (_, c) = call(&app, "GET", "/v1/inbox/count", Some((&t, "ann")), None).await;
+    assert_eq!(c["needs_you"], 1);
+    assert_eq!(c["done"], 200);
 }
