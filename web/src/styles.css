@@ -9,8 +9,8 @@
 /*
  * Tokens from the oryxa design system (canvas "oryxa workspace redesign", ds/oryxa/tokens.json), with
  * the light theme and the accents taken from the "Oryxa Website Language" system: a warm-grey page,
- * white cards, ink text, sky and sea for anything the agent does, and one orange kept for section
- * dashes, the wordmark dot and what needs the person.
+ * white cards, ink text, sky and sea for anything the agent does, and one orange kept for the
+ * wordmark dot and what needs the person.
  * shadcn's variable names are mapped onto them below, so library components take the design as is.
  */
 :root {
@@ -638,29 +638,19 @@
 }
 
 /*
- * The eyebrow: a short orange dash, then a sentence-case label. It names the section a heading
- * belongs to. Keep it to a few per screen; the orange stops meaning anything once it is everywhere.
+ * The eyebrow: a small sentence-case label naming the section a heading belongs to. The Website
+ * Language retired the orange dash before it.
  */
 @layer components {
 	.eyebrow {
 		display: inline-flex;
 		align-items: center;
-		gap: 10px;
 		margin: 0;
 		font-size: 12px;
 		font-weight: 550;
 		line-height: 1;
 		letter-spacing: 0;
 		color: var(--text-soft);
-	}
-
-	.eyebrow::before {
-		content: "";
-		flex: none;
-		width: 18px;
-		height: 1.5px;
-		border-radius: 1px;
-		background: var(--gold-deep);
 	}
 }
 

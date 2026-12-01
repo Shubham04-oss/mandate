@@ -1,4 +1,4 @@
-import { Link, useRouter } from "@tanstack/react-router";
+import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import {
 	type Ref,
 	useEffect,
@@ -16,7 +16,7 @@ import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import type { Approval, MemberRequest, PendingItem } from "#/lib/api/index.ts";
-import { arrowTab, timeLeft } from "#/lib/approvals.ts";
+import { arrowTab, decidedLine, timeLeft } from "#/lib/approvals.ts";
 import {
 	inView,
 	type NeedsYouItem,
@@ -111,6 +111,7 @@ export function NeedsYouList({
 	onView: (view: NeedsYouSearch) => void;
 }) {
 	const router = useRouter();
+	const navigate = useNavigate();
 	const [chosen, setChosen] = useState<string | null>(
 		open ? `approvals:${open}` : null,
 	);
@@ -193,8 +194,19 @@ export function NeedsYouList({
 		});
 	};
 	// Success is said where the person looks, since the item leaves the list on the reload.
-	const done = (text: string) => {
-		toast(text);
+	const done = (text: string, conversation?: string | null) => {
+		if (conversation)
+			toast(text, {
+				action: {
+					label: "Open the conversation",
+					onClick: () =>
+						void navigate({
+							to: "/agent/$conversationId",
+							params: { conversationId: conversation },
+						}),
+				},
+			});
+		else toast(text);
 		setSaid(text);
 		setChosen(null);
 		refocus.current = true;
@@ -207,7 +219,15 @@ export function NeedsYouList({
 				ref={detail}
 				approval={shown.approval}
 				mine={shown.approval.requested_by.id === me}
-				onDecided={done}
+				onDecided={(_, approved) =>
+					done(
+						decidedLine(shown.approval, approved),
+						// the core opens a conversation only to the one who asked in it
+						shown.approval.requested_by.id === me
+							? shown.approval.conversation
+							: null,
+					)
+				}
 			/>
 		) : shown ? (
 			<WaitingDetail

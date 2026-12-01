@@ -50,7 +50,7 @@ const shown = async () => {
 	return host.textContent ?? "";
 };
 
-const NOT_SET_UP = "Slack isn't set up for Mandate yet.";
+const NOT_SET_UP = "Slack isn't set up for oryxa yet.";
 const FAILED = "Slack couldn't be loaded. Try again in a moment.";
 
 describe("Settings › Slack when the channel list doesn't load", () => {

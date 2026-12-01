@@ -21,6 +21,7 @@ import {
 	toggled,
 	toolRows,
 	toolTitle,
+	unaskedSummary,
 } from "./grants.ts";
 
 describe("the grants admin check", () => {
@@ -496,6 +497,46 @@ describe("Composio apps", () => {
 		expect(toggled(["b"], "a", true)).toEqual(["a", "b"]);
 		expect(toggled(["a", "b"], "a", false)).toEqual(["b"]);
 		expect(toggled(["a"], "a", true)).toEqual(["a"]);
+	});
+});
+
+describe("what runs without asking, in words", () => {
+	const a = (id: string, column: "read" | "write" | "destructive") => ({
+		id,
+		column,
+	});
+	const actions = [
+		a("fetch", "read"),
+		a("list", "read"),
+		a("send", "write"),
+		a("modify", "write"),
+		a("delete", "destructive"),
+	];
+
+	it("says nothing when every action asks", () => {
+		expect(unaskedSummary(actions, [])).toBe(null);
+	});
+
+	it("counts ticked reads, and says changes still ask", () => {
+		expect(unaskedSummary(actions, ["fetch", "list"])).toBe(
+			"Reads run without asking; changes ask first.",
+		);
+		expect(unaskedSummary(actions, ["fetch"])).toBe(
+			"1 of 2 reads runs without asking; changes ask first.",
+		);
+	});
+
+	it("calls out a change that runs without asking", () => {
+		expect(unaskedSummary(actions, ["fetch", "list", "modify"])).toBe(
+			"3 of 5 actions run without asking, including 1 change.",
+		);
+		expect(unaskedSummary(actions, ["fetch", "modify", "send"])).toBe(
+			"3 of 5 actions run without asking, including 2 changes.",
+		);
+	});
+
+	it("ignores a tick on a destructive or unknown action, which never runs unasked", () => {
+		expect(unaskedSummary(actions, ["delete", "gone"])).toBe(null);
 	});
 });
 

@@ -93,6 +93,22 @@ describe("the conversation's title row on a phone", () => {
 	});
 });
 
+describe("the chat's title row in the header", () => {
+	it("names every button and link in it, for screen readers", () => {
+		act(() =>
+			root.render(
+				createElement(Switcher, { current: long, conversations: [long] }),
+			),
+		);
+		const controls = [...host.querySelectorAll("button, a")];
+		expect(controls).toHaveLength(2);
+		for (const c of controls)
+			expect(
+				c.getAttribute("aria-label") ?? c.textContent?.trim(),
+			).toBeTruthy();
+	});
+});
+
 describe("renaming the chat from its title", () => {
 	const chat: Conversation = { ...long, title: "hi there" };
 
