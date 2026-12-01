@@ -35,7 +35,7 @@ export function DocumentCard({ document: d }: { document: DocumentRef }) {
 			type="button"
 			onClick={open}
 			aria-label={`Open ${d.title || "the page"} beside the chat`}
-			className="rim group flex h-9 w-full max-w-[420px] cursor-pointer items-center gap-2.5 rounded-[11px] border-0 bg-background px-3 text-left text-[13px] transition-colors duration-150 hover:bg-hover"
+			className="group flex h-8 w-full max-w-[420px] cursor-pointer items-center gap-2 rounded-row border-0 bg-background px-3 text-left text-ui shadow-ring transition-[background-color] duration-140 ease-finish hover:bg-state-hover"
 		>
 			<Icon
 				name="globe"
@@ -52,8 +52,8 @@ export function DocumentCard({ document: d }: { document: DocumentRef }) {
 			</span>
 			<Icon
 				name="chevron-right"
-				size={13}
-				className="flex-none text-muted-foreground transition-colors duration-150 group-hover:text-foreground"
+				size={14}
+				className="flex-none text-muted-foreground transition-[color] duration-120 ease-finish group-hover:text-foreground"
 			/>
 		</button>
 	);

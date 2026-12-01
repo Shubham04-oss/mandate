@@ -85,7 +85,7 @@ export function PasswordInput(props: Omit<ComponentProps<"input">, "type">) {
 				{caps ? (
 					<span
 						aria-live="polite"
-						className="whitespace-nowrap font-medium text-[11px] text-soft-foreground"
+						className="whitespace-nowrap font-label text-meta text-soft-foreground"
 					>
 						Caps Lock is on
 					</span>
@@ -121,7 +121,7 @@ export function StrengthMeter({ password }: { password: string }) {
 				<i
 					key={step}
 					className={cn(
-						"h-1 rounded-[2px]",
+						"h-1 rounded-full",
 						step <= score ? "bg-ok-solid" : "bg-muted",
 					)}
 				/>
@@ -133,7 +133,7 @@ export function StrengthMeter({ password }: { password: string }) {
 export function PasswordRules({ password }: { password: string }) {
 	const { results } = checkPassword(password);
 	return (
-		<ul className="m-0 grid list-none grid-cols-2 gap-x-3 gap-y-1.5 p-0 text-[12px]">
+		<ul className="m-0 grid list-none grid-cols-2 gap-x-3 gap-y-1.5 p-0 text-meta">
 			{results.map((rule) => (
 				<li
 					key={rule.key}
@@ -144,9 +144,9 @@ export function PasswordRules({ password }: { password: string }) {
 				>
 					<Icon
 						name={rule.ok ? "check" : "dot"}
-						size={13}
+						size={14}
 						strokeWidth={rule.ok ? 2.4 : 2}
-						className={rule.ok ? "text-ok-solid" : undefined}
+						className={rule.ok ? "text-ok-text" : undefined}
 					/>
 					{rule.label}
 					<span className="sr-only">{rule.ok ? "(met)" : "(not met)"}</span>
@@ -206,8 +206,8 @@ export function OrgMark({
 	return (
 		<span
 			className={cn(
-				"grid shrink-0 place-items-center rounded-[13px] font-bold",
-				brand ? "text-white" : "bg-selected text-foreground",
+				"grid shrink-0 place-items-center rounded-row font-semibold shadow-ring",
+				brand ? "text-on-scene" : "bg-selected text-foreground",
 			)}
 			style={{
 				width: size,
@@ -229,21 +229,21 @@ export function InviteCard({ invitation }: { invitation: Invitation }) {
 			<div className="flex items-center gap-3">
 				<OrgMark initial={org.name[0] ?? "?"} brand="var(--sea-deep)" />
 				<div>
-					<b className="block text-[15px]">{org.name}</b>
+					<b className="block font-semibold text-read">{org.name}</b>
 					{orgSummary(org) ? (
-						<small className="text-[12px] text-muted-foreground">
+						<small className="text-meta text-muted-foreground tabular-nums">
 							{orgSummary(org)}
 						</small>
 					) : null}
 				</div>
 			</div>
-			<div className="flex items-center gap-2.5 border-t pt-3 text-[12.5px] text-soft-foreground leading-[1.45]">
+			<div className="flex items-center gap-2.5 border-t pt-3 text-soft-foreground text-ui">
 				{inviter ? (
 					<>
 						<PersonAvatar person={inviter} className="size-7" />
 						<span>
-							<b className="text-foreground">{inviter.name}</b> invited{" "}
-							{invitation.email} to join as a member.
+							<b className="font-label text-foreground">{inviter.name}</b>{" "}
+							invited {invitation.email} to join as a member.
 						</span>
 					</>
 				) : (
@@ -274,7 +274,7 @@ export function PersonAvatar({
 			{person.avatar_url ? (
 				<AvatarImage src={person.avatar_url} alt="" />
 			) : null}
-			<AvatarFallback className="text-[11px]">
+			<AvatarFallback className="font-label [.size-5_&]:text-micro [.size-6_&]:text-micro">
 				{person.name[0] ?? "?"}
 			</AvatarFallback>
 		</Avatar>
@@ -323,7 +323,7 @@ export function SignedInAs({
 	label?: string;
 }) {
 	return (
-		<div className="flex items-center gap-2 text-[12px] text-muted-foreground">
+		<div className="flex items-center gap-2 text-meta text-muted-foreground">
 			{label} {email}
 			<TextLink to="/sign-in" className="ml-auto">
 				Use another account

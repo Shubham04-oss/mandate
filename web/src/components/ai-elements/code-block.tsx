@@ -43,18 +43,16 @@ export function CodeBlock({
 			() => {},
 		);
 	return (
-		<div className="rim overflow-hidden rounded-[14px] bg-background">
-			<div className="flex h-8 items-center gap-2 border-[var(--border-quiet)] border-b pr-1.5 pl-4">
-				<span className="flex-1 font-medium text-[11.5px] text-muted-foreground">
-					{lang ?? "Code"}
-				</span>
+		<div className="overflow-hidden rounded-row bg-background shadow-ring">
+			<div className="flex h-8 items-center gap-2 border-border border-b pr-1 pl-3 font-label text-meta text-muted-foreground">
+				<span className="flex-1">{lang ?? "Code"}</span>
 				<button
 					type="button"
 					onClick={copy}
 					aria-label={copied ? "Copied" : "Copy code"}
-					className="flex h-6 cursor-pointer items-center gap-1 rounded-[7px] border-0 bg-transparent px-2 text-[11.5px] text-muted-foreground transition-colors duration-150 ease-finish hover:bg-hover hover:text-foreground"
+					className="flex h-6 cursor-pointer items-center gap-1 rounded-item border-0 bg-transparent px-2 text-meta text-muted-foreground transition-[background-color,color] duration-120 ease-finish hover:bg-hover hover:text-foreground"
 				>
-					<Icon name={copied ? "check" : "copy"} size={13} />
+					<Icon name={copied ? "check" : "copy"} size={14} />
 					{copied ? "Copied" : "Copy"}
 				</button>
 				{/* said aloud too, since the button's words change under focus */}
@@ -62,7 +60,7 @@ export function CodeBlock({
 					{copied ? "Copied to clipboard" : ""}
 				</output>
 			</div>
-			<pre className="m-0 overflow-x-auto px-4 py-3 font-mono text-[13px] leading-[1.6]">
+			<pre className="m-0 overflow-x-auto px-3 py-3 font-mono text-ui leading-5">
 				<code>
 					{lines
 						? lines.map((line, i) => (

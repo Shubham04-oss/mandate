@@ -35,7 +35,7 @@ export function MessageContent({
 		<div
 			className={cn(
 				from === "user"
-					? "max-w-[76%] whitespace-pre-wrap wrap-anywhere rounded-[22px] bg-selected px-4 py-2.5 text-[14px] leading-[1.6] shadow-[inset_0_0_0_1px_var(--border-quiet)]"
+					? "max-w-[76%] whitespace-pre-wrap wrap-anywhere rounded-card bg-selected px-4 py-2 text-read shadow-hair"
 					: "flex w-full min-w-0 flex-col gap-3 wrap-anywhere",
 				className,
 			)}
@@ -53,20 +53,20 @@ export function safeHref(url: string): string {
 const parts: Components = {
 	p: ({ children }) => <p className="m-0">{children}</p>,
 	h1: ({ children }) => (
-		<h3 className="m-0 mt-1 font-semibold text-[17px]">{children}</h3>
+		<h3 className="m-0 mt-2 text-balance text-title">{children}</h3>
 	),
 	h2: ({ children }) => (
-		<h3 className="m-0 mt-1 font-semibold text-[16px]">{children}</h3>
+		<h3 className="m-0 mt-2 text-balance font-semibold text-read">
+			{children}
+		</h3>
 	),
 	h3: ({ children }) => (
-		<h4 className="m-0 mt-1 font-semibold text-[15px]">{children}</h4>
+		<h4 className="m-0 text-balance font-label text-read">{children}</h4>
 	),
 	h4: ({ children }) => (
-		<h4 className="m-0 mt-1 font-semibold text-[15px]">{children}</h4>
+		<h4 className="m-0 text-balance font-label text-read">{children}</h4>
 	),
-	strong: ({ children }) => (
-		<strong className="font-semibold">{children}</strong>
-	),
+	strong: ({ children }) => <strong className="font-label">{children}</strong>,
 	ul: ({ children }) => (
 		<ul className="m-0 flex list-disc flex-col gap-1 pl-5 marker:text-muted-foreground">
 			{children}
@@ -99,10 +99,10 @@ const parts: Components = {
 	code: ({ children, className }) =>
 		// a fenced block carries a language-* class or spans lines; the pre around it sets the box
 		className || String(children).includes("\n") ? (
-			<code className="font-mono text-[13px]">{children}</code>
+			<code className="font-mono text-ui">{children}</code>
 		) : (
 			// code in a sentence, after Finish: a quiet chip, never a coloured block
-			<code className="rounded-[4px] bg-hover px-1.5 py-px font-mono text-[12px] shadow-[inset_0_0_0_0.5px_var(--hair)]">
+			<code className="rounded-xs bg-hover px-1.5 py-px font-mono text-[12px] leading-none shadow-hair">
 				{children}
 			</code>
 		),
@@ -112,29 +112,27 @@ const parts: Components = {
 	),
 	blockquote: ({ children }) => (
 		// a quoted passage on a quiet fill with a hairline: no coloured bar down its side
-		<blockquote className="m-0 flex flex-col gap-3 rounded-[12px] bg-hover px-4 py-3 text-soft-foreground shadow-[inset_0_0_0_0.5px_var(--hair)]">
+		<blockquote className="m-0 flex flex-col gap-3 rounded-row bg-state-hover px-4 py-3 text-soft-foreground shadow-hair">
 			{children}
 		</blockquote>
 	),
 	hr: () => <hr className="my-1 border-0 border-border border-t" />,
-	// a table on the app's black, as code and the composer are: its heading row on a tint, no line
-	// under the last row
+	// a table on the app's darkest, as code and the composer are: its heading row on the hover fill,
+	// no line under the last row
 	table: ({ children }) => (
-		<div className="rim overflow-x-auto rounded-[14px] bg-background">
-			<table className="w-full border-collapse text-[13.5px] [&_tr:last-child>td]:border-b-0">
+		<div className="overflow-x-auto rounded-row bg-background shadow-ring">
+			<table className="w-full border-collapse text-ui [&_tr:last-child>td]:border-b-0">
 				{children}
 			</table>
 		</div>
 	),
 	th: ({ children }) => (
-		<th className="border-border border-b bg-[color-mix(in_srgb,var(--text)_4%,transparent)] px-3.5 py-2.5 text-left font-semibold text-[12.5px] text-soft-foreground">
+		<th className="border-border border-b bg-hover px-3 py-2 text-left font-label text-meta text-soft-foreground">
 			{children}
 		</th>
 	),
 	td: ({ children }) => (
-		<td className="border-[var(--border-quiet)] border-b px-3.5 py-2.5 align-top">
-			{children}
-		</td>
+		<td className="border-border border-b px-3 py-2 align-top">{children}</td>
 	),
 };
 
@@ -170,7 +168,7 @@ export function MessageResponse({
 	return (
 		<Streamdown
 			className={cn(
-				"flex flex-col gap-3 text-[15px] leading-[1.72] [overflow-wrap:anywhere]",
+				"flex flex-col gap-3 text-read [overflow-wrap:anywhere] [text-wrap:pretty]",
 				caret && "agent-caret",
 			)}
 			mode={caret ? "streaming" : "static"}

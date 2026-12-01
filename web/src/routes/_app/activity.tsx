@@ -32,7 +32,7 @@ function Activity() {
 				className="rim flex w-full max-w-[620px] flex-col gap-0.5 rounded-window bg-raised p-1.5"
 			>
 				{activity.length === 0 ? (
-					<p className="m-0 px-2.5 py-3 text-[12px] text-muted-foreground">
+					<p className="m-0 px-3 py-4 text-muted-foreground text-ui">
 						Nothing yet. What your agents do shows up here.
 					</p>
 				) : (

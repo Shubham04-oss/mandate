@@ -134,7 +134,7 @@ export function BrowserPage({
 				// the core's handoff link opens this page on its own; the chat is a step back
 				<Link
 					to="/agent"
-					className="flex w-fit items-center gap-1 text-[12.5px] text-soft-foreground no-underline hover:text-foreground"
+					className="flex w-fit items-center gap-1 text-soft-foreground text-ui no-underline transition-[color] duration-120 ease-finish hover:text-foreground"
 				>
 					<Icon name="arrow-left" size={14} />
 					Back to your agent
@@ -145,17 +145,17 @@ export function BrowserPage({
 					mark={
 						ended ? "done" : session.state === "human" ? "needs-you" : "working"
 					}
-					size={15}
+					size={18}
 				/>
 				<div className="flex min-w-0 flex-1 flex-col">
 					<h2
 						className={
-							embedded ? "sr-only" : "m-0 truncate font-semibold text-[15px]"
+							embedded ? "sr-only" : "m-0 truncate font-semibold text-read"
 						}
 					>
 						{session.host ?? "The agent's browser"}
 					</h2>
-					<span className="text-[12px] text-muted-foreground">
+					<span className="text-meta text-muted-foreground tabular-nums">
 						{session.state === "open" ? (
 							<Shimmer>{browserLine(session.state)}</Shimmer>
 						) : (
@@ -178,7 +178,7 @@ export function BrowserPage({
 			</header>
 
 			{ended ? (
-				<p className="m-0 text-[13px] text-muted-foreground">
+				<p className="m-0 text-muted-foreground text-ui">
 					Your agent closed this browser, or it timed out. Anything it did is in
 					the chat it came from.
 				</p>
@@ -194,7 +194,7 @@ export function BrowserPage({
 				<div
 					role={stalled || problem ? "alert" : undefined}
 					aria-live="polite"
-					className="flex aspect-video w-full flex-col items-center justify-center gap-3 rounded-[14px] bg-background px-4 text-center text-[13px] text-muted-foreground shadow-[inset_0_0_0_1px_var(--border-quiet)]"
+					className="flex aspect-video w-full flex-col items-center justify-center gap-3 rounded-section bg-background px-4 text-center text-muted-foreground text-ui shadow-ring"
 				>
 					<span>
 						{stalled
@@ -216,13 +216,13 @@ export function BrowserPage({
 			)}
 
 			{refused ? (
-				<p role="alert" className="m-0 text-[12px] text-danger-foreground">
+				<p role="alert" className="m-0 text-danger-text text-ui">
 					{refused}
 				</p>
 			) : null}
 
 			{ended ? null : (
-				<p className="m-0 max-w-[620px] text-[12px] text-muted-foreground leading-normal">
+				<p className="m-0 max-w-[620px] text-meta text-muted-foreground">
 					{session.state === "human"
 						? "Your agent waits while you're in control. Sign in or finish the step it asked for, then give it back."
 						: "Watching doesn't interrupt your agent. Take over if it needs you to sign in or make a call; it pauses until you give it back."}
