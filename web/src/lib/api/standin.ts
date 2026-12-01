@@ -545,7 +545,46 @@ const approvals: Approval[] = [
 	},
 ];
 
+/** `days` ago at hh:mm local time, for the activity before today. */
+const daysAgo = (days: number, hh: number, mm: number) => {
+	const d = new Date();
+	d.setDate(d.getDate() - days);
+	d.setHours(hh, mm, 0, 0);
+	return d.toISOString();
+};
+// Newest first, as the core sends them. An approved action is its ask and then its run, which the
+// feed folds into one row; the sample chat below claims the `apv_feed_read` pair.
 const activity: Activity[] = [
+	{
+		id: "act_15",
+		at: minutesAgo(12),
+		agent: opsBot,
+		member: rohan,
+		tool: "web.read_page",
+		decision: "ask",
+		approval_id: "apv_read",
+		outcome: "pending",
+	},
+	{
+		id: "act_14",
+		at: minutesAgo(88),
+		agent: yourAgent,
+		member: ada,
+		tool: "web.read_page",
+		decision: "run",
+		approval_id: "apv_feed_read",
+		approved_by: ada,
+	},
+	{
+		id: "act_13",
+		at: minutesAgo(89),
+		agent: yourAgent,
+		member: ada,
+		tool: "web.read_page",
+		decision: "ask",
+		approval_id: "apv_feed_read",
+		outcome: "approved",
+	},
 	{
 		id: "act_1",
 		at: today(10, 12),
@@ -612,6 +651,44 @@ const activity: Activity[] = [
 		member: ada,
 		tool: "web.read_page",
 		decision: "run",
+	},
+	{
+		id: "act_12",
+		at: daysAgo(1, 17, 40),
+		agent: supportBot,
+		member: priya,
+		tool: "guard.output",
+		decision: "refuse",
+		reason: "guard_blocked",
+	},
+	{
+		id: "act_11",
+		at: daysAgo(1, 16, 5),
+		agent: yourAgent,
+		member: ada,
+		tool: "composio.gmail.send_email",
+		decision: "run",
+		approval_id: "apv_feed_mail",
+		approved_by: ada,
+	},
+	{
+		id: "act_10",
+		at: daysAgo(1, 16, 2),
+		agent: yourAgent,
+		member: ada,
+		tool: "composio.gmail.send_email",
+		decision: "ask",
+		approval_id: "apv_feed_mail",
+		outcome: "approved",
+	},
+	{
+		id: "act_9",
+		at: daysAgo(3, 11, 30),
+		agent: yourAgent,
+		member: ada,
+		tool: "ask_member",
+		decision: "run",
+		started_by: "schedule",
 	},
 ];
 
@@ -944,6 +1021,9 @@ function resume(approval: Approval) {
 	// the browser ask belongs to this chat, so its Tools rail has a browser to open
 	const act = approvals.find((a) => a.id === "apv_act");
 	if (act) act.conversation = id;
+	// and the page it read shows in Activity, which opens this chat
+	for (const a of activity)
+		if (a.approval_id === "apv_feed_read") a.conversation = id;
 	push(id, { kind: "tool", name: "web.read_page", status: "requested" });
 	push(id, { kind: "tool", name: "web.read_page", status: "completed" });
 	readRefundPage(id);

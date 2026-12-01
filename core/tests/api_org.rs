@@ -216,6 +216,130 @@ async fn activity_shows_how_each_ask_ended() {
     );
 }
 
+/// A web conversation of `member` with `agent`, as the conversations route records one.
+async fn conversation(t: &TenantId, member: &str, agent: &str) -> Uuid {
+    let id = Uuid::new_v4();
+    admin_exec(
+        "insert into conversations (tenant_id, id, member, agent, eve_session, title, state) \
+         values ($1, $2::uuid, $3, $4, 'wrun_FAKE01', 't', 'idle')",
+        &[t.as_str(), &id.to_string(), member, agent],
+    )
+    .await;
+    id
+}
+
+#[tokio::test]
+#[ignore]
+async fn activity_links_the_conversation_its_viewer_can_open() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let app = app(s.clone());
+    let bobs = conversation(&t, "bob", "bob-bot").await;
+    // An ask from Bob's conversation, then the run that spent it.
+    let mut tx = s.begin(&t).await.unwrap();
+    let (agent, bob, tool) = (
+        AgentId::parse("bob-bot").unwrap(),
+        member("bob"),
+        ToolId::parse("web.submit_form").unwrap(),
+    );
+    let args = json!({ "n": 1 });
+    let ask_call = store::ApprovalCall {
+        agent: &agent,
+        member: &bob,
+        tool: &tool,
+        args: &args,
+        conversation: Some(bobs),
+    };
+    let approval = store::request_approval(&mut tx, &ask_call, time::OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    audit(&s, &t, "bob-bot", "bob", "ask", None).await;
+    // The audit is append-only for the app role.
+    admin_exec(
+        "update audit set approval_id = $2::uuid where tenant_id = $1 and decision = 'ask'",
+        &[t.as_str(), &approval.to_string()],
+    )
+    .await;
+    audit(&s, &t, "bob-bot", "bob", "run", Some((approval, "bob"))).await;
+    // A scheduled run's call: its run names the conversation the core opened for it.
+    let ran = conversation(&t, "bob", "bob-bot").await;
+    let (schedule, run) = (Uuid::new_v4(), Uuid::new_v4());
+    admin_exec(
+        "insert into schedules (tenant_id, id, agent, created_by, title, prompt, cron, timezone, \
+         target, run_mode, state) values ($1, $2::uuid, 'bob-bot', 'bob', 't', 'p', '0 9 * * *', \
+         'UTC', 'web', 'read_only', 'active')",
+        &[t.as_str(), &schedule.to_string()],
+    )
+    .await;
+    admin_exec(
+        "insert into schedule_runs (tenant_id, id, schedule, scheduled_for, outcome, conversation) \
+         values ($1, $2::uuid, $3::uuid, now(), 'started', $4::uuid)",
+        &[
+            t.as_str(),
+            &run.to_string(),
+            &schedule.to_string(),
+            &ran.to_string(),
+        ],
+    )
+    .await;
+    let mut tx = s.begin(&t).await.unwrap();
+    store::audit_as(
+        &mut tx,
+        &AuditEntry {
+            agent: agent.clone(),
+            member: bob.clone(),
+            tool: tool.clone(),
+            args_hash: [0; 32],
+            decision: "run".into(),
+            reason: None,
+            approval_id: None,
+            approved_by: None,
+        },
+        None,
+        Some(run),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    // A call from no conversation.
+    audit(&s, &t, "bob-bot", "bob", "run", None).await;
+    let convs = |v: &Value| -> Vec<Value> {
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["conversation"].clone())
+            .collect()
+    };
+
+    let (st, v) = call(&app, "GET", "/v1/activity", Some((&t, "bob")), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (bobs, ran) = (json!(bobs.to_string()), json!(ran.to_string()));
+    assert_eq!(
+        convs(&v),
+        [json!(null), ran, bobs.clone(), bobs.clone()],
+        "{v}"
+    );
+    // Ann (an admin) sees the rows but not a link into a conversation she can't open.
+    let (_, v) = call(&app, "GET", "/v1/activity", Some((&t, "ann")), None).await;
+    assert_eq!(convs(&v), vec![Value::Null; 4], "{v}");
+    // Taking part in the conversation (a turn of hers in it) is enough.
+    admin_exec(
+        "insert into conversation_turns (tenant_id, conversation, turn_id, principal_kind, member) \
+         select tenant_id, conversation::uuid, 'turn_1', 'member', 'ann' from approvals \
+         where tenant_id = $1",
+        &[t.as_str()],
+    )
+    .await;
+    let (_, v) = call(&app, "GET", "/v1/activity", Some((&t, "ann")), None).await;
+    assert_eq!(
+        convs(&v),
+        [json!(null), json!(null), bobs.clone(), bobs],
+        "{v}"
+    );
+}
+
 #[tokio::test]
 #[ignore]
 async fn admin_sees_all_activity() {
