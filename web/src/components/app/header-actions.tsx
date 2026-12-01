@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { getRouteApi, Link } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Decide } from "#/components/agent/decide.tsx";
 import { PersonAvatar } from "#/components/auth/parts.tsx";
@@ -6,7 +6,8 @@ import { Icon, type IconName } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { AvatarGroup } from "#/components/ui/avatar.tsx";
 import { buttonVariants } from "#/components/ui/button.tsx";
-import { agentName, describeApproval } from "#/lib/activity.ts";
+import { describeApproval } from "#/lib/activity.ts";
+import { agentLabel } from "#/lib/agent-name.ts";
 import type { Approval, MemberRequest, PendingItem } from "#/lib/api/index.ts";
 import { timeLeft } from "#/lib/approvals.ts";
 import { handoffs as takeable } from "#/lib/pending.ts";
@@ -16,6 +17,8 @@ import { RequestReply } from "./request-reply.tsx";
 
 /** How many items the tray shows at once; the rest are a link away. */
 export const PANEL_ASKS = 4;
+
+const appRoute = getRouteApi("/_app");
 
 /**
  * The header's actions, on its right: things that need the person (approvals now; notifications
@@ -116,6 +119,11 @@ type Item =
 	| { kind: "handoff"; handoff: PendingItem & { session: string } }
 	| { kind: "request"; request: MemberRequest };
 
+/** The agent an ask came through, named for the viewer (whose it is, when not theirs). */
+function AgentLabel({ agent }: { agent: Approval["agent"] }) {
+	return agentLabel(agent, appRoute.useLoaderData().me.person.id);
+}
+
 /**
  * Everything that needs the person, handled right from the header: Approve or Deny an ask, take
  * over a browser the agent handed them, or answer a teammate's question in a line. The full pages
@@ -199,7 +207,7 @@ export function NeedsYouAction({
 									{describeApproval(item.approval)}
 								</span>
 								<span className="text-meta text-muted-foreground">
-									{agentName(item.approval.agent)} · asked by{" "}
+									<AgentLabel agent={item.approval.agent} /> · asked by{" "}
 									{item.approval.requested_by.name} · waits until{" "}
 									<span className="tabular-nums">
 										{formatTime(item.approval.expires_at, timeFormat)}

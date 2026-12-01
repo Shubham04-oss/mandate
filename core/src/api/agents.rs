@@ -1,15 +1,22 @@
-//! Agents a member may use: their personal operator and their teams' bots.
-use crate::api::org::person;
+//! Agents a member may use: their personal operator and their teams' bots. An agent's owner, or
+//! an org owner or admin, renames it (ORY-176).
+use crate::api::org::{is_admin, person};
 use crate::api::session::Session;
-use crate::api::{ApiError, ApiState};
-use crate::store::StoreError;
+use crate::api::teams::invisible;
+use crate::api::{ApiError, ApiState, Input, ratelimit};
+use crate::events::{self, Actor, Event};
+use crate::gate::args_hash;
+use crate::ids::{AgentId, ToolId};
+use crate::store::{self, AuditEntry, StoreError, Tx};
 use axum::Json;
-use axum::extract::State;
-use axum::routing::get;
+use axum::extract::{Path, State};
+use axum::routing::{get, patch};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 use std::sync::Arc;
+use time::OffsetDateTime;
 
 /// Columns for `agent_view`, from agents `g` joined with `AGENT_JOINS`.
 pub(crate) const AGENT_COLS: &str = "g.id as g_id, g.name as g_name, g.kind as g_kind, \
@@ -18,8 +25,27 @@ pub(crate) const AGENT_COLS: &str = "g.id as g_id, g.name as g_name, g.kind as g
 pub(crate) const AGENT_JOINS: &str = "left join members om on om.tenant_id = g.tenant_id and om.id = g.owner_member \
      left join teams ot on ot.tenant_id = g.tenant_id and ot.id = g.owner_team";
 
+/// What an agent nobody has named is called (owner's call, 2026-12-01).
+pub(crate) const DEFAULT_NAME: &str = "Atlas";
+/// What `ensure_personal_agent` names a new operator: a placeholder nobody chose.
+// ponytail: someone who names their agent exactly this sees "Atlas"; rows can't be backfilled (RLS).
+const PLACEHOLDER_NAME: &str = "Personal agent";
+/// An agent name's longest, in characters.
+const MAX_NAME_CHARS: usize = 40;
+/// Renames per caller per minute.
+const RENAMES_PER_MINUTE: i32 = 20;
+
 pub fn routes() -> axum::Router<Arc<ApiState>> {
-    axum::Router::new().route("/v1/agents", get(list))
+    axum::Router::new()
+        .route("/v1/agents", get(list))
+        .route("/v1/agents/{id}", patch(rename))
+}
+
+/// The name to show for a stored one: `DEFAULT_NAME` until someone names the agent, never its id.
+pub(crate) fn display_name(stored: Option<String>) -> String {
+    stored
+        .filter(|n| !n.trim().is_empty() && n != PLACEHOLDER_NAME)
+        .unwrap_or_else(|| DEFAULT_NAME.to_owned())
 }
 
 /// `GET /v1/agents`: the agents the caller may use, disabled ones marked so.
@@ -45,6 +71,117 @@ async fn list(State(s): State<Arc<ApiState>>, session: Session) -> Result<Json<V
     Ok(Json(json!({ "items": items })))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rename {
+    name: String,
+}
+
+/// Whitespace collapsed; 1 to 40 characters with no control or invisible format characters, else
+/// `invalid_input`.
+fn agent_name(raw: &str) -> Result<String, ApiError> {
+    let name = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let n = name.chars().count();
+    if n == 0 || n > MAX_NAME_CHARS || name.chars().any(|c| c.is_control() || invisible(c)) {
+        return Err(ApiError::invalid_input());
+    }
+    Ok(name)
+}
+
+/// `PATCH /v1/agents/{id}`: 200 with the agent. The owner renames their personal agent; org owners
+/// and admins rename any agent; anyone else gets 403. Another org's agent is not found.
+#[tracing::instrument(name = "agents.rename", skip_all, fields(member = %session.member, agent = tracing::field::Empty))]
+async fn rename(
+    State(s): State<Arc<ApiState>>,
+    session: Session,
+    Path(id): Path<String>,
+    Input(body): Input<Rename>,
+) -> Result<Json<Value>, ApiError> {
+    let id = AgentId::parse(&id).map_err(|_| ApiError::not_found())?;
+    tracing::Span::current().record("agent", id.as_str());
+    let name = agent_name(&body.name)?;
+    let key = format!("agent-rename:{}:{}", session.tenant, session.member);
+    if let Some(secs) = ratelimit::hit(
+        &s.store,
+        &key,
+        RENAMES_PER_MINUTE,
+        OffsetDateTime::now_utc(),
+    )
+    .await?
+    {
+        return Err(ApiError::rate_limited(secs));
+    }
+    let mut tx = s.store.begin(&session.tenant).await?;
+    // Locked, so concurrent renames of one agent never interleave their audit rows and events.
+    let owner: Option<Option<String>> = sqlx::query_scalar(
+        "select owner_member from agents where tenant_id = current_setting('mandate.tenant', true) \
+         and id = $1 for update",
+    )
+    .bind(id.as_str())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(StoreError::from)?;
+    let Some(owner) = owner else {
+        return Err(ApiError::not_found());
+    };
+    // Who may is read now, in this transaction, never from the session.
+    if owner.as_deref() != Some(session.member.as_str()) && !is_admin(&mut tx, &session).await? {
+        return Err(ApiError::forbidden());
+    }
+    let changed = sqlx::query(
+        "update agents set name = $2 where tenant_id = current_setting('mandate.tenant', true) \
+         and id = $1 and name is distinct from $2",
+    )
+    .bind(id.as_str())
+    .bind(&name)
+    .execute(&mut *tx)
+    .await
+    .map_err(StoreError::from)?
+    .rows_affected()
+        > 0;
+    if changed {
+        audit(&mut tx, &id, &session, &name).await?;
+        let actor = Actor::Member(session.member.clone());
+        let event = Event::AgentRenamed {
+            agent: id.clone(),
+            actor,
+        };
+        events::publish(&mut tx, event).await?;
+    }
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "select {AGENT_COLS} from agents g {AGENT_JOINS} \
+         where g.tenant_id = current_setting('mandate.tenant', true) and g.id = $1"
+    )))
+    .bind(id.as_str())
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(StoreError::from)?;
+    let v = agent_view(&row, id.as_str()).map_err(StoreError::from)?;
+    tx.commit().await.map_err(StoreError::from)?;
+    Ok(Json(v))
+}
+
+/// The rename's audit row, in its transaction; the name only by hash, as the guard keeps text.
+async fn audit(
+    tx: &mut Tx,
+    agent: &AgentId,
+    session: &Session,
+    name: &str,
+) -> Result<(), StoreError> {
+    let entry = AuditEntry {
+        agent: agent.clone(),
+        member: session.member.clone(),
+        tool: ToolId::parse("agent.rename")?,
+        args_hash: args_hash(&json!({ "name": name })),
+        // Not a call's decision, so Activity's feed leaves it out.
+        decision: "agent_renamed".into(),
+        reason: None,
+        approval_id: None,
+        approved_by: None,
+    };
+    store::audit(tx, &entry).await
+}
+
 /// `Agent`; `id` stands in when the agent row is gone, shown as disabled.
 pub(crate) fn agent_view(r: &PgRow, id: &str) -> Result<Value, sqlx::Error> {
     let Some(gid) = r.try_get::<Option<String>, _>("g_id")? else {
@@ -60,12 +197,40 @@ pub(crate) fn agent_view(r: &PgRow, id: &str) -> Result<Value, sqlx::Error> {
             None => Value::Null,
         },
     };
-    let name: Option<String> = r.try_get("g_name")?;
     Ok(json!({
         "id": gid,
-        "name": name.unwrap_or_else(|| gid.clone()),
+        "name": display_name(r.try_get("g_name")?),
         "kind": r.try_get::<String, _>("g_kind")?,
         "owner": owner,
         "enabled": !r.try_get::<bool, _>("g_disabled")?,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{agent_name, display_name};
+
+    #[test]
+    fn an_unnamed_agent_is_atlas_never_its_id() {
+        assert_eq!(display_name(None), "Atlas");
+        assert_eq!(display_name(Some("  ".into())), "Atlas");
+        assert_eq!(display_name(Some("Personal agent".into())), "Atlas");
+        assert_eq!(display_name(Some("Juno".into())), "Juno");
+    }
+
+    #[test]
+    fn names_are_1_to_40_visible_characters() {
+        assert_eq!(agent_name("  Juno \t Prime ").unwrap(), "Juno Prime");
+        assert_eq!(agent_name(&"é".repeat(40)).unwrap(), "é".repeat(40));
+        for bad in [
+            "".to_owned(),
+            " \n ".to_owned(),
+            "a".repeat(41),
+            "bell\u{7}".into(),
+            "evil\u{202e}gnp".into(),
+            "zero\u{200b}width".into(),
+        ] {
+            assert!(agent_name(&bad).is_err(), "{bad:?}");
+        }
+    }
 }

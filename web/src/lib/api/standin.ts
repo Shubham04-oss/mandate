@@ -241,7 +241,7 @@ const resends = new Map<string, number>();
 
 const yourAgent: Agent = {
 	id: "agt_ada",
-	name: "Your agent",
+	name: "Atlas",
 	kind: "personal",
 	owner: ada,
 	enabled: true,
@@ -2231,6 +2231,27 @@ const routes: [Method, RegExp, Handler][] = [
 			signedIn()
 				? json(200, { items: [yourAgent, supportBot, opsBot, salesBot] })
 				: signedOut(),
+	],
+	[
+		"PATCH",
+		/^\/v1\/agents\/([^/]+)$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			const a = [yourAgent, supportBot, opsBot, salesBot].find(
+				(x) => x.id === decodeURIComponent(m[1]),
+			);
+			if (!a) return fail(404, "not_found", "Not found.");
+			// as the core does: the owner renames their own; owners and admins rename any
+			if (a !== yourAgent && isMember()) return forbidden();
+			const name =
+				typeof b.name === "string"
+					? b.name.split(/\s+/).filter(Boolean).join(" ")
+					: "";
+			if (!name || [...name].length > 40)
+				return fail(400, "invalid_input", "Please check what you entered.");
+			a.name = name;
+			return json(200, a);
+		},
 	],
 	[
 		"GET",

@@ -785,6 +785,13 @@ pub enum Event {
         target_kind: crate::directory::Kind,
         target: String,
     },
+    /// Renamed by its owner or an org owner or admin (ORY-176); the name itself never leaves.
+    #[serde(rename = "agent.renamed.v1")]
+    AgentRenamed {
+        #[schemars(with = "String")]
+        agent: AgentId,
+        actor: Actor,
+    },
     #[serde(rename = "team.created.v1")]
     TeamCreated {
         #[schemars(with = "String")]
@@ -927,6 +934,7 @@ impl Event {
             Event::InviteResent { .. } => "invite.resent.v1",
             Event::InviteRevoked { .. } => "invite.revoked.v1",
             Event::DirectoryPickConfirmed { .. } => "directory.pick_confirmed.v1",
+            Event::AgentRenamed { .. } => "agent.renamed.v1",
             Event::TeamCreated { .. } => "team.created.v1",
             Event::TeamUpdated { .. } => "team.updated.v1",
             Event::TeamDeleted { .. } => "team.deleted.v1",
@@ -1274,6 +1282,10 @@ pub(crate) fn samples() -> Vec<Event> {
             target_kind: crate::directory::Kind::Member,
             target: "m2".into(),
         },
+        Event::AgentRenamed {
+            agent: AgentId::parse("a1").unwrap(),
+            actor: Actor::Member(m.clone()),
+        },
         Event::TeamCreated {
             team: TeamId::parse("eng").unwrap(),
             source: TeamSource::Manual,
@@ -1327,7 +1339,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 62, "add every new variant to samples()");
+        assert_eq!(all.len(), 63, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");

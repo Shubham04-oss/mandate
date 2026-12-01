@@ -540,6 +540,10 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             };
             (name, actor_member(actor, &mut props))
         }
+        Event::AgentRenamed { agent, actor } => {
+            props.insert("agent_id".into(), agent.as_str().into());
+            ("agent_renamed", actor_member(actor, &mut props))
+        }
         Event::TeamCreated {
             team,
             source,
@@ -823,6 +827,21 @@ pub(crate) mod tests {
             assert_eq!(c["distinct_id"], "m1");
             assert_eq!(c["properties"]["invitation_id"], "invitation_01HX");
         }
+    }
+
+    #[test]
+    fn agent_renamed_carries_the_agent_and_the_actor_never_the_name() {
+        let m = crate::ids::MemberId::parse("m1").unwrap();
+        let renamed = Event::AgentRenamed {
+            agent: crate::ids::AgentId::parse("op-1").unwrap(),
+            actor: Actor::Member(m),
+        };
+        let c = capture(&env(&renamed), &renamed);
+        assert_eq!(c["event"], "agent_renamed");
+        assert_eq!(c["distinct_id"], "m1");
+        assert_eq!(c["properties"]["agent_id"], "op-1");
+        assert_eq!(c["properties"]["actor_kind"], "member");
+        assert!(c["properties"].get("name").is_none());
     }
 
     #[test]

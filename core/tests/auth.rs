@@ -1363,6 +1363,79 @@ async fn password_sign_in_signs_in() {
     assert!(!s.is_admin(), "the old session follows the role too");
 }
 
+/// A person's name follows WorkOS at every sign-in (ORY-176), so the web shows it, not their
+/// email; a name the directory gave them stays the directory's.
+#[tokio::test]
+#[ignore]
+async fn sign_in_keeps_the_persons_name() {
+    let h = Harness::new().await;
+    let u = h.user("member");
+    let tenant = tenant_of(&u.memberships[0].org);
+    let sign_in = || async {
+        let body = json!({ "email": u.email, "password": u.password });
+        let r = h.post("/v1/auth/password", body).await;
+        assert_eq!(r.status(), StatusCode::OK);
+    };
+    let stored = || async {
+        let row: (String, Option<String>) = sqlx::query_as(
+            "select id, name from members where tenant_id = $1 and workos_user_id = $2",
+        )
+        .bind(tenant.as_str())
+        .bind(&u.id)
+        .fetch_one(&common::admin_pool().await)
+        .await
+        .unwrap();
+        row
+    };
+    let updates = || async {
+        lifecycle(&h.store, &tenant)
+            .await
+            .into_iter()
+            .filter(|(k, ..)| k == "member.updated.v1")
+            .collect::<Vec<_>>()
+    };
+    // A new member gets the name at once, with no update of its own.
+    sign_in().await;
+    let (member, name) = stored().await;
+    assert_eq!(name.as_deref(), Some("Ann Lee"));
+    assert!(updates().await.is_empty());
+    // One who signed up before names were kept gets it at their next sign-in.
+    sqlx::query("update members set name = null where tenant_id = $1 and id = $2")
+        .bind(tenant.as_str())
+        .bind(&member)
+        .execute(&common::admin_pool().await)
+        .await
+        .unwrap();
+    sign_in().await;
+    assert_eq!(stored().await.1.as_deref(), Some("Ann Lee"));
+    let changed = vec![(
+        "member.updated.v1".to_owned(),
+        Some(member.clone()),
+        "system".to_owned(),
+        None,
+    )];
+    assert_eq!(updates().await, changed);
+    // A new name in WorkOS follows; the same name again changes nothing.
+    h.fake.update(&u.id, |u| u.name = "Ann  Smith ".into());
+    sign_in().await;
+    assert_eq!(stored().await.1.as_deref(), Some("Ann Smith"));
+    sign_in().await;
+    assert_eq!(updates().await.len(), 2);
+    // The directory's name wins over WorkOS's.
+    sqlx::query(
+        "update members set name = 'Ann Directory', workos_directory_user_id = 'directory_user_ann' \
+         where tenant_id = $1 and id = $2",
+    )
+    .bind(tenant.as_str())
+    .bind(&member)
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+    sign_in().await;
+    assert_eq!(stored().await.1.as_deref(), Some("Ann Directory"));
+    assert_eq!(updates().await.len(), 2);
+}
+
 #[tokio::test]
 #[ignore]
 async fn wrong_password_is_invalid_credentials() {
