@@ -799,6 +799,8 @@ function newConversation(
 			state,
 			channel: from.channel,
 			continued_from: from.continued_from,
+			pinned: false,
+			archived: false,
 			created_at: at,
 			updated_at: at,
 		},
@@ -806,6 +808,42 @@ function newConversation(
 	});
 	push(id, { kind: "message", role: "user", text: message });
 	return id;
+}
+
+/** As the core searches the list: the title or the first message, in any case. */
+function chatMatches(c: Stored, q: string): boolean {
+	const first = c.events.find((e) => e.kind === "message");
+	const said = first?.kind === "message" ? first.text : "";
+	return [c.conversation.title, said].some((t) => t.toLowerCase().includes(q));
+}
+
+type ChatChange = Partial<Pick<Conversation, "title" | "pinned" | "archived">>;
+
+/**
+ * A change as the core takes it: at least one known field, each of its type, and a title trimmed
+ * to 1 to 80 characters with no control characters. Null for anything else.
+ */
+function chatChange(b: Body): ChatChange | null {
+	const keys = Object.keys(b);
+	if (
+		!keys.length ||
+		keys.some((k) => !["title", "pinned", "archived"].includes(k))
+	)
+		return null;
+	const change: ChatChange = {};
+	if ("title" in b) {
+		const title = typeof b.title === "string" ? b.title.trim() : "";
+		const length = [...title].length;
+		if (length < 1 || length > 80 || /\p{Cc}/u.test(title)) return null;
+		change.title = title;
+	}
+	for (const k of ["pinned", "archived"] as const) {
+		if (!(k in b)) continue;
+		const v = b[k];
+		if (typeof v !== "boolean") return null;
+		change[k] = v;
+	}
+	return change;
 }
 
 const channelNames = {
@@ -981,6 +1019,8 @@ function resume(approval: Approval) {
 	push(id, { kind: "done" });
 	const c = conversations.get(id);
 	if (c) {
+		// pinned, so the list shows its Pinned section
+		c.conversation.pinned = true;
 		c.conversation.created_at = minutesAgo(90);
 		c.conversation.updated_at = minutesAgo(88);
 	}
@@ -2154,12 +2194,25 @@ const routes: [Method, RegExp, Handler][] = [
 	],
 	[
 		"GET",
-		/^\/v1\/conversations(?:\?.*)?$/,
-		() => {
+		/^\/v1\/conversations(?:\?(.*))?$/,
+		(m) => {
 			if (!signedIn()) return signedOut();
+			const params = new URLSearchParams(m[1] ?? "");
+			const q = params.get("q") ?? "";
+			if ([...q].length > 200)
+				return fail(400, "invalid_input", "Please check what you entered.");
+			const words = q.trim().toLowerCase();
+			// archived ones only when asked for, and then only those
+			const archived = params.get("archived") === "true";
 			const items = [...conversations.values()]
+				.filter((c) => c.conversation.archived === archived)
+				.filter((c) => !words || chatMatches(c, words))
 				.map((c) => c.conversation)
-				.sort((a, b) => b.created_at.localeCompare(a.created_at));
+				.sort(
+					(a, b) =>
+						Number(b.pinned) - Number(a.pinned) ||
+						b.created_at.localeCompare(a.created_at),
+				);
 			return json(200, { items, next: null });
 		},
 	],
@@ -2172,6 +2225,20 @@ const routes: [Method, RegExp, Handler][] = [
 			return c
 				? json(200, c.conversation)
 				: fail(404, "not_found", "Not found.");
+		},
+	],
+	[
+		"PATCH",
+		/^\/v1\/conversations\/([^/?]+)$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			const c = conversations.get(decodeURIComponent(m[1] ?? ""));
+			if (!c) return fail(404, "not_found", "Not found.");
+			const change = chatChange(b);
+			if (!change)
+				return fail(400, "invalid_input", "Please check what you entered.");
+			Object.assign(c.conversation, change);
+			return json(200, c.conversation);
 		},
 	],
 	[

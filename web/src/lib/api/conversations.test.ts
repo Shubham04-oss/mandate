@@ -2,6 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, type Conversation } from "./index.ts";
 import { standIn } from "./standin.ts";
 
+// The real stand-in, watched, so a test can read the address and body each call sent.
+vi.mock("./standin.ts", async (real) => {
+	const mod = await real<typeof import("./standin.ts")>();
+	return { ...mod, standIn: vi.fn(mod.standIn) };
+});
+
 // The stand-ins answer in tests (no core URL), keeping their session in a stubbed sessionStorage.
 beforeEach(async () => {
 	const items = new Map<string, string>();
@@ -98,5 +104,128 @@ describe("continuing a conversation", () => {
 		);
 		expect(res.status).toBe(409);
 		expect((await res.json()).error.code).toBe("handoff_unavailable");
+	});
+});
+
+describe("finding, renaming, pinning and archiving chats", () => {
+	const titles = (items: Conversation[]) => items.map((c) => c.title);
+	const lastCall = () => vi.mocked(standIn).mock.lastCall;
+
+	it("asks for a search and the archived ones in the address, leaving blanks out", async () => {
+		await api.conversations.list({ q: " refund ", archived: true });
+		expect(lastCall()).toEqual([
+			"GET",
+			"/v1/conversations?q=refund&archived=true",
+			undefined,
+		]);
+		await api.conversations.list({ q: "  ", cursor: "next-1" });
+		expect(lastCall()?.[1]).toBe("/v1/conversations?cursor=next-1");
+		await api.conversations.list();
+		expect(lastCall()?.[1]).toBe("/v1/conversations");
+	});
+
+	it("sends a change as a PATCH to the chat", async () => {
+		const chat = await find(
+			(c) => c.title === "Where are we on the Q3 launch?",
+		);
+		await api.conversations.update(chat.id, { pinned: true });
+		expect(lastCall()).toEqual([
+			"PATCH",
+			`/v1/conversations/${chat.id}`,
+			{ pinned: true },
+		]);
+		await api.conversations.update(chat.id, { pinned: false });
+	});
+
+	it("lists pinned chats first, then the newest", async () => {
+		const { items } = await api.conversations.list();
+		expect(items[0]).toMatchObject({
+			title: "Summarise the new refund policy page",
+			pinned: true,
+		});
+		const rest = items.slice(1).map((c) => c.created_at);
+		expect(rest).toEqual([...rest].sort().reverse());
+	});
+
+	it("finds a chat by a word of its title or its first message, in any case", async () => {
+		const started = await api.conversations.start(
+			"Compare the Team and Business plans",
+		);
+		await api.conversations.update(started.id, { title: "Plan prices" });
+		// an earlier test continued this one, so its copy has the same title
+		expect(
+			new Set(
+				titles((await api.conversations.list({ q: "ONBOARDING" })).items),
+			),
+		).toEqual(new Set(["Draft the onboarding checklist"]));
+		expect(
+			titles((await api.conversations.list({ q: "business plans" })).items),
+		).toEqual(["Plan prices"]);
+		expect((await api.conversations.list({ q: "zzz" })).items).toEqual([]);
+		await expect(
+			api.conversations.list({ q: "a".repeat(201) }),
+		).rejects.toMatchObject({ status: 400, code: "invalid_input" });
+	});
+
+	it("renames with the title trimmed", async () => {
+		const chat = await find(
+			(c) => c.title === "Draft the onboarding checklist",
+		);
+		expect(
+			await api.conversations.update(chat.id, { title: "  Onboarding  " }),
+		).toMatchObject({ id: chat.id, title: "Onboarding" });
+		await api.conversations.update(chat.id, {
+			title: "Draft the onboarding checklist",
+		});
+	});
+
+	it("refuses a title that's empty, too long or has control characters, and an empty change", async () => {
+		const chat = await find(
+			(c) => c.title === "Draft the onboarding checklist",
+		);
+		for (const change of [
+			{ title: "   " },
+			{ title: "a".repeat(81) },
+			{ title: "Two\nlines" },
+			{},
+			{ pinned: "yes" },
+			{ colour: "red" },
+		])
+			await expect(
+				api.conversations.update(chat.id, change as never),
+			).rejects.toMatchObject({ status: 400, code: "invalid_input" });
+		// 80 characters, counted as characters rather than UTF-16 units
+		await expect(
+			api.conversations.update(chat.id, { title: `${"é".repeat(79)}🙂` }),
+		).resolves.toMatchObject({ title: `${"é".repeat(79)}🙂` });
+		await api.conversations.update(chat.id, {
+			title: "Draft the onboarding checklist",
+		});
+	});
+
+	it("moves an archived chat out of the list and into the archived one, and back", async () => {
+		const chat = await find(
+			(c) => c.title === "Where are we on the Q3 launch?",
+		);
+		await api.conversations.update(chat.id, { archived: true });
+		const list = (await api.conversations.list()).items.map((c) => c.id);
+		expect(list).not.toContain(chat.id);
+		expect(
+			(await api.conversations.list({ archived: true })).items,
+		).toMatchObject([{ id: chat.id, archived: true }]);
+
+		await api.conversations.update(chat.id, { archived: false });
+		expect((await api.conversations.list()).items.map((c) => c.id)).toContain(
+			chat.id,
+		);
+		expect((await api.conversations.list({ archived: true })).items).toEqual(
+			[],
+		);
+	});
+
+	it("is not found for a chat that doesn't exist", async () => {
+		await expect(
+			api.conversations.update("cnv_nope", { pinned: true }),
+		).rejects.toMatchObject({ status: 404, code: "not_found" });
 	});
 });

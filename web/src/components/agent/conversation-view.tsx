@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useRouter } from "@tanstack/react-router";
 import { cn } from "cn";
 import { Fragment, useEffect, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -16,6 +16,7 @@ import {
 import { DocumentCard } from "#/components/agent/document-card.tsx";
 import { StateMark } from "#/components/agent/marks.tsx";
 import { Thinking } from "#/components/agent/thinking.tsx";
+import { TitleField } from "#/components/agent/title-field.tsx";
 import { useStartConversation } from "#/components/agent/use-start-conversation.ts";
 import {
 	Confirmation,
@@ -43,6 +44,7 @@ import {
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuItem,
+	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu.tsx";
 import { lengthBucket, track } from "#/lib/analytics.ts";
@@ -65,6 +67,7 @@ import {
 	approvalState,
 	type BrowserLink,
 	browserLinks,
+	chatChangeError,
 	continueReason,
 	currentAsks,
 	emptyView,
@@ -422,7 +425,10 @@ function MessagePart({
 	);
 }
 
-/** The conversation's title opens the others; the pencil starts a new one. */
+/**
+ * The conversation's title opens the others, and Rename, which edits the title in place; the
+ * pencil starts a new one.
+ */
 export function Switcher({
 	current,
 	conversations,
@@ -430,48 +436,87 @@ export function Switcher({
 	current: Conversation;
 	conversations: Conversation[];
 }) {
+	const router = useRouter();
+	const [renaming, setRenaming] = useState(false);
+	// the new title while it saves, so the old one doesn't come back until the page reloads
+	const [saving, setSaving] = useState<string | null>(null);
+	const field = useRef<HTMLInputElement>(null);
+	const rename = async (title: string | null) => {
+		setRenaming(false);
+		if (!title) return;
+		setSaving(title);
+		try {
+			await api.conversations.update(current.id, { title });
+			await router.invalidate();
+		} catch (e) {
+			// only the owner may rename it; anyone else keeps the title it had
+			toast(chatChangeError(e));
+		} finally {
+			setSaving(null);
+		}
+	};
 	return (
 		<div className="flex h-9 min-w-0 items-center gap-1">
-			<DropdownMenu>
-				<DropdownMenuTrigger
-					render={
-						// shrinks, so a long title truncates instead of pushing the pencil off a phone
-						<Button
-							variant="ghost"
-							className="h-8 min-w-0 max-w-[min(420px,100%)] shrink gap-1.5 rounded-item px-2.5 font-label text-body text-foreground hover:bg-hover"
+			{renaming ? (
+				<TitleField
+					inputRef={field}
+					title={current.title}
+					label="Chat title"
+					onDone={(t) => void rename(t)}
+					className="w-[420px] min-w-0 shrink font-label text-body"
+				/>
+			) : (
+				<DropdownMenu>
+					<DropdownMenuTrigger
+						render={
+							// shrinks, so a long title truncates instead of pushing the pencil off a phone
+							<Button
+								variant="ghost"
+								className="h-8 min-w-0 max-w-[min(420px,100%)] shrink gap-1.5 rounded-item px-2.5 font-label text-body text-foreground hover:bg-hover"
+							/>
+						}
+					>
+						<AgentMark size={18} />
+						<span className="truncate">{saving ?? current.title}</span>
+						<Icon
+							name="chevron-right"
+							size={14}
+							className="rotate-90 text-muted-foreground"
 						/>
-					}
-				>
-					<AgentMark size={18} />
-					<span className="truncate">{current.title}</span>
-					<Icon
-						name="chevron-right"
-						size={14}
-						className="rotate-90 text-muted-foreground"
-					/>
-				</DropdownMenuTrigger>
-				<DropdownMenuContent align="center" className="w-80">
-					{conversations.map((c) => (
-						<DropdownMenuItem
-							key={c.id}
-							render={
-								<Link
-									to="/agent/$conversationId"
-									params={{ conversationId: c.id }}
-								/>
-							}
-							className={
-								c.id === current.id
-									? "bg-state-selected text-foreground"
-									: undefined
-							}
-						>
-							<span className="flex-1 truncate">{c.title}</span>
-							<StateMark state={c.state} />
+					</DropdownMenuTrigger>
+					<DropdownMenuContent
+						align="center"
+						className="w-80"
+						// Rename puts a field where the title was; focus goes there, not back to the title
+						finalFocus={() => field.current ?? true}
+					>
+						<DropdownMenuItem onClick={() => setRenaming(true)}>
+							<Icon name="pencil" size={14} strokeWidth={1.8} />
+							Rename
 						</DropdownMenuItem>
-					))}
-				</DropdownMenuContent>
-			</DropdownMenu>
+						<DropdownMenuSeparator />
+						{conversations.map((c) => (
+							<DropdownMenuItem
+								key={c.id}
+								render={
+									<Link
+										to="/agent/$conversationId"
+										params={{ conversationId: c.id }}
+									/>
+								}
+								className={
+									c.id === current.id
+										? "bg-state-selected text-foreground"
+										: undefined
+								}
+							>
+								<span className="flex-1 truncate">{c.title}</span>
+								<StateMark state={c.state} />
+							</DropdownMenuItem>
+						))}
+					</DropdownMenuContent>
+				</DropdownMenu>
+			)}
 			{current.started_by ? (
 				<span className="truncate text-meta text-muted-foreground">
 					{current.started_by === "trigger"
