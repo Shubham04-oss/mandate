@@ -444,6 +444,178 @@ async fn a_blocked_or_failed_guard_withholds_posts_the_notice_and_audits() {
     );
 }
 
+/// The audit rows of masked messages: (member, reason).
+async fn masked_audits(e: &Env) -> Vec<(String, Option<String>)> {
+    let mut tx = e.s.begin(&e.t).await.unwrap();
+    sqlx::query_as(
+        "select member, reason from audit where tool = 'guard.output' and decision = 'masked'",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap()
+}
+
+/// Every field of every call Slack got, as one string.
+fn sent(e: &Env) -> String {
+    let calls = e.slack.calls();
+    let all: Vec<Value> = calls
+        .iter()
+        .map(|c| Value::Object(c.fields.clone()))
+        .collect();
+    Value::Array(all).to_string()
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_masked_post_sends_only_the_masked_text_and_is_audited() {
+    let e = env().await;
+    let text = format!("Ann wrote from {EMAIL}");
+    let v = api(
+        &e,
+        "chat.postMessage",
+        json!({ "channel": "C1", "thread_ts": "1.1", "text": text,
+        "blocks": [{ "type": "section", "text": { "type": "mrkdwn", "text": text } }] }),
+    )
+    .await;
+    assert_eq!(v["ok"], true, "{v}");
+    let v = api(
+        &e,
+        "chat.postMessage",
+        json!({ "channel": "C1", "thread_ts": "1.1", "markdown_text": text }),
+    )
+    .await;
+    assert_eq!(v["ok"], true, "{v}");
+    let calls = e.slack.calls();
+    assert_eq!(calls.len(), 2);
+    // The masked text takes the place of everything the post showed, in the field it used.
+    assert!(
+        calls[0].fields["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Ann wrote from {EMAIL}")
+    );
+    assert!(!calls[0].fields.contains_key("blocks"));
+    assert_eq!(calls[1].fields["markdown_text"], "Ann wrote from {EMAIL}");
+    assert!(!calls[1].fields.contains_key("text"));
+    assert!(!sent(&e).contains(EMAIL), "{}", sent(&e));
+    assert_eq!(
+        masked_audits(&e).await,
+        vec![("ann".into(), None), ("ann".into(), None)]
+    );
+    assert!(
+        !outbox(&e.s, &e.t)
+            .await
+            .iter()
+            .any(|(k, _)| k == "message.withheld.v1")
+    );
+    // An address with a blocked secret is withheld whole.
+    let v = api(
+        &e,
+        "chat.postMessage",
+        json!({ "channel": "C1", "thread_ts": "1.1", "text": format!("{EMAIL} SECRET") }),
+    )
+    .await;
+    assert_eq!(error(&v), Some("mandate_withheld"));
+    assert_eq!(
+        e.slack.calls().last().unwrap().fields["text"],
+        mandate::guard::NOTICE
+    );
+    // A masked edit is sent masked.
+    let v = api(
+        &e,
+        "chat.update",
+        json!({ "channel": "C1", "ts": "5.5", "text": text }),
+    )
+    .await;
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(
+        e.slack.calls().last().unwrap().fields["text"],
+        "Ann wrote from {EMAIL}"
+    );
+    assert!(!sent(&e).contains(EMAIL));
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_masked_stream_is_held_and_its_masked_whole_replaces_it_at_the_stop() {
+    let e = env().await;
+    e.slack.answer(
+        "chat.startStream",
+        json!({ "ok": true, "channel": "C1", "ts": "9.9" }),
+    );
+    let v = api(
+        &e,
+        "chat.startStream",
+        json!({ "channel": "C1", "thread_ts": "1.1", "markdown_text": "From " }),
+    )
+    .await;
+    assert_eq!(v["ts"], "9.9");
+    for piece in [EMAIL, ", twice: ", EMAIL] {
+        let v = api(
+            &e,
+            "chat.appendStream",
+            json!({ "channel": "C1", "ts": "9.9", "markdown_text": piece }),
+        )
+        .await;
+        assert_eq!(v["ok"], true, "held, not refused: {v}");
+    }
+    let v = api(
+        &e,
+        "chat.stopStream",
+        json!({ "channel": "C1", "ts": "9.9", "markdown_text": "." }),
+    )
+    .await;
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(
+        e.slack.methods(),
+        vec!["chat.startStream", "chat.stopStream", "chat.update"]
+    );
+    let calls = e.slack.calls();
+    assert!(!calls[1].fields.contains_key("markdown_text"));
+    assert_eq!(calls[2].fields["text"], "From {EMAIL}, twice: {EMAIL}.");
+    assert!(!sent(&e).contains(EMAIL), "{}", sent(&e));
+    // Audited once per message, not once per piece.
+    assert_eq!(masked_audits(&e).await.len(), 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_masked_stream_with_streaming_off_sends_the_masked_whole_once() {
+    let e = env().await;
+    let mut tx = e.s.begin(&e.t).await.unwrap();
+    sqlx::query(
+        "insert into settings (tenant_id, scope, scope_id, name, value, updated_by) \
+         values ($1, 'org', 'slack', 'channels.streaming', '\"off\"', 'ann')",
+    )
+    .bind(e.t.as_str())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    e.slack.answer(
+        "chat.startStream",
+        json!({ "ok": true, "channel": "C1", "ts": "8.8" }),
+    );
+    let start = json!({ "channel": "C1", "thread_ts": "1.1", "markdown_text": "From " });
+    api(&e, "chat.startStream", start).await;
+    let piece = json!({ "channel": "C1", "ts": "8.8", "markdown_text": EMAIL });
+    api(&e, "chat.appendStream", piece).await;
+    let v = api(
+        &e,
+        "chat.stopStream",
+        json!({ "channel": "C1", "ts": "8.8" }),
+    )
+    .await;
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(
+        e.slack.methods(),
+        vec!["chat.startStream", "chat.stopStream"]
+    );
+    assert_eq!(e.slack.calls()[1].fields["markdown_text"], "From {EMAIL}");
+    assert!(!sent(&e).contains(EMAIL));
+    assert_eq!(masked_audits(&e).await.len(), 1);
+}
+
 #[tokio::test]
 #[ignore]
 async fn a_stream_is_guarded_whole_and_sends_nothing_after_it_is_withheld() {

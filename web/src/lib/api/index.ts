@@ -256,8 +256,28 @@ export type ConversationEvent = { id: number } & (
 	| { kind: "done" }
 );
 
+/** What the directory finds (core/src/directory `Kind`). */
+export type DirectoryKind = "member" | "agent" | "team";
+/**
+ * Someone or something in the org, as the directory shows it (core/src/directory `Node`): ids,
+ * names, a member's role and teams, an agent's kind and owner. Never an email.
+ */
+export type DirectoryNode = {
+	kind: DirectoryKind;
+	id: string;
+	name: string;
+	role?: Role;
+	teams?: TeamRef[];
+	agent_kind?: "personal" | "team";
+	owner?: { kind: DirectoryKind; id: string; name: string };
+};
+/** What `/v1/directory/resolve` answers; by id it is `resolved` or `none`. */
+export type DirectoryResolution =
+	| { status: "resolved"; pick: DirectoryNode }
+	| { status: "ambiguous" | "none" };
+
 /** Who an admin let use a tool, until when (core/src/api/grants.rs). */
-export type GrantPrincipal = { kind: "agent" | "member" | "team"; id: string };
+export type GrantPrincipal = { kind: DirectoryKind; id: string };
 export type Grant = {
 	id: string;
 	principal: GrantPrincipal;
@@ -860,6 +880,21 @@ export const api = {
 		/** The asker takes back a question that's still open. */
 		cancel: (id: string) =>
 			call<void>("POST", `/v1/pending/${encodeURIComponent(id)}/cancel`),
+	},
+	/** The identity resolver (core/src/api/directory.rs): read-only, never records a pick. */
+	directory: {
+		/** Up to 20 matches, best first for the viewer; 400 `invalid_input` for an empty or over-long query. */
+		search: (q: string, kind?: DirectoryKind) =>
+			call<{ items: DirectoryNode[] }>(
+				"GET",
+				`/v1/directory/search${query({ q, kind })}`,
+			),
+		/** One node by id; `none` once it's gone (a disabled agent, a member who left). */
+		byId: (kind: DirectoryKind, id: string) =>
+			call<DirectoryResolution>(
+				"GET",
+				`/v1/directory/resolve${query({ mention: `${kind}:${id}`, kind })}`,
+			),
 	},
 	activity: (cursor?: string) =>
 		call<Page<Activity>>("GET", `/v1/activity${query({ cursor })}`),

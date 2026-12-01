@@ -453,7 +453,12 @@ The core's `EveClient` (stream A) gains `start(assertion, target, message, histo
 ## 7. The output guard on the way out
 
 Everything eve posts to a channel passes `guard::screen` in the proxy before it leaves. A block or
-guard error withholds it (fail closed), exactly as the relay does for the web today.
+guard error withholds it (fail closed), exactly as the relay does for the web today. Where the
+guardrail only masked personal data (ORY-143), the masked copy goes out instead of the original: a
+post or an edit as that text alone (its blocks dropped), a Twilio `Body` as it is. A stream that is
+masked holds its later pieces; at the stop it is stopped bare and its masked whole replaces it
+(`chat.update`). A mask on any other guarded method, or on an upload (Slack fixed its length), still
+withholds.
 
 - **Text extracted per method** (Slack): `text`, `markdown_text`, every string under `blocks` in the
   allowlisted block types (`section`, `context`, `header`, `rich_text`, `divider`, `actions` labels,
@@ -479,7 +484,8 @@ guard error withholds it (fail closed), exactly as the relay does for the web to
   Mandate to see this request".
 - **Audit:** a withheld message writes an `audit` row (tool `guard.output`, decision `withheld`,
   reason `guard_blocked` or `guard_error`, args hash of the withheld text, agent and member of the
-  thread's latest turn), as the relay does today. Sent messages are counted in telemetry, not audited;
+  thread's latest turn), as the relay does today. A masked one writes decision `masked` (no reason,
+  once per message, the hash of the original) and publishes no event. Sent messages are counted in telemetry, not audited;
   their text is mirrored into `conversation_events` by the relay.
 - **Outbound hosts:** the proxy's HTTP client reaches only `slack.com`, `files.slack.com` and
   `api.twilio.com`, follows no redirect to another host, and checks resolved addresses against
