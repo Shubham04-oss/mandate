@@ -91,7 +91,7 @@ macro_rules! decider {
     };
 }
 /// Who may decide: a decider of the approval's agent; never for a disabled agent.
-const MAY_DECIDE: &str = concat!(
+pub(crate) const MAY_DECIDE: &str = concat!(
     "exists (select 1 from agents g where g.tenant_id = a.tenant_id and g.id = a.agent \
      and not g.disabled and ",
     decider!(),
@@ -265,7 +265,10 @@ async fn why_not(
     })
 }
 
-fn state_of(r: &sqlx::postgres::PgRow, now: OffsetDateTime) -> Result<State, sqlx::Error> {
+pub(crate) fn state_of(
+    r: &sqlx::postgres::PgRow,
+    now: OffsetDateTime,
+) -> Result<State, sqlx::Error> {
     let set =
         |c: &str| -> Result<bool, sqlx::Error> { Ok(r.try_get::<Option<String>, _>(c)?.is_some()) };
     Ok(

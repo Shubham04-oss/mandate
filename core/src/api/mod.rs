@@ -10,6 +10,7 @@ pub mod debug;
 pub mod directory;
 pub mod documents;
 pub mod grants;
+pub mod inbox;
 pub mod invites;
 pub mod memory;
 pub mod org;
@@ -238,6 +239,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .merge(activity::routes())
         .merge(agents::routes())
         .merge(grants::routes())
+        .merge(inbox::routes())
         .merge(tools::routes())
         .merge(triggers::routes())
         .merge(org::routes())
