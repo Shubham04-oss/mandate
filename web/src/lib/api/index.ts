@@ -207,6 +207,21 @@ export type MemberRequest = {
 	answer?: { text: string; audience: AnswerAudience; by: string };
 };
 
+/**
+ * Something the person's agent started and is still waiting on (core/src/api/requests.rs
+ * `pending`): a question it asked a teammate, or a browser it handed to the person. A handoff
+ * names its browser session and site; `id` is the item's own, which `pending.cancel` takes.
+ */
+export type PendingItem = {
+	id: string;
+	kind: "member_request" | "tool_task";
+	state: "waiting" | "working";
+	created_at: string;
+	expires_at: string;
+	session?: string;
+	host?: string | null;
+};
+
 /** A conversation with the person's own agent (core/src/api/conversations.rs). */
 /** `expired`: it waited for an OK nobody gave in time; Stop ends it. */
 export type ConversationState =
@@ -847,7 +862,11 @@ export const api = {
 				"POST",
 				`/v1/requests/${encodeURIComponent(id)}/delegate`,
 			),
-		/** The asker takes back a question that's still open. */
+	},
+	/** What the person's agent is waiting on: its questions to teammates and browser handoffs. */
+	pending: {
+		list: () => call<{ items: PendingItem[] }>("GET", "/v1/pending"),
+		/** The asker takes back a question that's still open; 409 `conflict` once settled. */
 		cancel: (id: string) =>
 			call<void>("POST", `/v1/pending/${encodeURIComponent(id)}/cancel`),
 	},

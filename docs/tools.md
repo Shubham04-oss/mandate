@@ -980,7 +980,7 @@ Errors use `{ "error": { "code", "message" } }`; messages never echo input. Web 
 | `POST /v1/requests/{id}/answer` | target | `{ "text", "audience"?: "asker" \| "thread" }` | 204 | 404; 409 settled; 422 screened or blocked | T3 |
 | `POST /v1/requests/{id}/delegate` | target | `{}` | `201 { "conversation" }` | 404; 409 | T3 |
 | `POST /v1/requests/{id}/decline` | target | `{}` | 204 | 404; 409 | T3 |
-| `GET /v1/pending` | member | — | their waiting items | 401 | T3 |
+| `GET /v1/pending` | member | — | their waiting items; a browser handoff adds its `session` and `host` | 401 | T3 |
 | `POST /v1/pending/{id}/cancel` | requester | `{}` | 204 | 404; 409 | T3 |
 
 Settings use the existing `/v1/settings` routes; agent-scope settings take `id` = the agent and

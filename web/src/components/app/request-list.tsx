@@ -436,7 +436,7 @@ function CancelButton({ request: r }: { request: MemberRequest }) {
 					setBusy(true);
 					setError(null);
 					try {
-						await api.requests.cancel(r.id);
+						await api.pending.cancel(r.id);
 						void router.invalidate();
 					} catch (e) {
 						setError(

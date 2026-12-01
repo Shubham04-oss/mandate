@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Me } from "./index.ts";
+import type { Me, PendingItem } from "./index.ts";
 import { standIn } from "./standin.ts";
 
 // The stand-ins keep their session in the tab's sessionStorage; tests run without a browser.
@@ -86,6 +86,50 @@ describe("stand-in grants", () => {
 			});
 			expect(res.status, tool).toBe(201);
 		}
+	});
+});
+
+describe("stand-in pending items", () => {
+	const signIn = () =>
+		standIn("POST", "/v1/auth/password", {
+			email: "ada@northstar.io",
+			password: "anything",
+		});
+	const pending = async () =>
+		(
+			(await (await standIn("GET", "/v1/pending")).json()) as {
+				items: PendingItem[];
+			}
+		).items;
+
+	it("lists Ada's handoff with its browser, and her open asks, as the core does", async () => {
+		await signIn();
+		const items = await pending();
+		const handoff = items.find((i) => i.kind === "tool_task");
+		expect(handoff).toMatchObject({
+			session: "brs_portal",
+			host: "portal.northwind.com",
+			state: "waiting",
+		});
+		const asks = items.filter((i) => i.kind === "member_request");
+		expect(asks.map((i) => i.id)).toEqual(["req_contract"]);
+		expect(asks[0]).not.toHaveProperty("session");
+	});
+
+	it("drops a handoff once she gives the browser back, and an ask once she cancels it", async () => {
+		await signIn();
+		expect(
+			(await standIn("POST", "/v1/browser/sessions/brs_portal/release", {}))
+				.status,
+		).toBe(204);
+		expect(
+			(await standIn("POST", "/v1/pending/req_contract/cancel")).status,
+		).toBe(204);
+		expect(await pending()).toEqual([]);
+		// settled now: a second cancel is refused, as the core does
+		expect(
+			(await standIn("POST", "/v1/pending/req_contract/cancel")).status,
+		).toBe(409);
 	});
 });
 
