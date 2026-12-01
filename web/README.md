@@ -139,7 +139,8 @@ in the bundle and `/ingest` is not found.
   (`/agent/$conversationId`), with no query or hash; referrers and page titles are dropped.
   Exceptions keep their type and stack, never their message.
 - **Events from the browser:** `message_sent` (length bucket, first or not), `conversation_stopped`,
-  `approval_shown` (can decide), `approval_answered` (outcome, wait in ms). Sign-ups, sign-ins, org
+  `approval_shown` (can decide), `approval_answered` (outcome, wait in ms), `search_opened`,
+  `search_result_opened` (result type only, never the query). Sign-ups, sign-ins, org
   choices, settings, conversations started, approvals decided and grants created come from the core.
 - **`/ingest`:** only `POST`/`GET` to `/ingest/e/`, forwarded to `https://eu.i.posthog.com/e/` with
   its query, body, `Content-Type` and `Content-Encoding` and nothing else (no cookies,

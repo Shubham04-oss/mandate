@@ -47,6 +47,19 @@ describe("named events", () => {
 		expect(cleanProps("approval_answered", { outcome: { a: 1 } })).toBe(null);
 	});
 
+	it("carries a search's result type, never what was searched for", () => {
+		expect(cleanProps("search_opened", {})).toEqual({});
+		for (const type of ["chat", "team", "person", "agent", "page"])
+			expect(cleanProps("search_result_opened", { type })).toEqual({ type });
+		expect(cleanProps("search_opened", { query: "q3 invoices" })).toBe(null);
+		expect(cleanProps("search_result_opened", { type: "q3 invoices" })).toBe(
+			null,
+		);
+		expect(
+			cleanProps("search_result_opened", { type: "chat", query: "invoices" }),
+		).toBe(null);
+	});
+
 	it("knows only its own events; the core's are not among them", () => {
 		for (const event of [
 			"conversation_started",

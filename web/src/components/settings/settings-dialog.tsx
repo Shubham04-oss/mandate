@@ -45,7 +45,7 @@ type Section = {
 };
 
 // ponytail: Account needs the core; it shows the shape settings will take until it's built.
-const groups = (
+export const settingsGroups = (
 	orgName: string,
 ): { id: string; title: string; sections: Section[] }[] => [
 	{
@@ -112,7 +112,7 @@ export function SettingsDialog({
 							{me.org.name}
 						</DialogDescription>
 					</div>
-					{groups(me.org.name).map((group) => (
+					{settingsGroups(me.org.name).map((group) => (
 						<div
 							key={group.id}
 							className="flex flex-col gap-0.5 max-[720px]:flex-row"
