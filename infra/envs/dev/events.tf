@@ -26,7 +26,7 @@ locals {
       "tool_app.enabled.v1", "tool_app.updated.v1", "tool_app.disabled.v1",
       "tool_connection.created.v1", "tool_connection.removed.v1",
       "tool_trigger.created.v1", "tool_trigger.removed.v1", "tool_trigger.fired.v1",
-      "directory.pick_confirmed.v1",
+      "directory.pick_confirmed.v1", "tool.called.v1", "tool.failed.v1",
     ]
     # Tells the asked member, and the asker, as a request moves (docs/tools.md 5.2). ask_member has no switch.
     "member-request-notify" = concat(["member_request.created.v1", "member_request.delegated.v1"], local.member_request_ends, ["member_request.cancelled.v1"])

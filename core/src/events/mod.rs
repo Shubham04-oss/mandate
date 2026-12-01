@@ -13,8 +13,8 @@ pub use run::start;
 
 pub use crate::channels::ChannelKind;
 use crate::composio::{App, Mode};
-use crate::ids::{AgentId, InvitationId, MemberId, SpaceId, TeamId, TenantId};
-pub use crate::policy::RunMode;
+use crate::ids::{AgentId, InvitationId, MemberId, SpaceId, TeamId, TenantId, ToolId};
+pub use crate::policy::{Effect, RunMode};
 use crate::store::{StoreError, Tx};
 pub use crate::telemetry::TraceParent;
 use schemars::JsonSchema;
@@ -349,6 +349,44 @@ pub enum TaskOutcome {
     Failed,
 }
 
+/// What the gate decided for a tool call. How a run then ended at the tool is `tool.failed.v1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CallOutcome {
+    Ran,
+    Asked,
+    Refused,
+}
+
+impl CallOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CallOutcome::Ran => "ran",
+            CallOutcome::Asked => "asked",
+            CallOutcome::Refused => "refused",
+        }
+    }
+}
+
+/// Whom a tool call was for: a member's agent, a scheduled run, or a team bot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CallPrincipal {
+    Member,
+    Agent,
+    Team,
+}
+
+impl CallPrincipal {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CallPrincipal::Member => "member",
+            CallPrincipal::Agent => "agent",
+            CallPrincipal::Team => "team",
+        }
+    }
+}
+
 /// Who caused a lifecycle change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", content = "id", rename_all = "lowercase")]
@@ -367,6 +405,10 @@ pub enum Event {
         approval: Uuid,
         #[schemars(with = "String")]
         agent: AgentId,
+        /// The tool asked for; absent on events from before it was added.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<String>")]
+        tool: Option<ToolId>,
     },
     #[serde(rename = "approval.decided.v1")]
     ApprovalDecided {
@@ -784,6 +826,43 @@ pub enum Event {
         member: MemberId,
         actor: Actor,
     },
+    /// One per gated tool call (ORY-142), published with the gate's decision. `member` is the
+    /// speaker (none for a scheduled run, or when the gate could not read who the call was for);
+    /// `approval` is the one asked for or spent.
+    #[serde(rename = "tool.called.v1")]
+    ToolCalled {
+        #[schemars(with = "String")]
+        tool: ToolId,
+        effect: Effect,
+        outcome: CallOutcome,
+        #[schemars(with = "String")]
+        agent: AgentId,
+        principal: CallPrincipal,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<String>")]
+        member: Option<MemberId>,
+        /// The gate's reason code, when refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refusal: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval: Option<Uuid>,
+    },
+    /// A run the gate allowed (`tool.called.v1` `ran`) that did not succeed at the tool (ORY-142).
+    /// `reason` is the tool's own refusal code, `invalid_args` or `backend`.
+    #[serde(rename = "tool.failed.v1")]
+    ToolFailed {
+        #[schemars(with = "String")]
+        tool: ToolId,
+        #[schemars(with = "String")]
+        agent: AgentId,
+        principal: CallPrincipal,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<String>")]
+        member: Option<MemberId>,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval: Option<Uuid>,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -853,6 +932,8 @@ impl Event {
             Event::TeamDeleted { .. } => "team.deleted.v1",
             Event::TeamMemberAdded { .. } => "team.member_added.v1",
             Event::TeamMemberRemoved { .. } => "team.member_removed.v1",
+            Event::ToolCalled { .. } => "tool.called.v1",
+            Event::ToolFailed { .. } => "tool.failed.v1",
         }
     }
 
@@ -962,6 +1043,7 @@ pub(crate) fn samples() -> Vec<Event> {
         Event::ApprovalRequested {
             approval: u,
             agent: AgentId::parse("a1").unwrap(),
+            tool: Some(ToolId::parse("composio.gmail.send_email").unwrap()),
         },
         Event::ApprovalDecided {
             approval: u,
@@ -1214,7 +1296,25 @@ pub(crate) fn samples() -> Vec<Event> {
         Event::TeamMemberRemoved {
             team: TeamId::parse("eng").unwrap(),
             member: m.clone(),
-            actor: Actor::Member(m),
+            actor: Actor::Member(m.clone()),
+        },
+        Event::ToolCalled {
+            tool: ToolId::parse("composio.gmail.fetch_emails").unwrap(),
+            effect: Effect::External,
+            outcome: CallOutcome::Refused,
+            agent: AgentId::parse("a1").unwrap(),
+            principal: CallPrincipal::Member,
+            member: Some(m.clone()),
+            refusal: Some("no_grant".into()),
+            approval: Some(u),
+        },
+        Event::ToolFailed {
+            tool: ToolId::parse("composio.gmail.fetch_emails").unwrap(),
+            agent: AgentId::parse("a1").unwrap(),
+            principal: CallPrincipal::Member,
+            member: Some(m),
+            reason: "backend".into(),
+            approval: Some(u),
         },
     ]
 }
@@ -1227,7 +1327,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 60, "add every new variant to samples()");
+        assert_eq!(all.len(), 62, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1321,6 +1421,11 @@ mod tests {
             "source",
             // Documents (ORY-147): the document's id; never its title, address or text.
             "document",
+            // tool.called and tool.failed (ORY-142): the tool id, enums and a reason code.
+            "tool",
+            "effect",
+            "principal",
+            "refusal",
         ];
         fn walk(v: &Value) {
             match v {
@@ -1365,6 +1470,10 @@ mod tests {
     fn data_from_before_the_optional_fields_still_decodes() {
         let u = Uuid::nil();
         let old = [
+            (
+                "approval.requested.v1",
+                serde_json::json!({"approval": u, "agent": "a1"}),
+            ),
             (
                 "approval.decided.v1",
                 serde_json::json!({"approval": u, "decision": "denied", "by": "m1"}),

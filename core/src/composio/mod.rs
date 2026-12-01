@@ -104,12 +104,17 @@ pub fn tool_id(app: &App, slug: &str) -> Option<ToolId> {
 /// The app of a Composio action id (`composio.<app>.<action>`); `None` for anything else,
 /// including an app's grant id.
 pub fn app_of(tool: &ToolId) -> Option<App> {
+    split(tool).map(|(app, _)| app)
+}
+
+/// The app and action of a Composio action id (`gmail`, `fetch_emails`); `None` as for `app_of`.
+pub fn split(tool: &ToolId) -> Option<(App, &str)> {
     let rest = tool.as_str().strip_prefix(PREFIX)?;
     let (app, action) = rest.split_once('.')?;
     if action.is_empty() || action.contains('.') {
         return None;
     }
-    App::parse(app).ok()
+    Some((App::parse(app).ok()?, action))
 }
 
 /// The app an id a grant may name stands for: an action's, or the app itself (`composio.<app>`).
@@ -378,6 +383,7 @@ mod tests {
     fn app_of_reads_only_action_ids() {
         let id = ToolId::parse("composio.gmail.send_email").unwrap();
         assert_eq!(app_of(&id), Some(app("gmail")));
+        assert_eq!(split(&id), Some((app("gmail"), "send_email")));
         for not in [
             "composio.gmail",
             "web.read_page",
@@ -385,6 +391,7 @@ mod tests {
             "composio..x",
         ] {
             assert_eq!(app_of(&ToolId::parse(not).unwrap()), None, "{not}");
+            assert_eq!(split(&ToolId::parse(not).unwrap()), None, "{not}");
         }
     }
 

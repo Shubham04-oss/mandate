@@ -769,9 +769,18 @@ async fn no_canary_reaches_telemetry() {
         "conversation_started",
         "approval_requested",
         "approval_decided",
+        "tool_called",
     ] {
         assert!(events.contains(&want), "PostHog got no {want}: {events:?}");
     }
+    // The ask and the run of the canary-laden call, each once (ORY-142); the scan below covers them.
+    let outcomes: Vec<&str> = posthog
+        .iter()
+        .flat_map(|b| b["batch"].as_array().into_iter().flatten())
+        .filter(|e| e["event"] == "tool_called" && e["properties"]["tool"] == "web.submit_form")
+        .filter_map(|e| e["properties"]["outcome"].as_str())
+        .collect();
+    assert_eq!(outcomes, ["asked", "ran"], "{posthog:?}");
     // WorkOS's outage and eve's failed start each warned.
     assert!(warn_logs.len() >= 2, "{warn_logs:?}");
 

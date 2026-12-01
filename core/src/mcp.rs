@@ -3,7 +3,7 @@ use crate::api::ApiError;
 use crate::assertion::{
     Assertion, Principal, Purpose, RENEW_GRACE, TTL_SECS, sign, verify, verify_with_grace,
 };
-use crate::gate::{Outcome, authorize_tool, list_tools};
+use crate::gate::{Outcome, authorize_call, list_tools};
 use crate::identity::{Workos, exchange};
 use crate::ids::ToolId;
 use crate::policy::{Decision, Effect, Policy};
@@ -172,33 +172,20 @@ impl ServerHandler for Mcp {
         }
         let now = OffsetDateTime::now_utc();
         let rule = tool.grant();
-        let outcome = authorize_tool(&s.store, &s.policy, &who, &id, &rule, effect, &args, now);
-        let result = match outcome.await {
-            Outcome::Run => match tool
-                .call(&who, args)
-                .instrument(tracing::info_span!("tool.call", tool = %id))
-                .await
-            {
-                Ok(v) => {
-                    // A pending result names its item for the client (tools.md 2.3).
-                    let pending = crate::pending::pending_id(&v).map(str::to_owned);
-                    let mut r = CallToolResult::structured(v);
-                    if let Some(id) = pending {
-                        let mut m = MetaObject::new();
-                        m.0.insert(PENDING_META.to_owned(), Value::String(id));
-                        r.meta = Some(m);
-                    }
-                    r
+        let decided = authorize_call(&s.store, &s.policy, &who, &id, &rule, effect, &args, now);
+        let (outcome, called) = decided.await;
+        let result = match outcome {
+            Outcome::Run => {
+                let out = tool
+                    .call(&who, args)
+                    .instrument(tracing::info_span!("tool.call", tool = %id))
+                    .await;
+                // The run's one tool.called, now that its end is known (ORY-142).
+                if let Some(called) = called {
+                    called.ended(&s.store, &out).await;
                 }
-                Err(e @ (ToolError::InvalidArgs(_) | ToolError::Refused(_))) => {
-                    CallToolResult::error(vec![ContentBlock::text(e.to_string())])
-                }
-                // The agent is untrusted: backend detail goes to the operator log only.
-                Err(ToolError::Backend(detail)) => {
-                    tracing::warn!(tool = %id, %detail, "tool backend failed");
-                    CallToolResult::error(vec![ContentBlock::text("the tool failed")])
-                }
-            },
+                ran(&id, out)
+            }
             Outcome::Ask { approval } => CallToolResult::structured(
                 json!({ "status": "needs_approval", "approval": approval.to_string() }),
             ),
@@ -209,6 +196,31 @@ impl ServerHandler for Mcp {
             }
         };
         Ok(result.into())
+    }
+}
+
+/// What the agent reads of a tool that ran.
+fn ran(id: &ToolId, out: Result<Value, ToolError>) -> CallToolResult {
+    match out {
+        Ok(v) => {
+            // A pending result names its item for the client (tools.md 2.3).
+            let pending = crate::pending::pending_id(&v).map(str::to_owned);
+            let mut r = CallToolResult::structured(v);
+            if let Some(id) = pending {
+                let mut m = MetaObject::new();
+                m.0.insert(PENDING_META.to_owned(), Value::String(id));
+                r.meta = Some(m);
+            }
+            r
+        }
+        Err(e @ (ToolError::InvalidArgs(_) | ToolError::Refused(_))) => {
+            CallToolResult::error(vec![ContentBlock::text(e.to_string())])
+        }
+        // The agent is untrusted: backend detail goes to the operator log only.
+        Err(ToolError::Backend(detail)) => {
+            tracing::warn!(tool = %id, %detail, "tool backend failed");
+            CallToolResult::error(vec![ContentBlock::text("the tool failed")])
+        }
     }
 }
 

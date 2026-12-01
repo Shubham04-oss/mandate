@@ -458,6 +458,117 @@ async fn submit_form_returns_needs_approval_then_runs_after_approve() {
     assert_eq!(backend.0.load(Ordering::SeqCst), 1);
 }
 
+/// The `data` of each `tool.called.v1` in the tenant's outbox, oldest first.
+async fn tool_called(t: &TenantId) -> Vec<Value> {
+    outbox(t, "tool.called.v1").await
+}
+
+/// The `data` of each event of one type in the tenant's outbox, oldest first.
+async fn outbox(t: &TenantId, kind: &str) -> Vec<Value> {
+    sqlx::query_scalar("select data from outbox where tenant_id = $1 and type = $2 order by seq")
+        .bind(t.as_str())
+        .bind(kind)
+        .fetch_all(&admin_pool().await)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn each_call_publishes_one_tool_called_and_a_spent_approval_links_its_run() {
+    let s = app_store().await;
+    let t = tenant();
+    seed(&t, &["web.submit_form"]).await;
+    let app = app(s.clone(), Arc::new(Recorder::default()));
+    let form = json!({ "url": "https://example.com/f", "fields": { "email": "a@b.test" } });
+
+    // No grant: refused by the gate.
+    let page = json!({ "url": "https://docs.test/a?q=secret" });
+    call(&app, &t, "web.read_page", page.clone()).await;
+    // Asked, then approved and run: the run names the approval it spent.
+    let out = call(&app, &t, "web.submit_form", form.clone()).await;
+    let approval = out["result"]["structuredContent"]["approval"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut tx = s.begin(&t).await.unwrap();
+    let id: Uuid = approval.parse().unwrap();
+    assert!(
+        common::approve(&mut tx, id, &MemberId::parse("ann").unwrap())
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+    call(&app, &t, "web.submit_form", form).await;
+    // Granted and a read: run unattended.
+    sqlx::query(
+        "insert into grants (tenant_id, principal_kind, principal_id, tool, standing, expires_at, granted_by) \
+         values ($1, 'agent', 'bot', 'web.read_page', false, now() + interval '1 hour', 'admin')",
+    )
+    .bind(t.as_str())
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    call(&app, &t, "web.read_page", page).await;
+
+    let base = json!({ "agent": "bot", "principal": "member", "member": "ann" });
+    let with = |extra: Value| {
+        let mut v = base.clone();
+        v.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        v
+    };
+    assert_eq!(
+        tool_called(&t).await,
+        vec![
+            with(
+                json!({ "tool": "web.read_page", "effect": "read", "outcome": "refused", "refusal": "no_grant" })
+            ),
+            with(
+                json!({ "tool": "web.submit_form", "effect": "external", "outcome": "asked", "approval": approval })
+            ),
+            with(
+                json!({ "tool": "web.submit_form", "effect": "external", "outcome": "ran", "approval": approval })
+            ),
+            with(json!({ "tool": "web.read_page", "effect": "read", "outcome": "ran" })),
+        ],
+        "one event per call, and none from the approval's decision"
+    );
+    assert!(outbox(&t, "tool.failed.v1").await.is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_backend_failure_publishes_ran_then_failed() {
+    let s = app_store().await;
+    let t = tenant();
+    seed(&t, &["web.read_page"]).await;
+    let app = app(s, Arc::new(Failing));
+    call(
+        &app,
+        &t,
+        "web.read_page",
+        json!({ "url": "https://docs.test/a" }),
+    )
+    .await;
+    // The gate's `ran` is committed with its audit row; the failure follows on its own.
+    assert_eq!(
+        tool_called(&t).await,
+        vec![json!({
+            "tool": "web.read_page", "effect": "read", "outcome": "ran",
+            "agent": "bot", "principal": "member", "member": "ann",
+        })]
+    );
+    assert_eq!(
+        outbox(&t, "tool.failed.v1").await,
+        vec![json!({
+            "tool": "web.read_page", "reason": "backend",
+            "agent": "bot", "principal": "member", "member": "ann",
+        })]
+    );
+}
+
 #[tokio::test]
 #[ignore]
 async fn backend_error_detail_does_not_reach_the_agent() {

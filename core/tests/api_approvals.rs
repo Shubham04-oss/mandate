@@ -254,7 +254,7 @@ async fn decision_publishes_approval_decided() {
         [
             (
                 "approval.requested.v1".to_owned(),
-                json!({ "approval": id, "agent": "ann-bot" })
+                json!({ "approval": id, "agent": "ann-bot", "tool": "web.submit_form" })
             ),
             (
                 "approval.decided.v1".to_owned(),

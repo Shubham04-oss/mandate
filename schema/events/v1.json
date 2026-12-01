@@ -60,6 +60,13 @@
             },
             "agent": {
               "type": "string"
+            },
+            "tool": {
+              "description": "The tool asked for; absent on events from before it was added.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -1996,6 +2003,117 @@
         "type",
         "data"
       ]
+    },
+    {
+      "description": "One per gated tool call (ORY-142), published with the gate's decision. `member` is the\nspeaker (none for a scheduled run, or when the gate could not read who the call was for);\n`approval` is the one asked for or spent.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "tool.called.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "tool": {
+              "type": "string"
+            },
+            "effect": {
+              "$ref": "#/$defs/Effect"
+            },
+            "outcome": {
+              "$ref": "#/$defs/CallOutcome"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "principal": {
+              "$ref": "#/$defs/CallPrincipal"
+            },
+            "member": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "refusal": {
+              "description": "The gate's reason code, when refused.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "approval": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "tool",
+            "effect",
+            "outcome",
+            "agent",
+            "principal"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "A run the gate allowed (`tool.called.v1` `ran`) that did not succeed at the tool (ORY-142).\n`reason` is the tool's own refusal code, `invalid_args` or `backend`.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "tool.failed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "tool": {
+              "type": "string"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "principal": {
+              "$ref": "#/$defs/CallPrincipal"
+            },
+            "member": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "approval": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "tool",
+            "agent",
+            "principal",
+            "reason"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
     }
   ],
   "$defs": {
@@ -2260,6 +2378,33 @@
       "enum": [
         "manual",
         "directory"
+      ]
+    },
+    "Effect": {
+      "type": "string",
+      "enum": [
+        "read",
+        "write",
+        "external",
+        "delete"
+      ]
+    },
+    "CallOutcome": {
+      "description": "What the gate decided for a tool call. How a run then ended at the tool is `tool.failed.v1`.",
+      "type": "string",
+      "enum": [
+        "ran",
+        "asked",
+        "refused"
+      ]
+    },
+    "CallPrincipal": {
+      "description": "Whom a tool call was for: a member's agent, a scheduled run, or a team bot.",
+      "type": "string",
+      "enum": [
+        "member",
+        "agent",
+        "team"
       ]
     }
   }

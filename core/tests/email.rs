@@ -160,6 +160,7 @@ impl Rig {
         let e = Event::ApprovalRequested {
             approval,
             agent: AgentId::parse(agent).unwrap(),
+            tool: None,
         };
         let env = Envelope {
             id: Uuid::new_v4(),
@@ -234,7 +235,7 @@ async fn a_new_approval_publishes_approval_requested_once() {
         requested,
         vec![(
             "approval.requested.v1".to_owned(),
-            json!({ "approval": id.to_string(), "agent": "eng-bot" })
+            json!({ "approval": id.to_string(), "agent": "eng-bot", "tool": "web.submit_form" })
         )]
     );
 }
