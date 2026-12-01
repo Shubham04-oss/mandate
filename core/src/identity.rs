@@ -468,7 +468,7 @@ struct DirGroup {
 const MAX_NAME_CHARS: usize = 200;
 
 /// Trimmed and capped; `None` if empty. Names are shown, never used for access.
-fn display_name(s: &str) -> Option<String> {
+pub(crate) fn display_name(s: &str) -> Option<String> {
     let s: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
     (!s.is_empty()).then(|| s.chars().take(MAX_NAME_CHARS).collect())
 }

@@ -56,7 +56,7 @@ fn team_name(raw: &str) -> Result<String, ApiError> {
 /// Format characters (Unicode Cf) that reorder or hide text, so a name could render reversed or
 /// as another team's: bidi controls, zero-width characters, the byte-order mark and tags.
 // ponytail: the invisible Cf characters listed by hand, not all of Cf (no general-category crate).
-fn invisible(c: char) -> bool {
+pub(crate) fn invisible(c: char) -> bool {
     matches!(c,
         '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
         | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')

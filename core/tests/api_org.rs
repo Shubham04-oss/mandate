@@ -366,7 +366,7 @@ async fn agents_list_shows_my_operator() {
         v["items"],
         json!([
             {
-                "id": "bob-bot", "name": "Personal agent", "kind": "personal", "enabled": true,
+                "id": "bob-bot", "name": "Atlas", "kind": "personal", "enabled": true,
                 "owner": { "id": "bob", "name": "Bob Ray", "email": "bob@example.com" }
             },
             {
