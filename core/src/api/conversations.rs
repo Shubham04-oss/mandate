@@ -1252,7 +1252,8 @@ async fn mine(
         .ok_or(ApiError::not_found())
 }
 
-async fn conversation_json(tx: &mut Tx, id: Uuid) -> Result<Value, sqlx::Error> {
+/// `viewer` is the caller: pin and archive are the owner's own view, so others see neither.
+async fn conversation_json(tx: &mut Tx, id: Uuid, viewer: &MemberId) -> Result<Value, sqlx::Error> {
     // A wait whose latest ask since the member last wrote expired undecided waits for no one:
     // it reads `expired`. An older turn's ask never counts.
     // ponytail: eve's turn stays paused until the member stops it; a sweep could cancel it.
@@ -1269,7 +1270,8 @@ async fn conversation_json(tx: &mut Tx, id: Uuid) -> Result<Value, sqlx::Error> 
                and u.kind = 'message' and u.data->>'role' = 'user'), 0) \
              order by e.seq desc limit 1), false) then 'expired' else c.state end, \
            'channel', c.channel, \
-           'pinned', c.pinned_at is not null, 'archived', c.archived_at is not null, \
+           'pinned', c.member = $2 and c.pinned_at is not null, \
+           'archived', c.member = $2 and c.archived_at is not null, \
            'continued_from', case when h.id is null then null \
              else json_build_object('id', h.id, 'channel', h.channel) end, \
            'started_by', case when r.trigger is not null then 'trigger' \
@@ -1283,6 +1285,7 @@ async fn conversation_json(tx: &mut Tx, id: Uuid) -> Result<Value, sqlx::Error> 
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(q))
         .bind(id)
+        .bind(viewer.as_str())
         .fetch_one(&mut **tx)
         .await
 }
@@ -1552,7 +1555,7 @@ async fn start(
     .await?;
     tx.commit().await?;
     let token = s.member_token(&session, &agent, id);
-    let json = launch(&s, &session.tenant, &token, id, text, seq).await?;
+    let json = launch(&s, &session.tenant, &session.member, &token, id, text, seq).await?;
     Ok((StatusCode::CREATED, Json(json)).into_response())
 }
 
@@ -1578,6 +1581,7 @@ async fn personal_agent(tx: &mut Tx, member: &MemberId) -> Result<AgentId, ApiEr
 async fn launch(
     s: &Arc<Conversations>,
     tenant: &TenantId,
+    member: &MemberId,
     token: &str,
     id: Uuid,
     text: &str,
@@ -1612,7 +1616,7 @@ async fn launch(
         .bind(eve.as_str())
         .execute(&mut *tx)
         .await?;
-        let json = conversation_json(&mut tx, id).await?;
+        let json = conversation_json(&mut tx, id, member).await?;
         tx.commit().await?;
         Ok::<_, StoreError>(json)
     }
@@ -1982,7 +1986,7 @@ async fn continue_on(
     .await?;
     tx.commit().await?;
     let token = s.member_token(&session, &agent, id);
-    launch(&s, &session.tenant, &token, id, &note, seq).await?;
+    launch(&s, &session.tenant, &session.member, &token, id, &note, seq).await?;
     let body = json!({ "conversation": id.to_string() });
     Ok((StatusCode::CREATED, Json(body)).into_response())
 }
@@ -2015,20 +2019,21 @@ async fn list(
         return Err(ApiError::invalid_input());
     }
     let mut tx = api.store.begin(&session.tenant).await?;
-    // Pinned first, then newest; the cursor is the last row's place in that order. `strpos`, not
-    // `ilike`, so a search for `%` or `_` means those characters. The first message is one
-    // primary-key read per chat already in the member's list.
+    // Pinned first, then newest; the cursor is the last row's place in that order. Pin and
+    // archive count only on chats the caller owns, so an owner can't reorder or hide another
+    // participant's list. `strpos`, not `ilike`, so a search for `%` or `_` means those
+    // characters. The first message is one primary-key read per chat already in the member's list.
     let ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "select c.id from conversations c where c.tenant_id = current_setting('mandate.tenant', true) \
-         and {PARTICIPANT} and (c.archived_at is not null) = $4 \
+         and {PARTICIPANT} and (c.member = $2 and c.archived_at is not null) = $4 \
          and ($5::text is null or strpos(lower(c.title), lower($5)) > 0 or exists ( \
            select 1 from conversation_events e where e.tenant_id = c.tenant_id and e.conversation = c.id \
            and e.seq = 1 and e.kind = 'message' and e.data->>'role' = 'user' \
            and strpos(lower(e.data->>'text'), lower($5)) > 0)) \
-         and ($1::uuid is null or (c.pinned_at is not null, c.created_at, c.id) < ( \
-           select pinned_at is not null, created_at, id from conversations \
+         and ($1::uuid is null or (c.member = $2 and c.pinned_at is not null, c.created_at, c.id) < ( \
+           select member = $2 and pinned_at is not null, created_at, id from conversations \
            where tenant_id = current_setting('mandate.tenant', true) and id = $1)) \
-         order by c.pinned_at is not null desc, c.created_at desc, c.id desc limit $3"
+         order by c.member = $2 and c.pinned_at is not null desc, c.created_at desc, c.id desc limit $3"
     )))
     .bind(cursor)
     .bind(session.member.as_str())
@@ -2040,7 +2045,7 @@ async fn list(
     let more = ids.len() as i64 > PAGE;
     let mut items = Vec::new();
     for id in ids.iter().take(PAGE as usize) {
-        items.push(conversation_json(&mut tx, *id).await?);
+        items.push(conversation_json(&mut tx, *id, &session.member).await?);
     }
     let next = more.then(|| ids[PAGE as usize - 1].to_string());
     Ok(Json(json!({ "items": items, "next": next })))
@@ -2065,7 +2070,7 @@ async fn get_one(
     if !mine {
         return Err(ApiError::not_found());
     }
-    Ok(Json(conversation_json(&mut tx, id).await?))
+    Ok(Json(conversation_json(&mut tx, id, &session.member).await?))
 }
 
 const MAX_TITLE_CHARS: usize = 80;
@@ -2074,11 +2079,12 @@ const TITLE_BODY_BYTES: usize = 1024;
 const UNAUTHORIZED: ApiError =
     ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized", "Not authorized.");
 
-/// A chat title: trimmed, 1 to 80 characters, on one line.
+/// A chat title: trimmed, 1 to 80 characters, on one line, with no bidi or zero-width tricks.
 fn chat_title(raw: &str) -> Option<&str> {
     let t = raw.trim();
     let n = t.chars().count();
-    (n > 0 && n <= MAX_TITLE_CHARS && !t.chars().any(char::is_control)).then_some(t)
+    let bad = |c: char| c.is_control() || crate::api::teams::invisible(c);
+    (n > 0 && n <= MAX_TITLE_CHARS && !t.chars().any(bad)).then_some(t)
 }
 
 #[derive(Deserialize)]
@@ -2171,7 +2177,7 @@ async fn update(
         };
         events::publish(&mut tx, event).await?;
     }
-    let json = conversation_json(&mut tx, id).await?;
+    let json = conversation_json(&mut tx, id, &session.member).await?;
     tx.commit().await?;
     Ok(Json(json))
 }

@@ -3625,6 +3625,8 @@ async fn a_chat_title_is_one_to_eighty_characters() {
         json!({ "title": "   " }),
         json!({ "title": "x".repeat(81) }),
         json!({ "title": "two\nlines" }),
+        json!({ "title": "Pay\u{202e}lanigiro" }),
+        json!({ "title": "zero\u{200b}width" }),
         json!({ "title": 5 }),
         json!({ "pinned": "yes" }),
         json!({ "colour": "red" }),
@@ -3681,6 +3683,42 @@ async fn only_the_owner_changes_a_chat() {
     // The owner may change a chat on another channel too.
     let (status, body) = patch(&ann, &shared, json!({ "title": "Launch plan" })).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_owners_pin_and_archive_leave_other_participants_lists_alone() {
+    let h = harness().await;
+    let t = tenant();
+    // Ann's Slack chat, in which bob also spoke.
+    let shared = slack_conversation(&t).await.to_string();
+    let bob = h.app(&t, "bob").await;
+    let mine = {
+        let (status, body) = call(&bob, "GET", "/v1/conversations", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["items"].as_array().unwrap().len()
+    };
+    assert_eq!(mine, 1);
+    let ann = h.app(&t, "ann").await;
+    for body in [json!({ "pinned": true }), json!({ "archived": true })] {
+        let (status, body) = patch(&ann, &shared, body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    assert!(titles(&ann, "").await.is_empty());
+    assert_eq!(titles(&ann, "?archived=true").await, vec!["in slack"]);
+    // Bob still sees it in his default list, neither pinned nor archived, and not under archived.
+    let (status, list) = call(&bob, "GET", "/v1/conversations", None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let row = &list["items"][0];
+    assert_eq!(row["id"], shared);
+    assert_eq!(
+        (row["pinned"].clone(), row["archived"].clone()),
+        (json!(false), json!(false))
+    );
+    assert!(titles(&bob, "?archived=true").await.is_empty());
+    let (status, one) = call(&bob, "GET", &format!("/v1/conversations/{shared}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{one}");
+    assert_eq!(one["archived"], false);
 }
 
 #[tokio::test]
