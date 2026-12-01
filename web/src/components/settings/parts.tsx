@@ -35,7 +35,12 @@ export function SettingsGroup({
 }) {
 	return (
 		<section aria-labelledby={id} className="flex flex-col gap-2.5">
-			<h3 id={id} className="m-0 font-semibold text-[16px] tracking-[-0.01em]">
+			{/* focusable, so focus can land here when a row it held goes */}
+			<h3
+				id={id}
+				tabIndex={-1}
+				className="m-0 font-semibold text-[16px] tracking-[-0.01em] outline-none"
+			>
 				{title}
 			</h3>
 			{children}

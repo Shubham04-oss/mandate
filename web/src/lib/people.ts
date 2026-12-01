@@ -4,6 +4,7 @@ import {
 	type Member,
 	type Role,
 } from "#/lib/api/index.ts";
+import { errorText, fallback, waitFor } from "#/lib/errors.ts";
 
 /**
  * What the People page shows each viewer. None of it is access control: the core decides every
@@ -64,14 +65,8 @@ export function selfLoss(from: Role, to: Role): string {
 		: "You'll no longer be able to invite people, change roles or choose which tools agents may use. Only an owner or admin can make you an admin again.";
 }
 
-/** "in 1 minute", "in 25 minutes"; rounds up so the wait is never shorter than said. */
-export function waitFor(seconds: number | undefined): string {
-	if (!seconds) return "in a few minutes";
-	const m = Math.max(1, Math.ceil(seconds / 60));
-	return m === 1 ? "in 1 minute" : `in ${m} minutes`;
-}
-
-const fallback = "Something went wrong. Try again.";
+// moved to lib/errors.ts; still exported here for the pages that import it from People
+export { waitFor };
 
 /** The core's sentence for the last owner (core/src/api/org.rs `set_role`). */
 const lastOwner = "An organization needs at least one owner.";
@@ -94,7 +89,7 @@ export function roleError(
 	if (e.status === 429)
 		return `Too many changes. Try again ${waitFor(e.retryAfter)}.`;
 	// The other conflicts (never signed in, another change under way) are already plain.
-	return e.message || fallback;
+	return errorText(e);
 }
 
 /** Why an invite wasn't sent. */
@@ -110,7 +105,7 @@ export function inviteError(e: unknown, email: string, role: Role): string {
 			: "Only owners and admins can invite people.";
 	if (e.code === "invalid_input")
 		return "Enter a full email address, like name@company.com.";
-	return e.message || fallback;
+	return errorText(e);
 }
 
 /** Why a resend or revoke didn't happen. */
@@ -131,7 +126,7 @@ export function inviteActionError(
 		return action === "resend"
 			? `Too many resends. Try again ${waitFor(e.retryAfter)}.`
 			: `Too many changes. Try again ${waitFor(e.retryAfter)}.`;
-	return e.message || fallback;
+	return errorText(e);
 }
 
 /** Why a member wasn't removed. */
@@ -144,7 +139,7 @@ export function removeError(e: unknown, target: Pick<Member, "name">): string {
 		return `Too many changes. Try again ${waitFor(e.retryAfter)}.`;
 	if (e.status === 409 && e.message === lastOwner)
 		return `${target.name} is the last owner. Make someone else an owner first.`;
-	return e.message || fallback;
+	return errorText(e);
 }
 
 /** Where focus goes once a row leaves a list: the next row, else the one before, else nowhere. */

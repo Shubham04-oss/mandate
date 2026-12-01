@@ -5,16 +5,13 @@ import { Input } from "#/components/ui/input.tsx";
 import { RadioGroup, RadioGroupItem } from "#/components/ui/radio-group.tsx";
 import {
 	type Agent,
-	ApiError,
 	api,
 	type ToolAppMode,
 	type ToolTrigger,
 	type ToolTriggerType,
 } from "#/lib/api/index.ts";
+import { errorText } from "#/lib/errors.ts";
 import { configFields, configSummary, toggled } from "#/lib/grants.ts";
-
-const message = (e: unknown) =>
-	e instanceof ApiError ? e.message : "Something went wrong. Try again.";
 
 /**
  * An app's triggers (docs/tools.md 18.8): admins tick the types members may use; a member sets
@@ -47,7 +44,7 @@ export function TriggersSection({
 			setTriggers(t.triggers);
 			setError(null);
 		} catch (e) {
-			setError(message(e));
+			setError(errorText(e));
 		}
 	}, [slug]);
 
@@ -71,7 +68,7 @@ export function TriggersSection({
 		try {
 			await run();
 		} catch (e) {
-			setError(message(e));
+			setError(errorText(e));
 		} finally {
 			setBusy(false);
 			await load();
@@ -274,7 +271,7 @@ function AddTrigger({
 			await onDone();
 		} catch (err) {
 			setBusy(false);
-			setError(message(err));
+			setError(errorText(err));
 		}
 	};
 

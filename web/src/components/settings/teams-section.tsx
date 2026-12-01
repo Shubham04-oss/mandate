@@ -9,6 +9,7 @@ import {
 	useState,
 } from "react";
 import { DirectoryPicker } from "#/components/app/directory-picker.tsx";
+import { BusyButton, FormField } from "#/components/app/form.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { SettingsHeader } from "#/components/settings/parts.tsx";
@@ -47,7 +48,6 @@ import { RadioGroup, RadioGroupItem } from "#/components/ui/radio-group.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { Switch } from "#/components/ui/switch.tsx";
 import {
-	ApiError,
 	api,
 	type DirectoryNode,
 	type Me,
@@ -59,6 +59,7 @@ import {
 	type TeamRole,
 } from "#/lib/api/index.ts";
 import { nodeKey } from "#/lib/directory.ts";
+import { errorText } from "#/lib/errors.ts";
 import { focusAfter } from "#/lib/people.ts";
 import {
 	addError,
@@ -76,9 +77,6 @@ import {
 } from "#/lib/teams.ts";
 
 const appRoute = getRouteApi("/_app");
-
-const message = (e: unknown) =>
-	e instanceof ApiError ? e.message : "Something went wrong. Try again.";
 
 const heading = "m-0 font-semibold text-[16px] tracking-[-0.01em] outline-none";
 const row =
@@ -215,6 +213,7 @@ export function Teams({ me }: { me: Me }) {
 					title="Create a team"
 					description="You can add people and choose its admins next."
 					submit="Create team"
+					saving="Creating…"
 					initial=""
 					onClose={() => setCreating(false)}
 					save={(name) => api.org.team.create(name)}
@@ -244,7 +243,7 @@ function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
 		<div className="rim flex flex-wrap items-center gap-3 rounded-window bg-raised px-5 py-4">
 			<StatusMark mark="error" size={18} />
 			<p role="alert" className="m-0 flex-1 text-[13px] text-soft-foreground">
-				{message(error)}
+				{errorText(error)}
 			</p>
 			<Button variant="outline" onClick={onRetry}>
 				Try again
@@ -494,6 +493,7 @@ function TeamPage({
 				<NameDialog
 					title={`Rename ${team.name}`}
 					submit="Rename"
+					saving="Saving…"
 					initial={team.name}
 					onClose={() => setRenaming(false)}
 					save={(name) => api.org.team.update(team.id, { name })}
@@ -902,11 +902,12 @@ function Confirm({
 	);
 }
 
-/** Create or rename: one name field, which takes focus when it opens. */
+/** Create or rename: one name field, which takes focus when it opens and again after an error. */
 function NameDialog({
 	title,
 	description,
 	submit,
+	saving,
 	initial,
 	onClose,
 	save,
@@ -915,19 +916,24 @@ function NameDialog({
 	title: string;
 	description?: string;
 	submit: string;
+	/** The submit button's words while the change is on its way. */
+	saving: string;
 	initial: string;
 	onClose: () => void;
 	save: (name: string) => Promise<TeamDetail>;
 	onSaved: (t: TeamDetail) => void;
 }) {
+	const nameRef = useRef<HTMLInputElement>(null);
 	const [name, setName] = useState(initial);
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 
 	const go = async (e: FormEvent) => {
 		e.preventDefault();
+		if (busy) return;
 		if (!name.trim()) {
 			setError("Give the team a name of 1 to 64 characters.");
+			nameRef.current?.focus();
 			return;
 		}
 		setBusy(true);
@@ -937,6 +943,7 @@ function NameDialog({
 		} catch (err) {
 			setBusy(false);
 			setError(nameError(err, name));
+			nameRef.current?.focus();
 		}
 	};
 
@@ -957,41 +964,33 @@ function NameDialog({
 							<DialogDescription>{description}</DialogDescription>
 						) : null}
 					</DialogHeader>
-					<form
-						id="team-name-form"
-						onSubmit={go}
-						className="flex flex-col gap-2"
-					>
-						<label htmlFor="team-name" className="font-semibold text-[12.5px]">
-							Team name
-						</label>
-						<Input
-							id="team-name"
-							value={name}
-							maxLength={64}
-							autoComplete="off"
-							aria-invalid={error ? true : undefined}
-							aria-describedby={error ? "team-name-error" : undefined}
-							onChange={(e) => setName(e.target.value)}
-							className="h-10"
-						/>
-						{error ? (
-							<p
-								id="team-name-error"
-								role="alert"
-								className="m-0 text-[12.5px] text-danger-foreground"
-							>
-								{error}
-							</p>
-						) : null}
+					<form id="team-name-form" onSubmit={go}>
+						<FormField id="team-name" label="Team name" error={error}>
+							{(control) => (
+								<Input
+									{...control}
+									ref={nameRef}
+									value={name}
+									maxLength={64}
+									autoComplete="off"
+									onChange={(e) => setName(e.target.value)}
+									className="h-10"
+								/>
+							)}
+						</FormField>
 					</form>
 					<DialogFooter className="justify-end">
 						<Button type="button" variant="outline" onClick={onClose}>
 							Cancel
 						</Button>
-						<Button type="submit" form="team-name-form" disabled={busy}>
+						<BusyButton
+							type="submit"
+							form="team-name-form"
+							busy={busy}
+							saving={saving}
+						>
 							{submit}
-						</Button>
+						</BusyButton>
 					</DialogFooter>
 				</DialogBody>
 			</DialogContent>
@@ -1009,6 +1008,7 @@ function AddDialog({
 	onClose: () => void;
 	onAdded: (m: DirectoryNode) => void;
 }) {
+	const searchRef = useRef<HTMLInputElement>(null);
 	const [who, setWho] = useState<DirectoryNode | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -1018,8 +1018,10 @@ function AddDialog({
 
 	const go = async (e: FormEvent) => {
 		e.preventDefault();
+		if (busy) return;
 		if (!who) {
 			setError("Choose who to add.");
+			searchRef.current?.focus();
 			return;
 		}
 		setBusy(true);
@@ -1030,6 +1032,7 @@ function AddDialog({
 		} catch (err) {
 			setBusy(false);
 			setError(addError(err, who.name));
+			searchRef.current?.focus();
 		}
 	};
 
@@ -1051,12 +1054,9 @@ function AddDialog({
 							after.
 						</DialogDescription>
 					</DialogHeader>
-					<form
-						id="team-add-form"
-						onSubmit={go}
-						className="flex flex-col gap-2"
-					>
+					<form id="team-add-form" onSubmit={go}>
 						<DirectoryPicker
+							ref={searchRef}
 							id="team-add-search"
 							label="Who"
 							placeholder="Search people"
@@ -1064,23 +1064,21 @@ function AddDialog({
 							exclude={inTeam}
 							value={who}
 							onChange={setWho}
+							error={error}
 						/>
-						{error ? (
-							<p
-								role="alert"
-								className="m-0 text-[12.5px] text-danger-foreground"
-							>
-								{error}
-							</p>
-						) : null}
 					</form>
 					<DialogFooter className="justify-end">
 						<Button type="button" variant="outline" onClick={onClose}>
 							Cancel
 						</Button>
-						<Button type="submit" form="team-add-form" disabled={busy}>
+						<BusyButton
+							type="submit"
+							form="team-add-form"
+							busy={busy}
+							saving="Adding…"
+						>
 							Add
-						</Button>
+						</BusyButton>
 					</DialogFooter>
 				</DialogBody>
 			</DialogContent>

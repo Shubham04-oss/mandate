@@ -5,6 +5,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { BusyButton, InlineError } from "#/components/app/form.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { TriggersSection } from "#/components/settings/triggers-section.tsx";
@@ -31,11 +32,9 @@ import {
 	type ToolAppMode,
 	type ToolAppPage,
 } from "#/lib/api/index.ts";
+import { errorText } from "#/lib/errors.ts";
 import { actionColumns, logoUrl, toggled } from "#/lib/grants.ts";
 import { scrollBehavior } from "#/lib/preferences.ts";
-
-const message = (e: unknown) =>
-	e instanceof ApiError ? e.message : "Something went wrong. Try again.";
 
 /** How many actions a column shows before "Show all". */
 const FOLD = 6;
@@ -185,7 +184,7 @@ export function AppsSection({
 		setNotice("Finishing the connection…");
 		confirmConnection(id)
 			.then(() => setNotice("Connected."))
-			.catch((e) => setNotice(message(e)))
+			.catch((e) => setNotice(errorText(e)))
 			.finally(() => void load(search.trim()));
 	}, []);
 
@@ -201,7 +200,7 @@ export function AppsSection({
 					Apps
 				</h4>
 				<p className="m-0 rounded-[18px] bg-raised px-4 py-3.5 text-[12.5px] text-muted-foreground shadow-[inset_0_0_0_1px_var(--border-quiet)]">
-					{message(error)}
+					{errorText(error)}
 				</p>
 			</section>
 		);
@@ -256,7 +255,7 @@ export function AppsSection({
 						role="alert"
 						className="m-0 flex-1 text-[13px] text-soft-foreground"
 					>
-						{message(error)}
+						{errorText(error)}
 					</p>
 					<Button variant="outline" onClick={refresh}>
 						Try again
@@ -327,7 +326,7 @@ export function AppsSection({
 									items: page?.items ?? [],
 								});
 							} catch (e) {
-								setNotice(message(e));
+								setNotice(errorText(e));
 							}
 						}}
 					>
@@ -370,7 +369,7 @@ function AppPanel({
 			setDetail(await api.tools.app(slug));
 			setError(null);
 		} catch (e) {
-			setError(message(e));
+			setError(errorText(e));
 		}
 	}, [slug]);
 
@@ -391,7 +390,7 @@ function AppPanel({
 			await run();
 			await Promise.all([load(), onChanged()]);
 		} catch (e) {
-			setError(message(e));
+			setError(errorText(e));
 			// What the core holds, so an optimistic tick that failed goes back.
 			await load();
 		} finally {
@@ -452,14 +451,9 @@ function AppPanel({
 				</span>
 			</div>
 
-			{error ? (
-				<p
-					role="alert"
-					className="m-0 border-border border-t px-4 py-3 text-[12.5px] text-danger-foreground"
-				>
-					{error}
-				</p>
-			) : null}
+			<InlineError className="border-border border-t px-4 py-3">
+				{error}
+			</InlineError>
 
 			{admin ? (
 				<div className={divider}>
@@ -475,15 +469,15 @@ function AppPanel({
 							</span>
 						</div>
 						{mode ? (
-							<Button
+							<BusyButton
 								variant="outline"
 								size="sm"
 								className="text-danger-foreground"
-								disabled={busy}
+								busy={busy}
 								onClick={() => setConfirm("off")}
 							>
 								Turn off
-							</Button>
+							</BusyButton>
 						) : null}
 					</div>
 					{app.connectable ? (
@@ -560,18 +554,19 @@ function AppPanel({
 							</span>
 						</span>
 						{connection && (mode === "member" || admin) ? (
-							<Button
+							<BusyButton
 								variant="outline"
 								size="sm"
-								disabled={busy}
+								busy={busy}
 								onClick={() => act(() => api.tools.disconnect(connection.id))}
 							>
 								Disconnect
-							</Button>
+							</BusyButton>
 						) : !connection && mayConnect ? (
-							<Button
+							<BusyButton
 								size="sm"
-								disabled={busy}
+								busy={busy}
+								saving="Connecting…"
 								onClick={() =>
 									act(async () => {
 										const { redirect_url } = await api.tools.connect(slug);
@@ -580,7 +575,7 @@ function AppPanel({
 								}
 							>
 								Connect {app.name}
-							</Button>
+							</BusyButton>
 						) : null}
 					</div>
 				</div>
@@ -686,7 +681,9 @@ function AllowList({
 	// Ticks show at once; the panel reloads from the core after each save, and a failure reverts.
 	const [allowed, setAllowed] = useState(detail.allowed);
 	useEffect(() => setAllowed(detail.allowed), [detail.allowed]);
+	// While a save is on its way the ticks keep focus but take no change, as BusyButton does.
 	const save = (next: string[]) => {
+		if (busy) return;
 		setAllowed(next);
 		onSave(next);
 	};
@@ -713,11 +710,11 @@ function AllowList({
 					{admin && key === "read" && reads.length ? (
 						<button
 							type="button"
-							disabled={busy}
-							onClick={() =>
-								onSave([...new Set([...allowed, ...reads])].sort())
-							}
-							className="cursor-pointer border-0 bg-transparent p-0 text-[12px] text-sea"
+							aria-disabled={busy || undefined}
+							onClick={() => {
+								if (!busy) onSave([...new Set([...allowed, ...reads])].sort());
+							}}
+							className="cursor-pointer border-0 bg-transparent p-0 text-[12px] text-sea aria-disabled:cursor-default aria-disabled:opacity-50"
 						>
 							Allow all reads
 						</button>
@@ -752,9 +749,10 @@ function AllowList({
 							<input
 								type="checkbox"
 								checked={on}
-								disabled={!admin || busy}
+								disabled={!admin}
+								aria-disabled={busy || undefined}
 								onChange={(e) => save(toggled(allowed, a.id, e.target.checked))}
-								className="size-[15px] flex-none accent-[var(--text)]"
+								className="size-[15px] flex-none accent-[var(--text)] aria-disabled:opacity-50"
 							/>
 							<span className="min-w-0 flex-1 truncate">{a.name}</span>
 							{on ? (
