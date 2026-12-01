@@ -49,25 +49,25 @@ const UPSTREAM: ApiError = ApiError::new(
     "The app catalogue could not be reached. Try again.",
 );
 
-fn composio(s: &ApiState) -> Result<&Arc<Composio>, ApiError> {
+pub(crate) fn composio(s: &ApiState) -> Result<&Arc<Composio>, ApiError> {
     s.catalog.composio().ok_or(UNAVAILABLE)
 }
 
 /// Composio's status goes to the operator log only; the browser sees a fixed message.
-fn upstream(e: ComposioError) -> ApiError {
+pub(crate) fn upstream(e: ComposioError) -> ApiError {
     tracing::warn!(error = %e, "composio call failed");
     UPSTREAM
 }
 
-fn store(e: impl Into<StoreError>) -> ApiError {
+pub(crate) fn store(e: impl Into<StoreError>) -> ApiError {
     ApiError::from(e.into())
 }
 
-fn parse_app(s: &str) -> Result<App, ApiError> {
+pub(crate) fn parse_app(s: &str) -> Result<App, ApiError> {
     App::parse(s).map_err(|_| ApiError::not_found())
 }
 
-async fn admin(tx: &mut Tx, s: &Session) -> Result<(), ApiError> {
+pub(crate) async fn admin(tx: &mut Tx, s: &Session) -> Result<(), ApiError> {
     if is_admin(tx, s).await? {
         Ok(())
     } else {
@@ -257,7 +257,7 @@ async fn app(
 }
 
 /// A removed connection: its id and account, for the event and Composio's delete.
-struct Removed {
+pub(crate) struct Removed {
     id: Uuid,
     account: String,
     member: Option<MemberId>,
@@ -270,6 +270,18 @@ async fn remove_connections(
     filter: &str,
     bind: Option<&str>,
 ) -> Result<Vec<Removed>, StoreError> {
+    // Their triggers go first, in the same transaction, so no run starts from them.
+    let gone_triggers = format!(
+        "delete from tool_triggers t where t.tenant_id = current_setting('mandate.tenant', true) \
+         and t.connection in (select id from tool_connections where tenant_id = t.tenant_id \
+           and app = $1 and {filter}) returning t.id, t.composio_id"
+    );
+    let triggers: Vec<(Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(gone_triggers))
+        .bind(app.as_str())
+        .bind(bind)
+        .fetch_all(&mut **tx)
+        .await?;
+    crate::api::triggers::forget(tx, app, &triggers).await?;
     let q = format!(
         "delete from tool_connections where tenant_id = current_setting('mandate.tenant', true) \
          and app = $1 and {filter} returning id, account, owner_id, status"

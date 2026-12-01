@@ -980,7 +980,7 @@ Errors use `{ "error": { "code", "message" } }`; messages never echo input. Web 
 | `POST /v1/requests/{id}/answer` | target | `{ "text", "audience"?: "asker" \| "thread" }` | 204 | 404; 409 settled; 422 screened or blocked | T3 |
 | `POST /v1/requests/{id}/delegate` | target | `{}` | `201 { "conversation" }` | 404; 409 | T3 |
 | `POST /v1/requests/{id}/decline` | target | `{}` | 204 | 404; 409 | T3 |
-| `GET /v1/pending` | member | — | their waiting items | 401 | T3 |
+| `GET /v1/pending` | member | — | their waiting items; a browser handoff adds its `session` and `host` | 401 | T3 |
 | `POST /v1/pending/{id}/cancel` | requester | `{}` | 204 | 404; 409 | T3 |
 
 Settings use the existing `/v1/settings` routes; agent-scope settings take `id` = the agent and
@@ -1553,3 +1553,153 @@ there.
 - The catalogue (apps, and each app's actions with their versions) is cached in the core for an
   hour. *ponytail:* per process; an action Composio adds shows up within the hour.
 - An action runs at the version it was listed with, so a schema the agent saw is the one executed.
+- **Why behind the core, not in eve** (owner, 2026-12-01): Composio's TypeScript SDK inside eve
+  would hand eve the project key and the choice of account. eve is untrusted (ORY-100, ORY-104), so
+  Composio stays behind the core, and eve sees only gated core tools.
+
+### 18.7 Composio triggers and skills: the facts (read 2026-12-01)
+
+From Composio's v3.1 OpenAPI spec and docs; anything not stated there is marked *unconfirmed*.
+
+- **Trigger types:** `GET /triggers_types?toolkit_slugs=<app>` (at most 50 per page) gives `slug`,
+  `name`, `description`, `instructions`, `types` (`webhook` or `poll`), and JSON Schemas for
+  `config` and `payload`. An app has triggers when its toolkit's `triggers_count > 0`.
+- **Trigger instances:** `POST /trigger_instances/{SLUG}/upsert` with `connected_account_id`,
+  `user_id` and `trigger_config` returns `{trigger_id: "ti_…", type, polling_interval}`. Poll
+  triggers default to every 2 minutes. `PATCH /trigger_instances/manage/{ti}` enables or disables
+  one, and `DELETE` removes it. A disabled account disables its triggers, and they don't come back
+  on reconnect by themselves.
+- **Delivery:** one webhook subscription per Composio project (`POST /webhook_subscriptions` with
+  an HTTPS URL, `enabled_events` and `version: "V3"`). Its `secret` can be read again with
+  `GET /webhook_subscriptions/{id}`, so the project key is enough to fetch it. Each event is signed
+  `webhook-signature: v1,<base64 HMAC-SHA256(secret, "{webhook-id}.{webhook-timestamp}.{body}")>`.
+  `webhook-id` equals the body's `id` and stays the same across retries. Delivery is at least once:
+  any 2xx acknowledges it. The timeout, retry schedule and ordering are *unconfirmed*, so the core
+  stores the event before answering and assumes no order.
+- **`composio.trigger.message` (V3):** `{id, type, timestamp, metadata: {trigger_id, trigger_slug,
+  toolkit_slug, connected_account_id, auth_config_id, user_id, log_id}, data: <the app's event>}`.
+  `composio.trigger.disabled` and `composio.connected_account.expired` say when Composio stopped
+  one by itself.
+- **Delivery IPs** are dynamic, so the route is public and the signature is the only check.
+- **Retention:** trigger payloads are stored by Composio even with Zero Data Retention, and its
+  trigger logs are kept for up to a year.
+- **Skills:** Composio's "skills" are playbooks it derives from usage (a use case, ordered plan
+  steps, known pitfalls, and the tools involved). There is **no API to list or read them**: they
+  come back only from a tool-router session's search, `POST /tool_router/session` (`user_id`, an
+  allowlist of `toolkits`) then `POST /tool_router/session/{id}/search` with
+  `{queries: [{use_case}]}`. Each result has `primary_tool_slugs`, `related_tool_slugs`, and, when
+  a skill matches, `recommended_plan_steps`, `known_pitfalls` and `difficulty`.
+- **Limits:** one per-organization budget across all endpoints (Hobby 2,000 and Pro 10,000 a
+  minute). Nothing is trigger-specific.
+
+### 18.8 Triggers (ORY-134)
+
+**Decided by the owner (2026-12-01):** a trigger follows its connection (a member's starts only
+their own agent; an org connection's needs an admin and a named agent, which may be a team bot).
+Trigger runs use the schedules settings. Ids plus a short screened summary reach the agent, which
+fetches the rest with a gated read. Runs are capped per org and per trigger each hour.
+
+**Turning it on, per app.** On an enabled app, admins tick which of Composio's trigger types
+members may use, the same way as the allow list (`tool_app_triggers`). An app with nothing ticked
+offers no triggers.
+
+**Setting a trigger.**
+- *Member connection:* a member chooses an allowed type, fills its config (a form drawn from its
+  `config` schema), and the trigger starts their own personal agent.
+- *Org connection:* an admin chooses the type, the config and the agent, which may be a team bot.
+- The core upserts the instance at Composio with our own `connected_account_id` and `user_id`, and
+  stores `tool_triggers` (tenant-scoped): app, type slug, owner, connection, agent, Composio's
+  `ti_…`, config, run mode (default `read_only`, as a new schedule's), state, and who set it.
+- An RLS-free route table, `tool_trigger_routes (composio_trigger → tenant, trigger)`, holds ids
+  only, so the webhook finds the tenant before it has one, as channel routes do.
+
+**Receiving an event** at `POST /v1/hooks/composio` (cloudflared already forwards `/v1/*`):
+1. **Verify, failing closed:** the HMAC over `{webhook-id}.{webhook-timestamp}.{raw body}`, in
+   constant time; the timestamp within 300 s; a 1 MiB body cap; otherwise 401.
+2. **Find and check:** `metadata.trigger_id` must route to a live `tool_triggers` row, and
+   `metadata.connected_account_id` must equal that row's account. Anything else is acknowledged
+   (2xx, so Composio stops retrying) and dropped with a log line of ids only.
+3. **Once:** the run's unique key `(tenant, trigger, event_id)` on `webhook-id` makes a retry a
+   no-op.
+4. **Limits:** 10 runs an hour per trigger and 60 per org; an event over either starts nothing and
+   leaves no row (logged by id), acknowledged so Composio does not retry it. The caps are checked
+   before the screens (a capped delivery costs no Bedrock call) and again where the run is
+   inserted, under the org's advisory lock and then the trigger's row lock, so concurrent
+   deliveries are counted one at a time.
+5. **Summary:** up to 8 of the event's top-level text or number fields, preferring `from`,
+   `sender`, `subject`, `title` and `name`, each cut to 120 characters and 600 in all. The
+   injection screen and the output guard must pass it (`screen_stored`); if either refuses, the
+   run starts with ids only and says the summary was withheld. The summary is stored on the run,
+   never on the bus.
+6. **Start:** in the same transaction, a run row and `tool_trigger.fired.v1 {trigger, run}`.
+   The `trigger-run` consumer then opens a web conversation for the trigger's owner (or the admin
+   who set an org one) and starts eve as the `agent` principal, the way `schedule-run` does.
+
+**Runs.** `schedule_runs` becomes the table of every unattended run: `schedule` becomes nullable,
+it gains `trigger`, `event_id` and `summary`, and a check that exactly one of `schedule` and
+`trigger` is set. *ponytail:* the table keeps its name. `schedules::live_run` accepts a trigger run
+while the trigger is active, its app enabled, its connection active, and its creator may still use
+the agent. The run mode is the trigger's own, lowered by the `schedules.run_mode` ceiling. The gate,
+approvals (`agent:<run>`), audit, token renewal and turn settlement need no other change.
+
+**Switches.** `tools.schedules` does not stop trigger runs: a trigger has its own off switches
+(turning the app off, unticking its type, pausing or removing it), and a schedules switch that
+also silenced app events would surprise whoever turned it off. *Decided in review, 2026-12-01.*
+An org trigger's admin must be able to use the agent it names, since its runs are accounted to them.
+
+**What eve is told:** `Triggered run "<trigger name>" (<mode>). Event: <summary or "withheld">. Use
+your <app> tools to read what you need.` A trigger's run starts in a new web conversation for its
+owner (or the admin who set an org one); Slack threads are not a trigger target in this phase. eve's instructions learn the `Triggered run` prefix next to
+`Scheduled run`.
+
+**Ending a trigger.** Disconnecting, turning the app off, changing its mode, unticking the type, a
+member leaving, or Composio's `trigger.disabled` and `connected_account.expired` events all mark it
+removed in the transaction (no new run starts); the instance at Composio is deleted after commit.
+
+**The webhook subscription.** At start, with the key set, the core finds the project's
+subscription. If there is none, it creates one for `MANDATE_COMPOSIO_WEBHOOK_URL` with the three
+events above. It then reads the secret into memory. If the project's one subscription points
+anywhere else, the core refuses to touch it and triggers stay off, with an error logged. No second
+secret is stored.
+
+**Events:** `tool_trigger.created.v1`, `tool_trigger.removed.v1` and `tool_trigger.fired.v1`, ids
+only. The `trigger-run` consumer has its own queue, DLQ and alarms
+(`MANDATE_QUEUE_TRIGGER_RUN`); the webhook's public URL reaches the core as
+`MANDATE_COMPOSIO_WEBHOOK_URL`. Both are wired while the tofu variable `composio_enabled` is on.
+
+**Routes** (signed-in web session): `GET` and `POST /v1/tools/apps/{app}/triggers` (the types with
+whether each is allowed, and the viewer's triggers, all of them for an admin; set one),
+`PUT /v1/tools/apps/{app}/triggers/allowed` (admins), `PATCH /v1/tools/triggers/{id}`
+`{state: active|paused}` and `DELETE /v1/tools/triggers/{id}` (who set it, or an admin).
+
+**Removing.** A trigger's route stays after it goes, so a late event can still find and delete
+the instance at Composio; a removed member's triggers end with their connections the same way.
+
+**Web:** the app panel gains a **Triggers** section (admins tick the allowed types; members add,
+pause and remove their own). Runs show **Started by a trigger** in the chat and in Activity.
+
+### 18.9 Skills (ORY-134)
+
+**Decided by the owner (2026-12-01):** Composio's own skills for each app, as Composio supports
+them; every step is still a gated action.
+
+Composio offers skills only through search, so they come to the agent as a tool, not a list:
+
+- **`skills.find {use_case}`:** a `Read` core tool, listed only while the agent has at least one
+  connected Composio app. Its id stays out of the `composio.` prefix, where it would read as an
+  action of an app called "skills". The core opens a tool-router session for the agent's
+  `user_id`, limited to the apps connected for that agent, and runs the search. *ponytail:* a
+  session per search, not cached; two Composio calls each time.
+- **The use case** passes the output guard before it leaves, as a web search query does.
+- **What comes back:** the plan steps, known pitfalls and difficulty of a matching skill, plus its
+  tools mapped to our `composio.<app>.<action>` ids. Tools the agent cannot use are left out. The
+  text passes the injection screen and the output guard before the agent sees it; a refusal returns
+  "no skill found".
+- **Nothing runs through Composio's session.** The core never calls the session's `execute`,
+  `link` or meta tools; every step the agent takes is one of our gated tools, so approvals, the
+  allow list and audit apply as before.
+- **What leaves:** the use case the agent writes, and the list of connected app slugs.
+- **Off switch:** `tools.composio_skills` (org, default on) in Settings › Organization, next to the
+  other agent tools.
+- **Settings › Tools** can't list skills, because Composio has no list: the app panel says "Agents
+  can look up Composio's skills for this app" while the switch is on.

@@ -9,13 +9,14 @@ import {
 	appGrants,
 	catalog,
 	composioApp,
+	configFields,
+	configSummary,
 	expiresAt,
-	grantChoices,
 	grantsAccess,
+	knownNames,
 	logoUrl,
 	principalName,
 	revokeAll,
-	searchChoices,
 	sessionTools,
 	toggled,
 	toolRows,
@@ -277,41 +278,6 @@ describe("revokeAll", () => {
 	});
 });
 
-describe("searching who to allow", () => {
-	const choices = grantChoices(
-		[
-			{ id: "m1", name: "Ada Brennan", email: "ada@northstar.io" },
-			{ id: "m2", name: "m2", email: null },
-		],
-		[
-			{
-				id: "t1",
-				name: "Platform",
-				source: "manual",
-				members: 3,
-				approvals: "any_member",
-				is_admin: false,
-				can_manage: false,
-			},
-		],
-		[],
-	);
-	const names = (q: string, picked = "") =>
-		searchChoices(choices, q, picked).map((c) => c.name);
-
-	it("includes a member with no email, without failing", () => {
-		expect(choices.find((c) => c.principal.id === "m2")?.detail).toBe("");
-		expect(names("")).toEqual(["Ada Brennan", "m2", "Platform"]);
-		expect(names("m2")).toEqual(["m2"]);
-	});
-
-	it("matches names and emails, and keeps the one already picked", () => {
-		expect(names("northstar")).toEqual(["Ada Brennan"]);
-		expect(names("plat")).toEqual(["Platform"]);
-		expect(names("zzz", "member:m2")).toEqual(["m2"]);
-	});
-});
-
 describe("principalName", () => {
 	it("names who a grant is for, or falls back to the id", () => {
 		const names = new Map([["team:t1", "Platform"]]);
@@ -320,9 +286,8 @@ describe("principalName", () => {
 	});
 
 	it("never shows an agent's id, even for an agent the admin can't list", () => {
-		const choices = grantChoices(
-			[],
-			[],
+		const names = knownNames(
+			[{ id: "t1", name: "Platform" }],
 			[
 				// an unnamed personal agent: the core sends its id as its name
 				{
@@ -341,9 +306,7 @@ describe("principalName", () => {
 				},
 			],
 		);
-		const names = new Map(
-			choices.map((c) => [`${c.principal.kind}:${c.principal.id}`, c.name]),
-		);
+		expect(principalName({ kind: "team", id: "t1" }, names)).toBe("Platform");
 		expect(principalName({ kind: "agent", id: "op-a616" }, names)).toBe(
 			"Personal agent",
 		);
@@ -533,5 +496,37 @@ describe("Composio apps", () => {
 		expect(toggled(["b"], "a", true)).toEqual(["a", "b"]);
 		expect(toggled(["a", "b"], "a", false)).toEqual(["b"]);
 		expect(toggled(["a"], "a", true)).toEqual(["a"]);
+	});
+});
+
+describe("trigger config", () => {
+	it("reads the simple fields of a schema, required first", () => {
+		const fields = configFields({
+			type: "object",
+			properties: {
+				query: { type: "string", description: "Search" },
+				labelIds: { type: "string", title: "Label" },
+				interval: { type: "integer" },
+				nested: { type: "object" },
+				flag: { type: "boolean" },
+			},
+			required: ["labelIds"],
+		});
+		expect(fields.map((f) => [f.name, f.kind, f.required])).toEqual([
+			["labelIds", "text", true],
+			["query", "text", false],
+			["interval", "number", false],
+			["flag", "boolean", false],
+		]);
+		expect(fields[0].title).toBe("Label");
+		expect(configFields(null)).toEqual([]);
+		expect(configFields({ properties: "nope" })).toEqual([]);
+	});
+
+	it("sums a config up in one bounded line", () => {
+		expect(
+			configSummary({ labelIds: "INBOX", query: "", n: 2, o: { x: 1 } }),
+		).toBe("labelIds INBOX, n 2");
+		expect(configSummary({ q: "x".repeat(200) }).length).toBe(80);
 	});
 });

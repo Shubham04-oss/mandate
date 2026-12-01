@@ -62,6 +62,9 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `tool_app.disabled.v1` | `app`, `actor` | `api::tools` (disable) | `posthog` |
 | `tool_connection.created.v1` | `connection`, `app`, `member` | `api::tools` (confirm) | `posthog` |
 | `tool_connection.removed.v1` | `connection`, `app`, `member` | `api::tools` (disconnect, disable, mode change) | `posthog` |
+| `tool_trigger.created.v1` | `trigger`, `app` | `api::triggers` (create) | `posthog` |
+| `tool_trigger.removed.v1` | `trigger`, `app` | `api::triggers` (remove, unticked type), `api::tools` (disconnect, disable, mode change) | `posthog` |
+| `tool_trigger.fired.v1` | `trigger`, `run` | `composio::triggers` (the webhook, for a started run only) | `posthog`, `trigger-run` |
 | `member.created.v1` | `member`, `actor` | directory sync (`identity`), sign-up and first sign-in (`api::auth`) | `posthog` |
 | `member.updated.v1` | `member`, `actor` | directory sync | `posthog` |
 | `member.removed.v1` | `member`, `actor` | directory sync, WorkOS membership sync, session re-check | `posthog` |

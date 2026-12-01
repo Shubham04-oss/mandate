@@ -7,6 +7,7 @@ import {
 } from "react";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
+import { TriggersSection } from "#/components/settings/triggers-section.tsx";
 import {
 	AlertDialog,
 	AlertDialogAction,
@@ -592,6 +593,23 @@ function AppPanel({
 					busy={busy}
 					onSave={(tools) => act(() => api.tools.setAllowed(slug, tools))}
 				/>
+			) : null}
+
+			{mode ? (
+				<TriggersSection
+					slug={slug}
+					appName={app.name}
+					mode={mode}
+					admin={admin}
+					connected={Boolean(connection)}
+				/>
+			) : null}
+
+			{mode ? (
+				<p className="m-0 border-border border-t px-4 py-3 text-[12px] text-muted-foreground leading-normal">
+					Agents can look up Composio's skills for {app.name}: tested plans with
+					their steps and pitfalls. Each step is still one of the actions above.
+				</p>
 			) : null}
 
 			{mode ? (
