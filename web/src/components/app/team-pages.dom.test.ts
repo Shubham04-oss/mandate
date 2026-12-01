@@ -2,7 +2,11 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TeamSpaceData } from "#/components/team/team-space.tsx";
 import type {
+	Activity,
+	Agent,
+	Grant,
 	Me,
 	Role,
 	Team,
@@ -13,11 +17,19 @@ import type {
 const mocks = vi.hoisted(() => ({
 	create: vi.fn(),
 	invalidate: vi.fn(),
+	revoke: vi.fn(),
+	grant: vi.fn(),
 }));
 
 vi.mock("#/lib/api/index.ts", async (real) => {
 	const mod = await real<typeof import("#/lib/api/index.ts")>();
-	return { ...mod, api: { org: { team: { create: mocks.create } } } };
+	return {
+		...mod,
+		api: {
+			org: { team: { create: mocks.create } },
+			grants: { create: mocks.grant, revoke: mocks.revoke },
+		},
+	};
 });
 // A link as the router would write its address, so the test reads where each one goes.
 vi.mock("@tanstack/react-router", async (real) => ({
@@ -103,6 +115,8 @@ let root: Root;
 beforeEach(() => {
 	mocks.create.mockReset();
 	mocks.invalidate.mockReset();
+	mocks.revoke.mockReset();
+	mocks.grant.mockReset();
 });
 
 afterEach(async () => {
@@ -132,6 +146,18 @@ const links = () =>
 		a.textContent,
 		a.getAttribute("href"),
 	]);
+
+const space = (over: Partial<TeamSpaceData> = {}): TeamSpaceData => ({
+	bots: [],
+	activity: [],
+	grants: { items: [] },
+	...over,
+});
+
+const view = (
+	props: Partial<Parameters<typeof TeamView>[0]> &
+		Pick<Parameters<typeof TeamView>[0], "team" | "me">,
+) => createElement(TeamView, { tab: "members", data: space(), ...props });
 
 const ops = team({
 	id: "ops",
@@ -246,7 +272,7 @@ describe("the Teams page", () => {
 
 describe("a team's page", () => {
 	it("shows its members and who approves, with nothing to change", async () => {
-		await render(createElement(TeamView, { team: team(), me: me("member") }));
+		await render(view({ team: team(), me: me("member") }));
 		expect(host.querySelector("h2")?.textContent).toBe("Engineering");
 		expect(host.textContent).toContain("2 members");
 		const rows = [...host.querySelectorAll("li")].map((li) => li.textContent);
@@ -260,12 +286,17 @@ describe("a team's page", () => {
 		expect(host.querySelectorAll("button")).toHaveLength(0);
 		expect(host.querySelector("[role=switch]")).toBeNull();
 		// someone who can't manage it isn't sent to change it
-		expect(links()).toEqual([["Teams", "/teams"]]);
+		expect(links()).toEqual([
+			["Teams", "/teams"],
+			["Overview", "."],
+			["Mandates", "."],
+			["Members", "."],
+		]);
 	});
 
 	it("sends someone who manages it to Settings to make changes", async () => {
 		await render(
-			createElement(TeamView, {
+			view({
 				team: team({ can_manage: true }),
 				me: me("member"),
 			}),
@@ -280,7 +311,7 @@ describe("a team's page", () => {
 
 	it("warns when only approvers approve and there are none", async () => {
 		await render(
-			createElement(TeamView, {
+			view({
 				team: team({
 					approvals: "approvers",
 					members: [person("ann"), person("bob")],
@@ -296,7 +327,7 @@ describe("a team's page", () => {
 
 	it("says when no one is in it yet", async () => {
 		await render(
-			createElement(TeamView, {
+			view({
 				team: team({ members: [] }),
 				me: me("member"),
 			}),
@@ -304,6 +335,173 @@ describe("a team's page", () => {
 		expect(host.textContent).toContain("No members");
 		expect(host.textContent).toContain("No one is in this team yet.");
 		expect(host.querySelector("li")).toBeNull();
+	});
+});
+
+const bot = (id: string, enabled = true): Agent => ({
+	id,
+	name: `${id} bot`,
+	kind: "team",
+	owner: { id: "eng", name: "Engineering" },
+	enabled,
+});
+
+const step = (id: string, agent: Agent, member: string): Activity => ({
+	id,
+	at: new Date().toISOString(),
+	agent,
+	member: { id: member, name: member, email: null },
+	tool: "web.read_page",
+	decision: "run",
+});
+
+const grant = (id: string, over: Partial<Grant> = {}): Grant => ({
+	id,
+	principal: { kind: "team", id: "eng" },
+	tool: "web.read_page",
+	standing: false,
+	expires_at: new Date(Date.now() + 86_400_000 * 5).toISOString(),
+	state: "active",
+	granted_by: { id: "ann", name: "Ann", email: null },
+	reason: null,
+	...over,
+});
+
+const forbidden = () => new ApiError("forbidden", "Forbidden.", 403);
+const tabsNow = () =>
+	[...host.querySelectorAll("nav a")].map((a) => [
+		a.textContent,
+		a.getAttribute("aria-current"),
+	]);
+const sections = () =>
+	[...host.querySelectorAll("h3")].map((h) => h.textContent);
+
+describe("a team's space", () => {
+	it("opens on the Overview: its bots, its mandates in brief, and its activity", async () => {
+		const ops = bot("ops");
+		const paused = bot("night", false);
+		const elsewhere = { ...bot("sales"), owner: { id: "s", name: "Sales" } };
+		await render(
+			view({
+				team: team(),
+				me: me("member"),
+				tab: "overview",
+				data: space({
+					bots: [ops, paused],
+					activity: [
+						step("a1", ops, "zed"),
+						step("a2", elsewhere, "zed"),
+						step("a3", elsewhere, "bob"),
+					],
+					grants: { items: [grant("g1"), grant("g2", { standing: true })] },
+				}),
+			}),
+		);
+		expect(tabsNow()).toEqual([
+			["Overview", "page"],
+			["Mandates", null],
+			["Members", null],
+		]);
+		expect(sections()).toEqual(["Bots", "Mandates", "Activity"]);
+		expect(host.textContent).toContain("ops bot");
+		expect(host.textContent).toContain("Active");
+		expect(host.textContent).toContain("night bot");
+		expect(host.textContent).toContain("Paused");
+		expect(host.textContent).toContain("Runs alone 1");
+		expect(host.textContent).toContain("Asks first 1");
+		// only rows from the team's bot and its member Bob
+		expect(host.querySelectorAll("section:last-of-type li")).toHaveLength(2);
+	});
+
+	it("says team admins will add bots when it has none", async () => {
+		await render(view({ team: team(), me: me("member"), tab: "overview" }));
+		expect(host.textContent).toContain(
+			"No bots yet. Team admins will be able to add bots here.",
+		);
+	});
+
+	it("shows an org admin the three lines for the team and each bot, with grant and revoke", async () => {
+		mocks.revoke.mockResolvedValue(undefined);
+		await render(
+			view({
+				team: team(),
+				me: me("admin"),
+				tab: "mandates",
+				data: space({
+					bots: [bot("ops")],
+					grants: {
+						items: [
+							grant("g1"),
+							grant("g2", {
+								principal: { kind: "agent", id: "ops" },
+								tool: "web.submit_form",
+								standing: true,
+							}),
+						],
+					},
+				}),
+			}),
+		);
+		expect(sections()).toEqual(["Engineering", "ops bot"]);
+		const [eng, ops] = [...host.querySelectorAll("section")];
+		expect(eng.textContent).toContain("Asks firstRead a web page");
+		expect(ops.textContent).toContain("Runs aloneSubmit a form");
+		expect(host.querySelectorAll("form")).toHaveLength(2);
+		await act(async () => buttons(/Revoke Read a web page/)[0].click());
+		expect(mocks.revoke).toHaveBeenCalledWith("g1");
+		expect(mocks.invalidate).toHaveBeenCalled();
+	});
+
+	it("tells a plain member why they can't see or change mandates", async () => {
+		await render(
+			view({
+				team: team(),
+				me: me("member"),
+				tab: "mandates",
+				data: space({ grants: { error: forbidden() } }),
+			}),
+		);
+		expect(host.textContent).toContain(
+			"Only admins of Acme can see and change mandates for now.",
+		);
+		expect(buttons(/Revoke|Allow/)).toHaveLength(0);
+		expect(host.querySelector("form")).toBeNull();
+	});
+
+	it("turns read-only, saying why, once the core refuses a revoke", async () => {
+		mocks.revoke.mockRejectedValue(forbidden());
+		await render(
+			view({
+				team: team(),
+				me: me("admin"),
+				tab: "mandates",
+				data: space({ grants: { items: [grant("g1")] } }),
+			}),
+		);
+		await act(async () => buttons(/Revoke/)[0].click());
+		await settle();
+		expect(host.textContent).toContain(
+			"Only admins of Acme can grant or revoke mandates for now.",
+		);
+		expect(host.querySelector("[role=alert]")).not.toBeNull();
+		expect(buttons(/Revoke|Allow/)).toHaveLength(0);
+		// the grant still shows
+		expect(host.textContent).toContain("Read a web page");
+	});
+
+	it("offers to try again when the grants didn't load", async () => {
+		await render(
+			view({
+				team: team(),
+				me: me("admin"),
+				tab: "mandates",
+				data: space({
+					grants: { error: new ApiError("unavailable", "Down.", 503) },
+				}),
+			}),
+		);
+		await act(async () => buttons(/Try again/)[0].click());
+		expect(mocks.invalidate).toHaveBeenCalled();
 	});
 });
 
