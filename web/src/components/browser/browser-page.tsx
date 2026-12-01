@@ -35,6 +35,8 @@ export function BrowserPage({
 	const router = useRouter();
 	const [url, setUrl] = useState<string | null>(null);
 	const [problem, setProblem] = useState<string | null>(null);
+	// what Take over or Give back answered, apart from why the live view is missing
+	const [refused, setRefused] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 	const ended = session.state === "closed";
 
@@ -68,11 +70,11 @@ export function BrowserPage({
 
 	const act = async (change: (id: string) => Promise<void>) => {
 		setBusy(true);
-		setProblem(null);
+		setRefused(null);
 		try {
 			await change(id);
 		} catch (e) {
-			setProblem(
+			setRefused(
 				e instanceof ApiError ? e.message : "Something went wrong. Try again.",
 			);
 		} finally {
@@ -125,9 +127,9 @@ export function BrowserPage({
 				</div>
 			)}
 
-			{problem && url ? (
+			{refused ? (
 				<p role="alert" className="m-0 text-[12px] text-danger-foreground">
-					{problem}
+					{refused}
 				</p>
 			) : null}
 
