@@ -74,6 +74,21 @@
 	--glass: rgb(255 255 255 / 0.08);
 	--glass-ring: rgb(255 255 255 / 0.14);
 	--glass-top: rgb(255 255 255 / 0.24);
+
+	/*
+	 * Finish (Oryxa Website Language): edges are half-pixel hairlines you sense rather than see; on
+	 * night a raised thing also takes a dark ring outside, and lifts by lightness, never by a big
+	 * black shadow, so the layered shadows below are transparent here.
+	 */
+	--hair: rgb(255 255 255 / 0.08);
+	--edge-out: #00000033;
+	--press-1: rgb(0 0 0 / 0.08);
+	--press-2: rgb(0 0 0 / 0.06);
+	--press-3: rgb(0 0 0 / 0.04);
+	--press-4: rgb(0 0 0 / 0.02);
+	--lift-1: transparent;
+	--lift-2: transparent;
+	--lift-3: rgb(0 0 0 / 0.32);
 }
 
 /* The website's own palette: page, card, ink, line, subtle, and warm shadows. */
@@ -121,6 +136,17 @@
 	--glass: rgb(255 255 255 / 0.42);
 	--glass-ring: rgb(26 20 15 / 0.08);
 	--glass-top: rgb(255 255 255 / 0.9);
+
+	/* moonlight: a warm-ink hairline, no dark ring, and the faint layered shadows of soft light */
+	--hair: rgb(26 20 15 / 0.08);
+	--edge-out: transparent;
+	--press-1: rgb(26 20 15 / 0.08);
+	--press-2: rgb(26 20 15 / 0.06);
+	--press-3: rgb(26 20 15 / 0.04);
+	--press-4: rgb(26 20 15 / 0.02);
+	--lift-1: rgb(26 20 15 / 0.016);
+	--lift-2: rgb(26 20 15 / 0.03);
+	--lift-3: rgb(26 20 15 / 0.08);
 }
 
 /* shadcn's names, pointed at the oryxa roles */
@@ -204,12 +230,21 @@
 	--radius-card: 20px;
 	--radius-window: 24px;
 
-	/* depth is a 1px ring plus a short shadow; long shadows are for overlays only */
-	--shadow-ring: 0 0 0 1px var(--border-quiet);
-	--shadow-raised: 0 0 0 1px var(--border-quiet), 0 1px 3px var(--shade-66);
-	--shadow-card: 0 0 0 1px var(--border-quiet), 0 1px 2px var(--shade-card-1), 0 10px 30px var(--shade-card-2);
-	--shadow-card-hover: 0 0 0 1px var(--border-strong), 0 1px 2px var(--shade-card-2), 0 18px 40px var(--shade-card-3);
-	--shadow-tile: 0 0 0 1px var(--border-quiet), 0 4px 14px var(--shade-66);
+	/*
+	 * Depth, after Finish: a half-pixel hairline inside, a dark ring outside on night, and faint
+	 * layered shadows (Notion's card, a resting button's five steps); long shadows are for overlays.
+	 */
+	--shadow-ring: inset 0 0 0 0.5px var(--hair), 0 0 0 1px var(--edge-out);
+	--shadow-raised: inset 0 0 0 0.5px var(--hair), 0 0 0 1px var(--edge-out), 0 0.5px 1px var(--press-2), 0 1px 2px var(--press-3);
+	--shadow-press: inset 0 0 0 0.5px var(--hair), 0 0 0 1px var(--edge-out), 0 0.5px 0.5px var(--press-1), 0 1px 1px var(--press-2), 0 2px 2px var(--press-3), 0 4px 4px var(--press-4), 0 8px 8px transparent;
+	--shadow-card: inset 0 0 0 0.5px var(--hair), 0 0 0 1px var(--edge-out), 0 0.7px 1.5px var(--lift-1), 0 3px 9px var(--lift-2);
+	--shadow-card-hover: inset 0 0 0 0.5px var(--border-strong), 0 0 0 1px var(--edge-out), 0 0.7px 1.5px var(--lift-2), 0 6px 16px var(--lift-3);
+	--shadow-tile: inset 0 0 0 0.5px var(--hair), 0 0 0 1px var(--edge-out), 0 2px 6px var(--lift-2);
+
+	/* motion, after Finish: short, on the properties that change, one easing */
+	--ease-finish: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+	--default-transition-duration: 140ms;
+	--default-transition-timing-function: cubic-bezier(0.25, 0.46, 0.45, 0.94);
 	--shadow-field: inset 0 0 0 1px var(--border-quiet);
 	--shadow-field-focus: inset 0 0 0 1.5px var(--text), 0 0 0 4px var(--hover);
 	--shadow-field-invalid: inset 0 0 0 1.5px var(--danger);
@@ -231,13 +266,15 @@
 	background-clip: padding-box;
 	border: 4px solid var(--rim);
 	box-shadow:
-		inset 0 0 0 1px var(--border-quiet),
+		inset 0 0 0 0.5px var(--hair),
 		0 -1px 0 0 var(--rim-top),
-		0 0 0 1px var(--rim-ring);
+		0 0 0 1px var(--rim-ring),
+		0 0 0 2px var(--edge-out);
 
+	/* inside another rim: just the hairline, so edges never stack */
 	:is(.rim, .rim-lift, .rim-glass) & {
-		border: 1px solid var(--border-quiet);
-		box-shadow: none;
+		border: 0;
+		box-shadow: inset 0 0 0 0.5px var(--hair);
 	}
 }
 
@@ -245,15 +282,16 @@
 	background-clip: padding-box;
 	border: 4px solid var(--rim);
 	box-shadow:
-		inset 0 0 0 1px var(--border-quiet),
+		inset 0 0 0 0.5px var(--hair),
 		0 -1px 0 0 var(--rim-top),
 		0 0 0 1px var(--rim-ring),
-		0 1px 2px var(--shade-card-1),
-		0 16px 40px var(--shade-card-3);
+		0 0 0 2px var(--edge-out),
+		0 1px 2px var(--lift-2),
+		0 10px 28px var(--lift-3);
 
 	:is(.rim, .rim-lift, .rim-glass) & {
-		border: 1px solid var(--border-quiet);
-		box-shadow: none;
+		border: 0;
+		box-shadow: inset 0 0 0 0.5px var(--hair);
 	}
 }
 
@@ -263,16 +301,16 @@
 	-webkit-backdrop-filter: blur(22px) saturate(160%);
 	backdrop-filter: blur(22px) saturate(160%);
 	box-shadow:
-		inset 0 0 0 1px var(--border-quiet),
+		inset 0 0 0 0.5px var(--hair),
 		0 -1px 0 0 var(--glass-top),
 		0 0 0 1px var(--glass-ring),
 		0 24px 64px var(--shade-66);
 
 	:is(.rim, .rim-lift, .rim-glass) & {
-		border: 1px solid var(--border-quiet);
+		border: 0;
 		-webkit-backdrop-filter: none;
 		backdrop-filter: none;
-		box-shadow: none;
+		box-shadow: inset 0 0 0 0.5px var(--hair);
 	}
 }
 

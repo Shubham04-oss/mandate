@@ -101,7 +101,8 @@ const parts: Components = {
 		className || String(children).includes("\n") ? (
 			<code className="font-mono text-[13px]">{children}</code>
 		) : (
-			<code className="rounded-[5px] bg-hover px-1 py-px font-mono text-[0.88em]">
+			// code in a sentence, after Finish: a quiet chip, never a coloured block
+			<code className="rounded-[4px] bg-hover px-1.5 py-px font-mono text-[12px] shadow-[inset_0_0_0_0.5px_var(--hair)]">
 				{children}
 			</code>
 		),
@@ -110,7 +111,8 @@ const parts: Components = {
 		<CodeBlock code={codeText(children)} lang={codeLanguage(children)} />
 	),
 	blockquote: ({ children }) => (
-		<blockquote className="m-0 flex flex-col gap-3 rounded-r-[12px] border-border-strong border-l-2 bg-hover py-3 pr-4 pl-4 text-soft-foreground">
+		// a quoted passage on a quiet fill with a hairline: no coloured bar down its side
+		<blockquote className="m-0 flex flex-col gap-3 rounded-[12px] bg-hover px-4 py-3 text-soft-foreground shadow-[inset_0_0_0_0.5px_var(--hair)]">
 			{children}
 		</blockquote>
 	),

@@ -48,6 +48,13 @@ export const toolsExpanded: Pref<boolean> = {
 	store: (v) => (v ? "1" : "0"),
 };
 
+/** Whether the right sidebar's Activity list is open: closed until asked for, then remembered. */
+export const activityOpen: Pref<boolean> = {
+	key: "mandate.activity",
+	parse: (v) => v === "1",
+	store: (v) => (v ? "1" : "0"),
+};
+
 /** Which view the panel on Home's planet card shows. */
 export const homeViews = ["agents", "feed", "conversations", "access"] as const;
 export type HomeView = (typeof homeViews)[number];

@@ -95,7 +95,7 @@ export function Tool({
 				<Icon
 					name="chevron-right"
 					size={12}
-					className="transition-transform duration-150 group-data-[panel-open]:rotate-90"
+					className="transition-transform duration-150 ease-finish group-data-[panel-open]:rotate-90"
 				/>
 			</CollapsibleTrigger>
 			<CollapsibleContent>
@@ -157,7 +157,7 @@ export function ToolRun({
 					<Icon
 						name="chevron-right"
 						size={11}
-						className="transition-transform duration-150 group-data-[panel-open]:rotate-90"
+						className="transition-transform duration-150 ease-finish group-data-[panel-open]:rotate-90"
 					/>
 				</CollapsibleTrigger>
 			</div>

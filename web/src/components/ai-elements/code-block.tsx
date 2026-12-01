@@ -52,7 +52,7 @@ export function CodeBlock({
 					type="button"
 					onClick={copy}
 					aria-label={copied ? "Copied" : "Copy code"}
-					className="flex h-6 cursor-pointer items-center gap-1 rounded-[7px] border-0 bg-transparent px-2 text-[11.5px] text-muted-foreground transition-colors duration-150 hover:bg-hover hover:text-foreground"
+					className="flex h-6 cursor-pointer items-center gap-1 rounded-[7px] border-0 bg-transparent px-2 text-[11.5px] text-muted-foreground transition-colors duration-150 ease-finish hover:bg-hover hover:text-foreground"
 				>
 					<Icon name={copied ? "check" : "copy"} size={13} />
 					{copied ? "Copied" : "Copy"}
