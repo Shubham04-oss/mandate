@@ -118,7 +118,43 @@ describe("principalName", () => {
 	it("names who a grant is for, or falls back to the id", () => {
 		const names = new Map([["team:t1", "Platform"]]);
 		expect(principalName({ kind: "team", id: "t1" }, names)).toBe("Platform");
-		expect(principalName({ kind: "agent", id: "agt_x" }, names)).toBe("agt_x");
+		expect(principalName({ kind: "member", id: "m9" }, names)).toBe("m9");
+	});
+
+	it("never shows an agent's id, even for an agent the admin can't list", () => {
+		const choices = grantChoices(
+			[],
+			[],
+			[
+				// an unnamed personal agent: the core sends its id as its name
+				{
+					id: "op-a616",
+					name: "op-a616",
+					kind: "personal",
+					owner: null,
+					enabled: true,
+				},
+				{
+					id: "agt_ops",
+					name: "Ops bot",
+					kind: "team",
+					owner: null,
+					enabled: true,
+				},
+			],
+		);
+		const names = new Map(
+			choices.map((c) => [`${c.principal.kind}:${c.principal.id}`, c.name]),
+		);
+		expect(principalName({ kind: "agent", id: "op-a616" }, names)).toBe(
+			"Personal agent",
+		);
+		expect(principalName({ kind: "agent", id: "agt_ops" }, names)).toBe(
+			"Ops bot",
+		);
+		expect(principalName({ kind: "agent", id: "op-b0b" }, names)).toBe(
+			"An agent",
+		);
 	});
 });
 
@@ -235,7 +271,7 @@ describe("Home's access feed", () => {
 			title: "Ops bot · Read a web page",
 			detail: "Until 2026-12-20 · allowed by Ada",
 		});
-		expect(rows[0].title).toBe("a9 · Read a web page");
+		expect(rows[0].title).toBe("An agent · Read a web page");
 		expect(rows[2].detail).toBe("Ended 2026-11-20");
 	});
 });

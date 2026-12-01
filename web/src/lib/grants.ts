@@ -1,3 +1,4 @@
+import { agentName } from "#/lib/activity.ts";
 import {
 	type Agent,
 	ApiError,
@@ -181,8 +182,9 @@ export type Directory = Map<string, string>;
 
 export const principalKey = (p: GrantPrincipal) => `${p.kind}:${p.id}`;
 
+/** Who a grant is for; an agent the viewer can't list (another member's) is never shown by id. */
 export function principalName(p: GrantPrincipal, names: Directory): string {
-	return names.get(principalKey(p)) ?? p.id;
+	return names.get(principalKey(p)) ?? (p.kind === "agent" ? "An agent" : p.id);
 }
 
 /** Someone a grant can be for: a person, a team, or an agent. */
@@ -211,7 +213,7 @@ export function grantChoices(
 		})),
 		...agents.map((a) => ({
 			principal: { kind: "agent" as const, id: a.id },
-			name: a.name,
+			name: agentName(a),
 			detail: "Agent",
 		})),
 	];
