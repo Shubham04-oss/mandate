@@ -57,4 +57,12 @@ describe("a loader re-run that fails", () => {
 			loader({ cause: "stay", params: { id: "b" } }),
 		).rejects.toThrow("down");
 	});
+
+	it("never shows another search's data", async () => {
+		const loader = setup("all", new ApiError("unreachable", "down", 0));
+		await loader({ cause: "enter", params: {}, deps: {} });
+		await expect(
+			loader({ cause: "stay", params: {}, deps: { q: "refund" } }),
+		).rejects.toThrow("down");
+	});
 });

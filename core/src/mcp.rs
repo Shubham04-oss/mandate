@@ -272,7 +272,7 @@ async fn bearer(State(s): State<Arc<AppState>>, mut req: Request, next: Next) ->
     }
 }
 
-fn bearer_token(req: &Request) -> Option<&str> {
+pub(crate) fn bearer_token(req: &Request) -> Option<&str> {
     req.headers()
         .get(http::header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())

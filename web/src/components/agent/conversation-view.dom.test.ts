@@ -2,8 +2,21 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Conversation } from "#/lib/api/index.ts";
+import { ApiError, type Conversation } from "#/lib/api/index.ts";
 
+const mocks = vi.hoisted(() => ({
+	update: vi.fn(),
+	invalidate: vi.fn(),
+	toast: vi.fn(),
+}));
+
+vi.mock("#/lib/api/index.ts", async (real) => {
+	const mod = await real<typeof import("#/lib/api/index.ts")>();
+	return {
+		...mod,
+		api: { ...mod.api, conversations: { update: mocks.update } },
+	};
+});
 vi.mock("@tanstack/react-router", async (real) => ({
 	...(await real<object>()),
 	Link: ({
@@ -16,7 +29,9 @@ vi.mock("@tanstack/react-router", async (real) => ({
 		to: string;
 		params?: object;
 	}) => createElement("a", rest, children),
+	useRouter: () => ({ invalidate: mocks.invalidate }),
 }));
+vi.mock("sonner", () => ({ toast: mocks.toast }));
 
 const { Switcher } = await import("./conversation-view.tsx");
 
@@ -31,6 +46,8 @@ const long: Conversation = {
 	state: "idle",
 	channel: "web",
 	continued_from: null,
+	pinned: false,
+	archived: false,
 	created_at: "2026-12-01T10:00:00Z",
 	updated_at: "2026-12-01T10:00:00Z",
 };
@@ -39,6 +56,9 @@ let host: HTMLElement;
 let root: Root;
 
 beforeEach(() => {
+	mocks.update.mockReset();
+	mocks.invalidate.mockReset();
+	mocks.toast.mockReset();
 	host = document.createElement("div");
 	document.body.append(host);
 	root = createRoot(host);
@@ -70,5 +90,95 @@ describe("the conversation's title row on a phone", () => {
 		expect(classes(pencil)).toContain("shrink-0");
 		// 44 px to a finger, whatever its drawn size
 		expect(classes(pencil)).toContain("tap-target");
+	});
+});
+
+describe("renaming the chat from its title", () => {
+	const chat: Conversation = { ...long, title: "hi there" };
+
+	async function startRenaming() {
+		await act(async () =>
+			root.render(
+				createElement(Switcher, { current: chat, conversations: [chat] }),
+			),
+		);
+		await act(async () => host.querySelector("button")?.click());
+		const rename = [
+			...document.querySelectorAll<HTMLElement>("[role=menuitem]"),
+		].find((i) => i.textContent === "Rename");
+		await act(async () => rename?.click());
+		const field = host.querySelector<HTMLInputElement>(
+			'input[aria-label="Chat title"]',
+		);
+		if (!field) throw new Error("no title field");
+		return field;
+	}
+	async function type(field: HTMLInputElement, value: string) {
+		await act(async () => {
+			Object.getOwnPropertyDescriptor(
+				HTMLInputElement.prototype,
+				"value",
+			)?.set?.call(field, value);
+			field.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+	}
+	const press = (field: HTMLInputElement, key: string) =>
+		act(async () => {
+			field.dispatchEvent(
+				new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+			);
+		});
+	const shownTitle = () =>
+		host.querySelector("button .truncate")?.textContent ?? null;
+
+	it("puts the title in a field, and saves the trimmed one on Enter", async () => {
+		mocks.update.mockResolvedValue({ ...chat, title: "Launch status" });
+		const field = await startRenaming();
+		expect(field.value).toBe("hi there");
+		expect(document.activeElement).toBe(field);
+		await type(field, "  Launch status  ");
+		await press(field, "Enter");
+		expect(mocks.update).toHaveBeenCalledWith("c-1", {
+			title: "Launch status",
+		});
+		expect(mocks.invalidate).toHaveBeenCalled();
+		expect(host.querySelector("input")).toBeNull();
+	});
+
+	it("keeps the old title on Escape, or when the field is left empty", async () => {
+		const field = await startRenaming();
+		await type(field, "Something else");
+		await press(field, "Escape");
+		expect(shownTitle()).toBe("hi there");
+
+		const again = await startRenaming();
+		await type(again, "   ");
+		await press(again, "Enter");
+		expect(shownTitle()).toBe("hi there");
+		expect(mocks.update).not.toHaveBeenCalled();
+	});
+
+	it("saves when the field is left", async () => {
+		mocks.update.mockResolvedValue({ ...chat, title: "Launch status" });
+		const field = await startRenaming();
+		await type(field, "Launch status");
+		await act(async () => field.blur());
+		expect(mocks.update).toHaveBeenCalledWith("c-1", {
+			title: "Launch status",
+		});
+	});
+
+	it("says so and keeps the old title when it isn't yours to rename", async () => {
+		mocks.update.mockRejectedValue(
+			new ApiError("forbidden", "Not yours.", 403),
+		);
+		const field = await startRenaming();
+		await type(field, "Launch status");
+		await press(field, "Enter");
+		expect(mocks.toast).toHaveBeenCalledWith(
+			"Only the person who started this chat can change it.",
+		);
+		expect(mocks.invalidate).not.toHaveBeenCalled();
+		expect(shownTitle()).toBe("hi there");
 	});
 });

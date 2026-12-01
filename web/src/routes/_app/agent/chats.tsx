@@ -1,24 +1,60 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { ArchiveIcon } from "lucide-react";
+import { useEffect, useState } from "react";
 import { ChatList } from "#/components/agent/chat-list.tsx";
-import { keepOnFailedRefresh } from "#/components/app/keep-on-refresh.ts";
+import {
+	keepOnFailedRefresh,
+	type RefreshCtx,
+} from "#/components/app/keep-on-refresh.ts";
 import { Icon } from "#/components/icons/icon.tsx";
+import { Input } from "#/components/ui/input.tsx";
 import { api } from "#/lib/api/index.ts";
 import { brand } from "#/lib/brand.ts";
+import { type ChatsSearch, readChatsSearch } from "#/lib/conversation.ts";
 
 export const Route = createFileRoute("/_app/agent/chats")({
 	head: () => ({ meta: [{ title: `Your chats · ${brand.name}` }] }),
 	staticData: { title: "Your chats" },
 	// The session cookie belongs to the API host, so only the browser can load this.
 	ssr: false,
-	loader: keepOnFailedRefresh(async () => ({
-		conversations: (await api.conversations.list()).items,
-	})),
+	// What's searched for, and the archived view, are kept in the address (?q=…&archived=true).
+	validateSearch: (search: Record<string, unknown>): ChatsSearch =>
+		readChatsSearch(search),
+	loaderDeps: ({ search }) => ({ q: search.q, archived: search.archived }),
+	loader: keepOnFailedRefresh(
+		async ({ deps }: RefreshCtx<object, ChatsSearch>) => ({
+			conversations: (
+				await api.conversations.list({ q: deps?.q, archived: deps?.archived })
+			).items,
+		}),
+	),
 	component: Chats,
 });
 
-/** All your chats with your agent, by day; the agent page shows only the latest few. */
+const headerLink =
+	"tap-target relative flex items-center gap-1.5 text-muted-foreground text-ui no-underline transition-[color] duration-120 ease-finish hover:text-foreground";
+
+/** All your chats with your agent, pinned first then by day; the agent page shows only the latest few. */
 function Chats() {
 	const { conversations } = Route.useLoaderData();
+	const { q, archived } = Route.useSearch();
+	const navigate = Route.useNavigate();
+	const [search, setSearch] = useState(q ?? "");
+	// Typing searches after a short pause, so each key doesn't reload the list.
+	useEffect(() => {
+		const next = search.trim() || undefined;
+		if (next === q) return;
+		const t = setTimeout(
+			() =>
+				void navigate({
+					search: (prev) => ({ ...prev, q: next }),
+					replace: true,
+				}),
+			300,
+		);
+		return () => clearTimeout(t);
+	}, [search, q, navigate]);
+
 	return (
 		<div className="flex flex-1 flex-col items-center px-4 pt-8 pb-12">
 			<section
@@ -27,20 +63,56 @@ function Chats() {
 			>
 				<div className="flex items-center gap-2 px-3">
 					<h2 id="chats-h" className="m-0 text-title">
-						Your chats
+						{archived ? "Archived chats" : "Your chats"}
 					</h2>
 					<span className="text-meta text-muted-foreground tabular-nums">
 						{conversations.length || null}
 					</span>
-					<Link
-						to="/agent"
-						className="tap-target relative ml-auto flex items-center gap-1.5 text-muted-foreground text-ui no-underline transition-[color] duration-120 ease-finish hover:text-foreground"
-					>
-						<Icon name="pencil" size={14} strokeWidth={1.8} />
-						New chat
-					</Link>
+					<span className="ml-auto flex items-center gap-4">
+						{archived ? (
+							<Link
+								from={Route.fullPath}
+								to="."
+								search={(prev) => ({ ...prev, archived: undefined })}
+								className={headerLink}
+							>
+								<Icon name="arrow-left" size={14} strokeWidth={1.8} />
+								Your chats
+							</Link>
+						) : (
+							<Link
+								from={Route.fullPath}
+								to="."
+								search={(prev) => ({ ...prev, archived: true })}
+								className={headerLink}
+							>
+								<ArchiveIcon size={14} strokeWidth={1.8} aria-hidden="true" />
+								Archived
+							</Link>
+						)}
+						<Link to="/agent" className={headerLink}>
+							<Icon name="pencil" size={14} strokeWidth={1.8} />
+							New chat
+						</Link>
+					</span>
 				</div>
-				<ChatList conversations={conversations} />
+				<div className="relative mt-4">
+					<Icon
+						name="search"
+						size={14}
+						className="-translate-y-1/2 pointer-events-none absolute top-1/2 left-3.5 text-muted-foreground"
+					/>
+					<Input
+						type="search"
+						value={search}
+						onChange={(e) => setSearch(e.target.value)}
+						placeholder={archived ? "Search archived chats" : "Search chats"}
+						aria-label={archived ? "Search archived chats" : "Search chats"}
+						maxLength={200}
+						className="h-10 pl-10"
+					/>
+				</div>
+				<ChatList conversations={conversations} archived={archived} query={q} />
 			</section>
 		</div>
 	);

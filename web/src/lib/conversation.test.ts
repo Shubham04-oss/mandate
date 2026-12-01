@@ -10,11 +10,15 @@ import {
 	applyEvent,
 	approvalState,
 	browserLink,
+	chatChangeError,
 	chatGroups,
+	chatSections,
 	continuedFrom,
 	continueError,
 	continueReason,
 	emptyView,
+	readChatsSearch,
+	renamedTitle,
 	replyEnded,
 	seenLive,
 	shownState,
@@ -280,6 +284,72 @@ describe("your chats by day", () => {
 		expect(
 			chatGroups([chat("x", local(27, 1))], now).map((g) => g.label),
 		).toEqual(["Today"]);
+	});
+	it("puts pinned chats on top in the order they came, and the rest by day", () => {
+		const pin = (c: Conversation) => ({ ...c, pinned: true });
+		const sections = chatSections(
+			[
+				pin(chat("pinned-old", local(20, 9))),
+				pin(chat("pinned-new", local(27, 8))),
+				chat("noon", local(27, 12)),
+				chat("old", local(20, 10)),
+			],
+			now,
+		);
+		expect(sections.map((g) => [g.label, g.chats.map((c) => c.id)])).toEqual([
+			["Pinned", ["pinned-old", "pinned-new"]],
+			["Today", ["noon"]],
+			["Earlier", ["old"]],
+		]);
+		// no pins, no Pinned heading
+		expect(
+			chatSections([chat("noon", local(27, 12))], now).map((g) => g.label),
+		).toEqual(["Today"]);
+	});
+});
+
+describe("the chats page's address", () => {
+	it("keeps words to search for, up to 200 characters, and drops blank ones", () => {
+		expect(readChatsSearch({ q: "refund" })).toEqual({ q: "refund" });
+		expect(readChatsSearch({ q: "   " })).toEqual({});
+		expect(readChatsSearch({ q: "a".repeat(250) }).q).toHaveLength(200);
+		// the router reads ?q=2024 as a number
+		expect(readChatsSearch({ q: 2024 })).toEqual({ q: "2024" });
+		expect(readChatsSearch({ q: { x: 1 } })).toEqual({});
+	});
+
+	it("shows the archived chats only for archived=true or 1", () => {
+		expect(readChatsSearch({ archived: true })).toEqual({ archived: true });
+		expect(readChatsSearch({ archived: 1 })).toEqual({ archived: true });
+		expect(readChatsSearch({ archived: false })).toEqual({});
+		expect(readChatsSearch({ archived: "yes" })).toEqual({});
+	});
+});
+
+describe("renaming a chat", () => {
+	it("saves the trimmed title, and nothing when it's empty or unchanged", () => {
+		expect(renamedTitle("  Launch status ", "hi there")).toBe("Launch status");
+		expect(renamedTitle("   ", "hi there")).toBeNull();
+		expect(renamedTitle(" hi there ", "hi there")).toBeNull();
+	});
+
+	it("says in plain words why a change was refused", () => {
+		expect(chatChangeError(new ApiError("forbidden", "x", 403))).toBe(
+			"Only the person who started this chat can change it.",
+		);
+		expect(chatChangeError(new ApiError("invalid_input", "x", 400))).toBe(
+			"Use 1 to 80 characters, on one line.",
+		);
+		// a lost session isn't about who owns the chat
+		expect(chatChangeError(new ApiError("forbidden", "x", 401))).toBe(
+			"Your session ended. Sign in again.",
+		);
+		expect(chatChangeError(new ApiError("rate_limited", "x", 429, 60))).toBe(
+			"Too many tries. Try again in 1 minute.",
+		);
+		expect(chatChangeError(new Error("boom"))).toBe(
+			"Something went wrong. Try again.",
+		);
 	});
 });
 

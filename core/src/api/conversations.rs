@@ -1252,7 +1252,8 @@ async fn mine(
         .ok_or(ApiError::not_found())
 }
 
-async fn conversation_json(tx: &mut Tx, id: Uuid) -> Result<Value, sqlx::Error> {
+/// `viewer` is the caller: pin and archive are the owner's own view, so others see neither.
+async fn conversation_json(tx: &mut Tx, id: Uuid, viewer: &MemberId) -> Result<Value, sqlx::Error> {
     // A wait whose latest ask since the member last wrote expired undecided waits for no one:
     // it reads `expired`. An older turn's ask never counts.
     // ponytail: eve's turn stays paused until the member stops it; a sweep could cancel it.
@@ -1269,6 +1270,8 @@ async fn conversation_json(tx: &mut Tx, id: Uuid) -> Result<Value, sqlx::Error> 
                and u.kind = 'message' and u.data->>'role' = 'user'), 0) \
              order by e.seq desc limit 1), false) then 'expired' else c.state end, \
            'channel', c.channel, \
+           'pinned', c.member = $2 and c.pinned_at is not null, \
+           'archived', c.member = $2 and c.archived_at is not null, \
            'continued_from', case when h.id is null then null \
              else json_build_object('id', h.id, 'channel', h.channel) end, \
            'started_by', case when r.trigger is not null then 'trigger' \
@@ -1282,6 +1285,7 @@ async fn conversation_json(tx: &mut Tx, id: Uuid) -> Result<Value, sqlx::Error> 
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(q))
         .bind(id)
+        .bind(viewer.as_str())
         .fetch_one(&mut **tx)
         .await
 }
@@ -1524,8 +1528,8 @@ async fn start(
     let id = Uuid::new_v4();
     let title: String = text.chars().take(80).collect();
     sqlx::query(
-        "insert into conversations (tenant_id, id, member, agent, eve_session, title, state) \
-         values (current_setting('mandate.tenant'), $1, $2, $3, '', $4, 'working')",
+        "insert into conversations (tenant_id, id, member, agent, eve_session, title, state, title_pending) \
+         values (current_setting('mandate.tenant'), $1, $2, $3, '', $4, 'working', true)",
     )
     .bind(id)
     .bind(session.member.as_str())
@@ -1551,7 +1555,7 @@ async fn start(
     .await?;
     tx.commit().await?;
     let token = s.member_token(&session, &agent, id);
-    let json = launch(&s, &session.tenant, &token, id, text, seq).await?;
+    let json = launch(&s, &session.tenant, &session.member, &token, id, text, seq).await?;
     Ok((StatusCode::CREATED, Json(json)).into_response())
 }
 
@@ -1577,6 +1581,7 @@ async fn personal_agent(tx: &mut Tx, member: &MemberId) -> Result<AgentId, ApiEr
 async fn launch(
     s: &Arc<Conversations>,
     tenant: &TenantId,
+    member: &MemberId,
     token: &str,
     id: Uuid,
     text: &str,
@@ -1611,7 +1616,7 @@ async fn launch(
         .bind(eve.as_str())
         .execute(&mut *tx)
         .await?;
-        let json = conversation_json(&mut tx, id).await?;
+        let json = conversation_json(&mut tx, id, member).await?;
         tx.commit().await?;
         Ok::<_, StoreError>(json)
     }
@@ -1981,7 +1986,7 @@ async fn continue_on(
     .await?;
     tx.commit().await?;
     let token = s.member_token(&session, &agent, id);
-    launch(&s, &session.tenant, &token, id, &note, seq).await?;
+    launch(&s, &session.tenant, &session.member, &token, id, &note, seq).await?;
     let body = json!({ "conversation": id.to_string() });
     Ok((StatusCode::CREATED, Json(body)).into_response())
 }
@@ -1989,7 +1994,14 @@ async fn continue_on(
 #[derive(Deserialize)]
 struct ListQuery {
     cursor: Option<String>,
+    /// Matched against the title and the first message, ignoring case.
+    q: Option<String>,
+    /// Only archived chats; without it, archived chats are left out.
+    #[serde(default)]
+    archived: bool,
 }
+
+const MAX_QUERY_CHARS: usize = 200;
 
 async fn list(
     State(api): State<Arc<ApiState>>,
@@ -2002,23 +2014,38 @@ async fn list(
         .map(|c| Uuid::parse_str(&c))
         .transpose()
         .map_err(|_| ApiError::invalid_input())?;
+    let search = q.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
+    if search.is_some_and(|q| q.chars().count() > MAX_QUERY_CHARS) {
+        return Err(ApiError::invalid_input());
+    }
     let mut tx = api.store.begin(&session.tenant).await?;
+    // Pinned first, then newest; the cursor is the last row's place in that order. Pin and
+    // archive count only on chats the caller owns, so an owner can't reorder or hide another
+    // participant's list. `strpos`, not `ilike`, so a search for `%` or `_` means those
+    // characters. The first message is one primary-key read per chat already in the member's list.
     let ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "select c.id from conversations c where c.tenant_id = current_setting('mandate.tenant', true) \
-         and {PARTICIPANT} and ($1::uuid is null or (c.created_at, c.id) < ( \
-           select created_at, id from conversations where tenant_id = current_setting('mandate.tenant', true) \
-           and id = $1)) \
-         order by c.created_at desc, c.id desc limit $3"
+         and {PARTICIPANT} and (c.member = $2 and c.archived_at is not null) = $4 \
+         and ($5::text is null or strpos(lower(c.title), lower($5)) > 0 or exists ( \
+           select 1 from conversation_events e where e.tenant_id = c.tenant_id and e.conversation = c.id \
+           and e.seq = 1 and e.kind = 'message' and e.data->>'role' = 'user' \
+           and strpos(lower(e.data->>'text'), lower($5)) > 0)) \
+         and ($1::uuid is null or (c.member = $2 and c.pinned_at is not null, c.created_at, c.id) < ( \
+           select member = $2 and pinned_at is not null, created_at, id from conversations \
+           where tenant_id = current_setting('mandate.tenant', true) and id = $1)) \
+         order by c.member = $2 and c.pinned_at is not null desc, c.created_at desc, c.id desc limit $3"
     )))
     .bind(cursor)
     .bind(session.member.as_str())
     .bind(PAGE + 1)
+    .bind(q.archived)
+    .bind(search)
     .fetch_all(&mut *tx)
     .await?;
     let more = ids.len() as i64 > PAGE;
     let mut items = Vec::new();
     for id in ids.iter().take(PAGE as usize) {
-        items.push(conversation_json(&mut tx, *id).await?);
+        items.push(conversation_json(&mut tx, *id, &session.member).await?);
     }
     let next = more.then(|| ids[PAGE as usize - 1].to_string());
     Ok(Json(json!({ "items": items, "next": next })))
@@ -2043,7 +2070,211 @@ async fn get_one(
     if !mine {
         return Err(ApiError::not_found());
     }
-    Ok(Json(conversation_json(&mut tx, id).await?))
+    Ok(Json(conversation_json(&mut tx, id, &session.member).await?))
+}
+
+const MAX_TITLE_CHARS: usize = 80;
+const CHANGES_PER_MINUTE: i32 = 60;
+const TITLE_BODY_BYTES: usize = 1024;
+const UNAUTHORIZED: ApiError =
+    ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized", "Not authorized.");
+
+/// A chat title: trimmed, 1 to 80 characters, on one line, with no bidi or zero-width tricks.
+fn chat_title(raw: &str) -> Option<&str> {
+    let t = raw.trim();
+    let n = t.chars().count();
+    let bad = |c: char| c.is_control() || crate::api::teams::invisible(c);
+    (n > 0 && n <= MAX_TITLE_CHARS && !t.chars().any(bad)).then_some(t)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangeBody {
+    title: Option<String>,
+    pinned: Option<bool>,
+    archived: Option<bool>,
+}
+
+/// `PATCH /v1/conversations/{id}` (ORY-177): the owner renames, pins or archives their chat.
+/// Another participant gets 403, anyone else 404. Archiving only hides it from the default list.
+async fn update(
+    State(api): State<Arc<ApiState>>,
+    session: Session,
+    Path(raw): Path<String>,
+    Input(body): Input<ChangeBody>,
+) -> Result<Json<Value>, ApiError> {
+    let id = conversation_id(&raw)?;
+    let title = body
+        .title
+        .as_deref()
+        .map(|t| chat_title(t).ok_or(ApiError::invalid_input()))
+        .transpose()?;
+    if title.is_none() && body.pinned.is_none() && body.archived.is_none() {
+        return Err(ApiError::invalid_input());
+    }
+    let key = format!("conversation-change:{}:{}", session.tenant, session.member);
+    if let Some(secs) = ratelimit::hit(
+        &api.store,
+        &key,
+        CHANGES_PER_MINUTE,
+        OffsetDateTime::now_utc(),
+    )
+    .await?
+    {
+        return Err(ApiError::rate_limited(secs));
+    }
+    let mut tx = api.store.begin(&session.tenant).await?;
+    // Locked, so two changes to one chat never publish crossed events.
+    let row: Option<(String, String, bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "select c.member, c.title, c.pinned_at is not null, c.archived_at is not null \
+         from conversations c where c.tenant_id = current_setting('mandate.tenant', true) \
+         and c.id = $1 and {PARTICIPANT} for update of c"
+    )))
+    .bind(id)
+    .bind(session.member.as_str())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((owner, old_title, pinned, archived)) = row else {
+        return Err(ApiError::not_found());
+    };
+    if owner != session.member.as_str() {
+        return Err(ApiError::forbidden());
+    }
+    sqlx::query(
+        "update conversations set title = coalesce($2, title), \
+           title_pending = title_pending and $2 is null, \
+           pinned_at = case when $3::boolean is null then pinned_at \
+             when $3 then coalesce(pinned_at, now()) end, \
+           archived_at = case when $4::boolean is null then archived_at \
+             when $4 then coalesce(archived_at, now()) end \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+    )
+    .bind(id)
+    .bind(title)
+    .bind(body.pinned)
+    .bind(body.archived)
+    .execute(&mut *tx)
+    .await?;
+    use events::ConversationChange as Change;
+    let changed = [
+        title.filter(|t| *t != old_title).map(|_| Change::Renamed),
+        body.pinned
+            .filter(|p| *p != pinned)
+            .map(|p| if p { Change::Pinned } else { Change::Unpinned }),
+        body.archived.filter(|a| *a != archived).map(|a| {
+            if a {
+                Change::Archived
+            } else {
+                Change::Unarchived
+            }
+        }),
+    ];
+    for change in changed.into_iter().flatten() {
+        let event = events::Event::ConversationChanged {
+            conversation: id,
+            change,
+            by: Some(session.member.clone()),
+        };
+        events::publish(&mut tx, event).await?;
+    }
+    let json = conversation_json(&mut tx, id, &session.member).await?;
+    tx.commit().await?;
+    Ok(Json(json))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TitleBody {
+    title: String,
+}
+
+/// `POST /private/v1/conversations/title` (ORY-177): eve's title for the chat its live turn token
+/// names, after the first reply. The token alone decides the tenant, chat and speaker. The title
+/// lands once, on that speaker's web chat with that agent still titled by its first message, and
+/// only after the output guard (a mask stores its masked copy); otherwise the old title stays.
+/// 204 either way.
+#[tracing::instrument(name = "conversation.title", skip_all, fields(outcome))]
+async fn suggest_title(
+    State(s): State<Arc<Conversations>>,
+    req: axum::extract::Request,
+) -> Response {
+    let out = titled(&s, req).await;
+    let outcome = match &out {
+        Ok(true) => "titled",
+        Ok(false) => "kept",
+        Err(e) => e.code(),
+    };
+    tracing::Span::current().record("outcome", outcome);
+    match out {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn titled(s: &Conversations, req: axum::extract::Request) -> Result<bool, ApiError> {
+    if !crate::mcp::private_peer(&req) {
+        return Err(ApiError::forbidden());
+    }
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let who = crate::mcp::bearer_token(&req)
+        .and_then(|t| crate::assertion::verify(t, &s.app.assertion_key, now).ok())
+        .ok_or(UNAUTHORIZED)?;
+    let body = axum::body::to_bytes(req.into_body(), TITLE_BODY_BYTES)
+        .await
+        .map_err(|_| ApiError::invalid_input())?;
+    let body: TitleBody = serde_json::from_slice(&body).map_err(|_| ApiError::invalid_input())?;
+    let suggested = chat_title(&body.title).ok_or(ApiError::invalid_input())?;
+    let (Some(id), Some(member)) = (who.conversation, who.speaker()) else {
+        return Ok(false);
+    };
+    let pending = "tenant_id = current_setting('mandate.tenant', true) and id = $1 \
+         and member = $2 and agent = $3 and channel = 'web' and title_pending";
+    let mut tx = s.app.store.begin(&who.tenant).await?;
+    let open: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select exists (select 1 from conversations where {pending})"
+    )))
+    .bind(id)
+    .bind(member.as_str())
+    .bind(who.agent.as_str())
+    .fetch_one(&mut *tx)
+    .await?;
+    drop(tx);
+    if !open {
+        return Ok(false);
+    }
+    // No transaction waits on the guard.
+    let title = match screen(s.guard.as_ref(), suggested).await {
+        Ok(None) => suggested.to_owned(),
+        Ok(Some(masked)) => match chat_title(&masked) {
+            Some(t) => t.to_owned(),
+            None => return Ok(false),
+        },
+        Err(_) => return Ok(false),
+    };
+    let mut tx = s.app.store.begin(&who.tenant).await?;
+    // Checked again: the owner may have renamed it, or left, while the guard ran.
+    let done = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "update conversations set title = $4, title_pending = false where {pending} \
+         and exists (select 1 from members m where m.tenant_id = conversations.tenant_id and m.id = $2)"
+    )))
+    .bind(id)
+    .bind(member.as_str())
+    .bind(who.agent.as_str())
+    .bind(&title)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    if done {
+        let event = events::Event::ConversationChanged {
+            conversation: id,
+            change: events::ConversationChange::Titled,
+            by: None,
+        };
+        events::publish(&mut tx, event).await?;
+    }
+    tx.commit().await?;
+    Ok(done)
 }
 
 async fn send(
@@ -2268,7 +2499,7 @@ async fn read_events(
 pub fn routes(conv: Arc<Conversations>) -> Router<Arc<ApiState>> {
     Router::new()
         .route("/v1/conversations", get(list).post(start))
-        .route("/v1/conversations/{id}", get(get_one))
+        .route("/v1/conversations/{id}", get(get_one).patch(update))
         .route("/v1/conversations/{id}/messages", post(send))
         .route("/v1/conversations/{id}/events", get(events))
         .route("/v1/conversations/{id}/cancel", post(cancel))
@@ -2283,6 +2514,9 @@ pub fn registry_routes(conv: Arc<Conversations>) -> Router {
         conv.app.store.clone(),
         conv.app.assertion_signing_key.clone(),
     );
+    let titles = Router::new()
+        .route("/private/v1/conversations/title", post(suggest_title))
+        .with_state(conv.clone());
     let kick: Kick = Arc::new(move |tenant, id| conv.kick(tenant, id));
-    registry::private_routes(Registry::new(store, signing, kick))
+    registry::private_routes(Registry::new(store, signing, kick)).merge(titles)
 }
