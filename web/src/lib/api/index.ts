@@ -139,7 +139,8 @@ export type RunMode = "read_only" | "writes_ask" | "read_write";
 export type Schedule = {
 	id: string;
 	agent: string;
-	created_by: string;
+	/** `name` is null when the creator is no longer in the org. */
+	created_by: { id: string; name: string | null };
 	title: string;
 	prompt: string;
 	when: { cron: string; timezone: string } | { at: string };

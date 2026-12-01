@@ -220,6 +220,52 @@ async fn only_its_creator_a_decider_or_an_admin_sees_or_changes_a_schedule() {
 
 #[tokio::test]
 #[ignore]
+async fn a_schedule_names_its_creator() {
+    let s = app_store().await;
+    let app = app(s.clone());
+    let t = org(&s).await;
+    let id = schedule(&t, "eng-bot", "ann", "read_only", None).await;
+    let ann = json!({ "id": "ann", "name": "Ann Lee" });
+    // A decider of the agent sees who made it, in the list and on its own.
+    let (_, v) = call(&app, "GET", "/v1/schedules", Some((&t, "bob")), None).await;
+    assert_eq!(v["schedules"][0]["created_by"], ann, "{v}");
+    let (_, v) = call(
+        &app,
+        "GET",
+        &format!("/v1/schedules/{id}"),
+        Some((&t, "bob")),
+        None,
+    )
+    .await;
+    assert_eq!(v["created_by"], ann, "{v}");
+    // A creator no longer in the org has no name; another tenant's same id lends none.
+    let other = org(&s).await;
+    let gone = schedule(&t, "eng-bot", "cy", "read_only", None).await;
+    admin_exec(
+        "delete from members where tenant_id = $1 and id = 'cy'",
+        &[t.as_str()],
+    )
+    .await;
+    let (_, v) = call(&app, "GET", "/v1/schedules", Some((&t, "root")), None).await;
+    let row = v["schedules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == gone.to_string())
+        .unwrap();
+    assert_eq!(row["created_by"], json!({ "id": "cy", "name": null }));
+    assert!(
+        call(&app, "GET", "/v1/schedules", Some((&other, "root")), None)
+            .await
+            .1["schedules"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+#[ignore]
 async fn patch_pauses_resumes_and_lowers_but_never_raises() {
     let s = app_store().await;
     let app = app(s.clone());

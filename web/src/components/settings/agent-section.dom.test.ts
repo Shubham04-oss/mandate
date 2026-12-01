@@ -8,8 +8,10 @@ const api = vi.hoisted(() => ({
 	list: vi.fn(),
 	update: vi.fn(),
 	remove: vi.fn(),
-	members: vi.fn(),
+	settings: vi.fn(),
+	memory: vi.fn(),
 }));
+const viewer = vi.hoisted(() => ({ is_admin: false }));
 
 vi.mock("#/lib/api/index.ts", async (real) => {
 	const mod = await real<typeof import("#/lib/api/index.ts")>();
@@ -17,21 +19,34 @@ vi.mock("#/lib/api/index.ts", async (real) => {
 		...mod,
 		api: {
 			schedules: { list: api.list, update: api.update, remove: api.remove },
-			org: { members: api.members },
+			settings: { list: api.settings },
+			memory: { list: api.memory },
 		},
 	};
 });
+vi.mock("@tanstack/react-router", async (real) => ({
+	...(await real<object>()),
+	getRouteApi: () => ({
+		useLoaderData: () => ({
+			me: { person: { id: "ann" }, is_admin: viewer.is_admin },
+		}),
+	}),
+}));
 
-const { Schedules } = await import("./agent-section.tsx");
+const { AgentSection, Schedules } = await import("./agent-section.tsx");
 
 (
 	globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-const schedule = (id: string, created_by: string): Schedule => ({
+const schedule = (
+	id: string,
+	by: string,
+	name: string | null = by.toUpperCase(),
+): Schedule => ({
 	id,
 	agent: "agt_1",
-	created_by,
+	created_by: { id: by, name },
 	title: `Digest ${id}`,
 	prompt: "Sum up the day.",
 	when: { cron: "0 9 * * *", timezone: "UTC" },
@@ -49,15 +64,11 @@ let root: Root;
 beforeEach(async () => {
 	for (const f of Object.values(api)) f.mockReset();
 	api.list.mockResolvedValue({
-		schedules: [schedule("s1", "ann"), schedule("s2", "bob")],
+		schedules: [schedule("s1", "ann"), schedule("s2", "bob", "Bob")],
 	});
-	api.members.mockResolvedValue({
-		items: [
-			{ id: "ann", name: "Ann", email: null },
-			{ id: "bob", name: "Bob", email: null },
-		],
-		next: null,
-	});
+	api.settings.mockResolvedValue({ settings: [] });
+	api.memory.mockResolvedValue({ memories: [] });
+	viewer.is_admin = false;
 	host = document.createElement("div");
 	document.body.append(host);
 	root = createRoot(host);
@@ -96,13 +107,30 @@ describe("schedules in Settings", () => {
 		expect(theirs.textContent).toContain("Created by Bob");
 	});
 
-	it("says someone else made it when their name can't be read", async () => {
-		api.members.mockRejectedValue(new Error("down"));
+	it("says someone else made it when the core has no name for them", async () => {
+		api.list.mockResolvedValue({ schedules: [schedule("s3", "gone", null)] });
+		await act(async () => root.unmount());
+		root = createRoot(host);
 		await act(async () =>
 			root.render(createElement(Schedules, { viewer: "cy" })),
 		);
 		await settle();
 		expect(rows()[0].textContent).toContain("Created by someone else");
+	});
+
+	it("tells an admin they see everyone's schedules, and a member that changes are theirs", async () => {
+		const header = async (admin: boolean) => {
+			viewer.is_admin = admin;
+			await act(async () => root.render(createElement(AgentSection)));
+			await settle();
+			return host.querySelector("header")?.textContent ?? "";
+		};
+		const member = await header(false);
+		expect(member).toContain("Changes here are yours alone.");
+		expect(member).not.toContain("everyone's schedules");
+		const admin = await header(true);
+		expect(admin).toContain("everyone's schedules in the org");
+		expect(admin).not.toContain("yours alone");
 	});
 
 	it("asks before Remove, and removes nothing when kept", async () => {

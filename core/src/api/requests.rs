@@ -75,7 +75,11 @@ fn refused(r: Refusal) -> ApiError {
     }
 }
 
-async fn name(tx: &mut Tx, table: &'static str, id: &str) -> Result<Option<String>, StoreError> {
+pub(super) async fn name(
+    tx: &mut Tx,
+    table: &'static str,
+    id: &str,
+) -> Result<Option<String>, StoreError> {
     let q = format!(
         "select name from {table} where tenant_id = current_setting('mandate.tenant', true) and id = $1"
     );

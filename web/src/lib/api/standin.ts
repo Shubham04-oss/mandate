@@ -312,7 +312,7 @@ const schedules: Schedule[] = [
 	{
 		id: "sch_digest",
 		agent: "agt_ada",
-		created_by: "mem_ada",
+		created_by: { id: ada.id, name: ada.name },
 		title: "Morning support digest",
 		prompt: "Sum up new tickets on help.acme.com since yesterday.",
 		when: { cron: "0 9 * * 1,2,3,4,5", timezone: "Asia/Kolkata" },
@@ -326,7 +326,7 @@ const schedules: Schedule[] = [
 	{
 		id: "sch_renewal",
 		agent: "agt_ada",
-		created_by: "mem_ada",
+		created_by: { id: ada.id, name: ada.name },
 		title: "Remind me about the Acme renewal",
 		prompt: "Check whether legal signed the Acme renewal and tell me.",
 		when: { at: inMinutes(60 * 50) },
