@@ -435,8 +435,9 @@ key and Composio's account ids.
   on the bus; the agent reads the rest with gated tools, and a trigger run acts as the `agent`
   principal under the schedules run-mode ceiling, like a scheduled run.
 - **Skills (ORY-134).** `skills.find` sends Composio the use case the agent writes (after the
-  output guard) and the connected app slugs, and returns guidance that passes both screens. Nothing
-  runs through Composio's tool router: every step is one of our gated tools.
+  output guard: a block sends nothing, a mask only the masked copy) and the connected app slugs,
+  and returns guidance that passes both screens. Nothing runs through Composio's tool router:
+  every step is one of our gated tools.
 - **Errors carry no Composio text.** Composio's statuses reach the agent as fixed reasons and the
   operator log by status only; an app's own refusal reaches the agent cut to 500 characters. Results
   are cut at 32 KiB. Tool results are not screened for injection in this phase.

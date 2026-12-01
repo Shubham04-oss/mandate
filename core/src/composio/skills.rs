@@ -100,10 +100,11 @@ impl Tool for FindSkill {
         let Some((screen, guard)) = self.composio.screens() else {
             return Err(ToolError::Refused("skills_unavailable"));
         };
-        // The use case leaves for Composio: no credentials or personal data in it.
-        if guard::screen(guard.as_ref(), u).await.is_err() {
-            return Err(ToolError::Refused("guard_blocked"));
-        }
+        // The use case leaves for Composio: a block sends nothing, a mask only the masked copy.
+        let u = match guard::screen(guard.as_ref(), u).await {
+            Ok(masked) => masked.unwrap_or_else(|| u.to_owned()),
+            Err(_) => return Err(ToolError::Refused("guard_blocked")),
+        };
         let backend = |e: StoreError| ToolError::Backend(e.to_string());
         let mut tx = self
             .composio
@@ -132,7 +133,7 @@ impl Tool for FindSkill {
         let hit = self
             .composio
             .api
-            .skills(&user, &apps, u)
+            .skills(&user, &apps, &u)
             .await
             .map_err(|e| ToolError::Backend(e.to_string()))?;
         let Some(hit) = hit else {
