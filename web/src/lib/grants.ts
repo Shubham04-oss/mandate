@@ -1,34 +1,62 @@
+import { agentName } from "#/lib/activity.ts";
 import {
 	type Agent,
 	ApiError,
 	type Grant,
 	type GrantPrincipal,
 	type Me,
-	type Person,
-	type Team,
+	type NewGrant,
+	type TeamRef,
 } from "#/lib/api/index.ts";
 
+/** The core's browser session tools (core/src/tools/session.rs); "Use a browser" grants each one. */
+export const sessionTools = [
+	"web.session.open",
+	"web.session.read",
+	"web.session.act",
+	"web.session.handoff",
+	"web.session.close",
+] as const;
+
 /**
- * The core's tools in v1 (core/src/tools/browser.rs).
+ * The core's own tools, each tile granting one or more of its tool ids (core/src/tools).
  * ponytail: the core has no endpoint that lists its tools, so the web app names them; noted for the
  * lead.
  */
 export const catalog = [
 	{
 		id: "web.read_page",
+		tools: ["web.read_page"],
 		// the Oryxa Tools board's tiles: reading is the agent's own blue; a change is gold
 		icon: "globe",
 		tone: "read",
 		title: "Read a web page",
+		meta: "Reads as you",
 		about:
 			"Opens a page and reads it. Pages on your allowed sites open straight away; any other page asks first.",
+		note: "Pages off your allowed sites still ask first.",
 	},
 	{
 		id: "web.submit_form",
+		tools: ["web.submit_form"],
 		icon: "pencil",
 		tone: "change",
 		title: "Submit a form",
+		meta: "Always asks first",
 		about: "Fills in and sends a form on a site. It always asks first.",
+		note: "It still asks first each time.",
+	},
+	{
+		id: "web.session",
+		tools: sessionTools,
+		icon: "laptop",
+		tone: "change",
+		title: "Use a browser",
+		meta: "Asks before it acts",
+		about:
+			"Opens a live browser your agent drives; you can watch and take over.",
+		// session.rs: an open off the read allowlist and every act are External, so they ask
+		note: "Pages off your allowed sites ask before they open, and anything it does on a page (click, type, send) asks first.",
 	},
 ] as const;
 
@@ -53,7 +81,9 @@ export function actionWords(tool: string): string {
 
 /** What a tool is called on Home's agents card; a Composio one by its app and action. */
 export function toolTitle(tool: string): string {
-	const own = catalog.find((t) => t.id === tool);
+	const own = catalog.find((t) =>
+		(t.tools as readonly string[]).includes(tool),
+	);
 	if (own) return own.title;
 	const app = composioApp(tool);
 	if (!app) return tool;
@@ -126,15 +156,25 @@ export function accessRows(
 	const ended = grants
 		.filter((g) => g.state !== "active")
 		.sort((a, b) => b.expires_at.localeCompare(a.expires_at));
-	return [...live, ...ended].map((g) => ({
-		id: g.id,
-		kind: g.state === "active" ? "approved" : "expired",
-		title: `${principalName(g.principal, names)} · ${toolTitle(g.tool)}`,
-		detail:
-			g.state === "active"
-				? `Until ${day(g.expires_at)} · allowed by ${g.granted_by.name}`
-				: `Ended ${day(g.expires_at)}`,
-	}));
+	const rows = [...live, ...ended].map(
+		(g): AccessRow => ({
+			id: g.id,
+			kind: g.state === "active" ? "approved" : "expired",
+			title: `${principalName(g.principal, names)} · ${toolTitle(g.tool)}`,
+			detail:
+				g.state === "active"
+					? `Until ${day(g.expires_at)} · allowed by ${g.granted_by.name}`
+					: `Ended ${day(g.expires_at)}`,
+		}),
+	);
+	// "Use a browser" is five grants made together; one line says it.
+	const seen = new Set<string>();
+	return rows.filter((r) => {
+		const key = `${r.kind}|${r.title}|${r.detail}`;
+		if (seen.has(key)) return false;
+		seen.add(key);
+		return true;
+	});
 }
 
 export const MAX_DAYS = 90;
@@ -163,17 +203,104 @@ export function grantsAccess(
 	return "manage";
 }
 
-/** One tool's grants: live ones first, soonest to end at the top, then the expired. */
-export function forTool(grants: Grant[], tool: string): Grant[] {
-	return grants
-		.filter((g) => g.tool === tool)
-		.sort((a, b) =>
-			a.state === b.state
-				? a.expires_at.localeCompare(b.expires_at)
-				: a.state === "active"
-					? -1
-					: 1,
-		);
+/** Live grants first, soonest to end at the top, then the expired. */
+const liveFirst = (a: Grant, b: Grant) =>
+	a.state === b.state
+		? a.expires_at.localeCompare(b.expires_at)
+		: a.state === "active"
+			? -1
+			: 1;
+
+/** Expired first, then soonest to end: the grant that gives out first. */
+const weakestFirst = (a: Grant, b: Grant) =>
+	a.state === b.state
+		? a.expires_at.localeCompare(b.expires_at)
+		: a.state === "expired"
+			? -1
+			: 1;
+
+/**
+ * A tile's grants as rows, one per principal, so the five browser grants show and go as one. Each
+ * row leads with its weakest grant (an expired one, else the soonest to end), so a row whose grants
+ * end at different times shows when it first stops working, and offers Allow again once any part
+ * has lapsed. Rows are ordered live first, soonest to end.
+ * ponytail: a row missing a tool outright (a revoke that failed during rollback) still leads with a
+ * live grant; it shows as a row to remove, and Allow again completes it.
+ */
+export function toolRows(grants: Grant[], tools: readonly string[]): Grant[][] {
+	const rows = new Map<string, Grant[]>();
+	for (const g of grants.filter((g) => tools.includes(g.tool))) {
+		const key = principalKey(g.principal);
+		rows.set(key, [...(rows.get(key) ?? []), g]);
+	}
+	return [...rows.values()]
+		.map((row) => row.sort(weakestFirst))
+		.sort((a, b) => liveFirst(a[0], b[0]));
+}
+
+type GrantCalls = {
+	create: (grant: NewGrant) => Promise<Grant>;
+	revoke: (id: string) => Promise<void>;
+};
+
+/**
+ * Grants each tool to one principal, one call each since the core takes one tool per grant. A tool
+ * they already have a live grant for (from `existing`) is renewed, revoked and made again, so all
+ * of a tile's grants end together on the date chosen. A conflict with no live grant to renew counts
+ * as allowed; if every tool conflicts so, it is thrown. Any other failure revokes the grants made
+ * here, then is thrown.
+ * ponytail: a renewal's old grant is already revoked if a later call fails; the row then shows
+ * what is left, and Allow again completes it.
+ */
+export async function allowAll(
+	calls: GrantCalls,
+	tools: readonly string[],
+	grant: Omit<NewGrant, "tool">,
+	existing: Grant[] = [],
+): Promise<void> {
+	const made: string[] = [];
+	let conflict: ApiError | null = null;
+	const who = principalKey(grant.principal);
+	try {
+		for (const tool of tools) {
+			try {
+				made.push((await calls.create({ ...grant, tool })).id);
+			} catch (e) {
+				if (!(e instanceof ApiError && e.code === "conflict")) throw e;
+				const old = existing.find(
+					(g) =>
+						g.tool === tool &&
+						g.state === "active" &&
+						principalKey(g.principal) === who,
+				);
+				if (!old) {
+					conflict = e;
+					continue;
+				}
+				await calls.revoke(old.id);
+				made.push((await calls.create({ ...grant, tool })).id);
+			}
+		}
+	} catch (e) {
+		// ponytail: a revoke that fails here leaves its grant, which shows as a row to remove.
+		await Promise.allSettled(made.map((id) => calls.revoke(id)));
+		throw e;
+	}
+	if (made.length === 0 && conflict) throw conflict;
+}
+
+/** Revokes every grant of a row; one already gone counts as revoked. Throws the first failure. */
+export async function revokeAll(
+	calls: Pick<GrantCalls, "revoke">,
+	ids: string[],
+): Promise<void> {
+	const results = await Promise.allSettled(ids.map((id) => calls.revoke(id)));
+	for (const r of results)
+		if (
+			r.status === "rejected" &&
+			!(r.reason instanceof ApiError && r.reason.status === 404)
+		)
+			throw r.reason;
 }
 
 /** Who a grant is for, by kind and id; a grant names its principal by id only. */
@@ -181,56 +308,21 @@ export type Directory = Map<string, string>;
 
 export const principalKey = (p: GrantPrincipal) => `${p.kind}:${p.id}`;
 
+/** Who a grant is for; an agent the viewer can't list (another member's) is never shown by id. */
 export function principalName(p: GrantPrincipal, names: Directory): string {
-	return names.get(principalKey(p)) ?? p.id;
+	return names.get(principalKey(p)) ?? (p.kind === "agent" ? "An agent" : p.id);
 }
 
-/** Someone a grant can be for: a person, a team, or an agent. */
-export type Choice = {
-	principal: GrantPrincipal;
-	name: string;
-	detail: string;
-};
-
-export function grantChoices(
-	members: Person[],
-	teams: Team[],
-	agents: Agent[],
-): Choice[] {
-	return [
-		...members.map((p) => ({
-			principal: { kind: "member" as const, id: p.id },
-			name: p.name,
-			// A member who left has no email.
-			detail: p.email ?? "",
-		})),
-		...teams.map((t) => ({
-			principal: { kind: "team" as const, id: t.id },
-			name: t.name,
-			detail: `${t.members} ${t.members === 1 ? "person" : "people"}`,
-		})),
-		...agents.map((a) => ({
-			principal: { kind: "agent" as const, id: a.id },
-			name: a.name,
-			detail: "Agent",
-		})),
-	];
-}
-
-/** The choices matching a search by name or detail; the one already picked always stays. */
-export function searchChoices(
-	choices: Choice[],
-	query: string,
-	picked: string,
-): Choice[] {
-	const q = query.trim().toLowerCase();
-	return choices.filter(
-		(c) =>
-			principalKey(c.principal) === picked ||
-			!q ||
-			(c.name ?? "").toLowerCase().includes(q) ||
-			(c.detail ?? "").toLowerCase().includes(q),
-	);
+/** Names for the teams and agents the viewer can list, keyed as grants name them. */
+export function knownNames(teams: TeamRef[], agents: Agent[]): Directory {
+	return new Map([
+		...teams.map(
+			(t) => [principalKey({ kind: "team", id: t.id }), t.name] as const,
+		),
+		...agents.map(
+			(a) => [principalKey({ kind: "agent", id: a.id }), agentName(a)] as const,
+		),
+	]);
 }
 
 export const kindLabel: Record<GrantPrincipal["kind"], string> = {
@@ -238,3 +330,60 @@ export const kindLabel: Record<GrantPrincipal["kind"], string> = {
 	team: "Team",
 	agent: "Agent",
 };
+
+/** One field of a trigger's config form, read from the type's JSON Schema. */
+export type ConfigField = {
+	name: string;
+	title: string;
+	description: string;
+	kind: "text" | "number" | "boolean";
+	required: boolean;
+};
+
+/**
+ * The simple fields of a trigger type's config schema: text, numbers and yes/no, required ones
+ * first. Anything nested is left out; Composio checks the config when the trigger is set.
+ */
+export function configFields(schema: unknown): ConfigField[] {
+	if (!schema || typeof schema !== "object") return [];
+	const s = schema as { properties?: unknown; required?: unknown };
+	const props =
+		s.properties && typeof s.properties === "object"
+			? (s.properties as Record<string, Record<string, unknown>>)
+			: {};
+	const required = new Set(
+		Array.isArray(s.required) ? s.required.map(String) : [],
+	);
+	const out: ConfigField[] = [];
+	for (const [name, p] of Object.entries(props)) {
+		const type = p && typeof p === "object" ? p.type : undefined;
+		const kind =
+			type === "string"
+				? "text"
+				: type === "number" || type === "integer"
+					? "number"
+					: type === "boolean"
+						? "boolean"
+						: null;
+		if (!kind) continue;
+		out.push({
+			name,
+			title: typeof p.title === "string" ? p.title : name,
+			description: typeof p.description === "string" ? p.description : "",
+			kind,
+			required: required.has(name),
+		});
+	}
+	return out.sort((a, b) => Number(b.required) - Number(a.required));
+}
+
+/** A trigger's config in one short line: `labelIds INBOX, query from:clients`. */
+export function configSummary(config: Record<string, unknown>): string {
+	const line = Object.entries(config)
+		.filter(
+			([, v]) => ["string", "number", "boolean"].includes(typeof v) && v !== "",
+		)
+		.map(([k, v]) => `${k} ${String(v)}`)
+		.join(", ");
+	return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+}

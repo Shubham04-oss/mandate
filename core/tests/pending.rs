@@ -844,6 +844,83 @@ async fn only_the_requester_cancels_and_the_asker_reads_only_their_own_items() {
     assert_eq!(s, StatusCode::CONFLICT);
 }
 
+/// `member`'s browser on docs.test, handed to them: the session row as the session tools record
+/// it (seeded as the superuser) and its open handoff task. Returns (task, session).
+async fn handoff(w: &World, t: &TenantId, member: &str) -> (Uuid, Uuid) {
+    let session = Uuid::new_v4();
+    sqlx::query(
+        "insert into browser_sessions (tenant_id, id, agent, member, backend_session, \
+         page_target, hosts, state, expires_at) values ($1, $2, $3, $4, 'be', 'target', \
+         array['docs.test', 'cdn.docs.test'], 'human', now() + interval '30 minutes')",
+    )
+    .bind(t.as_str())
+    .bind(session)
+    .bind(format!("{member}-op"))
+    .bind(member)
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    let task = Uuid::new_v4();
+    let agent = AgentId::parse(&format!("{member}-op")).unwrap();
+    let by = MemberId::parse(member).unwrap();
+    let mut tx = w.store.begin(t).await.unwrap();
+    let n = pending::New {
+        id: task,
+        kind: pending::Kind::ToolTask,
+        agent: &agent,
+        requested_by: &by,
+        conversation: None,
+        space: None,
+        expires_at: OffsetDateTime::now_utc() + time::Duration::minutes(30),
+    };
+    pending::create_handoff(&mut tx, &n, session).await.unwrap();
+    tx.commit().await.unwrap();
+    (task, session)
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_web_lists_the_callers_open_items_and_where_to_take_over_a_handoff() {
+    let w = world().await;
+    let t = tenant_named("t");
+    seed(&w.store, &t).await;
+    let bo = who(&t, "bo", None);
+    let asked = w.asked(&bo, "ana", "Lunch?").await;
+    let (task, session) = handoff(&w, &t, "bo").await;
+    // Ana's handoff and a question asked of Bo are not Bo's to wait on.
+    handoff(&w, &t, "ana").await;
+    w.asked(&who(&t, "cy", None), "bo", "Coffee?").await;
+    let (s, body) = w.web(&t, "bo", "GET", "/v1/pending", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{body}");
+    let item = |id: Uuid| {
+        items
+            .iter()
+            .find(|i| i["id"] == id.to_string())
+            .unwrap()
+            .clone()
+    };
+    let h = item(task);
+    assert_eq!(
+        (
+            h["kind"].as_str(),
+            h["session"].as_str(),
+            h["host"].as_str()
+        ),
+        (
+            Some("tool_task"),
+            Some(session.to_string().as_str()),
+            Some("docs.test")
+        ),
+        "{h}"
+    );
+    let r = item(asked);
+    assert_eq!(r["kind"], "member_request");
+    // A request names no browser.
+    assert!(r.get("session").is_none() && r.get("host").is_none(), "{r}");
+}
+
 #[tokio::test]
 #[ignore]
 async fn member_request_answer_always_asks_and_runs_only_in_its_drafting_conversation() {

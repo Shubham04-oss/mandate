@@ -99,7 +99,7 @@ const appRoute = getRouteApi("/_app");
 type RailItem = {
 	label: string;
 	icon: IconName;
-	to?: "/" | "/approvals" | "/requests" | "/agent" | "/activity";
+	to?: "/" | "/approvals" | "/requests" | "/pending" | "/agent" | "/activity";
 	count?: number;
 	onClick?: () => void;
 	/** Shown in the tooltip, so the shortcut can be found. */
@@ -119,7 +119,8 @@ type RailItem = {
 type Place = RailItem & { to: NonNullable<RailItem["to"]> };
 
 // ponytail: no Teams page yet; it joins the list when there is one.
-const places = (waiting: number, asked: number): Place[] => [
+// Each count is what needs the person there and nowhere else, so together they make the header's.
+const places = (waiting: number, asked: number, handed: number): Place[] => [
 	{ label: "Home", icon: "home", to: "/" },
 	{
 		label: "Approvals",
@@ -128,6 +129,7 @@ const places = (waiting: number, asked: number): Place[] => [
 		count: waiting,
 	},
 	{ label: "Requests", icon: "mail", to: "/requests", count: asked },
+	{ label: "Pending", icon: "clock", to: "/pending", count: handed },
 	{ label: "Your agent", icon: "agent", to: "/agent" },
 	{ label: "Activity", icon: "activity", to: "/activity" },
 ];
@@ -631,10 +633,10 @@ function RailAccount({
 // The app frame: a rail (narrow, or widened with labels) and a header on the surround colour, the canvas below them.
 // The header is as tall as the rail is wide, so the frame reads evenly on both sides.
 export function AppShell({ children }: { children: ReactNode }) {
-	const { me, pending, asking } = appRoute.useLoaderData();
+	const { me, pending, asking, handoffs } = appRoute.useLoaderData();
 	useLiveRefresh();
 	const waiting = decidable(pending);
-	const items = places(waiting.length, asking.length);
+	const items = places(waiting.length, asking.length, handoffs.length);
 	const title = useMatches({
 		select: (matches) =>
 			[...matches].reverse().find((m) => m.staticData.title)?.staticData.title,
@@ -819,7 +821,11 @@ export function AppShell({ children }: { children: ReactNode }) {
 							{/* what needs you sits at the top of the right sidebar; phones, without one, keep it here */}
 							<div className="split:hidden">
 								<HeaderActions>
-									<NeedsYouAction waiting={waiting} requests={asking} />
+									<NeedsYouAction
+										waiting={waiting}
+										requests={asking}
+										handoffs={handoffs}
+									/>
 								</HeaderActions>
 							</div>
 							<PersonAvatar
@@ -860,7 +866,13 @@ export function AppShell({ children }: { children: ReactNode }) {
 					search={railSearch}
 					onSearch={setPanel}
 					activity={inChat ? activity : null}
-					needsYou={<NeedsYouAction waiting={waiting} requests={asking} />}
+					needsYou={
+						<NeedsYouAction
+							waiting={waiting}
+							requests={asking}
+							handoffs={handoffs}
+						/>
+					}
 				/>
 			</div>
 			<SettingsDialog section={settings} onSection={showSettings} />

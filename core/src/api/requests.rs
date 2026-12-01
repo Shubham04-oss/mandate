@@ -314,26 +314,46 @@ async fn delegate(
     Ok((StatusCode::CREATED, Json(body)).into_response())
 }
 
-/// The caller's open items: what they are still waiting on.
+type PendingRow = (
+    Uuid,
+    String,
+    OffsetDateTime,
+    OffsetDateTime,
+    String,
+    Option<Uuid>,
+    Option<String>,
+);
+
+/// The caller's open items: what they are still waiting on. A browser handoff also names its
+/// session and site, so the web can link to taking it over; only the session's opener gets them.
 async fn pending(
     Extension(r): Extension<Arc<Requests>>,
     session: Session,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = r.store.begin(&session.tenant).await?;
-    let rows: Vec<(Uuid, String, OffsetDateTime, OffsetDateTime, String)> = sqlx::query_as(
-        "select id, kind, created_at, expires_at, state from pending_items \
-         where tenant_id = current_setting('mandate.tenant', true) and requested_by = $1 \
-         and state in ('waiting', 'working') and expires_at > now() \
-         order by created_at desc limit 100",
+    let rows: Vec<PendingRow> = sqlx::query_as(
+        "select p.id, p.kind, p.created_at, p.expires_at, p.state, b.id, b.hosts[1] \
+         from pending_items p \
+         left join tool_tasks t on t.tenant_id = p.tenant_id and t.id = p.id \
+         left join browser_sessions b on b.tenant_id = p.tenant_id \
+           and b.id = t.browser_session and b.member = p.requested_by \
+         where p.tenant_id = current_setting('mandate.tenant', true) and p.requested_by = $1 \
+         and p.state in ('waiting', 'working') and p.expires_at > now() \
+         order by p.created_at desc limit 100",
     )
     .bind(session.member.as_str())
     .fetch_all(&mut *tx)
     .await?;
     let items: Vec<Value> = rows
         .into_iter()
-        .map(|(id, kind, created, expires, state)| {
-            json!({ "id": id.to_string(), "kind": kind, "state": state,
-                    "created_at": ts(created), "expires_at": ts(expires) })
+        .map(|(id, kind, created, expires, state, browser, host)| {
+            let mut v = json!({ "id": id.to_string(), "kind": kind, "state": state,
+                                "created_at": ts(created), "expires_at": ts(expires) });
+            if let Some(b) = browser {
+                v["session"] = json!(b.to_string());
+                v["host"] = json!(host);
+            }
+            v
         })
         .collect();
     Ok(Json(json!({ "items": items })))

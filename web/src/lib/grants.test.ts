@@ -5,16 +5,21 @@ import {
 	actionColumns,
 	actionWords,
 	agentGrants,
+	allowAll,
 	appGrants,
+	catalog,
 	composioApp,
+	configFields,
+	configSummary,
 	expiresAt,
-	forTool,
-	grantChoices,
 	grantsAccess,
+	knownNames,
 	logoUrl,
 	principalName,
-	searchChoices,
+	revokeAll,
+	sessionTools,
 	toggled,
+	toolRows,
 	toolTitle,
 } from "./grants.ts";
 
@@ -60,57 +65,216 @@ const grant = (over: Partial<Grant>): Grant => ({
 	...over,
 });
 
-describe("forTool", () => {
+describe("toolRows", () => {
 	it("lists one tool's grants, live ones first and soonest to end at the top", () => {
-		const list = forTool(
+		const rows = toolRows(
 			[
 				grant({ id: "late", expires_at: "2027-01-01T00:00:00Z" }),
 				grant({
 					id: "gone",
+					principal: { kind: "member", id: "m2" },
 					state: "expired",
 					expires_at: "2026-11-01T00:00:00Z",
 				}),
 				grant({ id: "other", tool: "web.submit_form" }),
-				grant({ id: "soon", expires_at: "2026-11-25T00:00:00Z" }),
+				grant({
+					id: "soon",
+					principal: { kind: "team", id: "t1" },
+					expires_at: "2026-11-25T00:00:00Z",
+				}),
 			],
-			"web.read_page",
+			["web.read_page"],
 		);
-		expect(list.map((g) => g.id)).toEqual(["soon", "late", "gone"]);
+		expect(rows.map((r) => r.map((g) => g.id))).toEqual([
+			["soon"],
+			["late"],
+			["gone"],
+		]);
+	});
+
+	it("shows a principal's grants for a multi-tool tile as one row, led by its weakest grant", () => {
+		const who = (id: string) => ({ kind: "agent" as const, id });
+		const rows = toolRows(
+			[
+				...sessionTools.map((tool, i) =>
+					grant({ id: `ops_${i}`, principal: who("ops"), tool }),
+				),
+				grant({
+					id: "old_gone",
+					principal: who("old"),
+					tool: "web.session.act",
+					state: "expired",
+					expires_at: "2026-11-01T00:00:00Z",
+				}),
+				grant({
+					id: "old_open",
+					principal: who("old"),
+					tool: "web.session.open",
+					expires_at: "2026-11-20T00:00:00Z",
+				}),
+				grant({ id: "read", principal: who("ops") }),
+			],
+			sessionTools,
+		);
+		// a row leads with the grant that gives out first, so a lapsed part offers Allow again
+		expect(rows.map((r) => r.map((g) => g.id))).toEqual([
+			sessionTools.map((_, i) => `ops_${i}`),
+			["old_gone", "old_open"],
+		]);
 	});
 });
 
-describe("searching who to allow", () => {
-	const choices = grantChoices(
-		[
-			{ id: "m1", name: "Ada Brennan", email: "ada@northstar.io" },
-			{ id: "m2", name: "m2", email: null },
-		],
-		[
-			{
-				id: "t1",
-				name: "Platform",
-				source: "manual",
-				members: 3,
-				approvals: "any_member",
-				is_admin: false,
-				can_manage: false,
-			},
-		],
-		[],
-	);
-	const names = (q: string, picked = "") =>
-		searchChoices(choices, q, picked).map((c) => c.name);
-
-	it("includes a member with no email, without failing", () => {
-		expect(choices.find((c) => c.principal.id === "m2")?.detail).toBe("");
-		expect(names("")).toEqual(["Ada Brennan", "m2", "Platform"]);
-		expect(names("m2")).toEqual(["m2"]);
+describe("Use a browser", () => {
+	it("is one tile for the core's five browser session tools", () => {
+		const tile = catalog.find((t) => t.title === "Use a browser");
+		expect(tile?.tools).toEqual([
+			"web.session.open",
+			"web.session.read",
+			"web.session.act",
+			"web.session.handoff",
+			"web.session.close",
+		]);
+		expect(tile?.about).toBe(
+			"Opens a live browser your agent drives; you can watch and take over.",
+		);
+		for (const t of sessionTools) expect(toolTitle(t)).toBe("Use a browser");
 	});
 
-	it("matches names and emails, and keeps the one already picked", () => {
-		expect(names("northstar")).toEqual(["Ada Brennan"]);
-		expect(names("plat")).toEqual(["Platform"]);
-		expect(names("zzz", "member:m2")).toEqual(["m2"]);
+	it("shows on Home as one line, not five", () => {
+		const rows = accessRows(
+			sessionTools.map((tool, i) =>
+				grant({ id: `g${i}`, principal: { kind: "agent", id: "a1" }, tool }),
+			),
+			new Map([["agent:a1", "Ops bot"]]),
+			(iso) => iso,
+		);
+		expect(rows.map((r) => r.title)).toEqual(["Ops bot · Use a browser"]);
+	});
+});
+
+describe("allowAll", () => {
+	const base = {
+		principal: { kind: "agent" as const, id: "a1" },
+		standing: false,
+		expires_at: "2026-12-31T00:00:00Z",
+	};
+	const fake = (fail: (tool: string) => Error | null) => {
+		const made: string[] = [];
+		const revoked: string[] = [];
+		return {
+			made,
+			revoked,
+			grants: {
+				create: async (g: { tool: string }) => {
+					const e = fail(g.tool);
+					if (e) throw e;
+					made.push(g.tool);
+					return grant({ id: `id:${g.tool}`, tool: g.tool });
+				},
+				revoke: async (id: string) => {
+					revoked.push(id);
+				},
+			},
+		};
+	};
+
+	it("makes one grant per tool", async () => {
+		const f = fake(() => null);
+		await allowAll(f.grants, sessionTools, base);
+		expect(f.made).toEqual([...sessionTools]);
+		expect(f.revoked).toEqual([]);
+	});
+
+	it("counts a tool they already have as allowed, so a partial set can be completed", async () => {
+		const f = fake((t) =>
+			t === "web.session.open" ? new ApiError("conflict", "Has it", 409) : null,
+		);
+		await allowAll(f.grants, sessionTools, base);
+		expect(f.made).toEqual(sessionTools.slice(1));
+	});
+
+	it("renews a live grant they already have, so every tool ends on the date chosen", async () => {
+		let first = true;
+		const f = fake((t) => {
+			if (t === "web.session.open" && first) {
+				first = false;
+				return new ApiError("conflict", "Has it", 409);
+			}
+			return null;
+		});
+		const old = grant({
+			id: "old_open",
+			principal: base.principal,
+			tool: "web.session.open",
+			expires_at: "2026-12-03T00:00:00Z",
+		});
+		await allowAll(f.grants, sessionTools, base, [old]);
+		expect(f.revoked).toEqual(["old_open"]);
+		expect(f.made).toEqual([...sessionTools]);
+	});
+
+	it("leaves another principal's grant alone when renewing", async () => {
+		const f = fake((t) =>
+			t === "web.session.open" ? new ApiError("conflict", "Has it", 409) : null,
+		);
+		const theirs = grant({
+			id: "theirs",
+			principal: { kind: "agent", id: "other" },
+			tool: "web.session.open",
+		});
+		await allowAll(f.grants, sessionTools, base, [theirs]);
+		expect(f.revoked).toEqual([]);
+		expect(f.made).toEqual(sessionTools.slice(1));
+	});
+
+	it("says they already have it when every tool conflicts", async () => {
+		const f = fake(() => new ApiError("conflict", "Has it", 409));
+		await expect(allowAll(f.grants, sessionTools, base)).rejects.toMatchObject({
+			code: "conflict",
+		});
+	});
+
+	it("revokes what it made and rethrows when a call fails", async () => {
+		const down = new ApiError("internal", "Down", 502);
+		const f = fake((t) => (t === "web.session.act" ? down : null));
+		await expect(allowAll(f.grants, sessionTools, base)).rejects.toBe(down);
+		expect(f.revoked.sort()).toEqual([
+			"id:web.session.open",
+			"id:web.session.read",
+		]);
+	});
+});
+
+describe("revokeAll", () => {
+	it("revokes every grant, counting one already gone as revoked", async () => {
+		const asked: string[] = [];
+		await revokeAll(
+			{
+				revoke: async (id) => {
+					asked.push(id);
+					if (id === "b") throw new ApiError("not_found", "Not found", 404);
+				},
+			},
+			["a", "b", "c"],
+		);
+		expect(asked.sort()).toEqual(["a", "b", "c"]);
+	});
+
+	it("tries them all, then throws the first failure", async () => {
+		const asked: string[] = [];
+		const down = new ApiError("internal", "Down", 502);
+		await expect(
+			revokeAll(
+				{
+					revoke: async (id) => {
+						asked.push(id);
+						if (id === "a") throw down;
+					},
+				},
+				["a", "b"],
+			),
+		).rejects.toBe(down);
+		expect(asked.sort()).toEqual(["a", "b"]);
 	});
 });
 
@@ -118,7 +282,40 @@ describe("principalName", () => {
 	it("names who a grant is for, or falls back to the id", () => {
 		const names = new Map([["team:t1", "Platform"]]);
 		expect(principalName({ kind: "team", id: "t1" }, names)).toBe("Platform");
-		expect(principalName({ kind: "agent", id: "agt_x" }, names)).toBe("agt_x");
+		expect(principalName({ kind: "member", id: "m9" }, names)).toBe("m9");
+	});
+
+	it("never shows an agent's id, even for an agent the admin can't list", () => {
+		const names = knownNames(
+			[{ id: "t1", name: "Platform" }],
+			[
+				// an unnamed personal agent: the core sends its id as its name
+				{
+					id: "op-a616",
+					name: "op-a616",
+					kind: "personal",
+					owner: null,
+					enabled: true,
+				},
+				{
+					id: "agt_ops",
+					name: "Ops bot",
+					kind: "team",
+					owner: null,
+					enabled: true,
+				},
+			],
+		);
+		expect(principalName({ kind: "team", id: "t1" }, names)).toBe("Platform");
+		expect(principalName({ kind: "agent", id: "op-a616" }, names)).toBe(
+			"Personal agent",
+		);
+		expect(principalName({ kind: "agent", id: "agt_ops" }, names)).toBe(
+			"Ops bot",
+		);
+		expect(principalName({ kind: "agent", id: "op-b0b" }, names)).toBe(
+			"An agent",
+		);
 	});
 });
 
@@ -235,7 +432,7 @@ describe("Home's access feed", () => {
 			title: "Ops bot · Read a web page",
 			detail: "Until 2026-12-20 · allowed by Ada",
 		});
-		expect(rows[0].title).toBe("a9 · Read a web page");
+		expect(rows[0].title).toBe("An agent · Read a web page");
 		expect(rows[2].detail).toBe("Ended 2026-11-20");
 	});
 });
@@ -299,5 +496,37 @@ describe("Composio apps", () => {
 		expect(toggled(["b"], "a", true)).toEqual(["a", "b"]);
 		expect(toggled(["a", "b"], "a", false)).toEqual(["b"]);
 		expect(toggled(["a"], "a", true)).toEqual(["a"]);
+	});
+});
+
+describe("trigger config", () => {
+	it("reads the simple fields of a schema, required first", () => {
+		const fields = configFields({
+			type: "object",
+			properties: {
+				query: { type: "string", description: "Search" },
+				labelIds: { type: "string", title: "Label" },
+				interval: { type: "integer" },
+				nested: { type: "object" },
+				flag: { type: "boolean" },
+			},
+			required: ["labelIds"],
+		});
+		expect(fields.map((f) => [f.name, f.kind, f.required])).toEqual([
+			["labelIds", "text", true],
+			["query", "text", false],
+			["interval", "number", false],
+			["flag", "boolean", false],
+		]);
+		expect(fields[0].title).toBe("Label");
+		expect(configFields(null)).toEqual([]);
+		expect(configFields({ properties: "nope" })).toEqual([]);
+	});
+
+	it("sums a config up in one bounded line", () => {
+		expect(
+			configSummary({ labelIds: "INBOX", query: "", n: 2, o: { x: 1 } }),
+		).toBe("labelIds INBOX, n 2");
+		expect(configSummary({ q: "x".repeat(200) }).length).toBe(80);
 	});
 });

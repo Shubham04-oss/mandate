@@ -2,7 +2,7 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Approval, MemberRequest } from "#/lib/api/index.ts";
+import type { Approval, MemberRequest, PendingItem } from "#/lib/api/index.ts";
 
 const api = vi.hoisted(() => ({ answer: vi.fn() }));
 
@@ -83,18 +83,26 @@ afterEach(async () => {
 	host?.remove();
 });
 
-function show(waiting: Approval[], requests: MemberRequest[]) {
+function show(
+	waiting: Approval[],
+	requests: MemberRequest[],
+	handoffs: PendingItem[] = [],
+) {
 	return act(async () => {
-		root.render(createElement(NeedsYouAction, { waiting, requests }));
+		root.render(createElement(NeedsYouAction, { waiting, requests, handoffs }));
 	});
 }
 
 /** Renders the tray and opens its panel, as a click on the header icon does. */
-async function open(waiting: Approval[], requests: MemberRequest[]) {
+async function open(
+	waiting: Approval[],
+	requests: MemberRequest[],
+	handoffs: PendingItem[] = [],
+) {
 	host = document.createElement("div");
 	document.body.append(host);
 	root = createRoot(host);
-	await show(waiting, requests);
+	await show(waiting, requests, handoffs);
 	await act(async () =>
 		host.querySelector<HTMLButtonElement>("button[aria-expanded]")?.click(),
 	);
@@ -141,6 +149,52 @@ describe("the needs-you tray", () => {
 		expect(fourth.textContent).toContain("Cy asks");
 		expect(host.textContent).not.toContain("Budget?");
 		expect(host.textContent).toContain("1 more");
+	});
+
+	it("counts a browser handed to you with asks and questions, and links to take it over", async () => {
+		const handoff: PendingItem = {
+			id: "tsk_1",
+			kind: "tool_task",
+			state: "waiting",
+			created_at: new Date().toISOString(),
+			expires_at: later(),
+			session: "brs_1",
+			host: "portal.acme.com",
+		};
+		await open([priya], [bo], [handoff]);
+		const trigger = host.querySelector("button[aria-expanded]");
+		expect(trigger?.getAttribute("aria-label")).toBe("3 need you");
+		const [, second, third] = rows();
+		expect(second.textContent).toContain("Your agent handed you the browser");
+		expect(second.textContent).toContain("portal.acme.com");
+		expect(second.querySelector("a")?.textContent).toBe("Take over");
+		expect(third.textContent).toContain("Bo asks");
+		// everything waiting, a link away
+		expect([...host.querySelectorAll("a")].map((a) => a.textContent)).toContain(
+			"Pending",
+		);
+	});
+
+	it("is there for a handoff alone", async () => {
+		await open(
+			[],
+			[],
+			[
+				{
+					id: "tsk_1",
+					kind: "tool_task",
+					state: "waiting",
+					created_at: new Date().toISOString(),
+					expires_at: later(),
+					session: "brs_1",
+					host: null,
+				},
+			],
+		);
+		expect(
+			host.querySelector("button[aria-expanded]")?.getAttribute("aria-label"),
+		).toBe("1 need you");
+		expect(rows()[0].textContent).toContain("A site");
 	});
 
 	it("is there for questions alone", async () => {

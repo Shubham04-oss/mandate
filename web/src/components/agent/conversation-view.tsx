@@ -10,6 +10,10 @@ import {
 } from "#/components/agent/chat-activity.tsx";
 import { Composer } from "#/components/agent/composer.tsx";
 import { DocumentCard } from "#/components/agent/document-card.tsx";
+import {
+	ContinuedFrom,
+	ContinueHere,
+} from "#/components/agent/continue-here.tsx";
 import { StateMark } from "#/components/agent/marks.tsx";
 import { Thinking } from "#/components/agent/thinking.tsx";
 import { useStartConversation } from "#/components/agent/use-start-conversation.ts";
@@ -59,8 +63,12 @@ import {
 import {
 	applyEvent,
 	approvalState,
+	type BrowserLink,
+	browserLinks,
+	continueReason,
 	currentAsks,
 	emptyView,
+	replyEnded,
 	seenLive,
 	shownState,
 	thinkingLabel,
@@ -152,10 +160,14 @@ export function ConversationView({
 		),
 		apps: appsUsed(view.steps.map((st) => st.tool)),
 	});
+	const browser = browserLinks(view.steps);
 
 	const start = useStartConversation();
 	const firstAsk =
 		view.lines.find((l) => l.kind === "you")?.text ?? conversation.title;
+	// The core says so only when a reply is refused; from then on it can only be continued.
+	const [ended, setEnded] = useState(false);
+	const continues = continueReason(conversation.channel, state, ended);
 
 	const send = async (text: string) => {
 		try {
@@ -165,9 +177,13 @@ export function ConversationView({
 			stream.current?.resume();
 			return true;
 		} catch (e) {
-			toast(
-				e instanceof ApiError ? e.message : "Something went wrong. Try again.",
-			);
+			if (replyEnded(e)) setEnded(true);
+			else
+				toast(
+					e instanceof ApiError
+						? e.message
+						: "Something went wrong. Try again.",
+				);
 			return false;
 		}
 	};
@@ -197,12 +213,16 @@ export function ConversationView({
 				{/* only the messages scroll; the switcher and the composer stay put */}
 				<ChatScroll>
 					<ConversationContent className="mx-auto max-w-[620px] px-3 pt-8 pb-7 sm:box-content sm:px-7 sm:pt-10">
+						{conversation.continued_from ? (
+							<ContinuedFrom from={conversation.continued_from} />
+						) : null}
 						<ChatMessages
 							messages={messages}
 							going={turnGoing(state)}
 							failed={failed}
 							isLive={isLive}
 							approvals={approvals}
+							browser={browser}
 						/>
 						{state === "working" ? (
 							<Thinking label={thinkingLabel(view.steps)} />
@@ -235,6 +255,14 @@ export function ConversationView({
 								</span>
 								<Button onClick={() => start(firstAsk)}>Start again</Button>
 							</div>
+						) : continues ? (
+							<ContinueHere
+								conversation={conversation}
+								reason={continues}
+								onStop={
+									turnGoing(state) || state === "expired" ? stop : undefined
+								}
+							/>
 						) : (
 							<Composer
 								label="Reply to your agent"
@@ -262,6 +290,7 @@ export function ChatMessages({
 	failed,
 	isLive,
 	approvals,
+	browser,
 }: {
 	messages: ChatMessage[];
 	/** The current turn is still going. */
@@ -269,6 +298,8 @@ export function ChatMessages({
 	failed: boolean;
 	isLive: (key: string) => boolean;
 	approvals: Map<string, Approval>;
+	/** Each browser step's link to its session's page, by the step's key. */
+	browser: Map<string, BrowserLink>;
 }) {
 	return messages.map((m, n) => (
 		<Message key={m.id} from={m.role === "user" ? "user" : "assistant"}>
@@ -284,6 +315,7 @@ export function ChatMessages({
 							<ToolRun
 								parts={shown}
 								unfinished={!now}
+								linkFor={(p) => browser.get(p.toolCallId)}
 								noteFor={(p) =>
 									p.approval && approvals.has(p.approval.id)
 										? decidedNote(p)
@@ -306,6 +338,7 @@ export function ChatMessages({
 						live={isLive(`${m.id}:${g.at}`)}
 						going={now}
 						approvals={approvals}
+						browser={browser}
 					/>
 				);
 			})}
@@ -332,6 +365,7 @@ function MessagePart({
 	live,
 	going,
 	approvals,
+	browser,
 }: {
 	part: ChatPart;
 	from: "user" | "assistant" | "system";
@@ -341,6 +375,7 @@ function MessagePart({
 	/** The turn is still going, so its open step is said by the thinking line instead. */
 	going: boolean;
 	approvals: Map<string, Approval>;
+	browser: Map<string, BrowserLink>;
 }) {
 	if (part.type === "text")
 		return from === "user" ? (
@@ -382,12 +417,13 @@ function MessagePart({
 			part={part}
 			unfinished={!going}
 			note={approval ? decidedNote(part) : undefined}
+			link={browser.get(part.toolCallId)}
 		/>
 	);
 }
 
 /** The conversation's title opens the others; the pencil starts a new one. */
-function Switcher({
+export function Switcher({
 	current,
 	conversations,
 }: {
@@ -399,9 +435,10 @@ function Switcher({
 			<DropdownMenu>
 				<DropdownMenuTrigger
 					render={
+						// shrinks, so a long title truncates instead of pushing the pencil off a phone
 						<Button
 							variant="ghost"
-							className="h-8 min-w-0 max-w-[min(420px,100%)] gap-1.5 rounded-[9px] px-2.5 font-semibold text-[14px] text-foreground hover:bg-hover"
+							className="h-8 min-w-0 max-w-[min(420px,100%)] shrink gap-1.5 rounded-[9px] px-2.5 font-semibold text-[14px] text-foreground hover:bg-hover"
 						/>
 					}
 				>
@@ -431,6 +468,13 @@ function Switcher({
 					))}
 				</DropdownMenuContent>
 			</DropdownMenu>
+			{current.started_by ? (
+				<span className="truncate text-[11.5px] text-muted-foreground">
+					{current.started_by === "trigger"
+						? "Started by a trigger"
+						: "Started by a schedule"}
+				</span>
+			) : null}
 			{/* A link, not a button: it goes somewhere. */}
 			<Link
 				to="/agent"

@@ -1,5 +1,7 @@
 import { agentName, describeApproval } from "#/lib/activity.ts";
-import type { Approval } from "#/lib/api/index.ts";
+import type { Approval, RunMode, Schedule } from "#/lib/api/index.ts";
+import type { Clock } from "#/lib/preferences.ts";
+import { runModeLabel, whenText } from "#/lib/schedules.ts";
 
 /** The tabs on the Approvals page. */
 export type ApprovalTab = "waiting" | "decided" | "mine";
@@ -69,4 +71,86 @@ export function outcome(a: Approval): string {
 		return a.decided_by ? `Denied by ${a.decided_by.name}` : "Denied";
 	if (a.state === "expired") return "No one decided in time";
 	return "Waiting";
+}
+
+/** A value as plain text: strings as they are, anything else as the core sent it. */
+const shown = (v: unknown) =>
+	typeof v === "string"
+		? v
+		: typeof v === "object"
+			? JSON.stringify(v)
+			: String(v);
+
+const isWhen = (v: unknown): v is Schedule["when"] => {
+	if (typeof v !== "object" || v === null) return false;
+	const w = v as Record<string, unknown>;
+	return (
+		typeof w.at === "string" ||
+		(typeof w.cron === "string" && typeof w.timezone === "string")
+	);
+};
+
+/** A schedule's fields under the names and words Settings uses; null for any other key. */
+function scheduleRow(
+	key: string,
+	v: unknown,
+	clock: Clock,
+	now: Date,
+): [string, string] | null {
+	switch (key) {
+		case "title":
+			return ["Title", shown(v)];
+		case "when":
+			return ["When", isWhen(v) ? whenText(v, clock, now) : shown(v)];
+		case "run_mode":
+			return [
+				"May do",
+				typeof v === "string" && Object.hasOwn(runModeLabel, v)
+					? runModeLabel[v as RunMode]
+					: shown(v),
+			];
+		case "prompt":
+			return ["Task", shown(v)];
+		case "schedule":
+			return ["Schedule", shown(v)];
+		default:
+			return null;
+	}
+}
+
+const scheduleOrder = ["Title", "When", "May do", "Task", "Schedule"];
+
+/**
+ * An ask's arguments as label and value rows: the page first, without its scheme; a schedule in
+ * Settings' words; anything else as the core sent it.
+ */
+export function approvalRows(
+	a: Pick<Approval, "tool" | "args">,
+	clock: Clock = "system",
+	now = new Date(),
+): [string, string][] {
+	if (a.tool === "schedule.create" || a.tool === "schedule.cancel") {
+		// the core defaults a missing mode to read_only (core/src/tools/schedule.rs)
+		const args =
+			a.tool === "schedule.create" && !("run_mode" in a.args)
+				? { ...a.args, run_mode: "read_only" }
+				: a.args;
+		const rank = (k: string) => {
+			const i = scheduleOrder.indexOf(k);
+			return i === -1 ? scheduleOrder.length : i;
+		};
+		return Object.entries(args)
+			.map(
+				([k, v]): [string, string] =>
+					scheduleRow(k, v, clock, now) ?? [k, shown(v)],
+			)
+			.sort(([x], [y]) => rank(x) - rank(y));
+	}
+	// A page reads better as help.acme.com/upgrade than with its scheme in front.
+	const page = (v: unknown) =>
+		typeof v === "string" ? v.replace(/^https?:\/\//, "") : shown(v);
+	const rows = Object.entries(a.args).map(([k, v]): [string, string] =>
+		k === "url" ? ["Page", page(v)] : [k, shown(v)],
+	);
+	return rows.sort(([x], [y]) => (x === "Page" ? -1 : y === "Page" ? 1 : 0));
 }

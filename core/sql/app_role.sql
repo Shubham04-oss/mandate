@@ -124,3 +124,9 @@ grant update (name) on directory_nodes to :"role";
 grant select, insert, delete on directory_edges, directory_picks to :"role";
 grant update (dst_kind, dst_id, at) on directory_edges to :"role";
 grant update (confirmed_at) on directory_picks to :"role";
+-- Composio triggers (docs/tools.md 18.8): admins tick trigger types; a trigger is set, paused or
+-- removed; routes are ids only and added and removed with their triggers.
+grant select, insert, delete on tool_app_triggers to :"role";
+grant select, insert, delete on tool_triggers to :"role";
+grant update (state) on tool_triggers to :"role";
+grant select, insert, delete on tool_trigger_routes to :"role";

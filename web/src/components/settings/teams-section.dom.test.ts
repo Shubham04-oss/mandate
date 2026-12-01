@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+	DirectoryNode,
 	Me,
 	Role,
 	Team,
@@ -12,7 +13,7 @@ import type {
 
 const api = vi.hoisted(() => ({
 	teams: vi.fn(),
-	members: vi.fn(),
+	search: vi.fn(),
 	get: vi.fn(),
 	create: vi.fn(),
 	update: vi.fn(),
@@ -27,9 +28,9 @@ vi.mock("#/lib/api/index.ts", async (real) => {
 	return {
 		...mod,
 		api: {
+			directory: { search: api.search },
 			org: {
 				teams: api.teams,
-				members: api.members,
 				team: {
 					get: api.get,
 					create: api.create,
@@ -458,31 +459,71 @@ describe("add people", () => {
 			await new Promise((r) => setTimeout(r, 300));
 		});
 
-	it("says to search when the org has more people than the first page", async () => {
-		api.members.mockResolvedValue({
-			items: [person("ann"), person("bob"), person("cy")],
-			next: "cy",
-		});
-		await render("admin");
-		await openTeam("eng");
-		await act(async () => buttons(/^Add people$/)[0].click());
-		await longSettle();
-		const dialog = document.querySelector("[role=dialog]");
-		// everyone on the first page is already in the team, but more people exist
-		expect(dialog?.textContent).not.toContain("No one else matches");
-		expect(dialog?.textContent).toContain("Search to find more people.");
+	const member = (id: string): DirectoryNode => ({
+		kind: "member",
+		id,
+		name: `${id[0].toUpperCase()}${id.slice(1)}`,
+		role: "member",
+		teams: [],
 	});
 
-	it("shows a failed search instead of Loading", async () => {
-		api.members.mockRejectedValue(
+	async function search(text: string) {
+		await act(async () => buttons(/^Add people$/)[0].click());
+		await settle();
+		await act(async () => {
+			const input = document.querySelector<HTMLInputElement>(
+				"[role=dialog] [role=combobox]",
+			);
+			if (!input) throw new Error("no search box");
+			Object.getOwnPropertyDescriptor(
+				HTMLInputElement.prototype,
+				"value",
+			)?.set?.call(input, text);
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+		await longSettle();
+	}
+
+	it("finds people through the directory, leaves out who's in the team, and adds", async () => {
+		api.search.mockResolvedValue({
+			items: [member("bob"), member("zoe")],
+		});
+		api.addMember.mockResolvedValue({ ...person("zoe") });
+		await render("admin");
+		await openTeam("eng");
+		await search("o");
+		expect(api.search).toHaveBeenCalledWith("o", "member");
+		const options = [
+			...document.querySelectorAll<HTMLElement>("[role=dialog] [role=option]"),
+		];
+		// Bob is already in Engineering
+		expect(options.map((o) => o.textContent)).toEqual(["ZoePerson"]);
+		await act(async () => options[0].click());
+		await act(async () => dialogButton("Add")?.click());
+		await settle();
+		expect(api.addMember).toHaveBeenCalledWith("eng", "zoe");
+		expect(document.querySelector("[role=dialog]")).toBeNull();
+	});
+
+	it("says when everyone found is already in the team", async () => {
+		api.search.mockResolvedValue({ items: [member("bob")] });
+		await render("admin");
+		await openTeam("eng");
+		await search("bob");
+		expect(document.querySelector("[role=dialog]")?.textContent).toContain(
+			"No one else matches.",
+		);
+	});
+
+	it("shows a failed search instead of Searching", async () => {
+		api.search.mockRejectedValue(
 			new ApiError("internal", "Something went wrong. Try again.", 500),
 		);
 		await render("admin");
 		await openTeam("eng");
-		await act(async () => buttons(/^Add people$/)[0].click());
-		await longSettle();
+		await search("zoe");
 		const dialog = document.querySelector("[role=dialog]");
-		expect(dialog?.textContent).not.toContain("Loading");
+		expect(dialog?.textContent).not.toContain("Searching");
 		expect(dialog?.querySelector("[role=alert]")?.textContent).toBe(
 			"Something went wrong. Try again.",
 		);

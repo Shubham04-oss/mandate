@@ -230,6 +230,8 @@ pub enum Setting {
     ScheduleCreation,
     /// `schedules.run_mode`, for the org or one `agent`.
     ScheduleRunMode,
+    /// `tools.composio_skills`.
+    ComposioSkills,
 }
 
 impl Setting {
@@ -248,6 +250,7 @@ impl Setting {
             Setting::AskMemberAccept => "ask_member_accept",
             Setting::Schedules => "schedules",
             Setting::ScheduleCreation => "schedule_creation",
+            Setting::ComposioSkills => "composio_skills",
             Setting::ScheduleRunMode => "schedule_run_mode",
         }
     }
@@ -498,6 +501,22 @@ pub enum Event {
         #[schemars(with = "Option<String>")]
         member: Option<MemberId>,
     },
+    /// A trigger was set on a connection (docs/tools.md 18.8).
+    #[serde(rename = "tool_trigger.created.v1")]
+    ToolTriggerCreated {
+        trigger: Uuid,
+        #[schemars(with = "String")]
+        app: App,
+    },
+    #[serde(rename = "tool_trigger.removed.v1")]
+    ToolTriggerRemoved {
+        trigger: Uuid,
+        #[schemars(with = "String")]
+        app: App,
+    },
+    /// A trigger's event started a run; the event's content stays on the run, never here.
+    #[serde(rename = "tool_trigger.fired.v1")]
+    ToolTriggerFired { trigger: Uuid, run: Uuid },
     #[serde(rename = "tool_connection.removed.v1")]
     ToolConnectionRemoved {
         connection: Uuid,
@@ -795,6 +814,9 @@ impl Event {
             Event::ToolAppDisabled { .. } => "tool_app.disabled.v1",
             Event::ToolConnectionCreated { .. } => "tool_connection.created.v1",
             Event::ToolConnectionRemoved { .. } => "tool_connection.removed.v1",
+            Event::ToolTriggerCreated { .. } => "tool_trigger.created.v1",
+            Event::ToolTriggerRemoved { .. } => "tool_trigger.removed.v1",
+            Event::ToolTriggerFired { .. } => "tool_trigger.fired.v1",
             Event::MemberCreated { .. } => "member.created.v1",
             Event::MemberUpdated { .. } => "member.updated.v1",
             Event::MemberRemoved { .. } => "member.removed.v1",
@@ -1021,6 +1043,15 @@ pub(crate) fn samples() -> Vec<Event> {
             app: App::parse("gmail").unwrap(),
             member: None,
         },
+        Event::ToolTriggerCreated {
+            trigger: u,
+            app: App::parse("gmail").unwrap(),
+        },
+        Event::ToolTriggerRemoved {
+            trigger: u,
+            app: App::parse("gmail").unwrap(),
+        },
+        Event::ToolTriggerFired { trigger: u, run: u },
         Event::MemberCreated {
             member: m.clone(),
             actor: Actor::Member(m.clone()),
@@ -1196,7 +1227,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 57, "add every new variant to samples()");
+        assert_eq!(all.len(), 60, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1280,6 +1311,7 @@ mod tests {
             "app",
             "mode",
             "connection",
+            "trigger",
             // The identity resolver (ORY-110): who confirmed a pick, and the node's kind and id.
             "asker",
             "target_kind",
