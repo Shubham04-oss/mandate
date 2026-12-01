@@ -55,8 +55,9 @@ export function Composer({
 		<form
 			aria-label={label}
 			onSubmit={submit}
-			// a flat pill: one hairline, no drop shadow; the line darkens while you write
-			className="flex min-h-14 items-end gap-2 rounded-[28px] bg-raised py-[7px] pr-[7px] pl-5 shadow-[inset_0_0_0_1px_var(--field)] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--text)]"
+			// its own surface, the app's darkest (--base) like the sidebars, tables and code: a quiet
+			// edge and a soft shadow lift it off the chat; the edge firms up a little while you write
+			className="flex min-h-14 items-end gap-2 rounded-[28px] bg-background py-[7px] pr-[7px] pl-5 shadow-[inset_0_0_0_1px_var(--border-quiet),var(--shadow-card)] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1px_var(--border-strong),var(--shadow-card)]"
 		>
 			<Textarea
 				aria-label={label}

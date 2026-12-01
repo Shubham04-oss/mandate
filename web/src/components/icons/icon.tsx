@@ -60,6 +60,19 @@ const extra = {
 			<path d="M3 12h18M12 3c2.5 2.5 3.8 5.5 3.8 9s-1.3 6.5-3.8 9c-2.5-2.5-3.8-5.5-3.8-9S9.5 5.5 12 3z" />
 		</>
 	),
+	// drawn to the Pika rules: add one more
+	plus: (
+		<>
+			<path d="M12 5v14M5 12h14" />
+		</>
+	),
+	// drawn to the Pika rules: a browser window, its top bar and two dots
+	browser: (
+		<>
+			<rect x="3" y="4" width="18" height="16" rx="3" />
+			<path d="M3 9h18M6.5 6.5h.01M9 6.5h.01" />
+		</>
+	),
 	// drawn to the Pika rules: a new conversation
 	pencil: (
 		<>

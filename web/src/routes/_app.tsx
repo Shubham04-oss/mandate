@@ -13,14 +13,20 @@ import {
 import { Button } from "#/components/ui/button.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { ApiError, api } from "#/lib/api/index.ts";
+import { type PanelSearch, readPanelSearch } from "#/lib/panels.ts";
 
-type AppSearch = { settings?: SettingsSection };
+type AppSearch = { settings?: SettingsSection } & PanelSearch;
 
 export const Route = createFileRoute("/_app")({
 	// The session cookie belongs to the API host, so only the browser can load this data.
 	ssr: false,
-	validateSearch: (search: Record<string, unknown>): AppSearch =>
-		isSettingsSection(search.settings) ? { settings: search.settings } : {},
+	// Settings, and the agent page's side panel, are kept in the address
+	validateSearch: (search: Record<string, unknown>): AppSearch => ({
+		...(isSettingsSection(search.settings)
+			? { settings: search.settings }
+			: {}),
+		...readPanelSearch(search),
+	}),
 	// A lost session goes to /sign-in from the API module itself (src/lib/api/index.ts).
 	loader: keepOnFailedRefresh(async () => {
 		const [me, pending, asking] = await Promise.all([

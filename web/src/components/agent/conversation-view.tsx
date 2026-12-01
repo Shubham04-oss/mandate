@@ -3,6 +3,11 @@ import { cn } from "cn";
 import { useEffect, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
 import { StreamedText } from "#/components/agent/agent-text.tsx";
+import {
+	appsUsed,
+	SourcesLine,
+	useShareActivity,
+} from "#/components/agent/chat-activity.tsx";
 import { Composer } from "#/components/agent/composer.tsx";
 import { StateMark } from "#/components/agent/marks.tsx";
 import { Thinking } from "#/components/agent/thinking.tsx";
@@ -17,7 +22,8 @@ import {
 	ConversationScrollButton,
 } from "#/components/ai-elements/conversation.tsx";
 import { Message, MessageContent } from "#/components/ai-elements/message.tsx";
-import { isOpenPart, Tool } from "#/components/ai-elements/tool.tsx";
+import { isOpenPart, Tool, ToolRun } from "#/components/ai-elements/tool.tsx";
+import { InHeader } from "#/components/app/header-slot.tsx";
 import { AgentMark } from "#/components/icons/agent-mark.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
@@ -45,6 +51,8 @@ import {
 	approvalsById,
 	type ChatMessage,
 	type ChatPart,
+	groupParts,
+	replyText,
 	toMessages,
 } from "#/lib/chat-messages.ts";
 import {
@@ -58,6 +66,12 @@ import {
 	turnGoing,
 } from "#/lib/conversation.ts";
 import { type Listening, listen } from "#/lib/conversation-stream.ts";
+import {
+	agentSidebarExpanded,
+	toolsExpanded,
+	writePref,
+} from "#/lib/preferences.ts";
+import { sourcesOf } from "#/lib/sources.ts";
 
 /**
  * A conversation with your agent: the words, and what your agent did between them, in one column;
@@ -125,6 +139,17 @@ export function ConversationView({
 	// the core's log in the AI SDK's shape, which the chat's elements render
 	const messages = toMessages(view);
 	const approvals = approvalsById(view.steps);
+	// what the agent did here, for the right sidebar's view of this chat
+	useShareActivity({
+		steps: view.steps.map(({ key, tool, status }) => ({ key, tool, status })),
+		sources: sourcesOf(
+			messages
+				.filter((m) => m.role === "assistant")
+				.map(replyText)
+				.join("\n"),
+		),
+		apps: appsUsed(view.steps.map((st) => st.tool)),
+	});
 
 	const start = useStartConversation();
 	const firstAsk =
@@ -163,9 +188,10 @@ export function ConversationView({
 				aria-label={conversation.title}
 				className="flex min-h-0 min-w-0 flex-1 flex-col"
 			>
-				<div className="flex-none px-3 sm:px-7">
+				{/* the chat's title and switcher sit in the app's header, so the chat is only the chat */}
+				<InHeader>
 					<Switcher current={conversation} conversations={conversations} />
-				</div>
+				</InHeader>
 				{/* only the messages scroll; the switcher and the composer stay put */}
 				<ChatScroll>
 					<ConversationContent className="mx-auto max-w-[620px] px-3 pt-8 pb-7 sm:box-content sm:px-7 sm:pt-10">
@@ -244,21 +270,50 @@ export function ChatMessages({
 }) {
 	return messages.map((m, n) => (
 		<Message key={m.id} from={m.role === "user" ? "user" : "assistant"}>
-			{m.parts.map((part, i) => (
-				<MessagePart
-					// biome-ignore lint/suspicious/noArrayIndexKey: parts only append, so a part's place never changes
-					key={`${m.id}:${i}`}
-					part={part}
-					from={m.role}
-					failed={failed}
-					live={isLive(`${m.id}:${i}`)}
-					// only the last message is the current turn; an earlier turn's open step really died
-					going={going && n === messages.length - 1}
-					approvals={approvals}
-				/>
-			))}
+			{groupParts(m.parts).map((g) => {
+				// only the last message is the current turn; an earlier turn's open step really died
+				const now = going && n === messages.length - 1;
+				if ("type" in g) {
+					// a step under way is said by the thinking line; one left open when the turn ended shows
+					const shown = now ? g.parts.filter((p) => !isOpenPart(p)) : g.parts;
+					return (
+						<ToolRun
+							// keyed where the run starts, so a new call swaps into the same line
+							key={`${m.id}:${g.at}`}
+							parts={shown}
+							unfinished={!now}
+							noteFor={(p) =>
+								p.approval && approvals.has(p.approval.id)
+									? decidedNote(p)
+									: undefined
+							}
+						/>
+					);
+				}
+				return (
+					<MessagePart
+						key={`${m.id}:${g.at}`}
+						part={g.part}
+						from={m.role}
+						failed={failed}
+						live={isLive(`${m.id}:${g.at}`)}
+						going={now}
+						approvals={approvals}
+					/>
+				);
+			})}
+			{/* a finished reply's pages in one short line; the right sidebar lists them */}
+			{m.role === "assistant" && !(going && n === messages.length - 1) ? (
+				<SourcesLine sources={sourcesOf(replyText(m))} onOpen={showActivity} />
+			) : null}
 		</Message>
 	));
+}
+
+/** Opens the right sidebar, where this chat's sources, steps and apps are listed. */
+function showActivity() {
+	writePref(toolsExpanded, true);
+	writePref(agentSidebarExpanded, false);
 }
 
 /** One part of a message: words, something your agent did, an ask for your OK, or a failure. */
@@ -330,17 +385,17 @@ function Switcher({
 	conversations: Conversation[];
 }) {
 	return (
-		<div className="flex h-11 items-center gap-1">
+		<div className="flex h-9 min-w-0 items-center gap-1">
 			<DropdownMenu>
 				<DropdownMenuTrigger
 					render={
 						<Button
 							variant="ghost"
-							className="h-8 max-w-[min(420px,100%)] gap-1.5 rounded-[9px] px-2.5 font-semibold text-[13.5px] text-foreground hover:bg-hover"
+							className="h-8 min-w-0 max-w-[min(420px,100%)] gap-1.5 rounded-[9px] px-2.5 font-semibold text-[14px] text-foreground hover:bg-hover"
 						/>
 					}
 				>
-					<AgentMark size={24} />
+					<AgentMark size={20} />
 					<span className="truncate">{current.title}</span>
 					<Icon
 						name="chevron-right"
@@ -348,7 +403,7 @@ function Switcher({
 						className="rotate-90 text-muted-foreground"
 					/>
 				</DropdownMenuTrigger>
-				<DropdownMenuContent align="start" className="w-80">
+				<DropdownMenuContent align="center" className="w-80">
 					{conversations.map((c) => (
 						<DropdownMenuItem
 							key={c.id}

@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode, useEffect, useState } from "react";
+import { Shimmer } from "#/components/ui/shimmer.tsx";
 
 /*
  * Small sky doodles your agent draws while it works: a kid's star, a moon, a planet, a cloud, a
@@ -96,7 +97,7 @@ export function Thinking({ label }: { label: string }) {
 					{doodles[index]}
 				</g>
 			</svg>
-			<span className="shimmer">{label}</span>
+			<Shimmer>{label}</Shimmer>
 		</output>
 	);
 }

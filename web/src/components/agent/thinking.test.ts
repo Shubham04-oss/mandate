@@ -10,7 +10,10 @@ describe("your agent at work", () => {
 		);
 		expect(html).toMatch(/^<output/);
 		expect(html).toContain('class="doodle"');
-		expect(html).toContain('<span class="shimmer">Reading a web page</span>');
+		// the band is sized to the words: 18 characters
+		expect(html).toContain(
+			'<span class="shimmer" style="--shimmer-len:18">Reading a web page</span>',
+		);
 	});
 
 	it("cycles through every doodle and comes back to the first", () => {

@@ -17,8 +17,9 @@
 	color-scheme: dark;
 
 	/* surfaces */
-	--base: #111111;
-	--canvas: #1e1e1e;
+	/* the darkest under everything (sidebars, header, composer, tables, code), the page a step up */
+	--base: #0a0a0a;
+	--canvas: #101010;
 	--raised: #242424;
 	--hover: #1d1d1d;
 	--selected: #262626;
@@ -368,25 +369,38 @@
 	}
 }
 
+/*
+ * A light passing over words while something is under way, after shadcn/ui's shimmer: muted text
+ * with a brighter band, as wide as the words are long (--shimmer-len, set by <Shimmer>), sweeping
+ * across, then a pause. Both ends of the sweep are off the words, so with calm motion they sit plain.
+ */
 .shimmer {
-	background: linear-gradient(
-			90deg,
-			var(--text-muted) 40%,
-			var(--text) 50%,
-			var(--text-muted) 60%
-		)
-		0 0 / 250% 100%;
+	--shimmer-spread: calc(var(--shimmer-len, 16) * 2.5px);
+	background:
+		linear-gradient(
+				90deg,
+				transparent calc(50% - var(--shimmer-spread)),
+				var(--text) 50%,
+				transparent calc(50% + var(--shimmer-spread))
+			)
+			100% 0 / 250% 100% no-repeat,
+		linear-gradient(var(--text-muted), var(--text-muted));
 	-webkit-background-clip: text;
 	background-clip: text;
 	color: transparent;
-	animation: shimmer 2s linear infinite;
+	animation: shimmer 2.4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
 @keyframes shimmer {
 	from {
-		background-position: 100% 0;
+		background-position:
+			100% 0,
+			0 0;
 	}
+	70%,
 	to {
-		background-position: 0 0;
+		background-position:
+			0 0,
+			0 0;
 	}
 }
 
@@ -533,4 +547,12 @@
 		right: -14px;
 		background: radial-gradient(circle at 100% 100%, transparent 13.5px, var(--base) 14px);
 	}
+}
+
+/* A highlighted token in a reply's code block: Shiki's colour for the theme in use. */
+.code-token {
+	color: var(--d);
+}
+.light .code-token {
+	color: var(--l);
 }

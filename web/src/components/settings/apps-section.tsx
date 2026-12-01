@@ -1,4 +1,5 @@
 import {
+	type CSSProperties,
 	type ReactNode,
 	useCallback,
 	useEffect,
@@ -47,7 +48,11 @@ const modeLabel: Record<ToolAppMode, string> = {
 	org: "shared account",
 };
 
-/** A Composio app's logo on a light tile; its first letter if the CDN has none. */
+/**
+ * A Composio app's logo as an app icon: a squircle tile (corners at 22.4% of its size, as iOS
+ * draws them) with a soft white face, a bright top edge, a hairline and a shadow that grows with
+ * the tile; its first letter if the CDN has none. Composio's logo itself is shown unaltered.
+ */
 export function AppLogo({
 	slug,
 	name,
@@ -58,29 +63,50 @@ export function AppLogo({
 	size?: number;
 }) {
 	const [failed, setFailed] = useState(false);
+	const mark = Math.round(size * 0.6);
 	return (
 		<span
-			style={{ width: size, height: size }}
-			className="grid flex-none place-items-center overflow-hidden rounded-[12px] bg-white font-semibold text-[#111111] text-[14px] shadow-[inset_0_0_0_1px_rgb(0_0_0/0.06)]"
+			style={appTile(size)}
+			className="grid flex-none place-items-center overflow-hidden font-semibold text-[#111111]"
 		>
 			{failed ? (
-				name[0]?.toUpperCase()
+				<span style={{ fontSize: Math.max(8, Math.round(size * 0.42)) }}>
+					{name[0]?.toUpperCase()}
+				</span>
 			) : (
 				<img
 					src={logoUrl(slug)}
 					alt=""
-					width={Math.round(size * 0.65)}
-					height={Math.round(size * 0.65)}
+					width={mark}
+					height={mark}
 					loading="lazy"
 					// the CDN needn't learn which page asked
 					referrerPolicy="no-referrer"
 					onError={() => setFailed(true)}
 					className="object-contain"
-					style={{ width: size * 0.65, height: size * 0.65 }}
+					style={{ width: mark, height: mark }}
 				/>
 			)}
 		</span>
 	);
+}
+
+/** The tile's look at a size: small tiles keep a lighter shadow so they don't smudge. */
+export function appTile(size: number): CSSProperties {
+	const lift = size >= 24;
+	return {
+		width: size,
+		height: size,
+		borderRadius: Math.round(size * 0.224),
+		background: "linear-gradient(180deg, #ffffff 0%, #ececef 100%)",
+		boxShadow: [
+			"inset 0 0 0 0.5px rgb(0 0 0 / 0.1)",
+			"inset 0 1px 0 rgb(255 255 255 / 0.9)",
+			lift
+				? "0 1px 2px rgb(0 0 0 / 0.3), 0 4px 10px -4px rgb(0 0 0 / 0.45)"
+				: "0 1px 1.5px rgb(0 0 0 / 0.35)",
+		].join(", "),
+	};
 }
 
 function Chip({ tone, children }: { tone: "on" | "off"; children: ReactNode }) {

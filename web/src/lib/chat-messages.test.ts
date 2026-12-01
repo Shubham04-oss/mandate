@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { Approval, ConversationEvent } from "#/lib/api/index.ts";
-import { approvalsById, toMessages, toolPart } from "./chat-messages.ts";
+import {
+	approvalsById,
+	groupParts,
+	toMessages,
+	toolPart,
+} from "./chat-messages.ts";
 import { applyEvent, emptyView } from "./conversation.ts";
 
 const NOW = Date.parse("2026-11-30T10:00:00Z");
@@ -133,5 +138,38 @@ describe("a step as a tool part", () => {
 		expect(toolPart(step({ status: "denied" }), NOW).state).toBe(
 			"output-denied",
 		);
+	});
+});
+
+describe("tool calls in a row", () => {
+	const tool = (key: string, over: object = {}) =>
+		toolPart({ key, tool: "web.read_page", status: "completed", ...over }, NOW);
+	const text = { type: "text" as const, text: "Done.", state: "done" as const };
+
+	it("gather into one run that a new call joins, keyed where the run starts", () => {
+		const groups = groupParts([tool("1"), tool("2"), text, tool("4")]);
+		expect(groups).toHaveLength(3);
+		expect(groups[0]).toMatchObject({ type: "tool-run", at: 0 });
+		expect("type" in groups[0] && groups[0].parts).toHaveLength(2);
+		expect(groups[1]).toMatchObject({ at: 2 });
+		expect(groups[2]).toMatchObject({ type: "tool-run", at: 3 });
+	});
+
+	it("leave an ask waiting for your OK on its own, splitting the run", () => {
+		const ask = toolPart(
+			{
+				key: "2",
+				tool: "web.submit_form",
+				status: "requested",
+				approval: approval(),
+			},
+			NOW,
+		);
+		const groups = groupParts([tool("1"), ask, tool("3")]);
+		expect(groups.map((g) => ("type" in g ? "run" : g.part.type))).toEqual([
+			"run",
+			"dynamic-tool",
+			"run",
+		]);
 	});
 });

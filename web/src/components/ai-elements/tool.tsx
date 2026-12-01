@@ -126,3 +126,50 @@ function ToolMark({ status }: { status: ToolStatus }) {
 		/>
 	);
 }
+
+/**
+ * A run of tool calls as one line: the latest step in the place of the ones before it, so a busy
+ * turn doesn't grow a list. With more than one, the count opens the whole run.
+ */
+export function ToolRun({
+	parts,
+	unfinished,
+	noteFor,
+}: {
+	parts: DynamicToolUIPart[];
+	unfinished: boolean;
+	noteFor: (part: DynamicToolUIPart) => string | undefined;
+}) {
+	const latest = parts.at(-1);
+	if (!latest) return null;
+	if (parts.length === 1)
+		return (
+			<Tool part={latest} unfinished={unfinished} note={noteFor(latest)} />
+		);
+	return (
+		<Collapsible>
+			<div className="flex items-center gap-2">
+				<div className="min-w-0">
+					<Tool part={latest} unfinished={unfinished} note={noteFor(latest)} />
+				</div>
+				<CollapsibleTrigger className="group flex flex-none cursor-pointer items-center gap-1 rounded-full border-0 bg-hover px-2 py-0.5 text-[11.5px] text-muted-foreground tabular-nums hover:text-foreground">
+					{parts.length} steps
+					<Icon
+						name="chevron-right"
+						size={11}
+						className="transition-transform duration-150 group-data-[panel-open]:rotate-90"
+					/>
+				</CollapsibleTrigger>
+			</div>
+			<CollapsibleContent>
+				<ol className="m-0 mt-2 ml-2.5 flex list-none flex-col gap-1.5 border-[var(--border-quiet)] border-l p-0 pl-3">
+					{parts.map((p) => (
+						<li key={p.toolCallId}>
+							<Tool part={p} unfinished={unfinished} note={noteFor(p)} />
+						</li>
+					))}
+				</ol>
+			</CollapsibleContent>
+		</Collapsible>
+	);
+}

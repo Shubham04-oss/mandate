@@ -818,8 +818,25 @@ function resume(approval: Approval) {
 // An earlier conversation, so the list has something in it.
 {
 	const id = newConversation("Summarise the new refund policy page", "idle");
+	// the browser ask belongs to this chat, so its Tools rail has a browser to open
+	const act = approvals.find((a) => a.id === "apv_act");
+	if (act) act.conversation = id;
 	push(id, { kind: "tool", name: "web.read_page", status: "requested" });
 	push(id, { kind: "tool", name: "web.read_page", status: "completed" });
+	// a second call in the same run, which takes the first one's line in the chat
+	push(id, { kind: "tool", name: "web.search", status: "requested" });
+	push(id, { kind: "tool", name: "web.search", status: "completed" });
+	// a connected app's action, so the chat's activity lists an app it used
+	push(id, {
+		kind: "tool",
+		name: "composio.gmail.fetch_emails",
+		status: "requested",
+	});
+	push(id, {
+		kind: "tool",
+		name: "composio.gmail.fetch_emails",
+		status: "completed",
+	});
 	push(id, {
 		kind: "message",
 		role: "assistant",
@@ -829,9 +846,11 @@ function resume(approval: Approval) {
 			"## What changed",
 			"- **Yearly plans:** up from 14 days to 30.\n- **Monthly plans:** unchanged at 14 days.\n- **Add-ons:** refunded only with the plan they belong to.",
 			"## How to ask",
-			"1. Open *Billing* in the account.\n2. Choose **Request a refund** and pick the invoice.\n3. Refunds land in 5 to 7 working days.",
+			"1. Open *Billing* in the account ([billing help](https://help.acme.com/billing)).\n2. Choose **Request a refund** and pick the invoice.\n3. Refunds land in 5 to 7 working days.",
 			"| Plan | Window | Partial refunds |\n| --- | --- | --- |\n| Yearly | 30 days | Pro rata after 30 days |\n| Monthly | 14 days | None |",
 			"> Refunds for annual plans bought before 1 November follow the old 14-day rule.",
+			"The same rules as the billing API returns them:",
+			'```json\n{ "yearly": { "window_days": 30 }, "monthly": { "window_days": 14 } }\n```',
 			"The page is at https://acme.com/legal/refunds, and support's address is `refunds@acme.com`.",
 		].join("\n\n"),
 	});
