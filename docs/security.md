@@ -409,7 +409,10 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   through the output guard; anything that leaves the conversation still is.
 - **Ids only on the bus.** `document.recorded.v1` carries the document, agent, member and
   conversation ids; the chat's `document` event carries the title and address to the
-  conversation's own log, never the text.
+  conversation's own log, never the text, and its stream shows that card only to the member whose
+  call read the page (ORY-158).
+- **A read never fails on bookkeeping.** If a page can't be recorded, both read tools still return
+  it and log the failure; the chat just shows no card for it.
 
 ## Chats (ORY-177)
 

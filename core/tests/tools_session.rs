@@ -9,6 +9,7 @@ use common::{admin_pool, app_store};
 use http::StatusCode;
 use http_body_util::BodyExt;
 use mandate::assertion::Assertion;
+use mandate::documents;
 use mandate::gate::{Outcome, authorize};
 use mandate::identity::{EventSource, IdentityError, UserLookup, sync_directory};
 use mandate::ids::{AgentId, MemberId, TenantId, ToolId};
@@ -39,6 +40,8 @@ struct FakeBrowser {
     hang_visit: bool,
     /// Notified as `start` returns.
     started: tokio::sync::Notify,
+    /// `read` returns a title Postgres can't store (a NUL byte).
+    unstorable_read: bool,
 }
 
 impl FakeBrowser {
@@ -86,7 +89,11 @@ impl SessionBackend for FakeBrowser {
     }
     async fn read(&self, s: &Started, hosts: &[String]) -> Result<SessionPage, ToolError> {
         self.log(format!("read {}", s.session));
-        Ok(page(&hosts[0]))
+        let mut p = page(&hosts[0]);
+        if self.unstorable_read {
+            p.title = "Ti\0tle".into();
+        }
+        Ok(p)
     }
     async fn act(
         &self,
@@ -303,6 +310,63 @@ async fn another_tenant_agent_conversation_or_speaker_finds_nothing() {
     }
     // The opener still has it.
     w.call("web.session.read", &ann, args).await.unwrap();
+}
+
+/// A read in a member's conversation is kept for them under the arguments eve sent, so the relay
+/// links its card even when the session id came in another form (ORY-158).
+#[tokio::test]
+#[ignore]
+async fn a_session_read_in_a_conversation_is_kept_under_the_arguments_eve_sent() {
+    let w = World::new().await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    let conv = Uuid::new_v4();
+    let ann = who(&t, "ann", "ann-bot", Some(conv));
+    let id = w.open(&ann, "https://docs.example.com/a?token=x").await;
+    // The same id in upper case: the tool accepts it, and it hashes unlike the canonical form.
+    let args = json!({ "session": id.to_uppercase() });
+    let out = w
+        .call("web.session.read", &ann, args.clone())
+        .await
+        .unwrap();
+    assert_eq!(out["title"], "Title");
+    let tool = ToolId::parse("web.session.read").unwrap();
+    let mut tx = w.store.begin(&t).await.unwrap();
+    let card = documents::settle(&mut tx, conv, "call_1", &tool, &args)
+        .await
+        .unwrap()
+        .expect("the read's document, linked by eve's own arguments");
+    assert_eq!(card["title"], "Title");
+    // the host only, as the result has it
+    assert_eq!(card["url"], "docs.example.com");
+    assert_eq!(card["member"], "ann");
+    tx.commit().await.unwrap();
+}
+
+/// As with `web.read_page`, a page that can't be recorded still reaches the agent (ORY-158).
+#[tokio::test]
+#[ignore]
+async fn a_failed_record_never_fails_a_session_read() {
+    let w = World::with(FakeBrowser {
+        unstorable_read: true,
+        ..Default::default()
+    })
+    .await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    let ann = who(&t, "ann", "ann-bot", Some(Uuid::new_v4()));
+    let id = w.open(&ann, "https://docs.example.com/").await;
+    let out = w
+        .call("web.session.read", &ann, json!({ "session": id }))
+        .await
+        .unwrap();
+    assert_eq!(out["text"], "Text");
+    let mut tx = w.store.begin(&t).await.unwrap();
+    let n: i64 = sqlx::query_scalar("select count(*) from documents")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
 }
 
 #[tokio::test]
