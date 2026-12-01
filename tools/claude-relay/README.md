@@ -46,7 +46,7 @@ The existing routine is worker 1. It keeps its `ROUTINE_ID`/`ROUTINE_TOKEN` secr
 
 ## Switch on
 
-When every worker in the list has both secrets, uncomment `"WORKERS": "1,2,3,4"` in
+When a worker has both secrets, add it to `"WORKERS"` (today `"1,3"`) in
 `wrangler.jsonc` and `npx wrangler deploy`. Until then the Worker keeps firing the single routine in
 `ROUTINE_ID`/`ROUTINE_TOKEN`. To take a worker out, drop it from `WORKERS`, redeploy, and update
 `<COUNT>`/`<SLOT>` in every routine so the scheduled runs still cover every slot.

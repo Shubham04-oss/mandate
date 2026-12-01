@@ -11,9 +11,10 @@
     "LABEL": "claude-auto",
     // Issues that also carry claude-core go only to this worker (one core issue at a time).
     "CORE_LABEL": "claude-core",
-    "CORE_WORKER": "1"
-    // Uncomment once every listed worker's W<n>_ID and W<n>_TOKEN secrets are set (README):
-    // "WORKERS": "1,2,3,4"
+    "CORE_WORKER": "1",
+    // Only workers whose secrets are set (README). Worker 1 uses ROUTINE_ID/ROUTINE_TOKEN; add 2 and 4
+    // here once their W<n>_ID and W<n>_TOKEN are in.
+    "WORKERS": "1,3"
   }
   // Secrets (wrangler secret put): LINEAR_WEBHOOK_SECRET, and W1_ID, W1_TOKEN … W4_ID, W4_TOKEN.
   // ROUTINE_ID and ROUTINE_TOKEN are only used while WORKERS is unset.
