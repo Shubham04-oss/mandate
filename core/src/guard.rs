@@ -170,7 +170,8 @@ async fn apply(
 }
 
 /// `Mask` only when the guardrail intervened solely by masking (every PII and regex match it
-/// lists is `ANONYMIZED`, no other policy hit) and returned exactly one masked text; else `Block`.
+/// lists is `ANONYMIZED`, no other policy hit) and returned exactly one masked text that is not
+/// blank (an empty message can't be posted); else `Block`.
 // ponytail: a policy kind this SDK version doesn't model is invisible here; ours has none (infra).
 fn verdict(
     out: &aws_sdk_bedrockruntime::operation::apply_guardrail::ApplyGuardrailOutput,
@@ -212,6 +213,7 @@ fn verdict(
     match out.outputs() {
         [only] if masked > 0 => only
             .text()
+            .filter(|t| !t.trim().is_empty())
             .map_or(Verdict::Block, |t| Verdict::Mask(t.to_owned())),
         _ => Verdict::Block,
     }
@@ -491,9 +493,15 @@ mod tests {
             // Intervened, but nothing it says it masked.
             assert_eq!(intervened(vec![]), Verdict::Block);
             assert_eq!(intervened(vec![sensitive(vec![], vec![])]), Verdict::Block);
-            // No masked text to show, or more than one.
+            // No masked text to show, a blank one, or more than one.
             let i = GuardrailAction::GuardrailIntervened;
-            for texts in [&[][..], &[None], &[Some(MASKED), Some(MASKED)]] {
+            for texts in [
+                &[][..],
+                &[None],
+                &[Some("")],
+                &[Some(" \n\t")],
+                &[Some(MASKED), Some(MASKED)],
+            ] {
                 assert_eq!(
                     verdict(&out(i.clone(), texts, vec![email()])),
                     Verdict::Block

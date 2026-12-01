@@ -278,8 +278,9 @@ The core is in front of every channel and behind it ([channels.md](channels.md) 
   whole, at most once a second. A block or a guard error withholds it (fail closed): the guard's
   notice takes its place, nothing more of it is sent, and the withholding is audited and published
   in one transaction. Where the guardrail only masked (every match `ANONYMIZED`, no block, no topic,
-  one masked text back; anything else is a block), only the masked copy is sent, never the
-  original, and audited `masked` by hash (ORY-143).
+  one masked text back that is not blank; anything else is a block), only the masked copy is sent,
+  never the original, and audited `masked` by hash (ORY-143). The notice or the masked copy
+  replaces every field the guard read, so nothing it saw goes out beside it (ORY-155).
 - **Tokens.** Each workspace's bot token lives in Secrets Manager under the environment's prefix and
   KMS key, is cached at most 5 minutes, and is used for one call at a time; `Secret` prints
   `[redacted]`. Uninstalling or removing an installation turns it off in the transaction that

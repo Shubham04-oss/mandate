@@ -1146,6 +1146,7 @@ fn card(state: CardState, buttons: bool) -> Card {
         detail: Some(CardDetail {
             tool: "web.submit_form".into(),
             args_summary: "{\"to\":\"x\"}".into(),
+            masked: false,
         }),
         expires_at: OffsetDateTime::now_utc(),
         open_url: Url::parse("https://app.example/approvals/1").unwrap(),

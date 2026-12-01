@@ -784,9 +784,16 @@ fn headline(card: &Card) -> String {
 }
 
 fn detail_line(card: &Card) -> String {
+    const OPEN: &str = "Open in Mandate to see this request.";
     match &card.detail {
+        // A masked summary hides what the decider approves: say where the full request is.
+        Some(d) if d.masked => format!(
+            "{}: {} {OPEN}",
+            plain(&d.tool, 100),
+            plain(&d.args_summary, 400)
+        ),
         Some(d) => format!("{}: {}", plain(&d.tool, 100), plain(&d.args_summary, 400)),
-        None => "Open in Mandate to see this request.".to_owned(),
+        None => OPEN.to_owned(),
     }
 }
 
@@ -1945,12 +1952,26 @@ mod tests {
         let detail = Some(CardDetail {
             tool: "web.read_page".into(),
             args_summary: "{\"url\":\"x\"}".into(),
+            masked: false,
         });
-        let t = card_text(&card(detail, false));
+        let t = card_text(&card(detail.clone(), false));
         let first = t.lines().next().unwrap();
         assert_eq!(first, "Ana Lopez asked Ops for an OK.");
         assert!(t.contains("web.read_page"));
         assert!(t.contains("https://app.example/approvals/1"));
+        assert!(!detail_line(&card(detail, true)).contains("Open in Mandate"));
+        // A masked summary (a WhatsApp template's only line) says where to see the rest.
+        let masked = Some(CardDetail {
+            tool: "web.send".into(),
+            args_summary: "{\"to\":\"{EMAIL}\"}".into(),
+            masked: true,
+        });
+        let line = detail_line(&card(masked, true));
+        assert!(line.starts_with("web.send: {\"to\":\"{EMAIL}\"}"), "{line}");
+        assert!(
+            line.ends_with("Open in Mandate to see this request."),
+            "{line}"
+        );
         let shared = card_text(&card(None, false));
         assert!(shared.contains("Open in Mandate to see this request."));
         assert_eq!(plain(&"x".repeat(10), 4), "xxxx…");
