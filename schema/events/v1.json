@@ -2005,7 +2005,7 @@
       ]
     },
     {
-      "description": "One per gated tool call (ORY-142). `member` is the speaker (none for a scheduled run);\n`app` and `action` split a Composio tool; `approval` is the one asked for or spent.",
+      "description": "One per gated tool call (ORY-142), published with the gate's decision. `member` is the\nspeaker (none for a scheduled run, or when the gate could not read who the call was for);\n`approval` is the one asked for or spent.",
       "type": "object",
       "properties": {
         "type": {
@@ -2036,20 +2036,8 @@
                 "null"
               ]
             },
-            "app": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "action": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
             "refusal": {
-              "description": "The gate's or the tool's reason code, when refused.",
+              "description": "The gate's reason code, when refused.",
               "type": [
                 "string",
                 "null"
@@ -2069,6 +2057,56 @@
             "outcome",
             "agent",
             "principal"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "A run the gate allowed (`tool.called.v1` `ran`) that did not succeed at the tool (ORY-142).\n`reason` is the tool's own refusal code, `invalid_args` or `backend`.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "tool.failed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "tool": {
+              "type": "string"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "principal": {
+              "$ref": "#/$defs/CallPrincipal"
+            },
+            "member": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "approval": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "tool",
+            "agent",
+            "principal",
+            "reason"
           ]
         }
       },
@@ -2352,13 +2390,12 @@
       ]
     },
     "CallOutcome": {
-      "description": "How a gated tool call ended: run, asked for approval, refused (by the gate or the tool\nitself), or failed at the tool.",
+      "description": "What the gate decided for a tool call. How a run then ended at the tool is `tool.failed.v1`.",
       "type": "string",
       "enum": [
         "ran",
         "asked",
-        "refused",
-        "failed"
+        "refused"
       ]
     },
     "CallPrincipal": {

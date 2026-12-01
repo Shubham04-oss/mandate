@@ -65,7 +65,8 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `tool_trigger.created.v1` | `trigger`, `app` | `api::triggers` (create) | `posthog` |
 | `tool_trigger.removed.v1` | `trigger`, `app` | `api::triggers` (remove, unticked type), `api::tools` (disconnect, disable, mode change) | `posthog` |
 | `tool_trigger.fired.v1` | `trigger`, `run` | `composio::triggers` (the webhook, for a started run only) | `posthog`, `trigger-run` |
-| `tool.called.v1` | `tool`, `effect`, `outcome`, `agent`, `principal`, + optional `member`, `app`, `action`, `refusal`, `approval` | `gate`, once per `/mcp` call: an ask or a refusal with its audit row; a run once the tool returns (`ran`, the tool's own `refused`, or `failed`) | `posthog` |
+| `tool.called.v1` | `tool`, `effect`, `outcome`, `agent`, `principal`, + optional `member`, `refusal`, `approval` | `gate`, once per call, with its audit row (`ran`, `asked` or `refused`) | `posthog` |
+| `tool.failed.v1` | `tool`, `agent`, `principal`, `reason`, + optional `member`, `approval` | the `/mcp` call path (`mcp.rs`), after a `ran` that did not succeed at the tool | `posthog` |
 | `member.created.v1` | `member`, `actor` | directory sync (`identity`), sign-up and first sign-in (`api::auth`) | `posthog` |
 | `member.updated.v1` | `member`, `actor` | directory sync | `posthog` |
 | `member.removed.v1` | `member`, `actor` | directory sync, WorkOS membership sync, session re-check | `posthog` |
@@ -111,13 +112,23 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `tool_task.completed.v1` | `task`, `outcome` | `api::browser` (release), `tools::session` (close, the session sweep), directory sync (member removed) | `agent-resume`, `posthog` |
 
 `tool.called.v1` (ORY-142) is the busiest type, one per gated call, so most of the `posthog`
-queue's volume. `outcome` is `ran`, `asked`, `refused` or `failed`; `principal` is `member`,
-`agent` (a scheduled run) or `team` (a team bot); `refusal` is the gate's or the tool's reason code;
-`approval` is the approval an ask opened or a run spent, so an approved call's run links to its
-ask, and the approval's decision publishes no `tool.called.v1` of its own. `app` and `action` split
-a Composio tool id (`gmail`, `fetch_emails`). It never carries arguments, results or text. A run's
-event is published after the tool returns, outside the gate's transaction, so a crash in between
-loses that one event (the audit row stays).
+queue's volume. It is published in the gate's transaction with the call's audit row, so every
+decided call counts exactly once. `outcome` is `ran`, `asked` or `refused`; `principal` is `member`,
+`agent` (a scheduled run) or `team` (a team bot); `refusal` is the gate's reason code; `approval` is
+the approval an ask opened or a run spent, so an approved call's run links to its ask, and the
+approval's decision publishes no `tool.called.v1` of its own. It never carries arguments, results
+or text. PostHog's `tool_called` adds `app` and `action`, split from a Composio tool id (`gmail`,
+`fetch_emails`); the event itself does not repeat them.
+
+- A refusal the gate makes before it can read whom the call is for (an unknown or another agent's
+  run, or `internal` when the database failed) still publishes `refused`, with no `member` so a team
+  bot's call is never credited to its speaker. Those refusals may have no audit row: audit rows need
+  a member.
+- `confirm_recipient`'s stop (`mcp.rs`, before the gate) publishes nothing: the gate never decided.
+- `tool.failed.v1` follows a `ran` that did not succeed at the tool. `reason` is the tool's own
+  refusal code (`not_connected`…), `invalid_args` or `backend`; never the backend's detail. It is
+  published after the tool returns, in its own transaction, so a dropped request or a crash in
+  between loses only that failure's detail, never the call's `ran` or its audit row.
 
 `member.*` and `organization.created.v1` are also written to `lifecycle_log` in the same
 transaction. `invite.*` are not: an invitee is no member yet. `team.*` are not either. A member leaving the org publishes

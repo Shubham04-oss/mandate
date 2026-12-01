@@ -19,8 +19,8 @@ pub enum Outcome {
     Refuse { reason: &'static str },
 }
 
-/// A call's `tool.called.v1` (ORY-142), short of how it ended. The gate publishes an ask or a
-/// refusal with its audit row; a run's waits for the tool (`ended`), so each call counts once.
+/// A call's `tool.called.v1` (ORY-142). The gate publishes it with the audit row, whatever it
+/// decided; a run that then fails at the tool adds a `tool.failed.v1` (`failed`).
 #[derive(Debug, Clone)]
 pub struct Called {
     tenant: TenantId,
@@ -52,30 +52,42 @@ impl Called {
         }
     }
 
-    fn event(self, outcome: CallOutcome, refusal: Option<&str>) -> Event {
-        let (app, action) = match composio::split(&self.tool) {
-            Some((app, action)) => (Some(app), Some(action.to_owned())),
-            None => (None, None),
-        };
+    /// A call refused before the gate could read whom it was for (a team bot's parents): no
+    /// speaker, so it is never credited to a member who spoke to a team bot.
+    fn unaccounted(who: &Assertion, tool: &ToolId, effect: Effect) -> Called {
+        Called {
+            member: None,
+            ..Called::new(who, tool, effect, &[])
+        }
+    }
+
+    fn event(&self, outcome: CallOutcome, refusal: Option<&str>) -> Event {
         Event::ToolCalled {
-            tool: self.tool,
+            tool: self.tool.clone(),
             effect: self.effect,
             outcome,
-            agent: self.agent,
+            agent: self.agent.clone(),
             principal: self.principal,
-            member: self.member,
-            app,
-            action,
+            member: self.member.clone(),
             refusal: refusal.map(str::to_owned),
             approval: self.approval,
         }
     }
 
-    /// Publishes a run's event once the tool returned.
+    /// Publishes `tool.failed.v1` when a run did not succeed at the tool; a success adds nothing.
     pub async fn ended(self, store: &Store, result: &Result<serde_json::Value, ToolError>) {
-        let (outcome, refusal) = end(result);
+        let Some(reason) = failure(result) else {
+            return;
+        };
         let tenant = self.tenant.clone();
-        let event = self.event(outcome, refusal);
+        let event = Event::ToolFailed {
+            tool: self.tool,
+            agent: self.agent,
+            principal: self.principal,
+            member: self.member,
+            reason: reason.to_owned(),
+            approval: self.approval,
+        };
         let published = async {
             let mut tx = store.begin(&tenant).await?;
             events::publish(&mut tx, event).await?;
@@ -83,20 +95,21 @@ impl Called {
             Ok::<_, StoreError>(())
         }
         .await;
-        // ponytail: analytics only, after the gate committed; a crash or a database error here
-        // loses this call's event, never its audit row.
+        // ponytail: analytics only; the call's `ran` and audit row are already committed, so a
+        // dropped request or a database error here loses only the failure's detail.
         if let Err(error) = published {
-            tracing::warn!(%error, "tool.called not published");
+            tracing::warn!(%error, "tool.failed not published");
         }
     }
 }
 
-/// How a run ended at the tool: `ran`, the tool's own refusal, or `failed`.
-fn end(result: &Result<serde_json::Value, ToolError>) -> (CallOutcome, Option<&'static str>) {
+/// Why a run did not succeed at the tool: its own refusal code, `invalid_args` or `backend`.
+fn failure(result: &Result<serde_json::Value, ToolError>) -> Option<&'static str> {
     match result {
-        Ok(_) => (CallOutcome::Ran, None),
-        Err(ToolError::Refused(r)) => (CallOutcome::Refused, Some(*r)),
-        Err(ToolError::InvalidArgs(_) | ToolError::Backend(_)) => (CallOutcome::Failed, None),
+        Ok(_) => None,
+        Err(ToolError::Refused(r)) => Some(r),
+        Err(ToolError::InvalidArgs(_)) => Some("invalid_args"),
+        Err(ToolError::Backend(_)) => Some("backend"),
     }
 }
 
@@ -375,7 +388,7 @@ async fn run_in_tx(
                 };
                 audit(tx, who, tool, hash, row).await?;
             }
-            let called = Called::new(who, tool, effect, &[]);
+            let called = Called::unaccounted(who, tool, effect);
             events::publish(tx, called.event(CallOutcome::Refused, Some(reason))).await?;
             return Ok((Outcome::Refuse { reason }, None));
         }
@@ -432,13 +445,14 @@ async fn run_in_tx(
         approval,
     };
     audit(tx, who, tool, hash, row).await?;
-    let event = match outcome {
-        Outcome::Run => return Ok((outcome, Some(called))),
-        Outcome::Ask { .. } => called.event(CallOutcome::Asked, None),
-        Outcome::Refuse { reason } => called.event(CallOutcome::Refused, Some(reason)),
+    // Published with the audit row, so every decided call counts exactly once (ORY-70).
+    let (event, run) = match outcome {
+        Outcome::Run => (called.event(CallOutcome::Ran, None), Some(called)),
+        Outcome::Ask { .. } => (called.event(CallOutcome::Asked, None), None),
+        Outcome::Refuse { reason } => (called.event(CallOutcome::Refused, Some(reason)), None),
     };
     events::publish(tx, event).await?;
-    Ok((outcome, None))
+    Ok((outcome, run))
 }
 
 /// One audit row's own fields.
@@ -485,8 +499,7 @@ pub async fn authorize(
     authorize_tool(store, policy, who, tool, &GrantRule::Own, effect, args, now).await
 }
 
-/// Decides one call under the tool's grant rule. Any failure is a refusal. A run publishes no
-/// `tool.called.v1` here: the call path uses `authorize_call` for that.
+/// Decides one call under the tool's grant rule. Any failure is a refusal.
 #[allow(clippy::too_many_arguments)]
 pub async fn authorize_tool(
     store: &Store,
@@ -503,8 +516,8 @@ pub async fn authorize_tool(
         .0
 }
 
-/// `authorize_tool` for the call path: a run also returns its `Called`, to publish once the tool
-/// returns. `Some` exactly when the outcome is `Run`.
+/// `authorize_tool` for the call path: a run also returns its `Called`, to report a failure at the
+/// tool. `Some` exactly when the outcome is `Run`.
 #[allow(clippy::too_many_arguments)]
 #[tracing::instrument(name = "gate.authorize", skip_all, fields(tool = %tool))]
 pub async fn authorize_call(
@@ -532,7 +545,7 @@ pub async fn authorize_call(
             let _ = async {
                 let mut tx = store.begin(&who.tenant).await?;
                 // ponytail: an agent principal's internal failure is unaudited (its creator is
-                // read from the database that failed), and a team bot's event says `member`.
+                // read from the database that failed); its event names no speaker for the same reason.
                 if let Some(member) = who.speaker() {
                     let row = Row {
                         member,
@@ -543,7 +556,7 @@ pub async fn authorize_call(
                     };
                     audit(&mut tx, who, tool, hash, row).await?;
                 }
-                let called = Called::new(who, tool, effect, &[]);
+                let called = Called::unaccounted(who, tool, effect);
                 let event = called.event(CallOutcome::Refused, Some("internal"));
                 events::publish(&mut tx, event).await?;
                 tx.commit().await?;
@@ -650,34 +663,31 @@ mod tests {
     }
 
     #[test]
-    fn a_composio_call_names_its_app_and_action_and_a_core_tool_none() {
-        let event = |tool: &str| {
-            let tool = ToolId::parse(tool).unwrap();
-            let c = Called::new(&who(None), &tool, Effect::External, &[]);
-            c.event(CallOutcome::Refused, Some("no_grant")).data()
-        };
-        let gmail = event("composio.gmail.fetch_emails");
-        assert_eq!(gmail["app"], "gmail");
-        assert_eq!(gmail["action"], "fetch_emails");
-        assert_eq!(gmail["refusal"], "no_grant");
-        assert_eq!(gmail["outcome"], "refused");
-        let web = event("web.submit_form");
-        assert!(web.get("app").is_none() && web.get("action").is_none());
-        assert_eq!(web["effect"], "external");
+    fn a_call_refused_before_its_parents_are_read_names_no_speaker() {
+        let tool = ToolId::parse("composio.gmail.fetch_emails").unwrap();
+        let c = Called::unaccounted(&who(None), &tool, Effect::External);
+        let data = c.event(CallOutcome::Refused, Some("internal")).data();
+        assert_eq!(data["refusal"], "internal");
+        assert_eq!(data["outcome"], "refused");
+        assert!(data.get("member").is_none(), "{data}");
+        // The app and action are PostHog's to split, not the event's.
+        assert!(data.get("app").is_none() && data.get("action").is_none());
     }
 
     #[test]
-    fn a_run_ends_ran_refused_by_the_tool_or_failed() {
-        assert_eq!(end(&Ok(serde_json::json!({}))), (CallOutcome::Ran, None));
+    fn a_run_fails_with_the_tools_refusal_invalid_args_or_backend() {
+        assert_eq!(failure(&Ok(serde_json::json!({}))), None);
         assert_eq!(
-            end(&Err(ToolError::Refused("not_connected"))),
-            (CallOutcome::Refused, Some("not_connected"))
+            failure(&Err(ToolError::Refused("not_connected"))),
+            Some("not_connected")
         );
-        for e in [
-            ToolError::Backend("x".into()),
-            ToolError::InvalidArgs("x".into()),
-        ] {
-            assert_eq!(end(&Err(e)), (CallOutcome::Failed, None));
-        }
+        assert_eq!(
+            failure(&Err(ToolError::InvalidArgs("x".into()))),
+            Some("invalid_args")
+        );
+        assert_eq!(
+            failure(&Err(ToolError::Backend("x".into()))),
+            Some("backend")
+        );
     }
 }

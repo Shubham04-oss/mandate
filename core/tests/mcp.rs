@@ -460,13 +460,17 @@ async fn submit_form_returns_needs_approval_then_runs_after_approve() {
 
 /// The `data` of each `tool.called.v1` in the tenant's outbox, oldest first.
 async fn tool_called(t: &TenantId) -> Vec<Value> {
-    sqlx::query_scalar(
-        "select data from outbox where tenant_id = $1 and type = 'tool.called.v1' order by seq",
-    )
-    .bind(t.as_str())
-    .fetch_all(&admin_pool().await)
-    .await
-    .unwrap()
+    outbox(t, "tool.called.v1").await
+}
+
+/// The `data` of each event of one type in the tenant's outbox, oldest first.
+async fn outbox(t: &TenantId, kind: &str) -> Vec<Value> {
+    sqlx::query_scalar("select data from outbox where tenant_id = $1 and type = $2 order by seq")
+        .bind(t.as_str())
+        .bind(kind)
+        .fetch_all(&admin_pool().await)
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -531,11 +535,12 @@ async fn each_call_publishes_one_tool_called_and_a_spent_approval_links_its_run(
         ],
         "one event per call, and none from the approval's decision"
     );
+    assert!(outbox(&t, "tool.failed.v1").await.is_empty());
 }
 
 #[tokio::test]
 #[ignore]
-async fn a_backend_failure_publishes_failed_and_not_ran() {
+async fn a_backend_failure_publishes_ran_then_failed() {
     let s = app_store().await;
     let t = tenant();
     seed(&t, &["web.read_page"]).await;
@@ -547,10 +552,18 @@ async fn a_backend_failure_publishes_failed_and_not_ran() {
         json!({ "url": "https://docs.test/a" }),
     )
     .await;
+    // The gate's `ran` is committed with its audit row; the failure follows on its own.
     assert_eq!(
         tool_called(&t).await,
         vec![json!({
-            "tool": "web.read_page", "effect": "read", "outcome": "failed",
+            "tool": "web.read_page", "effect": "read", "outcome": "ran",
+            "agent": "bot", "principal": "member", "member": "ann",
+        })]
+    );
+    assert_eq!(
+        outbox(&t, "tool.failed.v1").await,
+        vec![json!({
+            "tool": "web.read_page", "reason": "backend",
             "agent": "bot", "principal": "member", "member": "ann",
         })]
     );

@@ -58,6 +58,28 @@ impl Posthog {
     }
 }
 
+/// The agent, principal and approval of a tool call's event.
+fn call_props(
+    agent: &crate::ids::AgentId,
+    principal: CallPrincipal,
+    approval: &Option<uuid::Uuid>,
+    props: &mut Map<String, Value>,
+) {
+    props.insert("agent_id".into(), agent.as_str().into());
+    props.insert("principal".into(), principal.as_str().into());
+    if let Some(approval) = approval {
+        props.insert("approval_id".into(), approval.to_string().into());
+    }
+}
+
+/// A schedule's run and a team bot count for the organization, not the speaker.
+fn call_person(principal: CallPrincipal, member: &Option<crate::ids::MemberId>) -> Option<&str> {
+    match principal {
+        CallPrincipal::Member => member.as_ref().map(|m| m.as_str()),
+        CallPrincipal::Agent | CallPrincipal::Team => None,
+    }
+}
+
 /// The PostHog event for a core event: its name, who did it and its properties.
 fn capture(env: &Envelope, event: &Event) -> Value {
     let id = |u: &uuid::Uuid| Value::String(u.to_string());
@@ -85,25 +107,28 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             member,
             refusal,
             approval,
-            ..
         } => {
             tool_props(tool, &mut props);
             props.insert("effect".into(), effect.as_str().into());
             props.insert("outcome".into(), outcome.as_str().into());
-            props.insert("agent_id".into(), agent.as_str().into());
-            props.insert("principal".into(), principal.as_str().into());
+            call_props(agent, *principal, approval, &mut props);
             if let Some(refusal) = refusal {
                 props.insert("refusal".into(), refusal.as_str().into());
             }
-            if let Some(approval) = approval {
-                props.insert("approval_id".into(), id(approval));
-            }
-            // A schedule's run and a team bot count for the organization, not the speaker.
-            let person = match principal {
-                CallPrincipal::Member => member.as_ref().map(|m| m.as_str()),
-                CallPrincipal::Agent | CallPrincipal::Team => None,
-            };
-            ("tool_called", person)
+            ("tool_called", call_person(*principal, member))
+        }
+        Event::ToolFailed {
+            tool,
+            agent,
+            principal,
+            member,
+            reason,
+            approval,
+        } => {
+            tool_props(tool, &mut props);
+            props.insert("reason".into(), reason.as_str().into());
+            call_props(agent, *principal, approval, &mut props);
+            ("tool_failed", call_person(*principal, member))
         }
         Event::ApprovalDecided {
             approval,
@@ -923,8 +948,6 @@ pub(crate) mod tests {
             agent: crate::ids::AgentId::parse("a1").unwrap(),
             principal,
             member: Some(m.clone()),
-            app: None,
-            action: None,
             refusal: None,
             approval: Some(Uuid::nil()),
         };
@@ -953,6 +976,20 @@ pub(crate) mod tests {
             assert_eq!(c["properties"]["$process_person_profile"], false);
             assert!(c["properties"].get("app").is_none());
         }
+
+        let failed = Event::ToolFailed {
+            tool: ToolId::parse("composio.gmail.send_email").unwrap(),
+            agent: crate::ids::AgentId::parse("a1").unwrap(),
+            principal: CallPrincipal::Member,
+            member: Some(m.clone()),
+            reason: "backend".into(),
+            approval: None,
+        };
+        let c = capture(&env(&failed), &failed);
+        assert_eq!(c["event"], "tool_failed");
+        assert_eq!(c["distinct_id"], "m1");
+        assert_eq!(c["properties"]["reason"], "backend");
+        assert_eq!(c["properties"]["action"], "send_email");
 
         let asked = Event::ApprovalRequested {
             approval: Uuid::nil(),
