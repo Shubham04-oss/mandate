@@ -1,6 +1,7 @@
 //! Your agent in the web app. The core starts eve turns for the signed-in member's personal
-//! operator, relays eve's events to the browser as server-sent events, and resumes a turn when
-//! its approval is decided. eve is untrusted: its stream is translated, never passed through.
+//! operator, or a bot of one of their teams (ORY-194), relays eve's events to the browser as
+//! server-sent events, and resumes a turn when its approval is decided. eve is untrusted: its
+//! stream is translated, never passed through.
 use crate::api::session::{self, Session};
 use crate::api::{ApiError, ApiState, Input, approvals, ratelimit};
 use crate::assertion::{Assertion, Purpose, TTL_SECS, sign};
@@ -60,6 +61,16 @@ const EVE_DOWN: ApiError = ApiError::new(
 );
 const NO_AGENT: ApiError =
     ApiError::new(StatusCode::FORBIDDEN, "no_access", "You have no agent yet.");
+const NOT_YOUR_AGENT: ApiError = ApiError::new(
+    StatusCode::FORBIDDEN,
+    "no_access",
+    "You can't use this agent.",
+);
+const AGENT_PAUSED: ApiError = ApiError::new(
+    StatusCode::FORBIDDEN,
+    "agent_paused",
+    "This agent is paused.",
+);
 const TOO_MANY_STREAMS: ApiError = ApiError::new(
     StatusCode::TOO_MANY_REQUESTS,
     "rate_limited",
@@ -1270,6 +1281,7 @@ async fn conversation_json(tx: &mut Tx, id: Uuid, viewer: &MemberId) -> Result<V
                and u.kind = 'message' and u.data->>'role' = 'user'), 0) \
              order by e.seq desc limit 1), false) then 'expired' else c.state end, \
            'channel', c.channel, \
+           'agent', case when g.id is not null then json_build_object('id', g.id, 'name', g.name) end, \
            'pinned', c.member = $2 and c.pinned_at is not null, \
            'archived', c.member = $2 and c.archived_at is not null, \
            'continued_from', case when h.id is null then null \
@@ -1281,13 +1293,20 @@ async fn conversation_json(tx: &mut Tx, id: Uuid, viewer: &MemberId) -> Result<V
          from conversations c left join conversations h \
            on h.tenant_id = c.tenant_id and h.id = c.handoff_from \
          left join schedule_runs r on r.tenant_id = c.tenant_id and r.id = c.schedule_run \
+         left join agents g on g.tenant_id = c.tenant_id and g.id = c.agent \
          where c.tenant_id = current_setting('mandate.tenant', true) and c.id = $1"
     );
-    sqlx::query_scalar(sqlx::AssertSqlSafe(q))
+    let mut json: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(q))
         .bind(id)
         .bind(viewer.as_str())
         .fetch_one(&mut **tx)
-        .await
+        .await?;
+    // The agent's display name, by the one rule (ORY-176): never its id.
+    if let Some(agent) = json.get_mut("agent").filter(|a| a.is_object()) {
+        let stored = agent["name"].as_str().map(str::to_owned);
+        agent["name"] = Value::from(crate::api::agents::display_name(stored));
+    }
+    Ok(json)
 }
 
 /// The `agent-resume` consumer: `approval.decided.v1` and `approval.expired.v1` resume the turns
@@ -1491,8 +1510,16 @@ struct MessageBody {
     message: String,
 }
 
-fn message(b: &MessageBody) -> Result<&str, ApiError> {
-    let m = b.message.trim();
+#[derive(Deserialize)]
+struct StartBody {
+    message: String,
+    /// The agent to speak to (ORY-194): a bot of one of the caller's teams. Without it, their
+    /// personal operator.
+    agent: Option<String>,
+}
+
+fn message(raw: &str) -> Result<&str, ApiError> {
+    let m = raw.trim();
     if m.is_empty() || m.len() > MAX_MESSAGE_BYTES {
         return Err(ApiError::invalid_input());
     }
@@ -1507,9 +1534,9 @@ async fn start(
     State(api): State<Arc<ApiState>>,
     Extension(s): Extension<Arc<Conversations>>,
     session: Session,
-    Input(body): Input<MessageBody>,
+    Input(body): Input<StartBody>,
 ) -> Result<Response, ApiError> {
-    let text = message(&body)?;
+    let text = message(&body.message)?;
     let key = format!("conversation-start:{}:{}", session.tenant, session.member);
     if let Some(secs) = ratelimit::hit(
         &api.store,
@@ -1522,7 +1549,14 @@ async fn start(
         return Err(ApiError::rate_limited(secs));
     }
     let mut tx = api.store.begin(&session.tenant).await?;
-    let agent = personal_agent(&mut tx, &session.member).await?;
+    let agent = match &body.agent {
+        None => personal_agent(&mut tx, &session.member).await?,
+        Some(raw) => {
+            let agent = AgentId::parse(raw).map_err(|_| NOT_YOUR_AGENT)?;
+            usable(&mut tx, &session.member, &agent).await?;
+            agent
+        }
+    };
 
     // Row, message and event are committed before eve is called: no transaction waits on eve.
     let id = Uuid::new_v4();
@@ -1559,7 +1593,7 @@ async fn start(
     Ok((StatusCode::CREATED, Json(json)).into_response())
 }
 
-/// The member's personal operator: the agent every web conversation speaks to.
+/// The member's personal operator: the agent a web conversation speaks to unless it names a bot.
 async fn personal_agent(tx: &mut Tx, member: &MemberId) -> Result<AgentId, ApiError> {
     let agent: Option<String> = sqlx::query_scalar(
         "select id from agents where tenant_id = current_setting('mandate.tenant', true) \
@@ -1573,6 +1607,28 @@ async fn personal_agent(tx: &mut Tx, member: &MemberId) -> Result<AgentId, ApiEr
         .transpose()
         .map_err(StoreError::from)?
         .ok_or(NO_AGENT)
+}
+
+/// The caller may speak to `agent` now: their own operator or a bot of a team they belong to, the
+/// rule the gate applies (`store::may_use_agent`). Anything else, in this tenant or not, is
+/// `no_access` alike; only someone who could use it learns it is paused (`agent_paused`).
+async fn usable(tx: &mut Tx, member: &MemberId, agent: &AgentId) -> Result<(), ApiError> {
+    if store::may_use_agent(tx, member, agent).await? {
+        return Ok(());
+    }
+    // The same rule without `not disabled`: told apart only for the agent's own people.
+    let paused: bool = sqlx::query_scalar(
+        "select exists (select 1 from agents g where g.id = $1 and g.disabled \
+           and g.tenant_id = current_setting('mandate.tenant', true) \
+           and (g.owner_member = $2 or exists (select 1 from team_members tm \
+             where tm.tenant_id = current_setting('mandate.tenant', true) \
+             and tm.team_id = g.owner_team and tm.member_id = $2)))",
+    )
+    .bind(agent.as_str())
+    .bind(member.as_str())
+    .fetch_one(&mut **tx)
+    .await?;
+    Err(if paused { AGENT_PAUSED } else { NOT_YOUR_AGENT })
 }
 
 /// Opens eve's session for a web conversation already committed (row, first message at `seq`,
@@ -1901,8 +1957,10 @@ async fn handoff_note(
 }
 
 /// `continue`: the source's owner, or a participant in its channel space, continues it in a new
-/// conversation. Only the web is a target so far: a new web conversation with the member's own
-/// operator, opened like `start` with a note that summarizes the source, linked by `handoff_from`.
+/// conversation. Only the web is a target so far: a new web conversation, opened like `start` with
+/// a note that summarizes the source, linked by `handoff_from`. A web source keeps its agent, so a
+/// team bot's chat never lands with the member's own operator (ORY-194); another channel's goes to
+/// the member's own operator.
 async fn continue_on(
     State(api): State<Arc<ApiState>>,
     Extension(s): Extension<Arc<Conversations>>,
@@ -1912,8 +1970,8 @@ async fn continue_on(
 ) -> Result<Response, ApiError> {
     let source = conversation_id(&raw)?;
     let mut tx = api.store.begin(&session.tenant).await?;
-    let row: Option<(String, String)> = sqlx::query_as(
-        "select c.channel, c.title from conversations c \
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        "select c.channel, c.title, c.agent from conversations c \
          where c.tenant_id = current_setting('mandate.tenant', true) and c.id = $1 \
          and (c.member = $2 or (c.space is not null and exists (select 1 from conversation_turns t \
            where t.tenant_id = c.tenant_id and t.conversation = c.id and t.member = $2)))",
@@ -1922,7 +1980,7 @@ async fn continue_on(
     .bind(session.member.as_str())
     .fetch_optional(&mut *tx)
     .await?;
-    let (from, title) = row.ok_or(ApiError::not_found())?;
+    let (from, title, source_agent) = row.ok_or(ApiError::not_found())?;
     let from = match from.as_str() {
         "web" => ChannelKind::Web,
         "slack" => ChannelKind::Slack,
@@ -1933,7 +1991,13 @@ async fn continue_on(
     if body.channel != ChannelKind::Web {
         return Err(HANDOFF_UNAVAILABLE);
     }
-    let agent = personal_agent(&mut tx, &session.member).await?;
+    let agent = if from == ChannelKind::Web {
+        let agent = AgentId::parse(&source_agent).map_err(|_| ApiError::internal())?;
+        usable(&mut tx, &session.member, &agent).await?;
+        agent
+    } else {
+        personal_agent(&mut tx, &session.member).await?
+    };
     drop(tx);
     let key = format!("conversation-start:{}:{}", session.tenant, session.member);
     if let Some(secs) = ratelimit::hit(
@@ -1957,6 +2021,8 @@ async fn continue_on(
         t => t.chars().take(80).collect(),
     };
     let mut tx = api.store.begin(&session.tenant).await?;
+    // Checked again where the row is written: someone removed meanwhile opens nothing.
+    usable(&mut tx, &session.member, &agent).await?;
     sqlx::query(
         "insert into conversations (tenant_id, id, member, agent, eve_session, title, state, handoff_from) \
          values (current_setting('mandate.tenant'), $1, $2, $3, '', $4, 'working', $5)",
@@ -2284,7 +2350,7 @@ async fn send(
     Path(raw): Path<String>,
     Input(body): Input<MessageBody>,
 ) -> Result<StatusCode, ApiError> {
-    let text = message(&body)?;
+    let text = message(&body.message)?;
     let id = conversation_id(&raw)?;
     let c = mine(&api.store, &session, id, true).await?;
     let key = format!("conversation-send:{}:{}", session.tenant, session.member);
@@ -2306,6 +2372,8 @@ async fn send(
     if state_in(&mut tx, id).await?.as_deref() == Some("waiting") {
         return Err(WAITING);
     }
+    // Someone who left the bot's team, or a bot paused since, takes no new turn (ORY-194).
+    usable(&mut tx, &session.member, &c.agent).await?;
     let seq = push(
         &mut tx,
         id,
