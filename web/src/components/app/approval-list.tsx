@@ -268,7 +268,7 @@ export function AskDetail({
 	ref?: Ref<HTMLElement>;
 	approval: Approval;
 	mine: boolean;
-	onDecided: (outcome: string) => void;
+	onDecided: (outcome: string, approved: boolean) => void;
 }) {
 	const timeFormat = usePref(clock);
 	const pending = approval.state === "pending";

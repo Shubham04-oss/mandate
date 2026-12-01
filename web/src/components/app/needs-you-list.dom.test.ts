@@ -251,9 +251,12 @@ describe("the Needs you page", () => {
 		);
 		await act(async () => button("Approve", detail() ?? host)?.click());
 		expect(mocks.approve).toHaveBeenCalledWith("apv_1");
-		expect(mocks.toast).toHaveBeenCalledWith("You approved it.");
+		// asked outside a conversation: nothing to open
+		expect(mocks.toast.mock.calls.at(-1)).toEqual([
+			"Approved. Support bot will carry on.",
+		]);
 		expect(host.querySelector("output.sr-only")?.textContent).toBe(
-			"You approved it.",
+			"Approved. Support bot will carry on.",
 		);
 	});
 
@@ -262,7 +265,43 @@ describe("the Needs you page", () => {
 		await show({ type: "approvals" });
 		await act(async () => button("Deny", detail() ?? host)?.click());
 		expect(mocks.deny).toHaveBeenCalledWith("apv_1");
-		expect(mocks.toast).toHaveBeenCalledWith("You denied it.");
+		expect(mocks.toast.mock.calls.at(-1)).toEqual(["Denied."]);
+	});
+
+	it("leads back to the conversation that asked, once approved", async () => {
+		const own = approval("apv_own", {
+			agent: {
+				id: "agt_ada",
+				name: "Atlas",
+				kind: "personal",
+				owner: { id: "ada", name: "Ada" },
+				enabled: true,
+			},
+			requested_by: { id: "ada", name: "Ada", email: null },
+			conversation: "cnv_ada",
+		});
+		mocks.approve.mockResolvedValue({ ...own, state: "approved" });
+		await show({ approvals: [own], type: "approvals" });
+		await act(async () => button("Approve", detail() ?? host)?.click());
+		const [text, options] = mocks.toast.mock.calls.at(-1) ?? [];
+		expect(text).toBe("Approved. Atlas will carry on.");
+		expect(options.action.label).toBe("Open the conversation");
+		await act(async () => options.action.onClick());
+		expect(mocks.navigate).toHaveBeenCalledWith({
+			to: "/agent/$conversationId",
+			params: { conversationId: "cnv_ada" },
+		});
+	});
+
+	it("offers no conversation the decider can't open", async () => {
+		// Priya's chat with a team bot: the core shows a conversation only to the one who asked
+		const theirs = approval("apv_1", { conversation: "cnv_priya" });
+		mocks.approve.mockResolvedValue({ ...theirs, state: "approved" });
+		await show({ approvals: [theirs], type: "approvals" });
+		await act(async () => button("Approve", detail() ?? host)?.click());
+		expect(mocks.toast.mock.calls.at(-1)).toEqual([
+			"Approved. Support bot will carry on.",
+		]);
 	});
 
 	it("answers, hands over or declines a question from the page, and says so", async () => {
@@ -336,6 +375,8 @@ describe("the Needs you page", () => {
 		const refund = approval("apv_refund", {
 			args: { url: "https://billing.acme.com/refunds/77" },
 			requested_at: at(-20),
+			requested_by: { id: "ada", name: "Ada", email: null },
+			conversation: "cnv_refund",
 		});
 		await show({
 			approvals: [approval("apv_1"), refund],
@@ -353,6 +394,14 @@ describe("the Needs you page", () => {
 		mocks.approve.mockResolvedValue({ ...refund, state: "approved" });
 		await act(async () => button("Approve", detail() ?? host)?.click());
 		expect(mocks.approve).toHaveBeenCalledWith("apv_refund");
+		// the card's link lands here, so the way back to the chat is offered here too
+		const [text, options] = mocks.toast.mock.calls.at(-1) ?? [];
+		expect(text).toBe("Approved. Support bot will carry on.");
+		await act(async () => options.action.onClick());
+		expect(mocks.navigate).toHaveBeenCalledWith({
+			to: "/agent/$conversationId",
+			params: { conversationId: "cnv_refund" },
+		});
 	});
 
 	it("shows the list as usual when the linked approval isn't one of yours waiting", async () => {
@@ -484,9 +533,11 @@ describe("the Needs you page on a phone (375 px)", () => {
 		await act(async () => rows()[0].click());
 		await act(async () => button("Approve", detail() ?? host)?.click());
 		expect(mocks.approve).toHaveBeenCalledWith("apv_1");
-		expect(mocks.toast).toHaveBeenCalledWith("You approved it.");
+		expect(mocks.toast).toHaveBeenCalledWith(
+			"Approved. Support bot will carry on.",
+		);
 		expect(host.querySelector("output.sr-only")?.textContent).toBe(
-			"You approved it.",
+			"Approved. Support bot will carry on.",
 		);
 		expect(list()?.hidden).toBe(false);
 		expect(detail()).toBeNull();

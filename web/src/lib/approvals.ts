@@ -74,6 +74,13 @@ export function choiceLines(
 	};
 }
 
+/** What the decider is told once their choice holds. */
+export function decidedLine(a: Approval, approved: boolean): string {
+	return approved
+		? `Approved. ${agentName(a.agent)} will carry on.`
+		: "Denied.";
+}
+
 /** How a decided ask ended, in a few words. */
 export function outcome(a: Approval): string {
 	if (a.state === "approved" || a.state === "used")
