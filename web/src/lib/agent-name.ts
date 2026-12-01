@@ -32,13 +32,16 @@ export function agentLabel(agent: Named, viewer: string): string {
 		: agent.name;
 }
 
+/** Who may rename an agent, as the core decides (docs/security.md, Agent names). */
+export const RENAME_RULE =
+	"Only its owner, or an org owner or admin, can rename this agent.";
+
 /** Why an agent wasn't renamed. */
 export function renameError(e: unknown): string {
 	if (!(e instanceof ApiError)) return errorText(e);
 	if (e.code === "invalid_input")
 		return `Give your agent a name of 1 to ${MAX_AGENT_NAME} characters, without symbols that hide text.`;
-	if (e.status === 403)
-		return "Only its owner, or an org owner or admin, can rename this agent.";
+	if (e.status === 403) return RENAME_RULE;
 	if (e.status === 404) return "This agent no longer exists.";
 	if (e.status === 429)
 		return `Too many renames. Try again ${waitFor(e.retryAfter)}.`;

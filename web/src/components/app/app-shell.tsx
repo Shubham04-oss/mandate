@@ -114,9 +114,11 @@ type RailItem = {
 		| "/activity"
 		| "/agent"
 		| "/teams"
-		| "/teams/$teamId";
-	/** The team a team page opens. */
-	params?: { teamId: string };
+		| "/teams/$teamId"
+		| "/agents"
+		| "/agents/$agentId";
+	/** The team or agent its page opens. */
+	params?: { teamId: string } | { agentId: string };
 	/** Lit only while the address carries it, so a bot isn't marked as its team's page. */
 	hash?: string;
 	/** Lit only on this address itself, not on the pages under it. */
@@ -181,8 +183,8 @@ export function teamPlaces(me: Pick<Me, "teams" | "role">): Place[] {
 }
 
 /**
- * Agents: the viewer's own by name (or "Your agent" until the list loads), then the team bots the
- * core lets them use, each opening its team's page.
+ * Agents: the viewer's own by name, then the team bots the core lets them use, each opening its
+ * profile, then All agents. Until the list loads (or if it doesn't), "Your agent" opens the chat.
  */
 export function agentPlaces(agents: Agent[], viewer: string): Place[] {
 	const own = ownAgent(agents, viewer);
@@ -192,19 +194,30 @@ export function agentPlaces(agents: Agent[], viewer: string): Place[] {
 					{
 						label: a.name,
 						icon: "bot",
-						to: "/teams/$teamId",
-						params: { teamId: a.owner.id },
-						hash: a.id,
+						to: "/agents/$agentId",
+						params: { agentId: a.id },
 						hint: agentLabel(a, viewer),
 					},
 				]
 			: [],
 	);
 	return [
-		{ label: own?.name ?? "Your agent", icon: "agent", to: "/agent" },
+		own
+			? {
+					label: own.name,
+					icon: "agent",
+					to: "/agents/$agentId",
+					params: { agentId: own.id },
+				}
+			: { label: "Your agent", icon: "agent", to: "/agent" },
 		...bots,
+		{ label: "All agents", icon: "bot", to: "/agents", exact: true },
 	];
 }
+
+/** A place's key in a list: its page, the team or agent it opens, and its label. */
+const placeKey = (item: Place) =>
+	`${item.to}:${item.params ? Object.values(item.params)[0] : ""}:${item.label}`;
 
 /** A place's link, as the rail and the phone menu both render it. */
 const placeLink = (item: Place) => (
@@ -309,7 +322,7 @@ function RailButton({
 							nativeButton={false}
 							aria-label={label}
 							className={look}
-							// Home is only itself; your agent stays lit inside a conversation.
+							// Home and All agents are only themselves; other places stay lit on the pages under them.
 							render={placeLink({ ...item, to: item.to })}
 						/>
 					) : (
@@ -384,7 +397,7 @@ function RailGroup({
 					className="m-0 flex list-none flex-col gap-0.5 p-0"
 				>
 					{items.map((item) => (
-						<li key={`${item.to}:${item.params?.teamId ?? ""}:${item.label}`}>
+						<li key={placeKey(item)}>
 							<RailButton item={item} expanded={expanded} />
 						</li>
 					))}
@@ -661,7 +674,7 @@ function HeaderMenu({
 }) {
 	const row = (item: Place) => (
 		<DropdownMenuItem
-			key={`${item.to}:${item.params?.teamId ?? ""}:${item.label}`}
+			key={placeKey(item)}
 			render={placeLink(item)}
 			// a menu sits on the overlay, so the current place takes the translucent fill
 			className="data-[status=active]:bg-state-selected data-[status=active]:text-foreground"

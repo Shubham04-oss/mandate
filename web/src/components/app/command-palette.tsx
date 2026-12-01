@@ -42,7 +42,8 @@ const CHATS = 6;
 type Go =
 	| { to: "/" | "/needs-you" | "/agent/chats" | "/activity" | "/agent" }
 	| { to: "/agent/$conversationId"; params: { conversationId: string } }
-	| { to: "/teams/$teamId"; params: { teamId: string }; hash?: string }
+	| { to: "/teams/$teamId"; params: { teamId: string } }
+	| { to: "/agents/$agentId"; params: { agentId: string } }
 	| { settings: SettingsSection }
 	| { card: DirectoryNode };
 
@@ -120,10 +121,7 @@ const teamResult = (t: Team): Result => ({
 	go: { to: "/teams/$teamId", params: { teamId: t.id } },
 });
 
-/**
- * A person or an agent: your own agent opens its page, a team bot its team's page, as the sidebar
- * does; anything else opens the directory card.
- */
+/** A person opens the directory card; an agent, yours or anyone's, opens its profile. */
 function nodeResult(n: DirectoryNode, viewer: string): Result {
 	const base = {
 		key: `${n.kind}:${n.id}`,
@@ -132,20 +130,13 @@ function nodeResult(n: DirectoryNode, viewer: string): Result {
 	};
 	if (n.kind === "member")
 		return { ...base, type: "person", icon: "user", go: { card: n } };
-	if (n.agent_kind === "personal" && n.owner?.id === viewer)
-		return { ...base, type: "agent", icon: "agent", go: { to: "/agent" } };
-	if (n.agent_kind === "team" && n.owner?.kind === "team")
-		return {
-			...base,
-			type: "agent",
-			icon: "bot",
-			go: {
-				to: "/teams/$teamId",
-				params: { teamId: n.owner.id },
-				hash: n.id,
-			},
-		};
-	return { ...base, type: "agent", icon: "bot", go: { card: n } };
+	const own = n.agent_kind === "personal" && n.owner?.id === viewer;
+	return {
+		...base,
+		type: "agent",
+		icon: own ? "agent" : "bot",
+		go: { to: "/agents/$agentId", params: { agentId: n.id } },
+	};
 }
 
 /** Chats, Teams, People and agents, then Pages; with nothing typed, recent chats and the main pages. */
@@ -467,8 +458,7 @@ export function CommandPalette({
 	);
 }
 
-// ponytail: people and other people's agents have no page yet, so the card shows what the
-// directory knows about them.
+// ponytail: people have no page yet, so the card shows what the directory knows about them.
 function DirectoryCard({
 	node,
 	backRef,
