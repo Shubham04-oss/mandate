@@ -6,7 +6,10 @@ import { nextDoodle, Thinking } from "./thinking.tsx";
 describe("your agent at work", () => {
 	it("shows a doodle and says what it's doing, as one live status", () => {
 		const html = renderToStaticMarkup(
-			createElement(Thinking, { label: "Reading a web page" }),
+			createElement(Thinking, {
+				steps: [{ tool: "web.read_page", status: "running" }],
+				since: Date.now(),
+			}),
 		);
 		expect(html).toMatch(/^<output/);
 		expect(html).toContain('class="doodle"');

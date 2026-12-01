@@ -1,5 +1,12 @@
-import { Fragment, type ReactNode, useEffect, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { Shimmer } from "#/components/ui/shimmer.tsx";
+import type { Conversation } from "#/lib/api/index.ts";
+import {
+	type Line,
+	type Step,
+	thinkingLabel,
+	turnStart,
+} from "#/lib/conversation.ts";
 
 /*
  * Small sky doodles your agent draws while it works: a kid's star, a moon, a planet, a cloud, a
@@ -67,11 +74,53 @@ export function nextDoodle(index: number): number {
 	return (index + 1) % doodles.length;
 }
 
+/** The time now, ticking each second while `on`. */
+export function useNow(on: boolean): number {
+	const [now, setNow] = useState(Date.now);
+	useEffect(() => {
+		if (!on) return;
+		setNow(Date.now());
+		const t = setInterval(() => setNow(Date.now()), 1000);
+		return () => clearInterval(t);
+	}, [on]);
+	return now;
+}
+
 /**
- * While your agent works: a doodle sketching itself, and what it's doing in shimmering text.
+ * When the turn under way began (see turnStart), as the chat and Home both count it: a turn first
+ * seen once the stream's replay has `settled` began then; one replayed was under way already, so
+ * it counts from the chat's update as first seen.
+ */
+export function useTurnStart(
+	c: Pick<Conversation, "created_at" | "updated_at">,
+	lines: Line[],
+	settled: boolean,
+): number {
+	const seen = useRef(new Map<string, number>());
+	const yours = lines.filter((l) => l.kind === "you");
+	const turn = yours.at(-1)?.key;
+	if (turn !== undefined && !seen.current.has(turn))
+		seen.current.set(turn, settled ? Date.now() : Date.parse(c.updated_at));
+	return turnStart(
+		c,
+		yours.length,
+		turn === undefined ? undefined : seen.current.get(turn),
+	);
+}
+
+/**
+ * While your agent works: a doodle sketching itself, and what it's doing in shimmering text; past
+ * about 10 s of thinking, how long the turn has run (`since`), counting each second.
  * With calm motion on, the star stays still and the words stay plain.
  */
-export function Thinking({ label }: { label: string }) {
+export function Thinking({
+	steps,
+	since,
+}: {
+	steps: Pick<Step, "tool" | "status">[];
+	since: number;
+}) {
+	const now = useNow(true);
 	const [index, setIndex] = useState(0);
 	useEffect(() => {
 		if (calm()) return;
@@ -97,7 +146,7 @@ export function Thinking({ label }: { label: string }) {
 					{doodles[index]}
 				</g>
 			</svg>
-			<Shimmer>{label}</Shimmer>
+			<Shimmer>{thinkingLabel(steps, now - since)}</Shimmer>
 		</output>
 	);
 }

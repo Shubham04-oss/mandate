@@ -205,34 +205,20 @@ export function workingCandidates(
 		.slice(0, MAX_WATCHED);
 }
 
+/** Running chats past the ones Working now listens to, newest first: they show as the list says. */
+export function unwatchedRunning(
+	list: Conversation[],
+	watched: Conversation[],
+): Conversation[] {
+	return list
+		.filter((c) => !c.archived && running(c) && !watched.includes(c))
+		.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
+}
+
 /** What a running chat is doing, in the chat's own words. */
 export function stepWords(
 	state: ConversationState,
 	steps: Pick<Step, "tool" | "status">[],
 ): string {
 	return state === "waiting" ? "Waiting for your OK" : thinkingLabel(steps);
-}
-
-/**
- * When the turn under way began, in ms. A first turn began with the chat. The core sends no time
- * for a later one, so it counts from when Home first saw it (`seenAt`), or the list's last update.
- * ponytail: a later turn that was already running when Home opened reads shorter than it is.
- */
-export function turnStart(
-	c: Pick<Conversation, "created_at" | "updated_at">,
-	yourMessages: number,
-	seenAt?: number,
-): number {
-	if (yourMessages <= 1) return Date.parse(c.created_at);
-	return seenAt ?? Date.parse(c.updated_at);
-}
-
-/** "42 s", "3 min", "1 h 5 min". */
-export function elapsed(ms: number): string {
-	const s = Math.max(0, Math.floor(ms / 1000));
-	if (s < 60) return `${s} s`;
-	const m = Math.floor(s / 60);
-	if (m < 60) return `${m} min`;
-	const h = Math.floor(m / 60);
-	return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
 }
