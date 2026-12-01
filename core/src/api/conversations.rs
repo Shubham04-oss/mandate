@@ -792,7 +792,11 @@ async fn apply(
                 (_, Some("rejected")) => "denied",
                 _ => "failed",
             };
-            push(tx, id, "tool", json!({ "name": tool, "status": status })).await?;
+            let mut ev = json!({ "name": tool, "status": status });
+            if let Some(s) = browser_session(tx, id, (who, speaker), &tool, &args, status).await? {
+                ev["session"] = json!(s.to_string());
+            }
+            push(tx, id, "tool", ev).await?;
         }
         ("interaction.opened", Prepared::Approval(decision)) => {
             let Some(interaction) = d["interactionId"].as_str().filter(|i| valid_eve_id(i)) else {
@@ -836,6 +840,41 @@ async fn apply(
         _ => {}
     }
     Ok(())
+}
+
+/// The browser session a `web.session.*` step drove, for the chat's link to `/browser/<id>`: only
+/// one the speaker opened through this agent in this conversation, so the link goes only to the
+/// person that page serves (its opener). Close and other tools name none.
+async fn browser_session(
+    tx: &mut Tx,
+    id: Uuid,
+    (who, speaker): (&Assertion, &MemberId),
+    tool: &ToolId,
+    args: &Value,
+    status: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let named = match tool.as_str() {
+        "web.session.read" | "web.session.act" | "web.session.handoff" => {
+            match args["session"].as_str().map(Uuid::parse_str) {
+                Some(Ok(s)) => Some(s),
+                _ => return Ok(None),
+            }
+        }
+        // ponytail: the open's own row is the conversation's newest; two opens at once may swap.
+        "web.session.open" if status == "completed" => None,
+        _ => return Ok(None),
+    };
+    sqlx::query_scalar(
+        "select id from browser_sessions where tenant_id = current_setting('mandate.tenant', true) \
+         and conversation = $1 and member = $2 and agent = $3 and ($4::uuid is null or id = $4) \
+         order by opened_at desc limit 1",
+    )
+    .bind(id)
+    .bind(speaker.as_str())
+    .bind(who.agent.as_str())
+    .bind(named)
+    .fetch_optional(&mut **tx)
+    .await
 }
 
 async fn remember(

@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import type { DynamicToolUIPart } from "ai";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
@@ -7,7 +8,7 @@ import {
 	CollapsibleTrigger,
 } from "#/components/ui/collapsible.tsx";
 import type { ToolStatus } from "#/lib/api/index.ts";
-import { stepLabel, toolTitle } from "#/lib/conversation.ts";
+import { type BrowserLink, stepLabel, toolTitle } from "#/lib/conversation.ts";
 
 /** Where a tool part has got to, in the core's words, for the labels the chat already has. */
 export function partStatus(part: DynamicToolUIPart): ToolStatus {
@@ -51,11 +52,39 @@ export function Tool({
 	part,
 	unfinished,
 	note,
+	link,
 }: {
 	part: DynamicToolUIPart;
 	/** The turn is over: a call still open never said how it ended. */
 	unfinished: boolean;
 	/** A word after the label, such as how its approval was decided. */
+	note?: string;
+	/** A browser step's session page, to watch it or take over. */
+	link?: BrowserLink;
+}) {
+	const shown = <ToolLine part={part} unfinished={unfinished} note={note} />;
+	if (!link) return shown;
+	return (
+		<div className="flex flex-col gap-1">
+			{shown}
+			<Link
+				to="/browser/$sessionId"
+				params={{ sessionId: link.session }}
+				className="ml-7 w-fit text-[12.5px] text-soft-foreground underline underline-offset-2 hover:text-foreground"
+			>
+				{link.label}
+			</Link>
+		</div>
+	);
+}
+
+function ToolLine({
+	part,
+	unfinished,
+	note,
+}: {
+	part: DynamicToolUIPart;
+	unfinished: boolean;
 	note?: string;
 }) {
 	const status = partStatus(part);

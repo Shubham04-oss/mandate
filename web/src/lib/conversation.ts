@@ -20,6 +20,8 @@ export type Step = {
 	status: ToolStatus;
 	/** Set when the call waited for someone's OK; its state follows the decision. */
 	approval?: Approval & { state: ApprovalState };
+	/** The browser session it drove, once the core names it (only to the session's opener). */
+	session?: string;
 };
 
 export type View = {
@@ -59,11 +61,13 @@ export function applyEvent(view: View, e: ConversationEvent): View {
 				e.status === "requested"
 					? -1
 					: lastIndex(view.steps, (s) => s.tool === e.name && open(s));
+			// an open names its session only once it has one, so a later event's is kept
+			const session = e.session ? { session: e.session } : {};
 			const steps =
 				at < 0
-					? [...view.steps, { key, tool: e.name, status: e.status }]
+					? [...view.steps, { key, tool: e.name, status: e.status, ...session }]
 					: view.steps.map((s, i) =>
-							i === at ? { ...s, status: e.status } : s,
+							i === at ? { ...s, status: e.status, ...session } : s,
 						);
 			return {
 				...view,
@@ -176,6 +180,38 @@ export function stepLabel(step: Pick<Step, "tool" | "status">): string {
 		case "failed":
 			return t.failed;
 	}
+}
+
+export type BrowserLink = {
+	session: string;
+	label: "Watch live" | "Take over";
+};
+
+/** A browser step's link to its session's page: watch it, or take over once it's handed to you. */
+export function browserLink(
+	step: Pick<Step, "tool" | "session">,
+): BrowserLink | null {
+	if (!step.session) return null;
+	switch (step.tool) {
+		case "web.session.open":
+		case "web.session.read":
+		case "web.session.act":
+			return { session: step.session, label: "Watch live" };
+		case "web.session.handoff":
+			return { session: step.session, label: "Take over" };
+		default:
+			return null;
+	}
+}
+
+/** Each step's browser link by its key, which a tool part carries as its call id. */
+export function browserLinks(steps: Step[]): Map<string, BrowserLink> {
+	const out = new Map<string, BrowserLink>();
+	for (const s of steps) {
+		const link = browserLink(s);
+		if (link) out.set(s.key, link);
+	}
+	return out;
 }
 
 /** What your agent is doing right now: its latest open step, or thinking between steps. */

@@ -100,6 +100,41 @@ describe("activityRow", () => {
 		expect(unnamed(null)).toBe("An agent replied in Slack");
 	});
 
+	it("reads a Composio action by its app and action, not its id", () => {
+		const gmail = (decision: Activity["decision"], action: string) =>
+			activityRow(entry({ decision, tool: `composio.gmail.${action}` })).title;
+		expect(gmail("run", "fetch_emails")).toBe(
+			"Ops bot used Gmail: Fetch emails",
+		);
+		expect(gmail("refuse", "send_email")).toBe(
+			"Ops bot tried to use Gmail: Send email",
+		);
+		expect(gmail("ask", "send_email")).toBe(
+			"Ops bot asked to use Gmail: Send email",
+		);
+	});
+
+	it("says an agent asked a teammate", () => {
+		expect(activityRow(entry({ tool: "ask_member" })).title).toBe(
+			"Ops bot asked a teammate",
+		);
+	});
+
+	it("says a reply the output guard held back was withheld, and why", () => {
+		const withheld = (reason: string) =>
+			activityRow(entry({ decision: "refuse", tool: "guard.output", reason }));
+		expect(withheld("guard_blocked")).toMatchObject({
+			kind: "refused",
+			title: "A reply was withheld by the safety check",
+			detail: "From Ops bot to Ada",
+		});
+		expect(withheld("guard_error")).toMatchObject({
+			kind: "refused",
+			title: "A reply was withheld: the safety check didn't answer",
+			detail: "From Ops bot to Ada",
+		});
+	});
+
 	it("falls back to the tool's name for tools it doesn't know", () => {
 		expect(activityRow(entry({ tool: "crm.export" })).title).toBe(
 			"Ops bot used crm.export",
@@ -155,6 +190,12 @@ describe("describeApproval", () => {
 		expect(describeApproval(approval("memory.forget", {}))).toBe(
 			"Forget something",
 		);
+	});
+
+	it("names a Composio action's app on an ask", () => {
+		expect(
+			describeApproval(approval("composio.gmail.send_email", { to: "x" })),
+		).toBe("Gmail: Send email");
 	});
 
 	it("copes with what the core sends as null: a removed tool and a deleted agent", () => {

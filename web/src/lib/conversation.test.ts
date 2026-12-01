@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
-import type { Approval, Conversation, ConversationEvent } from "./api/index.ts";
+import type {
+	Approval,
+	Conversation,
+	ConversationEvent,
+	ToolStatus,
+} from "./api/index.ts";
 import {
 	applyEvent,
 	approvalState,
+	browserLink,
 	chatGroups,
 	emptyView,
 	seenLive,
@@ -66,6 +72,31 @@ describe("a conversation's view", () => {
 		expect(v.state).toBe("idle");
 	});
 
+	it("keeps the browser session a step names, from whichever of its events carries it", () => {
+		const v = fold([
+			{ id: 1, kind: "tool", name: "web.session.open", status: "requested" },
+			{
+				id: 2,
+				kind: "tool",
+				name: "web.session.open",
+				status: "completed",
+				session: "brs_1",
+			},
+			{
+				id: 3,
+				kind: "tool",
+				name: "web.session.read",
+				status: "requested",
+				session: "brs_1",
+			},
+			{ id: 4, kind: "tool", name: "web.session.read", status: "failed" },
+		]);
+		expect(v.steps.map((s) => [s.tool, s.status, s.session])).toEqual([
+			["web.session.open", "completed", "brs_1"],
+			["web.session.read", "failed", "brs_1"],
+		]);
+	});
+
 	it("shows an approval even without a tool event before it", () => {
 		const v = fold([{ id: 1, kind: "approval_wait", approval }]);
 		expect(v.steps[0]?.tool).toBe("web.submit_form");
@@ -110,6 +141,42 @@ describe("stepLabel", () => {
 			"Didn't set up the schedule",
 		);
 		expect(toolTitle("memory.forget")).toBe("Forget something");
+	});
+
+	it("says asking a teammate in every state", () => {
+		const ask = (status: ToolStatus) =>
+			stepLabel({ tool: "ask_member", status });
+		expect(ask("running")).toBe("Asking a teammate");
+		expect(ask("denied")).toBe("Didn't ask a teammate");
+		expect(ask("failed")).toBe("Couldn't ask a teammate");
+	});
+});
+
+describe("browserLink", () => {
+	it("lets you watch a session the agent opened, read or acted on", () => {
+		for (const tool of [
+			"web.session.open",
+			"web.session.read",
+			"web.session.act",
+		])
+			expect(browserLink({ tool, session: "brs_1" })).toEqual({
+				session: "brs_1",
+				label: "Watch live",
+			});
+	});
+
+	it("lets you take over when the agent hands you the browser", () => {
+		expect(
+			browserLink({ tool: "web.session.handoff", session: "brs_1" }),
+		).toEqual({ session: "brs_1", label: "Take over" });
+	});
+
+	it("links nothing without a session the core named, or for other steps", () => {
+		expect(browserLink({ tool: "web.session.read" })).toBeNull();
+		expect(
+			browserLink({ tool: "web.session.close", session: "brs_1" }),
+		).toBeNull();
+		expect(browserLink({ tool: "web.read_page", session: "brs_1" })).toBeNull();
 	});
 });
 
