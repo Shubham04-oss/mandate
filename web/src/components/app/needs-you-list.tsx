@@ -76,6 +76,7 @@ export function NeedsYouList({
 	me,
 	tab,
 	type,
+	open,
 	onView,
 }: {
 	/** Waiting approvals, from the app frame, so the count agrees with Home's. */
@@ -88,11 +89,15 @@ export function NeedsYouList({
 	me: string;
 	tab: NeedsYouTab;
 	type?: NeedsYouType;
+	/** The approval to show, from its own link (a Slack or Twilio card's Open). */
+	open?: string;
 	/** Moves to another tab or chip, in the address. */
 	onView: (view: NeedsYouSearch) => void;
 }) {
 	const router = useRouter();
-	const [chosen, setChosen] = useState<string | null>(null);
+	const [chosen, setChosen] = useState<string | null>(
+		open ? `approvals:${open}` : null,
+	);
 	// Where the handled item was, so the next one in its place is shown once it leaves the list.
 	const [at, setAt] = useState(0);
 	const [said, setSaid] = useState("");
@@ -113,6 +118,24 @@ export function NeedsYouList({
 	const tabsId = useId();
 	const tabList = useRef<HTMLDivElement>(null);
 	const detail = useRef<HTMLElement>(null);
+	// below lg the detail sits under the whole list, out of sight
+	const reveal = () => {
+		if (!window.matchMedia("(min-width: 64rem)").matches)
+			requestAnimationFrame(() =>
+				detail.current?.scrollIntoView({
+					block: "start",
+					behavior: scrollBehavior(),
+				}),
+			);
+	};
+	// A card's link shows its approval, also when followed with the page open. One the list doesn't
+	// hold (decided, expired, not yours) leaves the list as it is.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: only a new link moves the choice
+	useEffect(() => {
+		if (!open) return;
+		setChosen(`approvals:${open}`);
+		if (list.some((i) => i.key === `approvals:${open}`)) reveal();
+	}, [open]);
 	// Set once something is done: when the next item takes its place, focus goes to its heading.
 	const refocus = useRef(false);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: it must run when the shown item changes
@@ -249,14 +272,7 @@ export function NeedsYouList({
 											setChosen(item.key);
 											setAt(i);
 											refocus.current = false;
-											// below lg the detail sits under the whole list, out of sight
-											if (!window.matchMedia("(min-width: 64rem)").matches)
-												requestAnimationFrame(() =>
-													detail.current?.scrollIntoView({
-														block: "start",
-														behavior: scrollBehavior(),
-													}),
-												);
+											reveal();
 										}}
 									/>
 								</li>

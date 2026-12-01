@@ -1,16 +1,17 @@
 import { isRedirect } from "@tanstack/react-router";
 import { describe, expect, it } from "vitest";
 import { Route as approvals } from "./approvals.tsx";
+import { Route as approval } from "./approvals_.$approvalId.tsx";
 import { Route as pending } from "./pending.tsx";
 import { Route as request } from "./requests/$requestId.tsx";
 import { Route as requests } from "./requests/index.tsx";
 
 /** Where a route's beforeLoad sends the browser, or null when it lets the page load. */
-function goesTo(route: { options: { beforeLoad?: unknown } }) {
+function goesTo(route: { options: { beforeLoad?: unknown } }, ctx = {}) {
 	const before = route.options.beforeLoad;
 	if (typeof before !== "function") return null;
 	try {
-		before({});
+		before(ctx);
 	} catch (e) {
 		if (isRedirect(e)) {
 			const { to, search, replace } = e.options;
@@ -36,6 +37,14 @@ describe("the old pages", () => {
 		expect(goesTo(requests)).toEqual({
 			to: "/needs-you",
 			search: { type: "questions" },
+			replace: true,
+		});
+	});
+
+	it("open an approval from its own link (Slack and Twilio cards) on Needs you", () => {
+		expect(goesTo(approval, { params: { approvalId: "apv_1" } })).toEqual({
+			to: "/needs-you",
+			search: { type: "approvals", open: "apv_1" },
 			replace: true,
 		});
 	});

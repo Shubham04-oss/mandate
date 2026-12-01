@@ -45,7 +45,7 @@ export const Route = createFileRoute("/_app/needs-you")({
 function NeedsYou() {
 	const { me, pending: approvals } = appRoute.useLoaderData();
 	const { pending, inbox, sent } = Route.useLoaderData();
-	const { type, view } = Route.useSearch();
+	const { type, view, open } = Route.useSearch();
 	const navigate = Route.useNavigate();
 	return (
 		<NeedsYouList
@@ -56,10 +56,15 @@ function NeedsYou() {
 			me={me.person.id}
 			tab={view ?? "you"}
 			type={type}
+			open={open}
 			onView={(search) =>
 				navigate({
-					// the app frame's own search (an open Settings or panel) stays as it is
-					search: ({ type: _t, view: _v, ...rest }) => ({ ...rest, ...search }),
+					// the app frame's own search (an open Settings or panel) stays as it is; a card's
+					// link is done with once the person moves on
+					search: ({ type: _t, view: _v, open: _o, ...rest }) => ({
+						...rest,
+						...search,
+					}),
 					replace: true,
 				})
 			}

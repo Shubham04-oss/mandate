@@ -34,6 +34,7 @@ import { Route as SignInRequiredRouteImport } from './routes/sign-in_.required'
 import { Route as AppAgentIndexRouteImport } from './routes/_app/agent/index'
 import { Route as AppAgentConversationIdRouteImport } from './routes/_app/agent/$conversationId'
 import { Route as AppAgentChatsRouteImport } from './routes/_app/agent/chats'
+import { Route as AppApprovalsApprovalIdRouteImport } from './routes/_app/approvals_.$approvalId'
 import { Route as AppBrowserSessionIdRouteImport } from './routes/_app/browser/$sessionId'
 import { Route as AppRequestsIndexRouteImport } from './routes/_app/requests/index'
 import { Route as AppRequestsRequestIdRouteImport } from './routes/_app/requests/$requestId'
@@ -163,6 +164,11 @@ const AppAgentChatsRoute = AppAgentChatsRouteImport.update({
   path: '/agent/chats',
   getParentRoute: () => AppRoute,
 } as any)
+const AppApprovalsApprovalIdRoute = AppApprovalsApprovalIdRouteImport.update({
+  id: '/approvals_/$approvalId',
+  path: '/approvals/$approvalId',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppBrowserSessionIdRoute = AppBrowserSessionIdRouteImport.update({
   id: '/browser/$sessionId',
   path: '/browser/$sessionId',
@@ -208,6 +214,7 @@ export interface FileRoutesByFullPath {
   '/sign-in/required': typeof SignInRequiredRoute
   '/agent/$conversationId': typeof AppAgentConversationIdRoute
   '/agent/chats': typeof AppAgentChatsRoute
+  '/approvals/$approvalId': typeof AppApprovalsApprovalIdRoute
   '/browser/$sessionId': typeof AppBrowserSessionIdRoute
   '/requests/$requestId': typeof AppRequestsRequestIdRoute
   '/settings/channels': typeof AppSettingsChannelsRoute
@@ -238,6 +245,7 @@ export interface FileRoutesByTo {
   '/': typeof AppIndexRoute
   '/agent/$conversationId': typeof AppAgentConversationIdRoute
   '/agent/chats': typeof AppAgentChatsRoute
+  '/approvals/$approvalId': typeof AppApprovalsApprovalIdRoute
   '/browser/$sessionId': typeof AppBrowserSessionIdRoute
   '/requests/$requestId': typeof AppRequestsRequestIdRoute
   '/settings/channels': typeof AppSettingsChannelsRoute
@@ -270,6 +278,7 @@ export interface FileRoutesById {
   '/_app/': typeof AppIndexRoute
   '/_app/agent/$conversationId': typeof AppAgentConversationIdRoute
   '/_app/agent/chats': typeof AppAgentChatsRoute
+  '/_app/approvals_/$approvalId': typeof AppApprovalsApprovalIdRoute
   '/_app/browser/$sessionId': typeof AppBrowserSessionIdRoute
   '/_app/requests/$requestId': typeof AppRequestsRequestIdRoute
   '/_app/settings/channels': typeof AppSettingsChannelsRoute
@@ -302,6 +311,7 @@ export interface FileRouteTypes {
     | '/sign-in/required'
     | '/agent/$conversationId'
     | '/agent/chats'
+    | '/approvals/$approvalId'
     | '/browser/$sessionId'
     | '/requests/$requestId'
     | '/settings/channels'
@@ -332,6 +342,7 @@ export interface FileRouteTypes {
     | '/'
     | '/agent/$conversationId'
     | '/agent/chats'
+    | '/approvals/$approvalId'
     | '/browser/$sessionId'
     | '/requests/$requestId'
     | '/settings/channels'
@@ -363,6 +374,7 @@ export interface FileRouteTypes {
     | '/_app/'
     | '/_app/agent/$conversationId'
     | '/_app/agent/chats'
+    | '/_app/approvals_/$approvalId'
     | '/_app/browser/$sessionId'
     | '/_app/requests/$requestId'
     | '/_app/settings/channels'
@@ -567,6 +579,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppAgentChatsRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/approvals_/$approvalId': {
+      id: '/_app/approvals_/$approvalId'
+      path: '/approvals/$approvalId'
+      fullPath: '/approvals/$approvalId'
+      preLoaderRoute: typeof AppApprovalsApprovalIdRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/browser/$sessionId': {
       id: '/_app/browser/$sessionId'
       path: '/browser/$sessionId'
@@ -606,6 +625,7 @@ interface AppRouteChildren {
   AppIndexRoute: typeof AppIndexRoute
   AppAgentConversationIdRoute: typeof AppAgentConversationIdRoute
   AppAgentChatsRoute: typeof AppAgentChatsRoute
+  AppApprovalsApprovalIdRoute: typeof AppApprovalsApprovalIdRoute
   AppBrowserSessionIdRoute: typeof AppBrowserSessionIdRoute
   AppRequestsRequestIdRoute: typeof AppRequestsRequestIdRoute
   AppSettingsChannelsRoute: typeof AppSettingsChannelsRoute
@@ -621,6 +641,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppIndexRoute: AppIndexRoute,
   AppAgentConversationIdRoute: AppAgentConversationIdRoute,
   AppAgentChatsRoute: AppAgentChatsRoute,
+  AppApprovalsApprovalIdRoute: AppApprovalsApprovalIdRoute,
   AppBrowserSessionIdRoute: AppBrowserSessionIdRoute,
   AppRequestsRequestIdRoute: AppRequestsRequestIdRoute,
   AppSettingsChannelsRoute: AppSettingsChannelsRoute,
