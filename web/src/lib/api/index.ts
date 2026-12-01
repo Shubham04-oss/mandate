@@ -122,6 +122,8 @@ export type Activity = {
 	approved_by?: Person;
 	/** How an ask's approval ended; null for runs, refusals and asks from before it was recorded. */
 	outcome?: "approved" | "denied" | "expired" | "pending" | null;
+	/** An unattended run's call: started by a schedule or a Composio trigger. */
+	started_by?: "schedule" | "trigger" | null;
 };
 export type Page<T> = { items: T[]; next: string | null };
 
@@ -207,6 +209,21 @@ export type MemberRequest = {
 	answer?: { text: string; audience: AnswerAudience; by: string };
 };
 
+/**
+ * Something the person's agent started and is still waiting on (core/src/api/requests.rs
+ * `pending`): a question it asked a teammate, or a browser it handed to the person. A handoff
+ * names its browser session and site; `id` is the item's own, which `pending.cancel` takes.
+ */
+export type PendingItem = {
+	id: string;
+	kind: "member_request" | "tool_task";
+	state: "waiting" | "working";
+	created_at: string;
+	expires_at: string;
+	session?: string;
+	host?: string | null;
+};
+
 /** A conversation with the person's own agent (core/src/api/conversations.rs). */
 /** `expired`: it waited for an OK nobody gave in time; Stop ends it. */
 export type ConversationState =
@@ -215,10 +232,18 @@ export type ConversationState =
 	| "expired"
 	| "idle"
 	| "failed";
+/** Where a conversation happens (core/src/channels `ChannelKind`). */
+export type ChannelKind = "web" | "slack" | "whatsapp" | "sms";
 export type Conversation = {
 	id: string;
 	title: string;
 	state: ConversationState;
+	/** The web replies only to its own; one in another channel is continued here instead. */
+	channel: ChannelKind;
+	/** The conversation this one continues, or null. */
+	continued_from: { id: string; channel: ChannelKind } | null;
+	/** A run nobody typed: started by a schedule or a Composio trigger. */
+	started_by?: "schedule" | "trigger" | null;
 	created_at: string;
 	updated_at: string;
 };
@@ -234,15 +259,41 @@ export type ToolStatus =
 /** One event of a conversation's stream; `id` is its place in the log, counting from 1. */
 export type ConversationEvent = { id: number } & (
 	| { kind: "message"; role: "user" | "assistant"; text: string }
-	| { kind: "tool"; name: string; status: ToolStatus }
+	| {
+			kind: "tool";
+			name: string;
+			status: ToolStatus;
+			/** The browser session a `web.session.*` step drove, sent only to the person who opened it. */
+			session?: string;
+	  }
 	| { kind: "approval_wait"; approval: Approval }
 	| { kind: "approval_done"; approval_id: string; state: ApprovalState }
 	| { kind: "error"; code: string; message: string }
 	| { kind: "done" }
 );
 
+/** What the directory finds (core/src/directory `Kind`). */
+export type DirectoryKind = "member" | "agent" | "team";
+/**
+ * Someone or something in the org, as the directory shows it (core/src/directory `Node`): ids,
+ * names, a member's role and teams, an agent's kind and owner. Never an email.
+ */
+export type DirectoryNode = {
+	kind: DirectoryKind;
+	id: string;
+	name: string;
+	role?: Role;
+	teams?: TeamRef[];
+	agent_kind?: "personal" | "team";
+	owner?: { kind: DirectoryKind; id: string; name: string };
+};
+/** What `/v1/directory/resolve` answers; by id it is `resolved` or `none`. */
+export type DirectoryResolution =
+	| { status: "resolved"; pick: DirectoryNode }
+	| { status: "ambiguous" | "none" };
+
 /** Who an admin let use a tool, until when (core/src/api/grants.rs). */
-export type GrantPrincipal = { kind: "agent" | "member" | "team"; id: string };
+export type GrantPrincipal = { kind: DirectoryKind; id: string };
 export type Grant = {
 	id: string;
 	principal: GrantPrincipal;
@@ -305,6 +356,28 @@ export type ToolAppDetail = {
 	/** The org's shared connection (org mode). */
 	org_connection: ToolConnection | null;
 };
+/** One trigger type an app offers; `config` is its JSON Schema (core/src/api/triggers.rs). */
+export type ToolTriggerType = {
+	slug: string;
+	name: string;
+	description: string;
+	config: unknown;
+	/** Admins allowed it, so members may set it. */
+	allowed: boolean;
+};
+export type ToolTrigger = {
+	id: string;
+	type: string;
+	name: string;
+	/** The agent its runs start. */
+	agent: string;
+	state: "active" | "paused";
+	run_mode: "read_only" | "writes_ask" | "read_write";
+	config: Record<string, unknown>;
+	/** On the org's shared account rather than its setter's own. */
+	shared: boolean;
+	created_by: string;
+};
 /** `inviter` is null when no one is named on the invitation (core/src/api/auth.rs). */
 export type Invitation = { org: Org; inviter: Person | null; email: string };
 export type MfaSetup = { qr_svg: string; secret: string; challenge: string };
@@ -349,6 +422,10 @@ export type ErrorCode =
 	| "internal"
 	// Apps aren't set up, or Composio could not be reached (core/src/api/tools.rs).
 	| "unavailable"
+	// A reply from the web to another channel's conversation; continuing it to a channel that isn't
+	// built yet (core/src/api/conversations.rs).
+	| "other_channel"
+	| "handoff_unavailable"
 	// Not a contract code: the request never reached the core.
 	| "unreachable";
 
@@ -368,6 +445,8 @@ const contractCodes = new Set<string>([
 	"conflict",
 	"internal",
 	"unavailable",
+	"other_channel",
+	"handoff_unavailable",
 ]);
 
 export class ApiError extends Error {
@@ -809,9 +888,28 @@ export const api = {
 				"POST",
 				`/v1/requests/${encodeURIComponent(id)}/delegate`,
 			),
-		/** The asker takes back a question that's still open. */
+	},
+	/** What the person's agent is waiting on: its questions to teammates and browser handoffs. */
+	pending: {
+		list: () => call<{ items: PendingItem[] }>("GET", "/v1/pending"),
+		/** The asker takes back a question that's still open; 409 `conflict` once settled. */
 		cancel: (id: string) =>
 			call<void>("POST", `/v1/pending/${encodeURIComponent(id)}/cancel`),
+	},
+	/** The identity resolver (core/src/api/directory.rs): read-only, never records a pick. */
+	directory: {
+		/** Up to 20 matches, best first for the viewer; 400 `invalid_input` for an empty or over-long query. */
+		search: (q: string, kind?: DirectoryKind) =>
+			call<{ items: DirectoryNode[] }>(
+				"GET",
+				`/v1/directory/search${query({ q, kind })}`,
+			),
+		/** One node by id; `none` once it's gone (a disabled agent, a member who left). */
+		byId: (kind: DirectoryKind, id: string) =>
+			call<DirectoryResolution>(
+				"GET",
+				`/v1/directory/resolve${query({ mention: `${kind}:${id}`, kind })}`,
+			),
 	},
 	activity: (cursor?: string) =>
 		call<Page<Activity>>("GET", `/v1/activity${query({ cursor })}`),
@@ -834,6 +932,17 @@ export const api = {
 			),
 		cancel: (id: string) =>
 			call<void>("POST", `/v1/conversations/${encodeURIComponent(id)}/cancel`),
+		/**
+		 * A new web conversation with your own agent that carries this one on, linked back to it.
+		 * 404 `not_found` unless you started it, or took part in it in a shared channel; 403
+		 * `no_access` with no agent yet.
+		 */
+		continue: (id: string) =>
+			call<{ conversation: string }>(
+				"POST",
+				`/v1/conversations/${encodeURIComponent(id)}/continue`,
+				{ channel: "web" },
+			),
 	},
 	/** Composio apps (docs/tools.md 18.4). 503 `unavailable` when apps aren't set up. */
 	tools: {
@@ -872,6 +981,35 @@ export const api = {
 			),
 		disconnect: (id: string) =>
 			call<void>("DELETE", `/v1/tools/connections/${encodeURIComponent(id)}`),
+		/** The app's trigger types and the triggers the viewer may see (all of them for admins). */
+		triggers: (slug: string) =>
+			call<{ types: ToolTriggerType[]; triggers: ToolTrigger[] }>(
+				"GET",
+				`/v1/tools/apps/${encodeURIComponent(slug)}/triggers`,
+			),
+		/** Admins: replaces the allowed types; triggers of a type no longer allowed end. */
+		setAllowedTriggers: (slug: string, types: string[]) =>
+			call<{ allowed: string[] }>(
+				"PUT",
+				`/v1/tools/apps/${encodeURIComponent(slug)}/triggers/allowed`,
+				{ types },
+			),
+		/** 409 `conflict` when the app isn't connected yet, or the trigger is already set. */
+		addTrigger: (
+			slug: string,
+			input: { type: string; config: Record<string, unknown>; agent?: string },
+		) =>
+			call<ToolTrigger>(
+				"POST",
+				`/v1/tools/apps/${encodeURIComponent(slug)}/triggers`,
+				input,
+			),
+		setTriggerState: (id: string, state: "active" | "paused") =>
+			call<void>("PATCH", `/v1/tools/triggers/${encodeURIComponent(id)}`, {
+				state,
+			}),
+		removeTrigger: (id: string) =>
+			call<void>("DELETE", `/v1/tools/triggers/${encodeURIComponent(id)}`),
 	},
 	/** Org admins only: anyone else gets 403 `forbidden`. */
 	grants: {

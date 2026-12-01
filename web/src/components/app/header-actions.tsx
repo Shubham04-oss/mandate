@@ -5,9 +5,11 @@ import { PersonAvatar } from "#/components/auth/parts.tsx";
 import { Icon, type IconName } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { AvatarGroup } from "#/components/ui/avatar.tsx";
+import { buttonVariants } from "#/components/ui/button.tsx";
 import { agentName, describeApproval } from "#/lib/activity.ts";
-import type { Approval, MemberRequest } from "#/lib/api/index.ts";
+import type { Approval, MemberRequest, PendingItem } from "#/lib/api/index.ts";
 import { timeLeft } from "#/lib/approvals.ts";
+import { handoffs as takeable } from "#/lib/pending.ts";
 import { clock, formatTime, usePref } from "#/lib/preferences.ts";
 import { nameOf } from "#/lib/requests.ts";
 import { RequestReply } from "./request-reply.tsx";
@@ -108,23 +110,28 @@ export function HeaderAction({
 	);
 }
 
-/** What waits on the person: asks to decide, and teammates' questions to answer. */
+/** What waits on the person: asks to decide, browsers to take over, and questions to answer. */
 type Item =
 	| { kind: "approval"; approval: Approval }
+	| { kind: "handoff"; handoff: PendingItem & { session: string } }
 	| { kind: "request"; request: MemberRequest };
 
 /**
- * Everything that needs the person, handled right from the header: Approve or Deny an ask, or
- * answer a teammate's question in a line. The full pages are a link away, for history and detail.
+ * Everything that needs the person, handled right from the header: Approve or Deny an ask, take
+ * over a browser the agent handed them, or answer a teammate's question in a line. The full pages
+ * are a link away, for history and detail.
  */
 export function NeedsYouAction({
 	waiting,
 	requests = [],
+	handoffs = [],
 }: {
 	/** Asks this person can decide. */
 	waiting: Approval[];
 	/** Teammates' questions waiting on this person's answer. */
 	requests?: MemberRequest[];
+	/** Browsers the person's agent handed them; any other pending item waits on someone else. */
+	handoffs?: PendingItem[];
 }) {
 	const timeFormat = usePref(clock);
 	const list = useRef<HTMLUListElement>(null);
@@ -140,9 +147,14 @@ export function NeedsYouAction({
 		handled.current = null;
 		const rows = list.current?.querySelectorAll<HTMLLIElement>(":scope > li");
 		if (rows?.length) rows[Math.min(at, rows.length - 1)].focus();
-	}, [waiting, requests]);
+	}, [waiting, requests, handoffs]);
+	// a browser session lasts half an hour at most, so it comes before a day-long question
 	const items: Item[] = [
 		...waiting.map((approval) => ({ kind: "approval" as const, approval })),
+		...takeable(handoffs).map((handoff) => ({
+			kind: "handoff" as const,
+			handoff,
+		})),
 		...requests.map((request) => ({ kind: "request" as const, request })),
 	];
 	if (items.length === 0) return null;
@@ -194,6 +206,29 @@ export function NeedsYouAction({
 							</div>
 							<Decide approval={item.approval} onDecided={done(i)} />
 						</li>
+					) : item.kind === "handoff" ? (
+						<li
+							key={item.handoff.id}
+							tabIndex={-1}
+							className="flex flex-col gap-2.5 border-border border-t py-3.5"
+						>
+							<div className="flex flex-col gap-0.5">
+								<span className="text-[11.5px] text-muted-foreground">
+									{item.handoff.host || "A site"} ·{" "}
+									{timeLeft(item.handoff.expires_at)}
+								</span>
+								<span className="font-semibold text-[13px]">
+									Your agent handed you the browser
+								</span>
+							</div>
+							<Link
+								to="/browser/$sessionId"
+								params={{ sessionId: item.handoff.session }}
+								className={buttonVariants({ size: "sm", className: "w-fit" })}
+							>
+								Take over
+							</Link>
+						</li>
 					) : (
 						<li
 							key={item.request.id}
@@ -214,7 +249,7 @@ export function NeedsYouAction({
 					),
 				)}
 			</ul>
-			<div className="flex items-center gap-4 border-border border-t pt-3 text-[12px]">
+			<div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-border border-t pt-3 text-[12px]">
 				{more > 0 ? (
 					<span className="text-muted-foreground">{more} more</span>
 				) : null}
@@ -230,6 +265,13 @@ export function NeedsYouAction({
 					className="tap-target relative flex items-center gap-1 text-muted-foreground no-underline hover:text-foreground"
 				>
 					Requests
+					<Icon name="chevron-right" size={13} />
+				</Link>
+				<Link
+					to="/pending"
+					className="tap-target relative flex items-center gap-1 text-muted-foreground no-underline hover:text-foreground"
+				>
+					Pending
 					<Icon name="chevron-right" size={13} />
 				</Link>
 			</div>

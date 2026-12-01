@@ -14,6 +14,7 @@ import { Button } from "#/components/ui/button.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { ApiError, api } from "#/lib/api/index.ts";
 import { type PanelSearch, readPanelSearch } from "#/lib/panels.ts";
+import { handoffs } from "#/lib/pending.ts";
 
 type AppSearch = { settings?: SettingsSection } & PanelSearch;
 
@@ -29,7 +30,7 @@ export const Route = createFileRoute("/_app")({
 	}),
 	// A lost session goes to /sign-in from the API module itself (src/lib/api/index.ts).
 	loader: keepOnFailedRefresh(async () => {
-		const [me, pending, asking] = await Promise.all([
+		const [me, pending, asking, handedOver] = await Promise.all([
 			api.me(),
 			api.approvals.list("pending"),
 			// teammates' questions for the tray and the count: a failure leaves them out rather than
@@ -38,8 +39,13 @@ export const Route = createFileRoute("/_app")({
 				(r) => r.requests.filter((q) => q.state === "waiting"),
 				() => [],
 			),
+			// browsers handed to the person, likewise; only these of the pending items wait on them
+			api.pending.list().then(
+				(r) => handoffs(r.items),
+				() => [],
+			),
 		]);
-		return { me, pending: pending.items, asking };
+		return { me, pending: pending.items, asking, handoffs: handedOver };
 	}),
 	errorComponent: AppUnavailable,
 	pendingComponent: AppLoading,

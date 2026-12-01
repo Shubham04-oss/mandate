@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import type { DynamicToolUIPart } from "ai";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
@@ -7,7 +8,7 @@ import {
 	CollapsibleTrigger,
 } from "#/components/ui/collapsible.tsx";
 import type { ToolStatus } from "#/lib/api/index.ts";
-import { stepLabel, toolTitle } from "#/lib/conversation.ts";
+import { type BrowserLink, stepLabel, toolTitle } from "#/lib/conversation.ts";
 
 /** Where a tool part has got to, in the core's words, for the labels the chat already has. */
 export function partStatus(part: DynamicToolUIPart): ToolStatus {
@@ -51,11 +52,39 @@ export function Tool({
 	part,
 	unfinished,
 	note,
+	link,
 }: {
 	part: DynamicToolUIPart;
 	/** The turn is over: a call still open never said how it ended. */
 	unfinished: boolean;
 	/** A word after the label, such as how its approval was decided. */
+	note?: string;
+	/** A browser step's session page, to watch it or take over. */
+	link?: BrowserLink;
+}) {
+	const shown = <ToolLine part={part} unfinished={unfinished} note={note} />;
+	if (!link) return shown;
+	return (
+		<div className="flex flex-col gap-1">
+			{shown}
+			<Link
+				to="/browser/$sessionId"
+				params={{ sessionId: link.session }}
+				className="ml-7 w-fit text-[12.5px] text-soft-foreground underline underline-offset-2 hover:text-foreground"
+			>
+				{link.label}
+			</Link>
+		</div>
+	);
+}
+
+function ToolLine({
+	part,
+	unfinished,
+	note,
+}: {
+	part: DynamicToolUIPart;
+	unfinished: boolean;
 	note?: string;
 }) {
 	const status = partStatus(part);
@@ -135,22 +164,47 @@ export function ToolRun({
 	parts,
 	unfinished,
 	noteFor,
+	linkFor,
 }: {
 	parts: DynamicToolUIPart[];
 	unfinished: boolean;
 	noteFor: (part: DynamicToolUIPart) => string | undefined;
+	/** A browser step's link to its session's page (Watch live, Take over). */
+	linkFor?: (part: DynamicToolUIPart) => BrowserLink | undefined;
 }) {
 	const latest = parts.at(-1);
 	if (!latest) return null;
+	// a collapsed run still shows its browser links: Take over must never hide behind the count
+	const seen = new Set<string>();
+	const links = parts
+		.slice(0, -1)
+		.map((p) => linkFor?.(p))
+		.filter((l): l is BrowserLink => {
+			if (!l) return false;
+			const key = `${l.session}:${l.label}`;
+			if (seen.has(key)) return false;
+			seen.add(key);
+			return true;
+		});
 	if (parts.length === 1)
 		return (
-			<Tool part={latest} unfinished={unfinished} note={noteFor(latest)} />
+			<Tool
+				part={latest}
+				unfinished={unfinished}
+				note={noteFor(latest)}
+				link={linkFor?.(latest)}
+			/>
 		);
 	return (
 		<Collapsible>
 			<div className="flex items-center gap-2">
 				<div className="min-w-0">
-					<Tool part={latest} unfinished={unfinished} note={noteFor(latest)} />
+					<Tool
+						part={latest}
+						unfinished={unfinished}
+						note={noteFor(latest)}
+						link={linkFor?.(latest)}
+					/>
 				</div>
 				<CollapsibleTrigger className="group flex flex-none cursor-pointer items-center gap-1 rounded-full border-0 bg-hover px-2 py-0.5 text-[11.5px] text-muted-foreground tabular-nums hover:text-foreground">
 					{parts.length} steps
@@ -161,11 +215,30 @@ export function ToolRun({
 					/>
 				</CollapsibleTrigger>
 			</div>
+			{links.length ? (
+				<div className="mt-1 ml-7 flex flex-wrap gap-3">
+					{links.map((l) => (
+						<Link
+							key={`${l.session}:${l.label}`}
+							to="/browser/$sessionId"
+							params={{ sessionId: l.session }}
+							className="w-fit text-[12.5px] text-soft-foreground underline underline-offset-2 hover:text-foreground"
+						>
+							{l.label}
+						</Link>
+					))}
+				</div>
+			) : null}
 			<CollapsibleContent>
 				<ol className="m-0 mt-2 ml-2.5 flex list-none flex-col gap-1.5 border-[var(--border-quiet)] border-l p-0 pl-3">
 					{parts.map((p) => (
 						<li key={p.toolCallId}>
-							<Tool part={p} unfinished={unfinished} note={noteFor(p)} />
+							<Tool
+								part={p}
+								unfinished={unfinished}
+								note={noteFor(p)}
+								link={linkFor?.(p)}
+							/>
 						</li>
 					))}
 				</ol>

@@ -1,6 +1,7 @@
 //! Composio app tools (docs/tools.md 18): the whole Composio catalogue as core tools, each call
 //! decided by the gate. Composio holds the app credentials; the core holds only account ids.
 use crate::assertion::Assertion;
+use crate::guard::{Guard, Screen};
 use crate::ids::{IdError, MemberId, TenantId, ToolId};
 use crate::store::{self, Store, StoreError};
 use crate::tools::Tool;
@@ -15,7 +16,9 @@ use time::OffsetDateTime;
 
 pub mod access;
 pub mod client;
+pub mod skills;
 pub mod tools;
+pub mod triggers;
 
 pub use access::{Access, Mode};
 pub use client::{ComposioApi, ComposioError, ComposioHttp};
@@ -180,6 +183,8 @@ pub struct Composio {
     pub api: Arc<dyn ComposioApi>,
     pub store: Store,
     cache: Mutex<HashMap<App, (Instant, Arc<Actions>)>>,
+    /// The injection screen and output guard `skills.find` needs; without them it is not served.
+    screens: Option<(Arc<dyn Screen>, Arc<dyn Guard>)>,
 }
 
 impl Composio {
@@ -188,7 +193,17 @@ impl Composio {
             api,
             store,
             cache: Mutex::new(HashMap::new()),
+            screens: None,
         }
+    }
+
+    pub fn with_screens(mut self, screen: Arc<dyn Screen>, guard: Arc<dyn Guard>) -> Self {
+        self.screens = Some((screen, guard));
+        self
+    }
+
+    pub fn screens(&self) -> Option<(Arc<dyn Screen>, Arc<dyn Guard>)> {
+        self.screens.clone()
     }
 
     /// The app's actions, from the cache while fresh. Deprecated actions are left out.
@@ -275,6 +290,13 @@ impl Composio {
         .await
         .unwrap_or_default();
         let mut out: Vec<Arc<dyn Tool>> = Vec::new();
+        // Skills are for connected apps only, and need the screens their text passes.
+        if !apps.is_empty()
+            && self.screens.is_some()
+            && let Ok(t) = skills::FindSkill::new(self.clone())
+        {
+            out.push(Arc::new(t));
+        }
         for app in apps {
             match self.actions(&app).await {
                 Ok(actions) => out.extend(actions.values().map(|a| {
@@ -288,6 +310,10 @@ impl Composio {
 
     /// The tool for `id` if its app is enabled in this tenant; the gate still decides each call.
     pub async fn tool(self: &Arc<Self>, tenant: &TenantId, id: &ToolId) -> Option<Arc<dyn Tool>> {
+        if id.as_str() == skills::ID {
+            self.screens.as_ref()?;
+            return Some(Arc::new(skills::FindSkill::new(self.clone()).ok()?));
+        }
         let app = app_of(id)?;
         // Checked first, so an agent cannot make the core fetch any app's catalogue.
         let mut tx = self.store.begin(tenant).await.ok()?;

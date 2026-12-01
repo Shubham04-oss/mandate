@@ -84,6 +84,26 @@ pub struct Executed {
     pub error: Option<String>,
 }
 
+/// One trigger type an app offers (docs/tools.md 18.7).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TriggerType {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    /// JSON Schema of the config a trigger of this type takes.
+    pub config: Value,
+}
+
+/// What a skill search found for one use case; text is Composio's, so it is screened before use.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SkillHit {
+    pub difficulty: Option<String>,
+    pub steps: Vec<String>,
+    pub pitfalls: Vec<String>,
+    /// Composio tool slugs (`GMAIL_SEND_EMAIL`), primary first.
+    pub tools: Vec<String>,
+}
+
 #[async_trait]
 pub trait ComposioApi: Send + Sync {
     async fn toolkits(
@@ -113,6 +133,78 @@ pub trait ComposioApi: Send + Sync {
         user_id: &str,
         arguments: Value,
     ) -> Result<Executed, ComposioError>;
+    async fn trigger_types(&self, app: &App) -> Result<Vec<TriggerType>, ComposioError>;
+    /// Creates (or re-enables) a trigger instance on this account; Composio's `ti_…` id.
+    async fn upsert_trigger(
+        &self,
+        slug: &str,
+        account: &str,
+        user_id: &str,
+        config: &Value,
+    ) -> Result<String, ComposioError>;
+    async fn set_trigger_enabled(&self, trigger: &str, enabled: bool) -> Result<(), ComposioError>;
+    async fn delete_trigger(&self, trigger: &str) -> Result<(), ComposioError>;
+    /// The secret of the project's webhook subscription for `url`, creating it when the project
+    /// has none; `None` when its one subscription points elsewhere (left untouched).
+    async fn webhook_secret(&self, url: &str) -> Result<Option<String>, ComposioError>;
+    /// Searches Composio's skills for one use case, within these apps only.
+    async fn skills(
+        &self,
+        user_id: &str,
+        apps: &[App],
+        use_case: &str,
+    ) -> Result<Option<SkillHit>, ComposioError>;
+}
+
+/// The events the webhook subscription asks for (docs/tools.md 18.8).
+pub const WEBHOOK_EVENTS: [&str; 3] = [
+    "composio.trigger.message",
+    "composio.trigger.disabled",
+    "composio.connected_account.expired",
+];
+
+/// Plan steps and pitfalls arrive as strings or small objects; either becomes one line.
+fn lines(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .map(|x| match x {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The first result of a skills search, if it found anything.
+pub fn skill_hit(v: &Value) -> Option<SkillHit> {
+    let r = v.get("results")?.as_array()?.first()?;
+    if r.get("error")
+        .and_then(Value::as_str)
+        .is_some_and(|e| !e.is_empty())
+    {
+        return None;
+    }
+    let mut tools: Vec<String> = Vec::new();
+    for t in lines(r.get("primary_tool_slugs"))
+        .into_iter()
+        .chain(lines(r.get("related_tool_slugs")))
+    {
+        if !tools.contains(&t) {
+            tools.push(t);
+        }
+    }
+    let hit = SkillHit {
+        difficulty: r
+            .get("difficulty")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        steps: lines(r.get("recommended_plan_steps")),
+        pitfalls: lines(r.get("known_pitfalls")),
+        tools,
+    };
+    (hit != SkillHit::default()).then_some(hit)
 }
 
 /// Resolves only Composio's API host, and only to public addresses (security rule 10).
@@ -262,8 +354,141 @@ fn parse<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, ComposioError> {
     serde_json::from_value(v).map_err(|_| ComposioError::Malformed)
 }
 
+#[derive(Deserialize)]
+struct TriggerTypeWire {
+    slug: String,
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    config: Value,
+}
+
+#[derive(Deserialize)]
+struct SubscriptionWire {
+    id: String,
+    webhook_url: String,
+}
+
 #[async_trait]
 impl ComposioApi for ComposioHttp {
+    async fn trigger_types(&self, app: &App) -> Result<Vec<TriggerType>, ComposioError> {
+        let mut out = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let mut q = vec![("toolkit_slugs", app.as_str()), ("limit", "50")];
+            if let Some(c) = cursor.as_deref() {
+                q.push(("cursor", c));
+            }
+            let page: Page<TriggerTypeWire> = parse(self.get("/triggers_types", &q).await?)?;
+            out.extend(page.items.into_iter().map(|t| TriggerType {
+                slug: t.slug,
+                name: t.name,
+                description: t.description,
+                config: t.config,
+            }));
+            match page.next_cursor.filter(|c| !c.is_empty()) {
+                Some(c) => cursor = Some(c),
+                None => break,
+            }
+        }
+        Ok(out)
+    }
+
+    async fn upsert_trigger(
+        &self,
+        slug: &str,
+        account: &str,
+        user_id: &str,
+        config: &Value,
+    ) -> Result<String, ComposioError> {
+        let body = json!({
+            "connected_account_id": account,
+            "user_id": user_id,
+            "trigger_config": config,
+        });
+        let v = self
+            .post(&format!("/trigger_instances/{slug}/upsert"), &body)
+            .await?;
+        v.get("trigger_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or(ComposioError::Malformed)
+    }
+
+    async fn set_trigger_enabled(&self, trigger: &str, enabled: bool) -> Result<(), ComposioError> {
+        let status = if enabled { "enable" } else { "disable" };
+        let req = self
+            .http
+            .patch(format!("{BASE}/trigger_instances/manage/{trigger}"))
+            .json(&json!({ "status": status }));
+        self.send(req).await.map(|_| ())
+    }
+
+    async fn delete_trigger(&self, trigger: &str) -> Result<(), ComposioError> {
+        let req = self
+            .http
+            .delete(format!("{BASE}/trigger_instances/manage/{trigger}"));
+        match self.send(req).await {
+            Ok(_) | Err(ComposioError::Status(404 | 409 | 410)) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn webhook_secret(&self, url: &str) -> Result<Option<String>, ComposioError> {
+        let page: Page<SubscriptionWire> = parse(
+            self.get("/webhook_subscriptions", &[("limit", "10")])
+                .await?,
+        )?;
+        let id = match page.items.as_slice() {
+            [] => {
+                let body = json!({
+                    "webhook_url": url,
+                    "enabled_events": WEBHOOK_EVENTS,
+                    "version": "V3",
+                });
+                let v = self.post("/webhook_subscriptions", &body).await?;
+                return Ok(v.get("secret").and_then(Value::as_str).map(str::to_owned));
+            }
+            [s] if s.webhook_url == url => s.id.clone(),
+            // The project's one subscription is someone else's: never repoint it.
+            _ => return Ok(None),
+        };
+        let v = self
+            .get(&format!("/webhook_subscriptions/{id}"), &[])
+            .await?;
+        v.get("secret")
+            .and_then(Value::as_str)
+            .map(|s| Some(s.to_owned()))
+            .ok_or(ComposioError::Malformed)
+    }
+
+    async fn skills(
+        &self,
+        user_id: &str,
+        apps: &[App],
+        use_case: &str,
+    ) -> Result<Option<SkillHit>, ComposioError> {
+        let enable: Vec<&str> = apps.iter().map(App::as_str).collect();
+        let session = self
+            .post(
+                "/tool_router/session",
+                &json!({ "user_id": user_id, "toolkits": { "enable": enable } }),
+            )
+            .await?;
+        let id = session
+            .get("session_id")
+            .and_then(Value::as_str)
+            .ok_or(ComposioError::Malformed)?;
+        let found = self
+            .post(
+                &format!("/tool_router/session/{id}/search"),
+                &json!({ "queries": [{ "use_case": use_case }] }),
+            )
+            .await?;
+        Ok(skill_hit(&found))
+    }
+
     async fn toolkits(
         &self,
         search: Option<&str>,
@@ -459,6 +684,34 @@ mod tests {
         assert_eq!(t.tools_count, 42);
         assert!(t.connectable);
         assert_eq!(p.next_cursor.as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn a_skill_hit_reads_steps_pitfalls_and_tools_once() {
+        let v = json!({ "results": [{
+            "difficulty": "easy",
+            "recommended_plan_steps": ["Find the thread", {"step": 2}],
+            "known_pitfalls": ["Mind the quota"],
+            "primary_tool_slugs": ["GMAIL_FETCH_EMAILS"],
+            "related_tool_slugs": ["GMAIL_FETCH_EMAILS", "GMAIL_SEND_EMAIL"],
+        }]});
+        let h = skill_hit(&v).unwrap();
+        assert_eq!(
+            h.steps,
+            vec!["Find the thread".to_owned(), "{\"step\":2}".to_owned()]
+        );
+        assert_eq!(h.tools, vec!["GMAIL_FETCH_EMAILS", "GMAIL_SEND_EMAIL"]);
+        assert_eq!(h.difficulty.as_deref(), Some("easy"));
+    }
+
+    #[test]
+    fn an_empty_or_failed_search_finds_no_skill() {
+        assert_eq!(skill_hit(&json!({ "results": [] })), None);
+        assert_eq!(
+            skill_hit(&json!({ "results": [{ "error": "nope" }] })),
+            None
+        );
+        assert_eq!(skill_hit(&json!({ "results": [{}] })), None);
     }
 
     #[test]

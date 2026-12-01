@@ -103,7 +103,7 @@ export function SlackSection() {
 			{slack === null ? (
 				<Quiet>Loading…</Quiet>
 			) : slack === "off" ? (
-				<Quiet>Slack isn't set up for this workspace yet.</Quiet>
+				<Quiet>Slack isn't set up for Mandate yet.</Quiet>
 			) : slack === "failed" ? (
 				<Quiet>Slack couldn't be loaded. Try again in a moment.</Quiet>
 			) : (

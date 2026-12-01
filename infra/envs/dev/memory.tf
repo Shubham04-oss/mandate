@@ -28,9 +28,10 @@ resource "aws_iam_role_policy" "core_memory" {
         Resource = aws_bedrockagentcore_memory.main[0].arn
       },
       {
-        # The key only through AgentCore, in case it encrypts records with the caller's rights (spike 1).
+        # The key only through AgentCore, which encrypts records with the caller's rights: it checks
+        # the key with DescribeKey first, so without it every write is AccessDenied.
         Effect    = "Allow"
-        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey", "kms:DescribeKey"]
         Resource  = aws_kms_key.main.arn
         Condition = { StringEquals = { "kms:ViaService" = "bedrock-agentcore.${var.region}.amazonaws.com" } }
       },

@@ -28,7 +28,8 @@ use mandate::policy::Policy;
 use mandate::schedules::run::{StartError, WebRuns};
 use mandate::store::Store;
 use mandate::tools::browser::{BrowserBackend, Page, ReadPage, SubmitForm};
-use mandate::tools::{Catalog, ToolError};
+use mandate::tools::session::{self, Action, SessionBackend, SessionPage, Sessions, Started};
+use mandate::tools::{Catalog, Tool, ToolError};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -374,6 +375,31 @@ impl BrowserBackend for NoBrowser {
     }
 }
 
+#[async_trait]
+impl SessionBackend for NoBrowser {
+    async fn start(&self, _: Uuid) -> Result<Started, ToolError> {
+        Err(ToolError::Backend("unused".into()))
+    }
+    async fn visit(&self, _: &Started, _: &Url, _: &[String]) -> Result<SessionPage, ToolError> {
+        Err(ToolError::Backend("unused".into()))
+    }
+    async fn read(&self, _: &Started, _: &[String]) -> Result<SessionPage, ToolError> {
+        Err(ToolError::Backend("unused".into()))
+    }
+    async fn act(&self, _: &Started, _: &[Action], _: &[String]) -> Result<SessionPage, ToolError> {
+        Err(ToolError::Backend("unused".into()))
+    }
+    async fn stop(&self, _: &str) -> Result<(), ToolError> {
+        Err(ToolError::Backend("unused".into()))
+    }
+    async fn set_automation(&self, _: &str, _: bool) -> Result<(), ToolError> {
+        Err(ToolError::Backend("unused".into()))
+    }
+    async fn live_url(&self, _: &str) -> Result<String, ToolError> {
+        Err(ToolError::Backend("unused".into()))
+    }
+}
+
 fn key() -> SigningKey {
     SigningKey::from_bytes(&[9; 32])
 }
@@ -406,7 +432,8 @@ async fn seed(t: &TenantId) {
     .unwrap();
 }
 
-/// Blocks any text containing "SECRET"; fails every check when `broken`; panics once when `panic_once`.
+/// Blocks any text containing "SECRET", masks `ann@example.com` as `{EMAIL}`; fails every check
+/// when `broken`; panics once when `panic_once`.
 #[derive(Default)]
 struct FakeGuard {
     broken: bool,
@@ -426,6 +453,8 @@ impl Guard for FakeGuard {
         }
         Ok(if text.contains("SECRET") {
             Verdict::Block
+        } else if text.contains("ann@example.com") {
+            Verdict::Mask(text.replace("ann@example.com", "{EMAIL}"))
         } else {
             Verdict::Pass
         })
@@ -450,6 +479,16 @@ async fn harness_with(guard: FakeGuard) -> Harness {
     let store = common::app_store().await;
     let fake = Arc::new(FakeEve::default());
     let backend: Arc<dyn BrowserBackend> = Arc::new(NoBrowser);
+    let mut tools: Vec<Arc<dyn Tool>> = vec![
+        Arc::new(ReadPage::new(backend.clone(), vec!["docs.test".into()])),
+        Arc::new(SubmitForm::new(backend)),
+    ];
+    tools.extend(session::tools(Arc::new(Sessions {
+        store: store.clone(),
+        backend: Arc::new(NoBrowser),
+        read_hosts: vec!["docs.test".into()],
+        web_origin: "https://app.test".into(),
+    })));
     let app = Arc::new(AppState {
         store: store.clone(),
         policy: Policy::load(std::path::Path::new(concat!(
@@ -457,10 +496,7 @@ async fn harness_with(guard: FakeGuard) -> Harness {
             "/../policies"
         )))
         .unwrap(),
-        catalog: Catalog::new(vec![
-            Arc::new(ReadPage::new(backend.clone(), vec!["docs.test".into()])),
-            Arc::new(SubmitForm::new(backend)),
-        ]),
+        catalog: Catalog::new(tools),
         assertion_key: key().verifying_key(),
         assertion_signing_key: key(),
         workos: None,
@@ -1130,6 +1166,30 @@ async fn blocked_message_is_replaced_and_audited() {
     assert_eq!(
         *h.guard.seen.lock().unwrap(),
         vec!["Sure: SECRET-abc123".to_owned()]
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn masked_message_shows_only_the_masked_text_and_is_audited() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    turn(&h.fake, 0, "who wrote?", "Ann wrote from ann@example.com");
+    let id = start(&h, &t, "who wrote?").await;
+    h.settle(&t, &id).await;
+    let got = read_sse(&h.app(&t, "ann").await, &id, None, 3).await;
+    assert_eq!(
+        got[1].data,
+        json!({ "role": "assistant", "text": "Ann wrote from {EMAIL}" })
+    );
+    // The original is never stored, so no reconnect can replay it.
+    assert!(!stored_text(&h, &t).await.contains("ann@example.com"));
+    assert_eq!(guard_audit(&h, &t).await, vec![("masked".into(), None)]);
+    let withheld = outbox(&h.store, &t).await;
+    assert!(
+        !withheld.iter().any(|(k, _)| k == "message.withheld.v1"),
+        "{withheld:?}"
     );
 }
 
@@ -1809,6 +1869,115 @@ async fn a_tool_the_core_does_not_serve_is_not_shown() {
     assert_eq!(
         got.iter().map(|e| e.event.as_str()).collect::<Vec<_>>(),
         vec!["message", "done"]
+    );
+}
+
+/// A browser session as the session tools record it, seeded as the superuser.
+async fn browser_session(t: &TenantId, member: &str, conversation: Uuid) -> Uuid {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "insert into browser_sessions (tenant_id, id, agent, member, conversation, \
+         backend_session, page_target, hosts, state, expires_at) values ($1, $2, 'ann-op', $3, \
+         $4, 'be', 'target', array['docs.test'], 'open', now() + interval '30 minutes')",
+    )
+    .bind(t.as_str())
+    .bind(id)
+    .bind(member)
+    .bind(conversation)
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+    id
+}
+
+#[tokio::test]
+#[ignore]
+async fn browser_steps_name_their_session_only_for_its_opener() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let id = start(&h, &t, "hello").await;
+    let conversation = Uuid::parse_str(&id).unwrap();
+    let ann = browser_session(&t, "ann", conversation).await;
+    // Bob's, though in Ann's conversation, and Ann's from another one: neither is linked here.
+    let bobs = browser_session(&t, "bob", conversation).await;
+    let elsewhere = browser_session(&t, "ann", Uuid::new_v4()).await;
+    let call = |n: u32, tool: &str, input: Value| {
+        let call = format!("call_{n}");
+        fact_line(json!([
+            { "type": "call.requested", "data": { "callId": call,
+                "capability": { "kind": "tool", "name": format!("mandate__{tool}") }, "input": input } },
+            { "type": "call.settled", "data": { "callId": call, "outcome": "completed" } }
+        ]))
+    };
+    h.fake.push(fact_line(json!([
+        { "type": "turn.started", "data": { "turnId": "turn_0" } }
+    ])));
+    h.fake.push(call(
+        1,
+        "web.session.open",
+        json!({ "url": "https://docs.test/" }),
+    ));
+    h.fake
+        .push(call(2, "web.session.read", json!({ "session": ann })));
+    h.fake.push(call(
+        3,
+        "web.session.handoff",
+        json!({ "session": ann, "reason": "sign in" }),
+    ));
+    h.fake
+        .push(call(4, "web.session.read", json!({ "session": bobs })));
+    h.fake
+        .push(call(5, "web.session.read", json!({ "session": elsewhere })));
+    h.fake
+        .push(call(6, "web.session.close", json!({ "session": ann })));
+    h.fake.push(call(
+        7,
+        "web.read_page",
+        json!({ "url": "https://docs.test/" }),
+    ));
+    h.fake.push(fact_line(json!([
+        { "type": "turn.settled", "data": { "turnId": "turn_0", "outcome": "completed" } }
+    ])));
+    h.settle(&t, &id).await;
+    let got = read_sse(&h.app(&t, "ann").await, &id, None, 16).await;
+    let steps: Vec<(String, String, Option<String>)> = got
+        .iter()
+        .filter(|e| e.event == "tool")
+        .map(|e| {
+            (
+                e.data["name"].as_str().unwrap().to_owned(),
+                e.data["status"].as_str().unwrap().to_owned(),
+                e.data["session"].as_str().map(str::to_owned),
+            )
+        })
+        .collect();
+    let step = |tool: &str, status: &str, session: Option<Uuid>| {
+        (
+            tool.to_owned(),
+            status.to_owned(),
+            session.map(|s| s.to_string()),
+        )
+    };
+    assert_eq!(
+        steps,
+        vec![
+            // An open names its session only once it exists.
+            step("web.session.open", "requested", None),
+            step("web.session.open", "completed", Some(ann)),
+            step("web.session.read", "requested", Some(ann)),
+            step("web.session.read", "completed", Some(ann)),
+            step("web.session.handoff", "requested", Some(ann)),
+            step("web.session.handoff", "completed", Some(ann)),
+            step("web.session.read", "requested", None),
+            step("web.session.read", "completed", None),
+            step("web.session.read", "requested", None),
+            step("web.session.read", "completed", None),
+            step("web.session.close", "requested", None),
+            step("web.session.close", "completed", None),
+            step("web.read_page", "requested", None),
+            step("web.read_page", "completed", None),
+        ]
     );
 }
 

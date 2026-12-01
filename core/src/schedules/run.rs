@@ -113,7 +113,8 @@ pub fn message(title: &str, mode: crate::policy::RunMode, prompt: &str) -> Strin
     )
 }
 
-async fn fail(tx: &mut Tx, run: Uuid) -> Result<(), StoreError> {
+/// Marks a run failed, and fails its web conversation if eve never started it.
+pub async fn fail(tx: &mut Tx, run: Uuid) -> Result<(), StoreError> {
     sqlx::query(
         "update schedule_runs set outcome = 'failed', finished_at = coalesce(finished_at, now()) \
          where tenant_id = current_setting('mandate.tenant', true) and id = $1",

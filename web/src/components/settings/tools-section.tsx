@@ -7,6 +7,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { DirectoryPicker } from "#/components/app/directory-picker.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { AppsSection } from "#/components/settings/apps-section.tsx";
@@ -37,24 +38,25 @@ import { Skeleton } from "#/components/ui/skeleton.tsx";
 import {
 	ApiError,
 	api,
+	type DirectoryNode,
 	type Grant,
 	type GrantPrincipal,
 	type ToolAppDetail,
 } from "#/lib/api/index.ts";
+import { grantNames, nodeName } from "#/lib/directory.ts";
 import {
+	allowAll,
 	appGrants,
-	type Choice,
 	catalog,
 	type Directory,
 	expiresAt,
 	expiryChoices,
-	forTool,
-	grantChoices,
 	grantsAccess,
 	kindLabel,
-	principalKey,
+	knownNames,
 	principalName,
-	searchChoices,
+	revokeAll,
+	toolRows,
 	toolTitle,
 } from "#/lib/grants.ts";
 import { scrollBehavior } from "#/lib/preferences.ts";
@@ -74,16 +76,16 @@ type Subject = {
 	note: string;
 	/** For an app: the whole app first, then each action. */
 	options?: { id: string; title: string }[];
+	/** For one of our tiles: every tool id one Allow grants. */
+	tools?: readonly string[];
 };
 
 const toolSubject = (tool: Tool): Subject => ({
 	id: tool.id,
 	title: tool.title,
 	verb: tool.title.toLowerCase(),
-	note:
-		tool.id === "web.submit_form"
-			? "It still asks first each time."
-			: "Pages off your allowed sites still ask first.",
+	note: tool.note,
+	tools: tool.tools,
 });
 
 const appSubject = (d: ToolAppDetail): Subject => ({
@@ -101,22 +103,21 @@ const appSubject = (d: ToolAppDetail): Subject => ({
 const covers = (s: Subject, tool: string) =>
 	s.options?.find((o) => o.id === tool)?.title ?? toolTitle(tool);
 
-type Loaded = { grants: Grant[]; names: Directory; choices: Choice[] };
+type Loaded = { grants: Grant[]; names: Directory };
 
-// ponytail: people come from the first page of /v1/org/members, and agents from /v1/agents, which
-// lists only the agents the admin may use; noted for the lead.
+// Who to allow comes from the directory search; who a grant is for, from the lists or by id.
 async function load(): Promise<Loaded> {
-	const [grants, members, teams, agents] = await Promise.all([
+	const [grants, teams, agents] = await Promise.all([
 		api.grants.list(),
-		api.org.members(),
 		api.org.teams(),
 		api.agents(),
 	]);
-	const choices = grantChoices(members.items, teams.items, agents.items);
-	const names: Directory = new Map(
-		choices.map((c) => [principalKey(c.principal), c.name]),
+	const names = await grantNames(
+		grants.items,
+		knownNames(teams.items, agents.items),
+		api.directory.byId,
 	);
-	return { grants: grants.items, names, choices };
+	return { grants: grants.items, names };
 }
 
 const message = (e: unknown) =>
@@ -200,7 +201,7 @@ export function ToolsSection() {
 								// choosing a card brings who may use it into view
 								scrollOnMount={picked}
 								tool={chosen}
-								grants={forTool(data.grants, chosen.id)}
+								rows={toolRows(data.grants, chosen.tools)}
 								data={data}
 								onChanged={refresh}
 							/>
@@ -211,7 +212,7 @@ export function ToolsSection() {
 						whoCanUse={(d) => (
 							<AppGrants
 								subject={appSubject(d)}
-								grants={appGrants(data.grants, d.app.slug)}
+								rows={appGrants(data.grants, d.app.slug).map((g) => [g])}
 								data={data}
 								onChanged={refresh}
 							/>
@@ -268,8 +269,8 @@ function Catalog({
 				</h4>
 				<ul className={grid}>
 					{catalog.map((tool) => {
-						const live = forTool(grants, tool.id).filter(
-							(g) => g.state === "active",
+						const live = toolRows(grants, tool.tools).filter(
+							(r) => r[0].state === "active",
 						).length;
 						const on = tool.id === chosen;
 						return (
@@ -287,9 +288,7 @@ function Catalog({
 												{tool.title}
 											</span>
 											<span className="text-[11.5px] text-muted-foreground">
-												{tool.tone === "read"
-													? "Reads as you"
-													: "Always asks first"}
+												{tool.meta}
 											</span>
 										</span>
 									</span>
@@ -328,13 +327,13 @@ function NotAdmin({ org }: { org: string }) {
 
 function ToolCard({
 	tool,
-	grants,
+	rows,
 	data,
 	onChanged,
 	scrollOnMount = false,
 }: {
 	tool: Tool;
-	grants: Grant[];
+	rows: Grant[][];
 	data: Loaded;
 	onChanged: () => Promise<void>;
 	scrollOnMount?: boolean;
@@ -357,7 +356,7 @@ function ToolCard({
 		>
 			<GrantList
 				subject={toolSubject(tool)}
-				grants={grants}
+				rows={rows}
 				data={data}
 				onChanged={onChanged}
 				empty="No one yet, so no agent can use it."
@@ -385,12 +384,12 @@ function ToolCard({
 /** An app's grants inside its panel: to the whole app or to single actions. */
 function AppGrants({
 	subject,
-	grants,
+	rows,
 	data,
 	onChanged,
 }: {
 	subject: Subject;
-	grants: Grant[];
+	rows: Grant[][];
 	data: Loaded;
 	onChanged: () => Promise<void>;
 }) {
@@ -398,7 +397,7 @@ function AppGrants({
 		<div className="-mx-4 -mb-4 mt-3">
 			<GrantList
 				subject={subject}
-				grants={grants}
+				rows={rows}
 				data={data}
 				onChanged={onChanged}
 				empty="No grants yet."
@@ -414,17 +413,20 @@ function AppGrants({
 	);
 }
 
-/** Who may use a subject: its grant rows, and the dialogs that allow and remove them. */
+/**
+ * Who may use a subject: its grant rows, and the dialogs that allow and remove them. A row is one
+ * principal's grants, shown by its first and removed together.
+ */
 function GrantList({
 	subject,
-	grants,
+	rows,
 	data,
 	onChanged,
 	empty,
 	header,
 }: {
 	subject: Subject;
-	grants: Grant[];
+	rows: Grant[][];
 	data: Loaded;
 	onChanged: () => Promise<void>;
 	empty: string;
@@ -435,7 +437,7 @@ function GrantList({
 		prefill?: GrantPrincipal;
 		tool?: string;
 	} | null>(null);
-	const [removing, setRemoving] = useState<Grant | null>(null);
+	const [removing, setRemoving] = useState<Grant[] | null>(null);
 	const [removeError, setRemoveError] = useState<string | null>(null);
 	const [removeBusy, setRemoveBusy] = useState(false);
 
@@ -443,11 +445,16 @@ function GrantList({
 		if (!removing || removeBusy) return;
 		setRemoveBusy(true);
 		try {
-			await api.grants.revoke(removing.id);
+			await revokeAll(
+				api.grants,
+				removing.map((g) => g.id),
+			);
 			setRemoving(null);
 			await onChanged();
 		} catch (e) {
 			setRemoveError(message(e));
+			// Some of the row may be gone already; show what is left.
+			void onChanged();
 		} finally {
 			setRemoveBusy(false);
 		}
@@ -456,24 +463,24 @@ function GrantList({
 	return (
 		<>
 			{header(() => setAllowing({}))}
-			{grants.length === 0 ? (
+			{rows.length === 0 ? (
 				<p className="m-0 border-border border-t px-4 py-3.5 text-[12.5px] text-muted-foreground">
 					{empty}
 				</p>
 			) : (
 				<ul className="m-0 list-none p-0">
-					{grants.map((g) => (
+					{rows.map((row) => (
 						<GrantRow
-							key={g.id}
-							grant={g}
-							name={principalName(g.principal, data.names)}
+							key={row[0].id}
+							grant={row[0]}
+							name={principalName(row[0].principal, data.names)}
 							subject={subject}
 							onAllowAgain={() =>
-								setAllowing({ prefill: g.principal, tool: g.tool })
+								setAllowing({ prefill: row[0].principal, tool: row[0].tool })
 							}
 							onRemove={() => {
 								setRemoveError(null);
-								setRemoving(g);
+								setRemoving(row);
 							}}
 						/>
 					))}
@@ -485,7 +492,8 @@ function GrantList({
 					subject={subject}
 					prefill={allowing.prefill}
 					prefillTool={allowing.tool}
-					choices={data.choices}
+					names={data.names}
+					grants={data.grants}
 					onClose={() => setAllowing(null)}
 					onAllowed={async () => {
 						setAllowing(null);
@@ -504,7 +512,8 @@ function GrantList({
 					<AlertDialogHeader>
 						<AlertDialogTitle>
 							Remove{" "}
-							{removing ? principalName(removing.principal, data.names) : ""}?
+							{removing ? principalName(removing[0].principal, data.names) : ""}
+							?
 						</AlertDialogTitle>
 						<AlertDialogDescription>
 							Their agent stops being able to {subject.verb} at once. You can
@@ -606,7 +615,8 @@ function AllowDialog({
 	subject,
 	prefill,
 	prefillTool,
-	choices,
+	names,
+	grants,
 	onClose,
 	onAllowed,
 }: {
@@ -614,12 +624,16 @@ function AllowDialog({
 	prefill?: GrantPrincipal;
 	/** For an app: the option an earlier grant named. */
 	prefillTool?: string;
-	choices: Choice[];
+	/** Who the grants are for, to name the prefilled one. */
+	names: Directory;
+	/** The grants already there, so a multi-tool tile renews them to one end date. */
+	grants: Grant[];
 	onClose: () => void;
 	onAllowed: () => Promise<void>;
 }) {
-	const [query, setQuery] = useState("");
-	const [picked, setPicked] = useState(prefill ? principalKey(prefill) : "");
+	const [who, setWho] = useState<DirectoryNode | null>(
+		prefill ? { ...prefill, name: principalName(prefill, names) } : null,
+	);
 	const [what, setWhat] = useState(prefillTool ?? subject.id);
 	const [whatQuery, setWhatQuery] = useState("");
 	const whatShown = (subject.options ?? []).filter(
@@ -633,7 +647,6 @@ function AllowDialog({
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 
-	const shown = searchChoices(choices, query, picked);
 	const until = new Date(expiresAt(Number(days))).toLocaleDateString([], {
 		weekday: "short",
 		day: "numeric",
@@ -642,29 +655,32 @@ function AllowDialog({
 
 	const submit = async (e: FormEvent) => {
 		e.preventDefault();
-		const choice = choices.find((c) => principalKey(c.principal) === picked);
-		if (!choice) {
+		if (!who) {
 			setError("Choose who to allow.");
 			return;
 		}
 		setBusy(true);
 		setError(null);
 		try {
-			await api.grants.create({
-				principal: choice.principal,
-				tool: what,
-				// ponytail: both v1 tools are external or plain reads, which the policy never runs
-				// unattended, so a standing grant would change nothing; noted for the lead.
-				standing: false,
-				expires_at: expiresAt(Number(days)),
-				...(reason.trim() ? { reason: reason.trim() } : {}),
-			});
+			await allowAll(
+				api.grants,
+				subject.tools ?? [what],
+				{
+					principal: { kind: who.kind, id: who.id },
+					// ponytail: our tiles' tools are external, plain reads, or ride on web.session.open,
+					// so a standing grant would change nothing; noted for the lead.
+					standing: false,
+					expires_at: expiresAt(Number(days)),
+					...(reason.trim() ? { reason: reason.trim() } : {}),
+				},
+				grants,
+			);
 			await onAllowed();
 		} catch (err) {
 			setBusy(false);
 			setError(
 				err instanceof ApiError && err.code === "conflict"
-					? `${choice.name} can already ${subject.verb}.`
+					? `${nodeName(who)} can already ${subject.verb}.`
 					: message(err),
 			);
 		}
@@ -691,49 +707,13 @@ function AllowDialog({
 						onSubmit={submit}
 						className="flex flex-col gap-5"
 					>
-						<div className="flex flex-col gap-2">
-							<label
-								htmlFor="grant-who"
-								className="font-semibold text-[12.5px]"
-							>
-								Who
-							</label>
-							<Input
-								id="grant-who"
-								placeholder="Search people, teams and agents"
-								value={query}
-								onChange={(e) => setQuery(e.target.value)}
-								className="h-10"
-							/>
-							<RadioGroup
-								aria-label="Who"
-								value={picked}
-								onValueChange={(v) => setPicked(String(v))}
-								className="max-h-44 gap-0.5 overflow-y-auto rounded-[14px] p-1 shadow-[inset_0_0_0_1px_var(--border-quiet)]"
-							>
-								{shown.length === 0 ? (
-									<p className="m-0 px-2.5 py-2 text-[12.5px] text-muted-foreground">
-										No one matches.
-									</p>
-								) : null}
-								{shown.map((c) => {
-									const key = principalKey(c.principal);
-									return (
-										// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
-										<label
-											key={key}
-											className="flex cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-[13px] hover:bg-hover has-data-checked:bg-hover"
-										>
-											<RadioGroupItem value={key} />
-											<span className="min-w-0 flex-1 truncate">{c.name}</span>
-											<span className="text-[11.5px] text-muted-foreground">
-												{kindLabel[c.principal.kind]}
-											</span>
-										</label>
-									);
-								})}
-							</RadioGroup>
-						</div>
+						<DirectoryPicker
+							id="grant-who"
+							label="Who"
+							placeholder="Search people, teams and agents"
+							value={who}
+							onChange={setWho}
+						/>
 
 						{subject.options ? (
 							<div className="flex flex-col gap-2">
