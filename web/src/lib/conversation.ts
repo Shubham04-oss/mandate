@@ -233,8 +233,17 @@ export function browserLinks(steps: Step[]): Map<string, BrowserLink> {
 	return out;
 }
 
-/** What your agent is doing right now: its latest open step, or thinking between steps. */
-export function thinkingLabel(steps: Pick<Step, "tool" | "status">[]): string {
+// Thinking longer than this, the thinking line says how long the turn has run.
+const STILL_WORKING_MS = 10_000;
+
+/**
+ * What your agent is doing right now: its latest open step, or thinking between steps. Given how
+ * long the turn has run (`ms`), thinking past about 10 s says so, so a slow agent doesn't look stuck.
+ */
+export function thinkingLabel(
+	steps: Pick<Step, "tool" | "status">[],
+	ms = 0,
+): string {
 	const step =
 		steps[
 			lastIndex(
@@ -242,7 +251,32 @@ export function thinkingLabel(steps: Pick<Step, "tool" | "status">[]): string {
 				(s) => s.status === "requested" || s.status === "running",
 			)
 		];
-	return step ? stepLabel(step) : "Thinking";
+	if (step) return stepLabel(step);
+	return ms >= STILL_WORKING_MS ? `Still working, ${elapsed(ms)}` : "Thinking";
+}
+
+/**
+ * When the turn under way began, in ms. A first turn began with the chat. The core sends no time
+ * for a later one, so it counts from when it was first seen (`seenAt`), or the list's last update.
+ * ponytail: a later turn that was already running when the page opened reads shorter than it is.
+ */
+export function turnStart(
+	c: Pick<Conversation, "created_at" | "updated_at">,
+	yourMessages: number,
+	seenAt?: number,
+): number {
+	if (yourMessages <= 1) return Date.parse(c.created_at);
+	return seenAt ?? Date.parse(c.updated_at);
+}
+
+/** "42 s", "3 min", "1 h 5 min". */
+export function elapsed(ms: number): string {
+	const s = Math.max(0, Math.floor(ms / 1000));
+	if (s < 60) return `${s} s`;
+	const m = Math.floor(s / 60);
+	if (m < 60) return `${m} min`;
+	const h = Math.floor(m / 60);
+	return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
 }
 
 /**

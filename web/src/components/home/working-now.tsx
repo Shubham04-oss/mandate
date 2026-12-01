@@ -1,15 +1,16 @@
 import { Link } from "@tanstack/react-router";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useNow, useTurnStart } from "#/components/agent/thinking.tsx";
 import { RowItem } from "#/components/app/row-item.tsx";
 import type { Conversation } from "#/lib/api/index.ts";
-import { applyEvent, emptyView, shownState } from "#/lib/conversation.ts";
-import { type Listening, listen } from "#/lib/conversation-stream.ts";
 import {
+	applyEvent,
 	elapsed,
-	stepWords,
-	turnStart,
-	workingCandidates,
-} from "./briefing.ts";
+	emptyView,
+	shownState,
+} from "#/lib/conversation.ts";
+import { type Listening, listen } from "#/lib/conversation-stream.ts";
+import { stepWords, unwatchedRunning, workingCandidates } from "./briefing.ts";
 import { CardNote, cardLink, HomeCard } from "./home-card.tsx";
 
 const running = (state: Conversation["state"]) =>
@@ -18,7 +19,8 @@ const running = (state: Conversation["state"]) =>
 /**
  * Your chats that are running, with your agent's current step and how long the turn has taken.
  * Each one listens to the chat's own event stream, so it agrees with the chat page; the list only
- * says which chats to listen to. `conversations` is null when the list didn't load.
+ * says which chats to listen to. Running chats past those still show, as the list says they stand.
+ * `conversations` is null when the list didn't load.
  */
 export function WorkingNow({
 	conversations,
@@ -29,6 +31,7 @@ export function WorkingNow({
 	agent: string;
 }) {
 	const candidates = workingCandidates(conversations ?? []);
+	const unwatched = unwatchedRunning(conversations ?? [], candidates);
 	// what each chat's stream says, once it has said it
 	const [live, setLive] = useState<Record<string, boolean>>({});
 	const report = useCallback(
@@ -36,12 +39,14 @@ export function WorkingNow({
 			setLive((prev) => (prev[id] === on ? prev : { ...prev, [id]: on })),
 		[],
 	);
-	const shown = candidates.filter((c) => live[c.id] ?? running(c.state));
+	const shown =
+		candidates.filter((c) => live[c.id] ?? running(c.state)).length +
+		unwatched.length;
 	return (
 		<HomeCard
 			id="working-h"
 			title="Working now"
-			count={shown.length}
+			count={shown}
 			more={
 				<Link to="/agent/chats" className={cardLink}>
 					All chats
@@ -52,7 +57,7 @@ export function WorkingNow({
 				<CardNote alert>
 					Your chats didn't load. It tries again in a moment.
 				</CardNote>
-			) : shown.length === 0 ? (
+			) : shown === 0 ? (
 				<CardNote>
 					Nothing is running. Ask your agent, and it shows here.
 				</CardNote>
@@ -66,6 +71,9 @@ export function WorkingNow({
 						agent={agent}
 						onLive={report}
 					/>
+				))}
+				{unwatched.map((c) => (
+					<ListedRow key={c.id} conversation={c} agent={agent} />
 				))}
 			</ul>
 		</HomeCard>
@@ -119,18 +127,9 @@ function WorkingRow({
 	const on = running(state);
 	useEffect(() => onLive(c.id, on), [c.id, on, onLive]);
 
-	// When a turn began: the first one seen was under way when Home opened, a later one starts now.
-	const yours = view.lines.filter((l) => l.kind === "you");
-	const turn = yours.at(-1)?.key ?? "";
-	const seen = useRef<{ turn: string; at: number } | null>(null);
-	if (settled && seen.current?.turn !== turn)
-		seen.current = {
-			turn,
-			at: seen.current === null ? Date.parse(c.updated_at) : Date.now(),
-		};
+	const start = useTurnStart(c, view.lines, settled);
 	const now = useNow(on);
 	if (!on) return null;
-	const start = turnStart(c, yours.length, seen.current?.at);
 	return (
 		<li>
 			<RowItem
@@ -147,14 +146,29 @@ function WorkingRow({
 	);
 }
 
-/** The time now, ticking each second while `on`. */
-function useNow(on: boolean): number {
-	const [now, setNow] = useState(Date.now);
-	useEffect(() => {
-		if (!on) return;
-		setNow(Date.now());
-		const t = setInterval(() => setNow(Date.now()), 1000);
-		return () => clearInterval(t);
-	}, [on]);
-	return now;
+/**
+ * A running chat past the streams Home holds: its state as the list last said, refreshed with it.
+ * ponytail: no stream, so no step and no time; the list doesn't say when a later turn began.
+ */
+function ListedRow({
+	conversation: c,
+	agent,
+}: {
+	conversation: Conversation;
+	agent: string;
+}) {
+	return (
+		<li>
+			<RowItem
+				row={{
+					id: c.id,
+					kind: c.state,
+					title: c.title,
+					detail: `${agent} · ${stepWords(c.state, [])}`,
+					when: "",
+					conversationId: c.id,
+				}}
+			/>
+		</li>
+	);
 }

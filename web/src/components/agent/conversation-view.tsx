@@ -15,7 +15,7 @@ import {
 } from "#/components/agent/continue-here.tsx";
 import { DocumentCard } from "#/components/agent/document-card.tsx";
 import { StateMark } from "#/components/agent/marks.tsx";
-import { Thinking } from "#/components/agent/thinking.tsx";
+import { Thinking, useTurnStart } from "#/components/agent/thinking.tsx";
 import { TitleField } from "#/components/agent/title-field.tsx";
 import { useStartConversation } from "#/components/agent/use-start-conversation.ts";
 import {
@@ -74,7 +74,6 @@ import {
 	replyEnded,
 	seenLive,
 	shownState,
-	thinkingLabel,
 	turnGoing,
 } from "#/lib/conversation.ts";
 import { type Listening, listen } from "#/lib/conversation-stream.ts";
@@ -149,6 +148,7 @@ export function ConversationView({
 		return () => clearTimeout(t);
 	}, [view]);
 	const isLive = (key: string) => seenLive(live.current, key, settled.current);
+	const turnBegan = useTurnStart(conversation, view.lines, settled.current);
 	// the core's log in the AI SDK's shape, which the chat's elements render
 	const messages = toMessages(view);
 	const approvals = approvalsById(view.steps);
@@ -228,7 +228,7 @@ export function ConversationView({
 							browser={browser}
 						/>
 						{state === "working" ? (
-							<Thinking label={thinkingLabel(view.steps)} />
+							<Thinking steps={view.steps} since={turnBegan} />
 						) : null}
 						{state === "expired" ? (
 							<p className="m-0 text-muted-foreground text-ui">

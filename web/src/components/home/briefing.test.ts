@@ -2,13 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Activity, Agent, Conversation } from "#/lib/api/index.ts";
 import {
 	awaySummary,
-	elapsed,
 	greeting,
 	inScope,
 	orgWaiting,
 	stepWords,
 	todayCounts,
-	turnStart,
+	unwatchedRunning,
 	workingCandidates,
 } from "./briefing.ts";
 
@@ -254,6 +253,24 @@ describe("Working now's chats", () => {
 			"just-now",
 		]);
 	});
+
+	it("still lists running chats past the ones it listens to, newest first, never an archived one", () => {
+		const list = [
+			chat("w1", { state: "working", updated_at: at(11, 50) }),
+			chat("w2", { state: "working", updated_at: at(11, 51) }),
+			chat("w3", { state: "waiting", updated_at: at(11, 52) }),
+			chat("w4", { state: "working", updated_at: at(11, 40) }),
+			chat("w5", { state: "working", updated_at: at(11, 45) }),
+			chat("idle", { updated_at: at(11, 59) }),
+			chat("archived", { state: "working", archived: true }),
+		];
+		const watched = workingCandidates(list, noon.getTime());
+		expect(watched.map((c) => c.id)).toEqual(["w3", "w2", "w1"]);
+		expect(unwatchedRunning(list, watched).map((c) => c.id)).toEqual([
+			"w5",
+			"w4",
+		]);
+	});
 });
 
 describe("a running chat's line", () => {
@@ -265,22 +282,5 @@ describe("a running chat's line", () => {
 		expect(
 			stepWords("waiting", [{ tool: "web.submit_form", status: "requested" }]),
 		).toBe("Waiting for your OK");
-	});
-
-	it("times a first turn from the chat's start, and a later one from when it was first seen", () => {
-		const c = { created_at: at(11, 50), updated_at: at(11, 58) };
-		expect(turnStart(c, 1)).toBe(Date.parse(at(11, 50)));
-		expect(turnStart(c, 3)).toBe(Date.parse(at(11, 58)));
-		expect(turnStart(c, 3, Date.parse(at(11, 59)))).toBe(
-			Date.parse(at(11, 59)),
-		);
-	});
-
-	it("reads its time in seconds, then minutes, then hours", () => {
-		expect(elapsed(-5_000)).toBe("0 s");
-		expect(elapsed(42_000)).toBe("42 s");
-		expect(elapsed(3 * 60_000 + 10_000)).toBe("3 min");
-		expect(elapsed(60 * 60_000)).toBe("1 h");
-		expect(elapsed(65 * 60_000)).toBe("1 h 5 min");
 	});
 });

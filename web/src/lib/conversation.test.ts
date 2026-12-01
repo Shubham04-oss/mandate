@@ -16,6 +16,7 @@ import {
 	continuedFrom,
 	continueError,
 	continueReason,
+	elapsed,
 	emptyView,
 	readChatsSearch,
 	renamedTitle,
@@ -26,6 +27,7 @@ import {
 	thinkingLabel,
 	toolTitle,
 	turnGoing,
+	turnStart,
 } from "./conversation.ts";
 
 const approval = {
@@ -201,6 +203,35 @@ describe("thinkingLabel", () => {
 				{ tool: "web.submit_form", status: "requested" },
 			]),
 		).toBe("Submitting a form");
+	});
+
+	it("says how long the turn has run once it has thought for about 10 s", () => {
+		expect(thinkingLabel([], 9_999)).toBe("Thinking");
+		expect(thinkingLabel([], 12_000)).toBe("Still working, 12 s");
+		expect(thinkingLabel([], 75_000)).toBe("Still working, 1 min");
+		// a step under way says what it is doing, however long the turn has run
+		expect(
+			thinkingLabel([{ tool: "web.read_page", status: "running" }], 30_000),
+		).toBe("Reading a web page");
+	});
+});
+
+describe("a turn's time", () => {
+	const at = (mm: number) => new Date(2026, 11, 1, 11, mm).toISOString();
+
+	it("times a first turn from the chat's start, and a later one from when it was first seen", () => {
+		const c = { created_at: at(50), updated_at: at(58) };
+		expect(turnStart(c, 1)).toBe(Date.parse(at(50)));
+		expect(turnStart(c, 3)).toBe(Date.parse(at(58)));
+		expect(turnStart(c, 3, Date.parse(at(59)))).toBe(Date.parse(at(59)));
+	});
+
+	it("reads in seconds, then minutes, then hours", () => {
+		expect(elapsed(-5_000)).toBe("0 s");
+		expect(elapsed(42_000)).toBe("42 s");
+		expect(elapsed(3 * 60_000 + 10_000)).toBe("3 min");
+		expect(elapsed(60 * 60_000)).toBe("1 h");
+		expect(elapsed(65 * 60_000)).toBe("1 h 5 min");
 	});
 });
 

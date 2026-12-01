@@ -238,6 +238,28 @@ describe("Working now", () => {
 		expect(text()).toContain("Nothing is running");
 	});
 
+	it("lists every running chat, past the three whose streams it holds", async () => {
+		show(
+			createElement(WorkingNow, {
+				conversations: ["e", "f", "g", "h"].map((id, i) =>
+					chat(id, { state: "working", updated_at: at(-1 - i) }),
+				),
+				agent: "Atlas",
+			}),
+		);
+		await settle();
+		// the core allows five streams a person, so Home holds three
+		expect(streams.size).toBe(3);
+		for (const id of ["e", "f", "g", "h"])
+			expect(text()).toContain(`Chat ${id}`);
+		expect(host.querySelector("h2 + span")?.textContent).toBe("4");
+		expect(text()).not.toContain("Nothing is running");
+		// the fourth goes by the list, which can't say its step or when its turn began
+		expect(host.querySelectorAll("li")[3]?.textContent).toContain(
+			"Atlas · Thinking",
+		);
+	});
+
 	it("says waiting for your OK while it holds on an ask", async () => {
 		show(
 			createElement(WorkingNow, {
