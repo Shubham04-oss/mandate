@@ -222,8 +222,14 @@ fn cors(web_origin: &str) -> CorsLayer {
         .expose_headers([header::RETRY_AFTER])
 }
 
-/// Every `/v1` route of the web API, with its CSRF, CORS and body-size layers.
+/// Every `/v1` route of the web API, with its CSRF, CORS and body-size layers. A path nothing
+/// mounts (the channel routes while channels are off) answers the API's 404 with its CORS headers,
+/// so the web app reads a 404 rather than a failed request.
 pub fn router(state: Arc<ApiState>) -> Router {
+    // A custom fallback outlasts the default one of every router merged after this one.
+    let not_found = Router::new()
+        .fallback(|| async { ApiError::not_found() })
+        .layer(cors(&state.web_origin));
     let routes = Router::new()
         .merge(auth::routes(&state))
         .merge(approvals::routes())
@@ -235,7 +241,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .merge(directory::routes())
         .merge(teams::routes())
         .merge(invites::routes());
-    with_routes(routes, state)
+    with_routes(routes, state).fallback_service(not_found)
 }
 
 /// `routes` behind the API's layers; the layers cover only routes added before this call.
