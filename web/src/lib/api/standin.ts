@@ -931,7 +931,16 @@ const grants: Grant[] = [
 		reason: null,
 	},
 ];
-const catalog = ["web.read_page", "web.submit_form"];
+// The core's grantable tools, as in grants.ts's catalog ("Use a browser" is the five session tools).
+const catalog = [
+	"web.read_page",
+	"web.submit_form",
+	"web.session.open",
+	"web.session.read",
+	"web.session.act",
+	"web.session.handoff",
+	"web.session.close",
+];
 const principalExists = (kind: unknown, id: unknown) =>
 	(kind === "member" && people.some((p) => p.id === id)) ||
 	(kind === "team" && teamRows.some((t) => t.id === id)) ||

@@ -1312,3 +1312,28 @@ async fn the_web_origin_may_preflight_a_removal() {
     let allowed = h["access-control-allow-methods"].to_str().unwrap();
     assert!(allowed.contains("DELETE"), "{allowed}");
 }
+
+/// With channels off nothing mounts `/v1/channels`, and Settings says Slack isn't set up only if
+/// the browser can read the 404: without CORS headers it sees a failed request (ORY-135).
+#[tokio::test]
+#[ignore]
+async fn an_unmounted_route_answers_a_404_the_web_can_read() {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let s = app_store().await;
+    // As `serve` builds it: a router merged after the API's (eve's registry) brings axum's default
+    // fallback, which has no CORS layer.
+    let router = mandate::api::router(state(s))
+        .merge(axum::Router::new().route("/registry", axum::routing::post(|| async {})));
+    let req = http::Request::builder()
+        .uri("/v1/channels")
+        .header(http::header::ORIGIN, WEB)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let res = router.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert_eq!(res.headers()["access-control-allow-origin"], WEB);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["error"]["code"], "not_found", "{v}");
+}

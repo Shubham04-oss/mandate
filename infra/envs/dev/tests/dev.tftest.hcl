@@ -909,8 +909,16 @@ run "the_guardrail_blocks_credentials" {
   assert {
     condition = toset([
       for p in aws_bedrock_guardrail.main.sensitive_information_policy_config[0].pii_entities_config : p.type if p.action == "BLOCK"
-    ]) == toset(["AWS_ACCESS_KEY", "AWS_SECRET_KEY", "PASSWORD", "PIN", "CREDIT_DEBIT_CARD_NUMBER", "CREDIT_DEBIT_CARD_CVV", "US_BANK_ACCOUNT_NUMBER", "INTERNATIONAL_BANK_ACCOUNT_NUMBER"])
-    error_message = "credentials and payment secrets are blocked outright"
+    ]) == toset(["AWS_ACCESS_KEY", "AWS_SECRET_KEY", "CREDIT_DEBIT_CARD_NUMBER", "CREDIT_DEBIT_CARD_CVV", "US_BANK_ACCOUNT_NUMBER", "INTERNATIONAL_BANK_ACCOUNT_NUMBER"])
+    error_message = "keys and payment secrets are blocked outright"
+  }
+  assert {
+    condition = alltrue([
+      for t in ["PASSWORD", "PIN"] : contains([
+        for p in aws_bedrock_guardrail.main.sensitive_information_policy_config[0].pii_entities_config : p.type if p.action == "ANONYMIZE"
+      ], t)
+    ])
+    error_message = "passwords and PINs are masked, so a sign-in code doesn't withhold a whole reply"
   }
   assert {
     condition     = length(aws_bedrock_guardrail.main.topic_policy_config[0].topics_config) > 0
@@ -1980,7 +1988,7 @@ run "memory_is_one_encrypted_resource_only_the_core_reaches" {
       },
       {
         Effect    = "Allow"
-        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey", "kms:DescribeKey"]
         Resource  = aws_kms_key.main.arn
         Condition = { StringEquals = { "kms:ViaService" = "bedrock-agentcore.ap-south-1.amazonaws.com" } }
       },

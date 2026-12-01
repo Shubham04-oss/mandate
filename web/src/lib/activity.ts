@@ -1,4 +1,5 @@
 import type { Activity, Approval } from "#/lib/api/index.ts";
+import { actionWords, composioApp } from "#/lib/grants.ts";
 import { type Clock, formatWhen } from "#/lib/preferences.ts";
 import { lower, toolWords } from "#/lib/tool-words.ts";
 
@@ -27,6 +28,16 @@ const phrases: Record<
 	},
 };
 
+/**
+ * A Composio action by its app and action, e.g. "Gmail: Send email".
+ * ponytail: the app's slug, capitalised, stands in for its name; these pages don't load the apps.
+ */
+function composioTitle(tool: string): string | null {
+	const app = composioApp(tool);
+	if (!app || tool === `composio.${app}`) return null;
+	return `${app[0].toUpperCase()}${app.slice(1)}: ${actionWords(tool)}`;
+}
+
 const phrase = (tool: string) => {
 	const w = toolWords[tool];
 	if (phrases[tool]) return phrases[tool];
@@ -37,11 +48,13 @@ const phrase = (tool: string) => {
 			asked: `asked to ${lower(w.title)}`,
 			wants: w.title,
 		};
+	const app = composioTitle(tool);
+	const name = app ?? tool;
 	return {
-		did: `used ${tool}`,
-		tried: `tried to use ${tool}`,
-		asked: `asked to use ${tool}`,
-		wants: `Use ${tool}`,
+		did: `used ${name}`,
+		tried: `tried to use ${name}`,
+		asked: `asked to use ${name}`,
+		wants: app ?? `Use ${tool}`,
 	};
 };
 
@@ -96,6 +109,19 @@ function baseRow(a: Activity, clock: Clock, now: Date): ActivityRow {
 	const name = agentName(a.agent);
 	// the time today, the date before that, as Activity shows it
 	const when = formatWhen(a.at, clock, now);
+	// The output guard held a reply back (core/src/guard.rs): not a tool the agent tried.
+	if (a.tool === "guard.output") {
+		return {
+			id: a.id,
+			kind: "refused",
+			title:
+				a.reason === "guard_error"
+					? "A reply was withheld: the safety check didn't answer"
+					: "A reply was withheld by the safety check",
+			detail: `From ${name} to ${a.member.name}`,
+			when,
+		};
+	}
 	if (a.decision === "refuse") {
 		return {
 			id: a.id,

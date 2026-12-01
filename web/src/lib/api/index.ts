@@ -238,7 +238,13 @@ export type ToolStatus =
 /** One event of a conversation's stream; `id` is its place in the log, counting from 1. */
 export type ConversationEvent = { id: number } & (
 	| { kind: "message"; role: "user" | "assistant"; text: string }
-	| { kind: "tool"; name: string; status: ToolStatus }
+	| {
+			kind: "tool";
+			name: string;
+			status: ToolStatus;
+			/** The browser session a `web.session.*` step drove, sent only to the person who opened it. */
+			session?: string;
+	  }
 	| { kind: "approval_wait"; approval: Approval }
 	| { kind: "approval_done"; approval_id: string; state: ApprovalState }
 	| { kind: "error"; code: string; message: string }
