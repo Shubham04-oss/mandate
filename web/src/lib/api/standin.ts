@@ -2001,7 +2001,10 @@ const routes: [Method, RegExp, Handler][] = [
 					"taken",
 					"This number is already linked to someone else.",
 				);
-			channelOf(m[1]).linked = true;
+			Object.assign(channelOf(m[1]), {
+				linked: true,
+				ending: link.phone.slice(-4),
+			});
 			return json(204);
 		},
 	],
@@ -2013,6 +2016,7 @@ const routes: [Method, RegExp, Handler][] = [
 			const c = channelOf(m[1]);
 			if (!c.linked) return fail(404, "not_found", "Not found.");
 			c.linked = false;
+			delete c.ending;
 			keepSlack();
 			return json(204);
 		},
@@ -2035,6 +2039,7 @@ const routes: [Method, RegExp, Handler][] = [
 							kind: channels[i].kind,
 							enabled: false,
 							linked: channels[i].linked,
+							ending: channels[i].ending,
 						};
 			keepSlack();
 			return json(204);

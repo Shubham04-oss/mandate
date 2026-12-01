@@ -162,6 +162,7 @@ export function PhoneSection() {
 										key={kind}
 										kind={kind}
 										linked={channel(kind).linked}
+										ending={channel(kind).ending}
 										onChanged={refresh}
 									/>
 								))}
@@ -188,10 +189,13 @@ type Step =
 function YourNumber({
 	kind,
 	linked,
+	ending,
 	onChanged,
 }: {
 	kind: PhoneKind;
 	linked: boolean;
+	/** The last four digits the core gives of your linked number. */
+	ending?: string;
 	onChanged: () => Promise<void>;
 }) {
 	const name = names[kind];
@@ -202,8 +206,6 @@ function YourNumber({
 	const [note, setNote] = useState<string | null>(null);
 	// the core serves no link for this channel here (SMS while it's halted, or no Twilio)
 	const [off, setOff] = useState(false);
-	// the core never says which number is linked, so only one linked on this visit shows its ending
-	const [ending, setEnding] = useState<string | null>(null);
 
 	const attempt = async (go: () => Promise<void>) => {
 		setBusy(true);
@@ -263,7 +265,6 @@ function YourNumber({
 			await api.channels.verifyPhone(kind, pending, code);
 			setStep({ at: "idle" });
 			setTyped("");
-			setEnding(phoneEnding(phone));
 			setNote(`Your ${name} number ending ${phoneEnding(phone)} is linked.`);
 			await onChanged();
 		});
@@ -277,7 +278,6 @@ function YourNumber({
 				// unlinked already, here or elsewhere: the refresh shows it
 				if (!(e instanceof ApiError && e.status === 404)) throw e;
 			}
-			setEnding(null);
 			await onChanged();
 		});
 

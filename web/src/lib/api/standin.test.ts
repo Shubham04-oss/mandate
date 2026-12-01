@@ -95,7 +95,12 @@ describe("stand-in phone links", () => {
 	const whatsapp = async () => {
 		const res = await standIn("GET", "/v1/channels");
 		const { channels } = (await res.json()) as {
-			channels: { kind: string; enabled: boolean; linked: boolean }[];
+			channels: {
+				kind: string;
+				enabled: boolean;
+				linked: boolean;
+				ending?: string;
+			}[];
 		};
 		return channels.find((c) => c.kind === "whatsapp");
 	};
@@ -134,12 +139,15 @@ describe("stand-in phone links", () => {
 		expect(sent.status).toBe(202);
 		expect((await verify(sent.body.pending, "123456")).status).toBe(204);
 		expect((await whatsapp())?.linked).toBe(true);
+		// as the core does, only the last four digits come back
+		expect((await whatsapp())?.ending).toBe("4567");
 		const unlinked = await standIn(
 			"DELETE",
 			"/v1/channels/identities/whatsapp",
 		);
 		expect(unlinked.status).toBe(204);
 		expect((await whatsapp())?.linked).toBe(false);
+		expect((await whatsapp())?.ending).toBeUndefined();
 	});
 
 	it("refuses a wrong code as the core does, and spends it after five", async () => {

@@ -346,22 +346,38 @@ fn admin(s: &Session) -> Result<(), ApiError> {
     }
 }
 
-/// `GET /v1/channels`: each kind, whether the org turned it on, and whether the caller linked it.
+/// The last four digits of an E.164 phone: all the web is ever told of a linked number.
+fn phone_ending(phone: &str) -> Option<&str> {
+    let digits = phone.strip_prefix('+')?;
+    let ok = digits.len() >= 4 && digits.bytes().all(|b| b.is_ascii_digit());
+    ok.then(|| &digits[digits.len() - 4..])
+}
+
+/// `GET /v1/channels`: each kind, whether the org turned it on, and whether the caller linked it
+/// (for a phone, with its last four digits).
 async fn list(State(api): State<Arc<ApiState>>, s: Session) -> Result<Json<Value>, ApiError> {
     let mut tx = api.store.begin(&s.tenant).await?;
     let mut out = vec![];
     for kind in KINDS {
         let inst = live_of_kind(&mut tx, &s.tenant, kind).await?;
-        let linked: bool = sqlx::query_scalar(
-            "select exists (select 1 from channel_identities \
-             where tenant_id = current_setting('mandate.tenant', true) and member = $1 and kind = $2)",
+        let linked: Option<String> = sqlx::query_scalar(
+            "select external_id from channel_identities \
+             where tenant_id = current_setting('mandate.tenant', true) and member = $1 and kind = $2",
         )
         .bind(s.member.as_str())
         .bind(kind.as_str())
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        let mut item =
-            json!({ "kind": kind.as_str(), "enabled": inst.is_some(), "linked": linked });
+        let mut item = json!({
+            "kind": kind.as_str(),
+            "enabled": inst.is_some(),
+            "linked": linked.is_some(),
+        });
+        if kind != ChannelKind::Slack
+            && let Some(ending) = linked.as_deref().and_then(phone_ending)
+        {
+            item["ending"] = json!(ending);
+        }
         if let Some(i) = inst {
             item["installation"] = json!({ "id": i.id, "agent": i.agent });
         }
@@ -816,4 +832,20 @@ async fn unlink_route(
     }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::phone_ending;
+
+    #[test]
+    fn a_phone_ending_is_its_last_four_digits_and_nothing_else_has_one() {
+        assert_eq!(phone_ending("+15551234567"), Some("4567"));
+        assert_eq!(phone_ending("+1234"), Some("1234"));
+        // Slack ids and anything not E.164 name no ending.
+        assert_eq!(phone_ending("T0123:U0456"), None);
+        assert_eq!(phone_ending("15551234567"), None);
+        assert_eq!(phone_ending("+123"), None);
+        assert_eq!(phone_ending("+1555123456a"), None);
+    }
 }
