@@ -42,19 +42,21 @@ import {
 	type ToolAppDetail,
 } from "#/lib/api/index.ts";
 import {
+	allowAll,
 	appGrants,
 	type Choice,
 	catalog,
 	type Directory,
 	expiresAt,
 	expiryChoices,
-	forTool,
 	grantChoices,
 	grantsAccess,
 	kindLabel,
 	principalKey,
 	principalName,
+	revokeAll,
 	searchChoices,
+	toolRows,
 	toolTitle,
 } from "#/lib/grants.ts";
 import { scrollBehavior } from "#/lib/preferences.ts";
@@ -74,16 +76,16 @@ type Subject = {
 	note: string;
 	/** For an app: the whole app first, then each action. */
 	options?: { id: string; title: string }[];
+	/** For one of our tiles: every tool id one Allow grants. */
+	tools?: readonly string[];
 };
 
 const toolSubject = (tool: Tool): Subject => ({
 	id: tool.id,
 	title: tool.title,
 	verb: tool.title.toLowerCase(),
-	note:
-		tool.id === "web.submit_form"
-			? "It still asks first each time."
-			: "Pages off your allowed sites still ask first.",
+	note: tool.note,
+	tools: tool.tools,
 });
 
 const appSubject = (d: ToolAppDetail): Subject => ({
@@ -200,7 +202,7 @@ export function ToolsSection() {
 								// choosing a card brings who may use it into view
 								scrollOnMount={picked}
 								tool={chosen}
-								grants={forTool(data.grants, chosen.id)}
+								rows={toolRows(data.grants, chosen.tools)}
 								data={data}
 								onChanged={refresh}
 							/>
@@ -211,7 +213,7 @@ export function ToolsSection() {
 						whoCanUse={(d) => (
 							<AppGrants
 								subject={appSubject(d)}
-								grants={appGrants(data.grants, d.app.slug)}
+								rows={appGrants(data.grants, d.app.slug).map((g) => [g])}
 								data={data}
 								onChanged={refresh}
 							/>
@@ -268,8 +270,8 @@ function Catalog({
 				</h4>
 				<ul className={grid}>
 					{catalog.map((tool) => {
-						const live = forTool(grants, tool.id).filter(
-							(g) => g.state === "active",
+						const live = toolRows(grants, tool.tools).filter(
+							(r) => r[0].state === "active",
 						).length;
 						const on = tool.id === chosen;
 						return (
@@ -287,9 +289,7 @@ function Catalog({
 												{tool.title}
 											</span>
 											<span className="text-[11.5px] text-muted-foreground">
-												{tool.tone === "read"
-													? "Reads as you"
-													: "Always asks first"}
+												{tool.meta}
 											</span>
 										</span>
 									</span>
@@ -328,13 +328,13 @@ function NotAdmin({ org }: { org: string }) {
 
 function ToolCard({
 	tool,
-	grants,
+	rows,
 	data,
 	onChanged,
 	scrollOnMount = false,
 }: {
 	tool: Tool;
-	grants: Grant[];
+	rows: Grant[][];
 	data: Loaded;
 	onChanged: () => Promise<void>;
 	scrollOnMount?: boolean;
@@ -357,7 +357,7 @@ function ToolCard({
 		>
 			<GrantList
 				subject={toolSubject(tool)}
-				grants={grants}
+				rows={rows}
 				data={data}
 				onChanged={onChanged}
 				empty="No one yet, so no agent can use it."
@@ -385,12 +385,12 @@ function ToolCard({
 /** An app's grants inside its panel: to the whole app or to single actions. */
 function AppGrants({
 	subject,
-	grants,
+	rows,
 	data,
 	onChanged,
 }: {
 	subject: Subject;
-	grants: Grant[];
+	rows: Grant[][];
 	data: Loaded;
 	onChanged: () => Promise<void>;
 }) {
@@ -398,7 +398,7 @@ function AppGrants({
 		<div className="-mx-4 -mb-4 mt-3">
 			<GrantList
 				subject={subject}
-				grants={grants}
+				rows={rows}
 				data={data}
 				onChanged={onChanged}
 				empty="No grants yet."
@@ -414,17 +414,20 @@ function AppGrants({
 	);
 }
 
-/** Who may use a subject: its grant rows, and the dialogs that allow and remove them. */
+/**
+ * Who may use a subject: its grant rows, and the dialogs that allow and remove them. A row is one
+ * principal's grants, shown by its first and removed together.
+ */
 function GrantList({
 	subject,
-	grants,
+	rows,
 	data,
 	onChanged,
 	empty,
 	header,
 }: {
 	subject: Subject;
-	grants: Grant[];
+	rows: Grant[][];
 	data: Loaded;
 	onChanged: () => Promise<void>;
 	empty: string;
@@ -435,7 +438,7 @@ function GrantList({
 		prefill?: GrantPrincipal;
 		tool?: string;
 	} | null>(null);
-	const [removing, setRemoving] = useState<Grant | null>(null);
+	const [removing, setRemoving] = useState<Grant[] | null>(null);
 	const [removeError, setRemoveError] = useState<string | null>(null);
 	const [removeBusy, setRemoveBusy] = useState(false);
 
@@ -443,11 +446,16 @@ function GrantList({
 		if (!removing || removeBusy) return;
 		setRemoveBusy(true);
 		try {
-			await api.grants.revoke(removing.id);
+			await revokeAll(
+				api.grants,
+				removing.map((g) => g.id),
+			);
 			setRemoving(null);
 			await onChanged();
 		} catch (e) {
 			setRemoveError(message(e));
+			// Some of the row may be gone already; show what is left.
+			void onChanged();
 		} finally {
 			setRemoveBusy(false);
 		}
@@ -456,24 +464,24 @@ function GrantList({
 	return (
 		<>
 			{header(() => setAllowing({}))}
-			{grants.length === 0 ? (
+			{rows.length === 0 ? (
 				<p className="m-0 border-border border-t px-4 py-3.5 text-[12.5px] text-muted-foreground">
 					{empty}
 				</p>
 			) : (
 				<ul className="m-0 list-none p-0">
-					{grants.map((g) => (
+					{rows.map((row) => (
 						<GrantRow
-							key={g.id}
-							grant={g}
-							name={principalName(g.principal, data.names)}
+							key={row[0].id}
+							grant={row[0]}
+							name={principalName(row[0].principal, data.names)}
 							subject={subject}
 							onAllowAgain={() =>
-								setAllowing({ prefill: g.principal, tool: g.tool })
+								setAllowing({ prefill: row[0].principal, tool: row[0].tool })
 							}
 							onRemove={() => {
 								setRemoveError(null);
-								setRemoving(g);
+								setRemoving(row);
 							}}
 						/>
 					))}
@@ -486,6 +494,7 @@ function GrantList({
 					prefill={allowing.prefill}
 					prefillTool={allowing.tool}
 					choices={data.choices}
+					grants={data.grants}
 					onClose={() => setAllowing(null)}
 					onAllowed={async () => {
 						setAllowing(null);
@@ -504,7 +513,8 @@ function GrantList({
 					<AlertDialogHeader>
 						<AlertDialogTitle>
 							Remove{" "}
-							{removing ? principalName(removing.principal, data.names) : ""}?
+							{removing ? principalName(removing[0].principal, data.names) : ""}
+							?
 						</AlertDialogTitle>
 						<AlertDialogDescription>
 							Their agent stops being able to {subject.verb} at once. You can
@@ -607,6 +617,7 @@ function AllowDialog({
 	prefill,
 	prefillTool,
 	choices,
+	grants,
 	onClose,
 	onAllowed,
 }: {
@@ -615,6 +626,8 @@ function AllowDialog({
 	/** For an app: the option an earlier grant named. */
 	prefillTool?: string;
 	choices: Choice[];
+	/** The grants already there, so a multi-tool tile renews them to one end date. */
+	grants: Grant[];
 	onClose: () => void;
 	onAllowed: () => Promise<void>;
 }) {
@@ -650,15 +663,19 @@ function AllowDialog({
 		setBusy(true);
 		setError(null);
 		try {
-			await api.grants.create({
-				principal: choice.principal,
-				tool: what,
-				// ponytail: both v1 tools are external or plain reads, which the policy never runs
-				// unattended, so a standing grant would change nothing; noted for the lead.
-				standing: false,
-				expires_at: expiresAt(Number(days)),
-				...(reason.trim() ? { reason: reason.trim() } : {}),
-			});
+			await allowAll(
+				api.grants,
+				subject.tools ?? [what],
+				{
+					principal: choice.principal,
+					// ponytail: our tiles' tools are external, plain reads, or ride on web.session.open,
+					// so a standing grant would change nothing; noted for the lead.
+					standing: false,
+					expires_at: expiresAt(Number(days)),
+					...(reason.trim() ? { reason: reason.trim() } : {}),
+				},
+				grants,
+			);
 			await onAllowed();
 		} catch (err) {
 			setBusy(false);

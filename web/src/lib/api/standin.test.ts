@@ -63,3 +63,28 @@ describe("stand-in sign-up", () => {
 		});
 	});
 });
+
+describe("stand-in grants", () => {
+	it("takes a grant for each browser session tool, as the core does", async () => {
+		await standIn("POST", "/v1/auth/password", {
+			email: "ada@northstar.io",
+			password: "anything",
+		});
+		const expires_at = new Date(Date.now() + 86_400_000).toISOString();
+		for (const tool of [
+			"web.session.open",
+			"web.session.read",
+			"web.session.act",
+			"web.session.handoff",
+			"web.session.close",
+		]) {
+			const res = await standIn("POST", "/v1/grants", {
+				principal: { kind: "agent", id: "agt_ada" },
+				tool,
+				standing: false,
+				expires_at,
+			});
+			expect(res.status, tool).toBe(201);
+		}
+	});
+});
