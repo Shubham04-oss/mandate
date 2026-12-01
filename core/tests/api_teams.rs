@@ -135,7 +135,7 @@ async fn only_org_owners_and_admins_create_teams() {
     assert!(id.starts_with("team-"), "{id}");
     assert_eq!(v["name"], json!("Design Team"));
     assert_eq!(v["source"], json!("manual"));
-    assert_eq!(v["members"], json!([]));
+    assert_eq!(member_ids(&v), ["ann"], "the creator joins it");
     let (st, v) = call(
         &app,
         "POST",
@@ -174,6 +174,7 @@ async fn only_org_owners_and_admins_create_teams() {
         assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}");
     }
     let events = team_events(&s, &t).await;
+    let sales = &events[2].1["team"];
     assert_eq!(
         events,
         [
@@ -182,10 +183,115 @@ async fn only_org_owners_and_admins_create_teams() {
                 json!({ "team": id, "source": "manual", "actor": { "kind": "member", "id": "ann" } })
             ),
             (
+                "team.member_added.v1".to_owned(),
+                json!({ "team": id, "member": "ann", "actor": { "kind": "member", "id": "ann" } })
+            ),
+            (
                 "team.created.v1".to_owned(),
-                json!({ "team": events[1].1["team"], "source": "manual", "actor": { "kind": "member", "id": "olu" } })
+                json!({ "team": sales, "source": "manual", "actor": { "kind": "member", "id": "olu" } })
+            ),
+            (
+                "team.member_added.v1".to_owned(),
+                json!({ "team": sales, "member": "olu", "actor": { "kind": "member", "id": "olu" } })
             ),
         ]
+    );
+}
+
+/// ORY-198: whoever creates a team joins it as its admin, in the create's own transaction, and
+/// leaves it like any other member.
+#[tokio::test]
+#[ignore]
+async fn a_teams_creator_joins_it_as_team_admin() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let app = app(s.clone());
+    let (st, v) = call(
+        &app,
+        "POST",
+        "/v1/org/teams",
+        Some((&t, "ann")),
+        Some(json!({ "name": "Design" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let id = v["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        v["members"],
+        json!([{ "id": "ann", "name": "Ann Lee", "email": "ann@example.com", "role": "admin", "approver": false }])
+    );
+    assert_eq!(v["is_admin"], json!(true));
+    assert_eq!(v["approvals"], json!("any_member"), "not an approver");
+    // The same event a hand add publishes, right after the team's own.
+    let ann = json!({ "kind": "member", "id": "ann" });
+    assert_eq!(
+        team_events(&s, &t).await,
+        [
+            (
+                "team.created.v1".to_owned(),
+                json!({ "team": id, "source": "manual", "actor": ann })
+            ),
+            (
+                "team.member_added.v1".to_owned(),
+                json!({ "team": id, "member": "ann", "actor": ann })
+            ),
+        ]
+    );
+    // The team, the creator's row and both events were written by one transaction.
+    let mut tx = s.begin(&t).await.unwrap();
+    let writers: Vec<String> = sqlx::query_scalar(
+        "select xmin::text from teams where id = $1 \
+         union select xmin::text from team_members where team_id = $1 \
+         union select xmin::text from outbox where data->>'team' = $1",
+    )
+    .bind(&id)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    drop(tx);
+    assert_eq!(writers.len(), 1, "{writers:?}");
+    // A create that fails leaves no team, no member row and no event.
+    let (st, _) = call(
+        &app,
+        "POST",
+        "/v1/org/teams",
+        Some((&t, "olu")),
+        Some(json!({ "name": "design" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (_, v) = call(&app, "GET", "/v1/org/teams", Some((&t, "olu")), None).await;
+    assert_eq!(v["items"].as_array().unwrap().len(), 3, "{v}");
+    assert_eq!(team_events(&s, &t).await.len(), 2);
+    // Olu removes the creator like any other member; the team stays, and Ann still manages it
+    // as an org admin, no longer as its admin.
+    let (st, _) = call(
+        &app,
+        "DELETE",
+        &format!("/v1/org/teams/{id}/members/ann"),
+        Some((&t, "olu")),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, v) = call(
+        &app,
+        "GET",
+        &format!("/v1/org/teams/{id}"),
+        Some((&t, "ann")),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["members"], json!([]));
+    assert_eq!(v["is_admin"], json!(false));
+    assert_eq!(v["can_manage"], json!(true));
+    assert_eq!(
+        team_events(&s, &t).await[2],
+        (
+            "team.member_removed.v1".to_owned(),
+            json!({ "team": id, "member": "ann", "actor": { "kind": "member", "id": "olu" } })
+        )
     );
 }
 
@@ -501,8 +607,8 @@ async fn other_tenants_teams_and_members_are_not_found() {
     assert_eq!(member_ids(&v), ["bob", "cy"]);
     assert_eq!(
         team_events(&s, &other).await.len(),
-        1,
-        "only their own create"
+        2,
+        "only their own create, which Ann joined"
     );
 }
 
