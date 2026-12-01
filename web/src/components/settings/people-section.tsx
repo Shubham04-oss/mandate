@@ -7,6 +7,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { BusyButton, FormField, InlineError } from "#/components/app/form.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { SettingsHeader } from "#/components/settings/parts.tsx";
@@ -51,6 +52,7 @@ import {
 	type Member,
 	type Role,
 } from "#/lib/api/index.ts";
+import { errorText } from "#/lib/errors.ts";
 import {
 	day,
 	focusAfter,
@@ -70,9 +72,6 @@ import {
 } from "#/lib/people.ts";
 
 const appRoute = getRouteApi("/_app");
-
-const message = (e: unknown) =>
-	e instanceof ApiError ? e.message : "Something went wrong. Try again.";
 
 const rowId = (kind: "person" | "invite", id: string) => `${kind}-${id}`;
 
@@ -151,7 +150,7 @@ export function People({
 			setMembers((m) => [...(m ?? []), ...page.items]);
 			setNext(page.next);
 		} catch (e) {
-			setMoreError(message(e));
+			setMoreError(errorText(e));
 		} finally {
 			setMore(false);
 		}
@@ -316,7 +315,7 @@ function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
 		<div className="rim flex flex-wrap items-center gap-3 rounded-window bg-raised px-5 py-4">
 			<StatusMark mark="error" size={18} />
 			<p role="alert" className="m-0 flex-1 text-soft-foreground text-ui">
-				{message(error)}
+				{errorText(error)}
 			</p>
 			<Button variant="outline" onClick={onRetry}>
 				Try again
@@ -602,33 +601,37 @@ function InviteDialog({
 	onSent: (i: Invite) => void;
 }) {
 	const roles = grantableRoles(viewer);
+	const emailRef = useRef<HTMLInputElement>(null);
 	const [email, setEmail] = useState("");
 	const [role, setRole] = useState<Role>("member");
+	// An error about the address shows under it and takes focus there; a rate limit isn't its fault.
+	const [emailError, setEmailError] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
-	// Only an error about the address marks the field; a rate limit isn't the address's fault.
-	const [badEmail, setBadEmail] = useState(false);
 	const [busy, setBusy] = useState(false);
 
 	const submit = async (e: FormEvent) => {
 		e.preventDefault();
+		if (busy) return;
 		const to = email.trim();
+		setEmailError(null);
+		setError(null);
 		if (!to) {
-			setError("Enter their email address.");
-			setBadEmail(true);
+			setEmailError("Enter their email address.");
+			emailRef.current?.focus();
 			return;
 		}
 		setBusy(true);
-		setError(null);
-		setBadEmail(false);
 		try {
 			onSent(await api.org.invites.send(to, role));
 		} catch (err) {
 			setBusy(false);
-			setError(inviteError(err, to, role));
-			setBadEmail(
+			if (
 				err instanceof ApiError &&
-					(err.status === 409 || err.code === "invalid_input"),
-			);
+				(err.status === 409 || err.code === "invalid_input")
+			) {
+				setEmailError(inviteError(err, to, role));
+				emailRef.current?.focus();
+			} else setError(inviteError(err, to, role));
 		}
 	};
 
@@ -652,68 +655,62 @@ function InviteDialog({
 						onSubmit={submit}
 						className="flex flex-col gap-5"
 					>
-						<div className="flex flex-col gap-2">
-							<label htmlFor="invite-email" className="font-label text-ui">
-								Email
-							</label>
-							<Input
-								id="invite-email"
-								type="email"
-								autoComplete="off"
-								placeholder="name@company.com"
-								value={email}
-								aria-invalid={badEmail || undefined}
-								aria-describedby={error ? "invite-error" : undefined}
-								onChange={(e) => setEmail(e.target.value)}
-								className="h-10"
-							/>
-						</div>
-						<div className="flex flex-col gap-2">
-							<span id="invite-role" className="font-label text-ui">
-								Role
-							</span>
-							<RadioGroup
-								aria-labelledby="invite-role"
-								value={role}
-								onValueChange={(v) => setRole(v as Role)}
-								className="gap-0.5 rounded-row p-1 shadow-ring"
-							>
-								{roles.map((r) => (
-									// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
-									<label
-										key={r}
-										className="flex cursor-pointer items-start gap-2.5 rounded-item px-2.5 py-2 text-ui transition-[background-color] duration-140 ease-finish hover:bg-state-hover has-data-checked:bg-state-selected"
-									>
-										<RadioGroupItem value={r} className="mt-0.5" />
-										<span className="flex flex-col gap-0.5">
-											<span className="font-label text-foreground">
-												{roleLabel[r]}
+						<FormField id="invite-email" label="Email" error={emailError}>
+							{(control) => (
+								<Input
+									{...control}
+									ref={emailRef}
+									type="email"
+									autoComplete="off"
+									placeholder="name@company.com"
+									value={email}
+									onChange={(e) => setEmail(e.target.value)}
+									className="h-10"
+								/>
+							)}
+						</FormField>
+						<FormField id="invite-role" label="Role" group>
+							{(control) => (
+								<RadioGroup
+									{...control}
+									value={role}
+									onValueChange={(v) => setRole(v as Role)}
+									className="gap-0.5 rounded-row p-1 shadow-ring"
+								>
+									{roles.map((r) => (
+										// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
+										<label
+											key={r}
+											className="flex cursor-pointer items-start gap-2.5 rounded-item px-2.5 py-2 text-ui transition-[background-color] duration-140 ease-finish hover:bg-state-hover has-data-checked:bg-state-selected"
+										>
+											<RadioGroupItem value={r} className="mt-0.5" />
+											<span className="flex flex-col gap-0.5">
+												<span className="font-label text-foreground">
+													{roleLabel[r]}
+												</span>
+												<span className="text-meta text-muted-foreground">
+													{roleAbout[r]}
+												</span>
 											</span>
-											<span className="text-meta text-muted-foreground">
-												{roleAbout[r]}
-											</span>
-										</span>
-									</label>
-								))}
-							</RadioGroup>
-						</div>
-						{error ? (
-							<p
-								id="invite-error"
-								role="alert"
-								className="m-0 text-danger-text text-ui"
-							>
-								{error}
-							</p>
-						) : null}
+										</label>
+									))}
+								</RadioGroup>
+							)}
+						</FormField>
+						<InlineError id="invite-error">{error}</InlineError>
 					</form>
 					<DialogFooter className="justify-end">
 						<Button type="button" variant="outline" onClick={onClose}>
 							Cancel
 						</Button>
-						<Button type="submit" form="invite-form" disabled={busy}>
+						<BusyButton
+							type="submit"
+							form="invite-form"
+							busy={busy}
+							saving="Sending…"
+						>
 							Send invite
-						</Button>
+						</BusyButton>
 					</DialogFooter>
 				</DialogBody>
 			</DialogContent>

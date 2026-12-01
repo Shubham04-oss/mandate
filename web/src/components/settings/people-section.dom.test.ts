@@ -229,33 +229,130 @@ describe("dialogs", () => {
 		).toBe("You can't remove Cy. Ask an owner.");
 		expect(host.querySelector("#person-cy")).not.toBeNull();
 	});
+});
 
-	it("Invite focuses the email field, offers no owner to an admin, and maps a 409", async () => {
-		const { ApiError } = await import("#/lib/api/index.ts");
-		api.send.mockRejectedValue(new ApiError("conflict", "x", 409));
-		await render("admin");
+describe("invite dialog", () => {
+	const email = () =>
+		document.getElementById("invite-email") as HTMLInputElement;
+	const send = () => dialogButton("Send invite") ?? dialogButton("Sending…");
+
+	async function openInvite(typed = "") {
 		await act(async () => buttons(/Invite people/)[0].click());
 		await settle();
+		if (!typed) return;
+		await act(async () => {
+			Object.getOwnPropertyDescriptor(
+				HTMLInputElement.prototype,
+				"value",
+			)?.set?.call(email(), typed);
+			email().dispatchEvent(new Event("input", { bubbles: true }));
+		});
+	}
+
+	async function pressSend() {
+		send()?.focus();
+		await act(async () => send()?.click());
+	}
+
+	it("focuses the email field and offers no owner to an admin", async () => {
+		await render("admin");
+		await openInvite();
 		const dialog = document.querySelector("[role=dialog]");
 		expect(document.activeElement?.id).toBe("invite-email");
 		expect(dialog?.textContent).toContain("Member");
 		expect(dialog?.textContent).toContain("Admin");
 		expect(dialog?.textContent).not.toContain("Owner");
+		expect(
+			dialog
+				?.querySelector("[role=radiogroup]")
+				?.getAttribute("aria-labelledby"),
+		).toBe("invite-role-label");
+	});
 
-		const input = document.getElementById("invite-email") as HTMLInputElement;
-		await act(async () => {
-			const set = Object.getOwnPropertyDescriptor(
-				HTMLInputElement.prototype,
-				"value",
-			)?.set;
-			set?.call(input, "bob@example.com");
-			input.dispatchEvent(new Event("input", { bubbles: true }));
-		});
-		await act(async () => dialogButton("Send invite")?.click());
+	it("says to enter an address under the field, and takes focus there", async () => {
+		await render("admin");
+		await openInvite();
+		await pressSend();
+		expect(api.send).not.toHaveBeenCalled();
+		expect(document.getElementById("invite-email-error")?.textContent).toBe(
+			"Enter their email address.",
+		);
+		expect(email().getAttribute("aria-invalid")).toBe("true");
+		expect(email().getAttribute("aria-describedby")).toBe("invite-email-error");
+		expect(document.activeElement).toBe(email());
+	});
+
+	it("says Sending… and keeps focus on the button, which can't send twice", async () => {
+		let answer!: (i: Invite) => void;
+		api.send.mockReturnValue(
+			new Promise<Invite>((r) => {
+				answer = r;
+			}),
+		);
+		await render("admin");
+		await openInvite("sam@example.com");
+		await pressSend();
+		const button = send();
+		expect(button?.textContent).toBe("Sending…");
+		expect(button?.getAttribute("aria-disabled")).toBe("true");
+		// a disabled button would drop focus to the page
+		expect(button?.disabled).toBe(false);
+		expect(document.activeElement).toBe(button);
+
+		await act(async () => button?.click());
+		expect(api.send).toHaveBeenCalledTimes(1);
+
+		await act(async () => answer(invite("sam")));
+		await settle();
+		expect(document.querySelector("[role=dialog]")).toBeNull();
+		expect(host.querySelector("output")?.textContent).toBe(
+			"Invited sam@example.com.",
+		);
+	});
+
+	it("puts a 409 under the email field, marks it and moves focus to it", async () => {
+		const { ApiError } = await import("#/lib/api/index.ts");
+		api.send.mockRejectedValue(new ApiError("conflict", "x", 409));
+		await render("admin");
+		await openInvite("bob@example.com");
+		await pressSend();
 		await settle();
 		expect(api.send).toHaveBeenCalledWith("bob@example.com", "member");
-		expect(document.getElementById("invite-error")?.textContent).toBe(
+		expect(document.getElementById("invite-email-error")?.textContent).toBe(
 			"bob@example.com is already a member or already invited.",
+		);
+		expect(document.getElementById("invite-error")).toBeNull();
+		expect(email().getAttribute("aria-invalid")).toBe("true");
+		expect(document.activeElement).toBe(email());
+		expect(send()?.textContent).toBe("Send invite");
+	});
+
+	it("says a rate limit at the foot, leaving the field unmarked and focus on Send", async () => {
+		const { ApiError } = await import("#/lib/api/index.ts");
+		api.send.mockRejectedValue(new ApiError("rate_limited", "x", 429, 120));
+		await render("admin");
+		await openInvite("sam@example.com");
+		await pressSend();
+		await settle();
+		expect(document.getElementById("invite-error")?.textContent).toBe(
+			"Too many invites. Try again in 2 minutes.",
+		);
+		expect(document.getElementById("invite-email-error")).toBeNull();
+		expect(email().hasAttribute("aria-invalid")).toBe(false);
+		expect(document.activeElement).toBe(send());
+		expect(send()?.getAttribute("aria-disabled")).not.toBe("true");
+	});
+});
+
+describe("refusal words", () => {
+	it("says the core's generic refusals in the shared plain words", async () => {
+		const { ApiError } = await import("#/lib/api/index.ts");
+		api.members.mockRejectedValue(
+			new ApiError("internal", "Something went wrong. Please try again.", 500),
+		);
+		await render("owner");
+		expect(host.querySelector("[role=alert]")?.textContent).toBe(
+			"Something went wrong. Try again.",
 		);
 	});
 });
@@ -353,7 +450,13 @@ describe("show more", () => {
 		const { ApiError } = await import("#/lib/api/index.ts");
 		api.members
 			.mockResolvedValueOnce({ items: [member("ann", "owner")], next: "ann" })
-			.mockRejectedValueOnce(new ApiError("internal", "Try again.", 500));
+			.mockRejectedValueOnce(
+				new ApiError(
+					"internal",
+					"Something went wrong. Please try again.",
+					500,
+				),
+			);
 		await render("owner");
 		await act(async () =>
 			[...host.querySelectorAll("button")]
@@ -361,7 +464,7 @@ describe("show more", () => {
 				?.click(),
 		);
 		expect(host.querySelector("section [role=alert]")?.textContent).toBe(
-			"Try again.",
+			"Something went wrong. Try again.",
 		);
 	});
 });

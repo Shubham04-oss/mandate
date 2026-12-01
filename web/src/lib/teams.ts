@@ -6,7 +6,8 @@ import {
 	type TeamMember,
 	type TeamRole,
 } from "#/lib/api/index.ts";
-import { manages, waitFor } from "#/lib/people.ts";
+import { errorText, fallback, waitFor } from "#/lib/errors.ts";
+import { manages } from "#/lib/people.ts";
 
 /**
  * What the Teams page shows each viewer. None of it is access control: the core decides every
@@ -45,8 +46,6 @@ export const canSetRoles = (team: TeamFacts) => team.can_manage;
  */
 export const losesTeam = (viewer: Role) => !manages(viewer);
 
-const fallback = "Something went wrong. Try again.";
-
 const tooMany = (e: ApiError) =>
 	`Too many changes. Try again ${waitFor(e.retryAfter)}.`;
 
@@ -59,13 +58,13 @@ export function nameError(e: unknown, name: string): string {
 		// The core's two 409s here: the name is taken, or the team is the directory's.
 		return /name/i.test(e.message)
 			? `Another team is already called “${name.trim()}”.`
-			: e.message || fallback;
+			: errorText(e);
 	}
 	if (e.status === 403)
 		return "Only org owners and admins create teams, and team admins rename their own.";
 	if (e.status === 404) return "This team no longer exists.";
 	if (e.status === 429) return tooMany(e);
-	return e.message || fallback;
+	return errorText(e);
 }
 
 /** Why a team wasn't deleted. */
@@ -75,7 +74,7 @@ export function deleteError(e: unknown): string {
 	if (e.status === 404) return "This team no longer exists.";
 	if (e.status === 429) return tooMany(e);
 	// 409: a directory team, whose sentence is already plain.
-	return e.message || fallback;
+	return errorText(e);
 }
 
 /** Why a change to the team or one of its members didn't happen. */
@@ -89,7 +88,7 @@ export function changeError(e: unknown, who?: string): string {
 			: "This team no longer exists.";
 	if (e.status === 429) return tooMany(e);
 	// 409: a directory team, or already in the team; both sentences are already plain.
-	return e.message || fallback;
+	return errorText(e);
 }
 
 /** Why someone wasn't added. */

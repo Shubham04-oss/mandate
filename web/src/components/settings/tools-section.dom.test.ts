@@ -227,7 +227,7 @@ describe("Use a browser", () => {
 		]);
 		expect(
 			document.querySelector("[role=dialog] [role=alert]")?.textContent,
-		).toBe("The core is down.");
+		).toBe("Something went wrong. Try again.");
 	});
 
 	it("shows five grants as one row and Remove revokes all five; a partial set shows and goes too", async () => {
@@ -293,7 +293,7 @@ describe("who to allow", () => {
 		expect(api.byId.mock.calls).toEqual([["member", "zed"]]);
 	});
 
-	it("says to choose someone before allowing", async () => {
+	it("says to choose someone under the picker before allowing, and takes focus there", async () => {
 		await render();
 		await openBrowserTile();
 		await act(async () => buttons(/^Allow someone$/)[0].click());
@@ -302,6 +302,26 @@ describe("who to allow", () => {
 		expect(
 			document.querySelector("[role=dialog] [role=alert]")?.textContent,
 		).toBe("Choose who to allow.");
+		const search = document.getElementById("grant-who");
+		expect(search?.getAttribute("aria-invalid")).toBe("true");
+		expect(search?.getAttribute("aria-describedby")).toBe("grant-who-error");
+		expect(document.activeElement).toBe(search);
 		expect(api.create).not.toHaveBeenCalled();
+	});
+
+	it("names the expiry choices by their label and ties the end date to them", async () => {
+		await render();
+		await openBrowserTile();
+		await act(async () => buttons(/^Allow someone$/)[0].click());
+		await settle();
+		const days = document.getElementById("grant-days");
+		expect(days?.getAttribute("aria-labelledby")).toBe("grant-days-label");
+		expect(days?.getAttribute("aria-describedby")).toBe("grant-days-hint");
+		expect(document.getElementById("grant-days-hint")?.textContent).toMatch(
+			/^Until .+\.$/,
+		);
+		expect(document.getElementById("grant-reason-label")?.textContent).toBe(
+			"Reason optional",
+		);
 	});
 });

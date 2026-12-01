@@ -8,6 +8,7 @@ import {
 	useState,
 } from "react";
 import { DirectoryPicker } from "#/components/app/directory-picker.tsx";
+import { BusyButton, FormField, InlineError } from "#/components/app/form.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { AppsSection } from "#/components/settings/apps-section.tsx";
@@ -36,7 +37,6 @@ import { Input } from "#/components/ui/input.tsx";
 import { RadioGroup, RadioGroupItem } from "#/components/ui/radio-group.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import {
-	ApiError,
 	api,
 	type DirectoryNode,
 	type Grant,
@@ -44,6 +44,7 @@ import {
 	type ToolAppDetail,
 } from "#/lib/api/index.ts";
 import { grantNames, nodeName } from "#/lib/directory.ts";
+import { errorText } from "#/lib/errors.ts";
 import {
 	allowAll,
 	appGrants,
@@ -120,9 +121,6 @@ async function load(): Promise<Loaded> {
 	return { grants: grants.items, names };
 }
 
-const message = (e: unknown) =>
-	e instanceof ApiError ? e.message : "Something went wrong. Try again.";
-
 const day = (iso: string) => {
 	const d = new Date(iso);
 	return d.toLocaleDateString([], {
@@ -172,7 +170,7 @@ export function ToolsSection() {
 				<div className="rim flex flex-wrap items-center gap-3 rounded-window bg-raised px-5 py-4">
 					<StatusMark mark="error" size={18} />
 					<p role="alert" className="m-0 flex-1 text-soft-foreground text-ui">
-						{message(error)}
+						{errorText(error)}
 					</p>
 					<Button variant="outline" onClick={refresh}>
 						Try again
@@ -449,7 +447,7 @@ function GrantList({
 			setRemoving(null);
 			await onChanged();
 		} catch (e) {
-			setRemoveError(message(e));
+			setRemoveError(errorText(e));
 			// Some of the row may be gone already; show what is left.
 			void onChanged();
 		} finally {
@@ -638,6 +636,9 @@ function AllowDialog({
 	);
 	const [days, setDays] = useState("30");
 	const [reason, setReason] = useState("");
+	const whoRef = useRef<HTMLInputElement>(null);
+	// "Choose who" shows under the picker; the core's refusals at the form's foot
+	const [whoError, setWhoError] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 
@@ -649,12 +650,15 @@ function AllowDialog({
 
 	const submit = async (e: FormEvent) => {
 		e.preventDefault();
+		if (busy) return;
+		setWhoError(null);
+		setError(null);
 		if (!who) {
-			setError("Choose who to allow.");
+			setWhoError("Choose who to allow.");
+			whoRef.current?.focus();
 			return;
 		}
 		setBusy(true);
-		setError(null);
 		try {
 			await allowAll(
 				api.grants,
@@ -673,9 +677,9 @@ function AllowDialog({
 		} catch (err) {
 			setBusy(false);
 			setError(
-				err instanceof ApiError && err.code === "conflict"
-					? `${nodeName(who)} can already ${subject.verb}.`
-					: message(err),
+				errorText(err, {
+					conflict: `${nodeName(who)} can already ${subject.verb}.`,
+				}),
 			);
 		}
 	};
@@ -702,102 +706,105 @@ function AllowDialog({
 						className="flex flex-col gap-5"
 					>
 						<DirectoryPicker
+							ref={whoRef}
 							id="grant-who"
 							label="Who"
 							placeholder="Search people, teams and agents"
 							value={who}
 							onChange={setWho}
+							error={whoError}
 						/>
 
 						{subject.options ? (
-							<div className="flex flex-col gap-2">
-								<label htmlFor="grant-what" className="font-label text-ui">
-									What
-								</label>
-								<Input
-									id="grant-what"
-									placeholder="Search actions"
-									value={whatQuery}
-									onChange={(e) => setWhatQuery(e.target.value)}
-									className="h-10"
-								/>
+							<FormField id="grant-what" label="What">
+								{(control) => (
+									<>
+										<Input
+											{...control}
+											placeholder="Search actions"
+											value={whatQuery}
+											onChange={(e) => setWhatQuery(e.target.value)}
+											className="h-10"
+										/>
+										<RadioGroup
+											aria-label="What"
+											value={what}
+											onValueChange={(v) => setWhat(String(v))}
+											className="max-h-44 gap-0.5 overflow-y-auto rounded-row p-1 shadow-ring"
+										>
+											{whatShown.map((o) => (
+												// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
+												<label
+													key={o.id}
+													className="flex cursor-pointer items-center gap-2.5 rounded-item px-2.5 py-2 text-ui transition-[background-color] duration-140 ease-finish hover:bg-state-hover has-data-checked:bg-state-selected"
+												>
+													<RadioGroupItem value={o.id} />
+													<span className="min-w-0 flex-1 truncate">
+														{o.title}
+													</span>
+												</label>
+											))}
+										</RadioGroup>
+									</>
+								)}
+							</FormField>
+						) : null}
+
+						<FormField
+							id="grant-days"
+							label="For how long"
+							group
+							hint={`Until ${until}.`}
+						>
+							{(control) => (
 								<RadioGroup
-									aria-label="What"
-									value={what}
-									onValueChange={(v) => setWhat(String(v))}
-									className="max-h-44 gap-0.5 overflow-y-auto rounded-row p-1 shadow-ring"
+									{...control}
+									value={days}
+									onValueChange={(v) => setDays(String(v))}
+									className="grid grid-cols-4 gap-1 rounded-full bg-state-hover p-[3px] shadow-hair"
 								>
-									{whatShown.map((o) => (
+									{expiryChoices.map((d) => (
 										// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
 										<label
-											key={o.id}
-											className="flex cursor-pointer items-center gap-2.5 rounded-item px-2.5 py-2 text-ui transition-[background-color] duration-140 ease-finish hover:bg-state-hover has-data-checked:bg-state-selected"
+											key={d}
+											className="flex h-7 cursor-pointer items-center justify-center rounded-full px-3 font-label text-muted-foreground text-ui transition-[background-color,color,box-shadow] duration-140 ease-finish hover:text-foreground has-focus-visible:ring-3 has-focus-visible:ring-ring/50 has-data-checked:bg-raised has-data-checked:text-foreground has-data-checked:shadow-raised"
 										>
-											<RadioGroupItem value={o.id} />
-											<span className="min-w-0 flex-1 truncate">{o.title}</span>
+											<RadioGroupItem value={String(d)} className="sr-only" />
+											{d === 1 ? "1 day" : `${d} days`}
 										</label>
 									))}
 								</RadioGroup>
-							</div>
-						) : null}
+							)}
+						</FormField>
 
-						<div className="flex flex-col gap-2">
-							<span id="grant-days" className="font-label text-ui">
-								For how long
-							</span>
-							<RadioGroup
-								aria-labelledby="grant-days"
-								value={days}
-								onValueChange={(v) => setDays(String(v))}
-								className="grid grid-cols-4 gap-1 rounded-full bg-state-hover p-[3px] shadow-hair"
-							>
-								{expiryChoices.map((d) => (
-									// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
-									<label
-										key={d}
-										className="flex h-7 cursor-pointer items-center justify-center rounded-full px-3 font-label text-muted-foreground text-ui transition-[background-color,color,box-shadow] duration-140 ease-finish hover:text-foreground has-focus-visible:ring-3 has-focus-visible:ring-ring/50 has-data-checked:bg-raised has-data-checked:text-foreground has-data-checked:shadow-raised"
-									>
-										<RadioGroupItem value={String(d)} className="sr-only" />
-										{d === 1 ? "1 day" : `${d} days`}
-									</label>
-								))}
-							</RadioGroup>
-							<span className="text-meta text-muted-foreground tabular-nums">
-								Until {until}.
-							</span>
-						</div>
+						<FormField id="grant-reason" label="Reason" optional>
+							{(control) => (
+								<Input
+									{...control}
+									placeholder="What it's for, so others know later"
+									maxLength={500}
+									value={reason}
+									onChange={(e) => setReason(e.target.value)}
+									className="h-10"
+								/>
+							)}
+						</FormField>
 
-						<div className="flex flex-col gap-2">
-							<label htmlFor="grant-reason" className="font-label text-ui">
-								Reason{" "}
-								<span className="font-normal text-muted-foreground">
-									optional
-								</span>
-							</label>
-							<Input
-								id="grant-reason"
-								placeholder="What it's for, so others know later"
-								maxLength={500}
-								value={reason}
-								onChange={(e) => setReason(e.target.value)}
-								className="h-10"
-							/>
-						</div>
-
-						{error ? (
-							<p role="alert" className="m-0 text-danger-text text-ui">
-								{error}
-							</p>
-						) : null}
+						<InlineError id="allow-error">{error}</InlineError>
 					</form>
 
 					<DialogFooter className="justify-end">
 						<Button type="button" variant="outline" onClick={onClose}>
 							Cancel
 						</Button>
-						<Button type="submit" form="allow-form" disabled={busy}>
+						<BusyButton
+							type="submit"
+							form="allow-form"
+							busy={busy}
+							saving="Allowing…"
+						>
 							Allow
-						</Button>
+						</BusyButton>
 					</DialogFooter>
 				</DialogBody>
 			</DialogContent>
