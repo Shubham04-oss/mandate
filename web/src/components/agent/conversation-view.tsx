@@ -4,6 +4,10 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
 import { StreamedText } from "#/components/agent/agent-text.tsx";
 import { Composer } from "#/components/agent/composer.tsx";
+import {
+	ContinuedFrom,
+	ContinueHere,
+} from "#/components/agent/continue-here.tsx";
 import { StateMark } from "#/components/agent/marks.tsx";
 import { Thinking } from "#/components/agent/thinking.tsx";
 import { useStartConversation } from "#/components/agent/use-start-conversation.ts";
@@ -52,8 +56,10 @@ import {
 	approvalState,
 	type BrowserLink,
 	browserLinks,
+	continueReason,
 	currentAsks,
 	emptyView,
+	replyEnded,
 	seenLive,
 	shownState,
 	thinkingLabel,
@@ -132,6 +138,9 @@ export function ConversationView({
 	const start = useStartConversation();
 	const firstAsk =
 		view.lines.find((l) => l.kind === "you")?.text ?? conversation.title;
+	// The core says so only when a reply is refused; from then on it can only be continued.
+	const [ended, setEnded] = useState(false);
+	const continues = continueReason(conversation.channel, state, ended);
 
 	const send = async (text: string) => {
 		try {
@@ -141,9 +150,13 @@ export function ConversationView({
 			stream.current?.resume();
 			return true;
 		} catch (e) {
-			toast(
-				e instanceof ApiError ? e.message : "Something went wrong. Try again.",
-			);
+			if (replyEnded(e)) setEnded(true);
+			else
+				toast(
+					e instanceof ApiError
+						? e.message
+						: "Something went wrong. Try again.",
+				);
 			return false;
 		}
 	};
@@ -172,6 +185,9 @@ export function ConversationView({
 				{/* only the messages scroll; the switcher and the composer stay put */}
 				<ChatScroll>
 					<ConversationContent className="mx-auto max-w-[620px] px-3 pt-8 pb-7 sm:box-content sm:px-7 sm:pt-10">
+						{conversation.continued_from ? (
+							<ContinuedFrom from={conversation.continued_from} />
+						) : null}
 						<ChatMessages
 							messages={messages}
 							going={turnGoing(state)}
@@ -211,6 +227,14 @@ export function ConversationView({
 								</span>
 								<Button onClick={() => start(firstAsk)}>Start again</Button>
 							</div>
+						) : continues ? (
+							<ContinueHere
+								conversation={conversation}
+								reason={continues}
+								onStop={
+									turnGoing(state) || state === "expired" ? stop : undefined
+								}
+							/>
 						) : (
 							<Composer
 								label="Reply to your agent"

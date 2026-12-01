@@ -6,8 +6,7 @@ import {
 	type GrantPrincipal,
 	type Me,
 	type NewGrant,
-	type Person,
-	type Team,
+	type TeamRef,
 } from "#/lib/api/index.ts";
 
 /** The core's browser session tools (core/src/tools/session.rs); "Use a browser" grants each one. */
@@ -314,52 +313,16 @@ export function principalName(p: GrantPrincipal, names: Directory): string {
 	return names.get(principalKey(p)) ?? (p.kind === "agent" ? "An agent" : p.id);
 }
 
-/** Someone a grant can be for: a person, a team, or an agent. */
-export type Choice = {
-	principal: GrantPrincipal;
-	name: string;
-	detail: string;
-};
-
-export function grantChoices(
-	members: Person[],
-	teams: Team[],
-	agents: Agent[],
-): Choice[] {
-	return [
-		...members.map((p) => ({
-			principal: { kind: "member" as const, id: p.id },
-			name: p.name,
-			// A member who left has no email.
-			detail: p.email ?? "",
-		})),
-		...teams.map((t) => ({
-			principal: { kind: "team" as const, id: t.id },
-			name: t.name,
-			detail: `${t.members} ${t.members === 1 ? "person" : "people"}`,
-		})),
-		...agents.map((a) => ({
-			principal: { kind: "agent" as const, id: a.id },
-			name: agentName(a),
-			detail: "Agent",
-		})),
-	];
-}
-
-/** The choices matching a search by name or detail; the one already picked always stays. */
-export function searchChoices(
-	choices: Choice[],
-	query: string,
-	picked: string,
-): Choice[] {
-	const q = query.trim().toLowerCase();
-	return choices.filter(
-		(c) =>
-			principalKey(c.principal) === picked ||
-			!q ||
-			(c.name ?? "").toLowerCase().includes(q) ||
-			(c.detail ?? "").toLowerCase().includes(q),
-	);
+/** Names for the teams and agents the viewer can list, keyed as grants name them. */
+export function knownNames(teams: TeamRef[], agents: Agent[]): Directory {
+	return new Map([
+		...teams.map(
+			(t) => [principalKey({ kind: "team", id: t.id }), t.name] as const,
+		),
+		...agents.map(
+			(a) => [principalKey({ kind: "agent", id: a.id }), agentName(a)] as const,
+		),
+	]);
 }
 
 export const kindLabel: Record<GrantPrincipal["kind"], string> = {

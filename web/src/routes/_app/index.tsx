@@ -31,12 +31,12 @@ import {
 	type Grant,
 } from "#/lib/api/index.ts";
 import { brand } from "#/lib/brand.ts";
+import { grantNames } from "#/lib/directory.ts";
 import {
 	accessRows,
 	agentGrants,
 	type Directory,
-	grantChoices,
-	principalKey,
+	knownNames,
 	toolTitle,
 } from "#/lib/grants.ts";
 import {
@@ -67,26 +67,21 @@ export const Route = createFileRoute("/_app/")({
 				() => null,
 			),
 		]);
-		// who each grant is for: only fetched when this person may see grants at all
-		const [members, teams] =
+		// who each grant is for: only looked up when this person may see grants at all
+		const names: Directory =
 			grants === null
-				? [[], []]
-				: await Promise.all([
-						api.org.members().then(
-							(m) => m.items,
-							() => [],
+				? new Map()
+				: await grantNames(
+						grants,
+						knownNames(
+							await api.org.teams().then(
+								(t) => t.items,
+								() => [],
+							),
+							agents.items,
 						),
-						api.org.teams().then(
-							(t) => t.items,
-							() => [],
-						),
-					]);
-		const names: Directory = new Map(
-			grantChoices(members, teams, agents.items).map((c) => [
-				principalKey(c.principal),
-				c.name,
-			]),
-		);
+						api.directory.byId,
+					);
 		return {
 			activity: activity.items,
 			conversations: conversations.items,

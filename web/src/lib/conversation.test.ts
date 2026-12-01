@@ -1,16 +1,21 @@
 import { describe, expect, it } from "vitest";
-import type {
-	Approval,
-	Conversation,
-	ConversationEvent,
-	ToolStatus,
+import {
+	ApiError,
+	type Approval,
+	type Conversation,
+	type ConversationEvent,
+	type ToolStatus,
 } from "./api/index.ts";
 import {
 	applyEvent,
 	approvalState,
 	browserLink,
 	chatGroups,
+	continuedFrom,
+	continueError,
+	continueReason,
 	emptyView,
+	replyEnded,
 	seenLive,
 	shownState,
 	stepLabel,
@@ -297,5 +302,130 @@ describe("turnGoing", () => {
 		expect(turnGoing("waiting")).toBe(true);
 		expect(turnGoing("idle")).toBe(false);
 		expect(turnGoing("expired")).toBe(false);
+	});
+});
+
+describe("when a conversation offers Continue here", () => {
+	it("offers it for a conversation in another channel, whatever its state", () => {
+		expect(continueReason("slack", "idle", false)).toBe("channel");
+		expect(continueReason("whatsapp", "working", false)).toBe("channel");
+		expect(continueReason("sms", "expired", false)).toBe("channel");
+	});
+
+	it("offers it on the web once the core says it ended, or its ask ran out", () => {
+		expect(continueReason("web", "idle", true)).toBe("ended");
+		expect(continueReason("web", "expired", false)).toBe("expired");
+	});
+
+	it("leaves a web conversation that takes replies, or one that never started, alone", () => {
+		expect(continueReason("web", "idle", false)).toBeNull();
+		expect(continueReason("web", "working", false)).toBeNull();
+		expect(continueReason("web", "waiting", false)).toBeNull();
+		// Start again covers it
+		expect(continueReason("web", "failed", true)).toBeNull();
+	});
+});
+
+describe("a reply the core refuses because the conversation ended", () => {
+	it("is told apart by the core's own sentence", () => {
+		expect(
+			replyEnded(new ApiError("conflict", "This conversation has ended.", 409)),
+		).toBe(true);
+	});
+
+	it("is not a wait for an OK, another channel or any other failure", () => {
+		expect(
+			replyEnded(new ApiError("conflict", "Waiting for an OK first.", 409)),
+		).toBe(false);
+		expect(
+			replyEnded(
+				new ApiError("other_channel", "Continue it here to reply.", 409),
+			),
+		).toBe(false);
+		expect(replyEnded(new ApiError("internal", "Something.", 500))).toBe(false);
+		expect(replyEnded(new Error("This conversation has ended."))).toBe(false);
+	});
+});
+
+describe("why a conversation couldn't be continued", () => {
+	it("shows a conversation that isn't yours to continue as unavailable", () => {
+		expect(continueError(new ApiError("not_found", "Not found.", 404))).toEqual(
+			{
+				text: "You can't continue this one. Only the person who started it, or someone who took part in it in a shared channel, can.",
+				unavailable: true,
+			},
+		);
+		expect(
+			continueError(new ApiError("no_access", "You have no agent yet.", 403)),
+		).toEqual({
+			text: "You don't have an agent yet, so there's no one to continue it with.",
+			unavailable: true,
+		});
+		expect(
+			continueError(new ApiError("forbidden", "Forbidden.", 403)),
+		).toMatchObject({ unavailable: true });
+		expect(
+			continueError(
+				new ApiError(
+					"handoff_unavailable",
+					"This conversation can be continued on the web only for now.",
+					409,
+				),
+			),
+		).toEqual({
+			text: "It can only be continued on the web for now.",
+			unavailable: true,
+		});
+	});
+
+	it("says when to try again after too many new chats", () => {
+		expect(
+			continueError(new ApiError("rate_limited", "Too many.", 429, 30)),
+		).toEqual({
+			text: "Too many new chats at once. Try again in 1 minute.",
+			unavailable: false,
+		});
+	});
+
+	it("puts an agent that couldn't start or can't be reached in plain words, and lets you retry", () => {
+		expect(
+			continueError(
+				new ApiError("conflict", "This conversation could not start.", 409),
+			),
+		).toEqual({
+			text: "Your agent couldn't start on it. Try again.",
+			unavailable: false,
+		});
+		expect(
+			continueError(new ApiError("internal", "The agent is unavailable.", 503)),
+		).toEqual({
+			text: "Your agent isn't available right now. Try again in a moment.",
+			unavailable: false,
+		});
+		expect(
+			continueError(
+				new ApiError(
+					"unreachable",
+					"Can't reach oryxa right now. Check your connection and try again.",
+					0,
+				),
+			),
+		).toEqual({
+			text: "Can't reach oryxa right now. Check your connection and try again.",
+			unavailable: false,
+		});
+		expect(continueError(new Error("boom"))).toEqual({
+			text: "Something went wrong. Try again.",
+			unavailable: false,
+		});
+	});
+});
+
+describe("the link back to the conversation a chat continues", () => {
+	it("names the channel it came from", () => {
+		expect(continuedFrom("slack")).toBe("Continued from Slack");
+		expect(continuedFrom("whatsapp")).toBe("Continued from WhatsApp");
+		expect(continuedFrom("sms")).toBe("Continued from SMS");
+		expect(continuedFrom("web")).toBe("Continued from an earlier chat");
 	});
 });
