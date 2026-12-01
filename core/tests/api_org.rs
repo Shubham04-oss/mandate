@@ -491,11 +491,13 @@ async fn agents_list_shows_my_operator() {
         json!([
             {
                 "id": "bob-bot", "name": "Atlas", "kind": "personal", "enabled": true,
-                "owner": { "id": "bob", "name": "Bob Ray", "email": "bob@example.com" }
+                "owner": { "id": "bob", "name": "Bob Ray", "email": "bob@example.com" },
+                "description": null, "paused": false
             },
             {
                 "id": "eng-bot", "name": "Team bot", "kind": "team", "enabled": true,
-                "owner": { "id": "eng", "name": "eng" }
+                "owner": { "id": "eng", "name": "eng" },
+                "description": null, "paused": false
             },
         ])
     );
