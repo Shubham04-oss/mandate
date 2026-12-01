@@ -9,11 +9,11 @@ import {
 	useShareActivity,
 } from "#/components/agent/chat-activity.tsx";
 import { Composer } from "#/components/agent/composer.tsx";
-import { DocumentCard } from "#/components/agent/document-card.tsx";
 import {
 	ContinuedFrom,
 	ContinueHere,
 } from "#/components/agent/continue-here.tsx";
+import { DocumentCard } from "#/components/agent/document-card.tsx";
 import { StateMark } from "#/components/agent/marks.tsx";
 import { Thinking } from "#/components/agent/thinking.tsx";
 import { useStartConversation } from "#/components/agent/use-start-conversation.ts";
