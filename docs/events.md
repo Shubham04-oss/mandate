@@ -55,6 +55,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `conversation.session_replaced.v1` | `conversation` | `channels::registry` | `posthog` |
 | `conversation.joined.v1` | `conversation`, `member` | `channels::registry` (turn report) | `posthog` |
 | `conversation.finished.v1` | `conversation` | `api::conversations` (finish) | `posthog` |
+| `conversation.changed.v1` | `conversation`, `change`, + optional `by` | `api::conversations` (rename, pin, archive; the agent's title) | `posthog` |
 | `grant.created.v1` | `grant` | `api::grants` (create) | `posthog` |
 | `grant.revoked.v1` | `grant` | `api::grants` (revoke) | `posthog` |
 | `tool_app.enabled.v1` | `app`, `mode`, `actor` | `api::tools` (enable) | `posthog` |

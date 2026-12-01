@@ -62,10 +62,12 @@ grant select, insert, update on auth_email_cursor to :"role";
 grant select, insert, delete on auth_email_sends to :"role";
 grant update (sent_at) on auth_email_sends to :"role";
 
--- Conversations (RLS forced). The core moves only a conversation's state, eve session and cursor;
--- relayed events, approval links and calls are append-only.
+-- Conversations (RLS forced). The core moves only a conversation's state, eve session and cursor,
+-- and its owner's title, pin and archive (ORY-177); relayed events, approval links and calls are
+-- append-only.
 grant select, insert on conversations to :"role";
-grant update (state, eve_session, eve_cursor, updated_at, finished_at) on conversations to :"role";
+grant update (state, eve_session, eve_cursor, updated_at, finished_at,
+  title, title_pending, pinned_at, archived_at) on conversations to :"role";
 grant select, insert on conversation_events, conversation_approvals, conversation_calls to :"role";
 
 -- Channels (RLS forced). Installations are created and disabled, never rewritten otherwise.
