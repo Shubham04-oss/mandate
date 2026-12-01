@@ -1,5 +1,5 @@
 import type { DynamicToolUIPart, UIMessage } from "ai";
-import type { Approval } from "#/lib/api/index.ts";
+import type { Approval, DocumentRef } from "#/lib/api/index.ts";
 import {
 	approvalState,
 	type Step,
@@ -11,6 +11,8 @@ import {
 export type ChatData = {
 	error: { text: string };
 	withheld: Record<string, never>;
+	/** A page the agent read, as a card that opens it beside the chat. */
+	document: DocumentRef;
 };
 
 /** A chat message in the AI SDK's shape, which the chat's components render. */
@@ -74,15 +76,23 @@ export function toolPart(step: Step, now = Date.now()): DynamicToolUIPart {
  * it did and said until you wrote again, in the order it happened.
  */
 export function toMessages(
-	view: Pick<View, "lines" | "steps">,
+	view: Pick<View, "lines" | "steps"> & Partial<Pick<View, "documents">>,
 	now = Date.now(),
 ): ChatMessage[] {
 	const all = [
 		...view.lines.map((line) => ({ at: Number(line.key), line })),
 		...view.steps.map((step) => ({ at: Number(step.key), step })),
+		...(view.documents ?? []).map((d) => ({ at: Number(d.key), doc: d })),
 	].sort((a, b) => a.at - b.at);
 	const out: ChatMessage[] = [];
 	for (const item of all) {
+		if ("doc" in item) {
+			const part: ChatPart = { type: "data-document", data: item.doc.document };
+			const last = out.at(-1);
+			if (last?.role === "assistant") last.parts.push(part);
+			else out.push({ id: item.doc.key, role: "assistant", parts: [part] });
+			continue;
+		}
 		if ("line" in item && item.line.kind === "you") {
 			out.push({
 				id: item.line.key,
@@ -123,6 +133,8 @@ export type ToolRun = {
 	type: "tool-run";
 	at: number;
 	parts: DynamicToolUIPart[];
+	/** Pages the run's calls read: cards under its line, which don't break the run. */
+	documents: DocumentRef[];
 };
 
 /**
@@ -138,7 +150,12 @@ export function groupParts(
 		const last = out.at(-1);
 		if (part.type === "dynamic-tool" && part.state !== "approval-requested") {
 			if (last && "type" in last) last.parts.push(part);
-			else out.push({ type: "tool-run", at, parts: [part] });
+			else out.push({ type: "tool-run", at, parts: [part], documents: [] });
+			return;
+		}
+		// a page a call read stays with that call's run, under its one line
+		if (part.type === "data-document" && last && "type" in last) {
+			last.documents.push(part.data);
 			return;
 		}
 		out.push({ part, at });

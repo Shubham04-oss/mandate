@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { useEffect, useReducer, useRef, useState } from "react";
+import { Fragment, useEffect, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
 import { StreamedText } from "#/components/agent/agent-text.tsx";
 import {
@@ -13,6 +13,7 @@ import {
 	ContinuedFrom,
 	ContinueHere,
 } from "#/components/agent/continue-here.tsx";
+import { DocumentCard } from "#/components/agent/document-card.tsx";
 import { StateMark } from "#/components/agent/marks.tsx";
 import { Thinking } from "#/components/agent/thinking.tsx";
 import { useStartConversation } from "#/components/agent/use-start-conversation.ts";
@@ -75,6 +76,7 @@ import {
 } from "#/lib/conversation.ts";
 import { type Listening, listen } from "#/lib/conversation-stream.ts";
 import {
+	activityOpen,
 	agentSidebarExpanded,
 	toolsExpanded,
 	writePref,
@@ -308,18 +310,23 @@ export function ChatMessages({
 					// a step under way is said by the thinking line; one left open when the turn ended shows
 					const shown = now ? g.parts.filter((p) => !isOpenPart(p)) : g.parts;
 					return (
-						<ToolRun
-							// keyed where the run starts, so a new call swaps into the same line
-							key={`${m.id}:${g.at}`}
-							parts={shown}
-							unfinished={!now}
-							linkFor={(p) => browser.get(p.toolCallId)}
-							noteFor={(p) =>
-								p.approval && approvals.has(p.approval.id)
-									? decidedNote(p)
-									: undefined
-							}
-						/>
+						// keyed where the run starts, so a new call swaps into the same line
+						<Fragment key={`${m.id}:${g.at}`}>
+							<ToolRun
+								parts={shown}
+								unfinished={!now}
+								linkFor={(p) => browser.get(p.toolCallId)}
+								noteFor={(p) =>
+									p.approval && approvals.has(p.approval.id)
+										? decidedNote(p)
+										: undefined
+								}
+							/>
+							{/* the pages the run's calls read, as cards under its line */}
+							{g.documents.map((d) => (
+								<DocumentCard key={d.id} document={d} />
+							))}
+						</Fragment>
 					);
 				}
 				return (
@@ -347,6 +354,7 @@ export function ChatMessages({
 function showActivity() {
 	writePref(toolsExpanded, true);
 	writePref(agentSidebarExpanded, false);
+	writePref(activityOpen, true);
 }
 
 /** One part of a message: words, something your agent did, an ask for your OK, or a failure. */
@@ -396,6 +404,8 @@ function MessagePart({
 				</AlertDescription>
 			</div>
 		);
+	if (part.type === "data-document")
+		return <DocumentCard document={part.data} />;
 	if (part.type !== "dynamic-tool") return null;
 	const approval = part.approval ? approvals.get(part.approval.id) : undefined;
 	if (approval && part.state === "approval-requested")

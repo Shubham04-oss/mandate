@@ -6,6 +6,7 @@ import {
 	type Conversation,
 	type ConversationEvent,
 	type ConversationState,
+	type DocumentRef,
 	type ToolStatus,
 } from "#/lib/api/index.ts";
 import { waitFor } from "#/lib/people.ts";
@@ -27,14 +28,23 @@ export type Step = {
 	session?: string;
 };
 
+/** A page the agent read, shown as a card right after the step that read it. */
+export type DocumentLine = { key: string; document: DocumentRef };
+
 export type View = {
 	lines: Line[];
 	steps: Step[];
+	documents: DocumentLine[];
 	/** From the stream; null until it says something about the state. */
 	state: ConversationState | null;
 };
 
-export const emptyView: View = { lines: [], steps: [], state: null };
+export const emptyView: View = {
+	lines: [],
+	steps: [],
+	documents: [],
+	state: null,
+};
 
 const open = (s: Step) => s.status === "requested" || s.status === "running";
 
@@ -117,6 +127,11 @@ export function applyEvent(view: View, e: ConversationEvent): View {
 			};
 		case "done":
 			return { ...view, state: "idle" };
+		case "document":
+			return {
+				...view,
+				documents: [...view.documents, { key, document: e.document }],
+			};
 	}
 }
 

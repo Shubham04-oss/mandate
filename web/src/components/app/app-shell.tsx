@@ -16,7 +16,7 @@ import {
 } from "#/components/agent/chat-activity.tsx";
 import {
 	AgentPanel,
-	BrowserTabs,
+	PanelTabs,
 	useBrowserSessions,
 } from "#/components/agent/panels.tsx";
 import {
@@ -63,6 +63,8 @@ import {
 	type ToolApp,
 } from "#/lib/api/index.ts";
 import {
+	browserIds,
+	frontTab,
 	openBrowser,
 	type Panel,
 	type PanelSearch,
@@ -198,7 +200,7 @@ function RailButton({
 	// The icon keeps the same spot in both widths, so nothing jumps as the rail opens.
 	// The current place is marked as Settings marks its section: a raised row, its words in bold.
 	const look =
-		"relative h-9 w-full justify-start gap-2.5 overflow-hidden rounded-row px-[11px] font-normal text-[13px] text-soft-foreground transition-[background-color,box-shadow,color] duration-150 [&>svg]:text-muted-foreground [&>svg]:transition-colors hover:bg-hover hover:text-foreground hover:[&>svg]:text-foreground data-[status=active]:bg-raised data-[status=active]:font-semibold data-[status=active]:text-foreground data-[status=active]:shadow-raised data-[status=active]:hover:bg-raised data-[status=active]:[&>svg]:text-foreground";
+		"relative h-9 w-full justify-start gap-2.5 overflow-hidden rounded-row px-[11px] font-normal text-[13px] text-soft-foreground transition-[background-color,box-shadow,color] duration-150 ease-finish [&>svg]:text-muted-foreground [&>svg]:transition-colors hover:bg-hover hover:text-foreground hover:[&>svg]:text-foreground data-[status=active]:bg-raised data-[status=active]:font-semibold data-[status=active]:text-foreground data-[status=active]:shadow-raised data-[status=active]:hover:bg-raised data-[status=active]:[&>svg]:text-foreground";
 
 	return (
 		// open, the label says it all
@@ -263,6 +265,23 @@ function PageTitle({
 			<div ref={slot} className="flex min-w-0 max-w-full items-center" />
 		</>
 	);
+}
+
+/**
+ * What a right-sidebar tool does when clicked. Browser brings the agent's browser to the front,
+ * adding it as a tab, and closes the tabs only when a browser is already in front; any other tool
+ * opens its panel, or closes it when it's the one showing.
+ */
+export function railClick(
+	search: PanelSearch,
+	panel: Panel,
+	known: string[],
+): PanelSearch {
+	if (panel !== "browser") return togglePanel(search, panel);
+	if (search.panel === "browser" && frontTab(search)?.kind !== "document")
+		return togglePanel(search, panel);
+	const browser = known[0] ?? browserIds(search)[0];
+	return openBrowser(search, known, browser);
 }
 
 /**
@@ -363,14 +382,7 @@ function ToolsRail({
 						item={{
 							...t,
 							active: search.panel === t.panel,
-							onClick: () =>
-								onSearch(
-									search.panel === t.panel
-										? togglePanel(search, t.panel)
-										: t.panel === "browser"
-											? openBrowser(search, known)
-											: togglePanel(search, t.panel),
-								),
+							onClick: () => onSearch(railClick(search, t.panel, known)),
 						}}
 					/>
 				))}
@@ -688,7 +700,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 				? openBrowser({}, [browserId], browserId)
 				: {};
 	const tabs = useBrowserSessions(
-		panel === "browser" ? (search.tabs ?? []) : [],
+		panel === "browser" ? browserIds(search) : [],
 	);
 	const toggleSidebar = () => {
 		writePref(leftPref, !expanded);
@@ -791,7 +803,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 									<PageTitle title={title} chat={inChat} slot={setSlot} />
 								</div>
 								{panel === "browser" ? (
-									<BrowserTabs
+									<PanelTabs
 										search={search}
 										sessions={tabs.sessions}
 										onChange={setPanel}

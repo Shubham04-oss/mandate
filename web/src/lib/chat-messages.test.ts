@@ -173,3 +173,44 @@ describe("tool calls in a row", () => {
 		]);
 	});
 });
+
+describe("a page the agent read", () => {
+	const doc = {
+		id: "d1",
+		title: "Refund policy",
+		url: "https://help.acme.com/refunds",
+		source: "web" as const,
+		call: "c1",
+	};
+
+	it("comes right after the step that read it, inside the agent's reply", () => {
+		const view = fold([
+			{ kind: "message", role: "user", text: "Read the page" },
+			{ kind: "tool", name: "web.read_page", status: "requested" },
+			{ kind: "tool", name: "web.read_page", status: "completed" },
+			{ kind: "document", document: doc },
+			{ kind: "message", role: "assistant", text: "It says 30 days." },
+		]);
+		expect(view.documents).toEqual([{ key: "4", document: doc }]);
+		const reply = toMessages(view, NOW)[1];
+		expect(reply?.parts.map((p) => p.type)).toEqual([
+			"dynamic-tool",
+			"data-document",
+			"text",
+		]);
+	});
+
+	it("stays with its run of calls, so the run keeps its one line", () => {
+		const view = fold([
+			{ kind: "tool", name: "web.read_page", status: "requested" },
+			{ kind: "tool", name: "web.read_page", status: "completed" },
+			{ kind: "document", document: doc },
+			{ kind: "tool", name: "web.search", status: "requested" },
+			{ kind: "tool", name: "web.search", status: "completed" },
+		]);
+		const groups = groupParts(toMessages(view, NOW)[0]?.parts ?? []);
+		expect(groups).toHaveLength(1);
+		expect(groups[0]).toMatchObject({ type: "tool-run", documents: [doc] });
+		expect("type" in groups[0] && groups[0].parts).toHaveLength(2);
+	});
+});
