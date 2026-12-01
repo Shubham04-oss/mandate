@@ -92,7 +92,8 @@ pub(crate) fn agent_name(raw: &str) -> Result<String, ApiError> {
 }
 
 /// `PATCH /v1/agents/{id}`: 200 with the agent. The owner renames their personal agent; org owners
-/// and admins rename any agent; anyone else gets 403. Another org's agent is not found.
+/// and admins rename any agent; anyone else gets 403. Another org's agent, or a
+/// removed team bot, is not found.
 #[tracing::instrument(name = "agents.rename", skip_all, fields(member = %session.member, agent = tracing::field::Empty))]
 async fn rename(
     State(s): State<Arc<ApiState>>,
@@ -117,8 +118,9 @@ async fn rename(
     let mut tx = s.store.begin(&session.tenant).await?;
     // Locked, so concurrent renames of one agent never interleave their audit rows and events.
     let owner: Option<Option<String>> = sqlx::query_scalar(
+        // A removed team bot is gone (ORY-193), so it is never renamed again.
         "select owner_member from agents where tenant_id = current_setting('mandate.tenant', true) \
-         and id = $1 for update",
+         and id = $1 and disabled_reason is distinct from 'removed' for update",
     )
     .bind(id.as_str())
     .fetch_optional(&mut *tx)

@@ -33,8 +33,9 @@ pub fn routes() -> axum::Router<Arc<ApiState>> {
 /// A description's longest, in characters.
 const MAX_DESCRIPTION_CHARS: usize = 280;
 
+// Only an `admin` stop reaches this: a deleted team's bots (`owner_removed`) are not found.
 const NOT_PAUSED: ApiError =
-    ApiError::conflict("This bot was turned off by an org admin, so it can't be resumed here.");
+    ApiError::conflict("This bot was turned off outside its team, so it can't be resumed here.");
 
 /// Whitespace collapsed; at most 280 characters with no control or invisible format characters,
 /// else `invalid_input`. Empty clears it.
@@ -123,9 +124,18 @@ async fn list(
 ) -> Result<Json<Value>, ApiError> {
     let id = team_id(&id)?;
     let mut tx = s.store.begin(&session.tenant).await?;
-    teams::lock(&mut tx, &id)
-        .await?
-        .ok_or_else(ApiError::not_found)?;
+    // A plain read: listing never waits behind, or blocks, a change to the team.
+    let exists: bool = sqlx::query_scalar(
+        "select exists (select 1 from teams \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1)",
+    )
+    .bind(id.as_str())
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(StoreError::from)?;
+    if !exists {
+        return Err(ApiError::not_found());
+    }
     let member = teams::role_in(&mut tx, &id, &session.member)
         .await?
         .is_some();

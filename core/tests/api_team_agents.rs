@@ -192,6 +192,11 @@ async fn org_and_team_admins_create_rename_describe_pause_resume_and_remove_a_bo
         let (st, _) = call(&app, method, &bot(&id), Some((&t, "olu")), body).await;
         assert_eq!(st, StatusCode::NOT_FOUND, "{method}");
     }
+    // Nor does an org admin rename it through the agents route.
+    let uri = format!("/v1/agents/{id}");
+    let body = Some(json!({ "name": "Back" }));
+    let (st, _) = call(&app, "PATCH", &uri, Some((&t, "ann")), body).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
     assert_eq!(stored(&t, &id).await.1.as_deref(), Some("removed"));
 
     // One event and one audit row per change, ids and enums only.
@@ -406,6 +411,8 @@ async fn names_and_descriptions_are_checked() {
     }
     for bad in [
         json!({}),
+        json!({ "name": null, "description": null, "paused": null }),
+        json!({ "description": null }),
         json!({ "name": "" }),
         json!({ "description": "a".repeat(281) }),
         json!({ "paused": "yes" }),
@@ -452,6 +459,10 @@ async fn resuming_undoes_only_a_pause() {
         )
         .await;
         assert_eq!(st, StatusCode::CONFLICT, "{v}");
+        assert_eq!(
+            v["error"]["message"],
+            "This bot was turned off outside its team, so it can't be resumed here."
+        );
     }
     let (st, v) = call(
         &app,
