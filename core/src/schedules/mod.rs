@@ -319,6 +319,11 @@ pub struct Schedule {
 pub(crate) const COLUMNS: &str = "id, agent, created_by, title, prompt, cron, timezone, run_at, \
      space, run_mode, state, generation, created_at";
 
+/// A stored run mode; anything unknown is the strictest, `read_only`.
+pub fn parse_mode(s: &str) -> RunMode {
+    mode(s).unwrap_or(RunMode::ReadOnly)
+}
+
 fn mode(s: &str) -> Option<RunMode> {
     serde_json::from_value(Value::String(s.to_owned())).ok()
 }
@@ -453,15 +458,16 @@ pub async fn decides(tx: &mut Tx, member: &MemberId, agent: &AgentId) -> Result<
     .await?)
 }
 
-/// A live run, as the gate, the registry and renewal accept it (tools.md 4.3).
+/// A live run, as the gate, the registry and renewal accept it (tools.md 4.3, 18.8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveRun {
     pub run: Uuid,
-    pub schedule: Uuid,
-    /// The accountable member: the schedule's creator.
+    /// The schedule it fired from; `None` for a Composio trigger's run.
+    pub schedule: Option<Uuid>,
+    /// The accountable member: the schedule's creator, or whoever set the trigger.
     pub creator: MemberId,
     pub conversation: Option<Uuid>,
-    /// The schedule's own mode; the gate narrows it by the settings ceiling.
+    /// The schedule's (or trigger's) own mode; the gate narrows it by the settings ceiling.
     pub run_mode: RunMode,
 }
 
@@ -472,10 +478,11 @@ pub struct RunRefusal {
     pub creator: Option<MemberId>,
 }
 
-/// Run `run` of an `agent` schedule, if it may still act now: started, not settled, under two
-/// hours old; its schedule active (or the one-time schedule its own firing completed);
-/// `tools.schedules` on; its creator still may use the agent (which also needs the agent
-/// enabled). A paused or removed schedule is `schedule_inactive`; any other miss
+/// Run `run` of `agent`, if it may still act now: started, not settled, under two hours old,
+/// and its creator still may use the agent (which also needs the agent enabled). A scheduled
+/// run also needs its schedule active (or the one-time schedule its own firing completed) and
+/// `tools.schedules` on; a trigger's run needs its trigger active, its connection active and its
+/// app enabled. A paused or removed schedule or trigger is `schedule_inactive`; any other miss
 /// `agent_principal`.
 pub async fn live_run(
     tx: &mut Tx,
@@ -484,57 +491,92 @@ pub async fn live_run(
     now: OffsetDateTime,
 ) -> Result<Result<LiveRun, RunRefusal>, StoreError> {
     let row = sqlx::query(
-        "select r.schedule, r.conversation, r.outcome, r.finished_at is null as open, r.started_at, \
-           s.agent, s.created_by, s.run_mode, s.state, \
-           (s.state = 'removed' and s.run_at is not null and s.removed_at = r.started_at) as completed \
-         from schedule_runs r join schedules s on s.tenant_id = r.tenant_id and s.id = r.schedule \
+        "select r.trigger, r.conversation, r.outcome, r.finished_at is null as open, r.started_at, \
+           r.schedule, s.agent as s_agent, s.created_by as s_creator, s.run_mode as s_mode, \
+           s.state as s_state, \
+           (s.state = 'removed' and s.run_at is not null and s.removed_at = r.started_at) as completed, \
+           t.agent as t_agent, t.created_by as t_creator, t.run_mode as t_mode, t.state as t_state, \
+           (c.status = 'active' and a.app is not null) as t_reachable \
+         from schedule_runs r \
+         left join schedules s on s.tenant_id = r.tenant_id and s.id = r.schedule \
+         left join tool_triggers t on t.tenant_id = r.tenant_id and t.id = r.trigger \
+         left join tool_connections c on c.tenant_id = t.tenant_id and c.id = t.connection \
+         left join tool_apps a on a.tenant_id = t.tenant_id and a.app = t.app \
          where r.tenant_id = current_setting('mandate.tenant', true) and r.id = $1",
     )
     .bind(run)
     .fetch_optional(&mut **tx)
     .await?;
+    let none = RunRefusal {
+        reason: "agent_principal",
+        creator: None,
+    };
     let Some(row) = row else {
-        let none = RunRefusal {
-            reason: "agent_principal",
-            creator: None,
-        };
         return Ok(Err(none));
     };
-    let s_agent: String = row.try_get("agent")?;
-    let creator = MemberId::parse(row.try_get("created_by")?)?;
+    let scheduled = row.try_get::<Option<Uuid>, _>("schedule")?.is_some();
+    let (owner_agent, creator, mode) = if scheduled {
+        (
+            row.try_get::<Option<String>, _>("s_agent")?,
+            row.try_get::<Option<String>, _>("s_creator")?,
+            row.try_get::<Option<String>, _>("s_mode")?,
+        )
+    } else {
+        (
+            row.try_get::<Option<String>, _>("t_agent")?,
+            row.try_get::<Option<String>, _>("t_creator")?,
+            row.try_get::<Option<String>, _>("t_mode")?,
+        )
+    };
+    // A trigger removed since: its run belongs to no one now.
+    let (Some(owner_agent), Some(creator)) = (owner_agent, creator) else {
+        return Ok(Err(none));
+    };
+    let creator = MemberId::parse(&creator)?;
     let refuse = |reason| {
         Ok(Err(RunRefusal {
             reason,
             // Another agent's run is not this call's to account to anyone.
-            creator: (s_agent == agent.as_str()).then(|| creator.clone()),
+            creator: (owner_agent == agent.as_str()).then(|| creator.clone()),
         }))
     };
     let started_at: OffsetDateTime = row.try_get("started_at")?;
     let outcome: String = row.try_get("outcome")?;
     let open: bool = row.try_get("open")?;
-    if s_agent != agent.as_str() || outcome != "started" || !open || now - started_at >= RUN_TTL {
-        return refuse("agent_principal");
-    }
-    let state: String = row.try_get("state")?;
-    let completed: bool = row.try_get("completed")?;
-    if state != "active" && !completed {
-        return refuse("schedule_inactive");
-    }
-    if settings::switch(tx, settings::Name::ToolsSchedules, &settings::At::default()).await?
-        == Switch::Off
+    if owner_agent != agent.as_str() || outcome != "started" || !open || now - started_at >= RUN_TTL
     {
         return refuse("agent_principal");
+    }
+    if scheduled {
+        let state: Option<String> = row.try_get("s_state")?;
+        let completed: Option<bool> = row.try_get("completed")?;
+        if state.as_deref() != Some("active") && completed != Some(true) {
+            return refuse("schedule_inactive");
+        }
+        if settings::switch(tx, settings::Name::ToolsSchedules, &settings::At::default()).await?
+            == Switch::Off
+        {
+            return refuse("agent_principal");
+        }
+    } else {
+        let state: Option<String> = row.try_get("t_state")?;
+        let reachable: Option<bool> = row.try_get("t_reachable")?;
+        if state.as_deref() != Some("active") || reachable != Some(true) {
+            return refuse("schedule_inactive");
+        }
     }
     if !store::may_use_agent(tx, &creator, agent).await? {
         return refuse("agent_principal");
     }
-    let run_mode: String = row.try_get("run_mode")?;
     Ok(Ok(LiveRun {
         run,
         schedule: row.try_get("schedule")?,
         creator,
         conversation: row.try_get("conversation")?,
-        run_mode: mode(&run_mode).unwrap_or(RunMode::ReadOnly),
+        run_mode: mode
+            .as_deref()
+            .and_then(self::mode)
+            .unwrap_or(RunMode::ReadOnly),
     }))
 }
 

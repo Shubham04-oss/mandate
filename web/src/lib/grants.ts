@@ -6,8 +6,7 @@ import {
 	type GrantPrincipal,
 	type Me,
 	type NewGrant,
-	type Person,
-	type Team,
+	type TeamRef,
 } from "#/lib/api/index.ts";
 
 /** The core's browser session tools (core/src/tools/session.rs); "Use a browser" grants each one. */
@@ -314,52 +313,16 @@ export function principalName(p: GrantPrincipal, names: Directory): string {
 	return names.get(principalKey(p)) ?? (p.kind === "agent" ? "An agent" : p.id);
 }
 
-/** Someone a grant can be for: a person, a team, or an agent. */
-export type Choice = {
-	principal: GrantPrincipal;
-	name: string;
-	detail: string;
-};
-
-export function grantChoices(
-	members: Person[],
-	teams: Team[],
-	agents: Agent[],
-): Choice[] {
-	return [
-		...members.map((p) => ({
-			principal: { kind: "member" as const, id: p.id },
-			name: p.name,
-			// A member who left has no email.
-			detail: p.email ?? "",
-		})),
-		...teams.map((t) => ({
-			principal: { kind: "team" as const, id: t.id },
-			name: t.name,
-			detail: `${t.members} ${t.members === 1 ? "person" : "people"}`,
-		})),
-		...agents.map((a) => ({
-			principal: { kind: "agent" as const, id: a.id },
-			name: agentName(a),
-			detail: "Agent",
-		})),
-	];
-}
-
-/** The choices matching a search by name or detail; the one already picked always stays. */
-export function searchChoices(
-	choices: Choice[],
-	query: string,
-	picked: string,
-): Choice[] {
-	const q = query.trim().toLowerCase();
-	return choices.filter(
-		(c) =>
-			principalKey(c.principal) === picked ||
-			!q ||
-			(c.name ?? "").toLowerCase().includes(q) ||
-			(c.detail ?? "").toLowerCase().includes(q),
-	);
+/** Names for the teams and agents the viewer can list, keyed as grants name them. */
+export function knownNames(teams: TeamRef[], agents: Agent[]): Directory {
+	return new Map([
+		...teams.map(
+			(t) => [principalKey({ kind: "team", id: t.id }), t.name] as const,
+		),
+		...agents.map(
+			(a) => [principalKey({ kind: "agent", id: a.id }), agentName(a)] as const,
+		),
+	]);
 }
 
 export const kindLabel: Record<GrantPrincipal["kind"], string> = {
@@ -367,3 +330,60 @@ export const kindLabel: Record<GrantPrincipal["kind"], string> = {
 	team: "Team",
 	agent: "Agent",
 };
+
+/** One field of a trigger's config form, read from the type's JSON Schema. */
+export type ConfigField = {
+	name: string;
+	title: string;
+	description: string;
+	kind: "text" | "number" | "boolean";
+	required: boolean;
+};
+
+/**
+ * The simple fields of a trigger type's config schema: text, numbers and yes/no, required ones
+ * first. Anything nested is left out; Composio checks the config when the trigger is set.
+ */
+export function configFields(schema: unknown): ConfigField[] {
+	if (!schema || typeof schema !== "object") return [];
+	const s = schema as { properties?: unknown; required?: unknown };
+	const props =
+		s.properties && typeof s.properties === "object"
+			? (s.properties as Record<string, Record<string, unknown>>)
+			: {};
+	const required = new Set(
+		Array.isArray(s.required) ? s.required.map(String) : [],
+	);
+	const out: ConfigField[] = [];
+	for (const [name, p] of Object.entries(props)) {
+		const type = p && typeof p === "object" ? p.type : undefined;
+		const kind =
+			type === "string"
+				? "text"
+				: type === "number" || type === "integer"
+					? "number"
+					: type === "boolean"
+						? "boolean"
+						: null;
+		if (!kind) continue;
+		out.push({
+			name,
+			title: typeof p.title === "string" ? p.title : name,
+			description: typeof p.description === "string" ? p.description : "",
+			kind,
+			required: required.has(name),
+		});
+	}
+	return out.sort((a, b) => Number(b.required) - Number(a.required));
+}
+
+/** A trigger's config in one short line: `labelIds INBOX, query from:clients`. */
+export function configSummary(config: Record<string, unknown>): string {
+	const line = Object.entries(config)
+		.filter(
+			([, v]) => ["string", "number", "boolean"].includes(typeof v) && v !== "",
+		)
+		.map(([k, v]) => `${k} ${String(v)}`)
+		.join(", ");
+	return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+}

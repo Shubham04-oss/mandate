@@ -1,9 +1,19 @@
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { useEffect, useReducer, useRef, useState } from "react";
+import { Fragment, useEffect, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
 import { StreamedText } from "#/components/agent/agent-text.tsx";
+import {
+	appsUsed,
+	SourcesLine,
+	useShareActivity,
+} from "#/components/agent/chat-activity.tsx";
 import { Composer } from "#/components/agent/composer.tsx";
+import {
+	ContinuedFrom,
+	ContinueHere,
+} from "#/components/agent/continue-here.tsx";
+import { DocumentCard } from "#/components/agent/document-card.tsx";
 import { StateMark } from "#/components/agent/marks.tsx";
 import { Thinking } from "#/components/agent/thinking.tsx";
 import { useStartConversation } from "#/components/agent/use-start-conversation.ts";
@@ -17,7 +27,8 @@ import {
 	ConversationScrollButton,
 } from "#/components/ai-elements/conversation.tsx";
 import { Message, MessageContent } from "#/components/ai-elements/message.tsx";
-import { isOpenPart, Tool } from "#/components/ai-elements/tool.tsx";
+import { isOpenPart, Tool, ToolRun } from "#/components/ai-elements/tool.tsx";
+import { InHeader } from "#/components/app/header-slot.tsx";
 import { AgentMark } from "#/components/icons/agent-mark.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
@@ -45,6 +56,8 @@ import {
 	approvalsById,
 	type ChatMessage,
 	type ChatPart,
+	groupParts,
+	replyText,
 	toMessages,
 } from "#/lib/chat-messages.ts";
 import {
@@ -52,14 +65,23 @@ import {
 	approvalState,
 	type BrowserLink,
 	browserLinks,
+	continueReason,
 	currentAsks,
 	emptyView,
+	replyEnded,
 	seenLive,
 	shownState,
 	thinkingLabel,
 	turnGoing,
 } from "#/lib/conversation.ts";
 import { type Listening, listen } from "#/lib/conversation-stream.ts";
+import {
+	activityOpen,
+	agentSidebarExpanded,
+	toolsExpanded,
+	writePref,
+} from "#/lib/preferences.ts";
+import { sourcesOf } from "#/lib/sources.ts";
 
 /**
  * A conversation with your agent: the words, and what your agent did between them, in one column;
@@ -127,11 +149,25 @@ export function ConversationView({
 	// the core's log in the AI SDK's shape, which the chat's elements render
 	const messages = toMessages(view);
 	const approvals = approvalsById(view.steps);
+	// what the agent did here, for the right sidebar's view of this chat
+	useShareActivity({
+		steps: view.steps.map(({ key, tool, status }) => ({ key, tool, status })),
+		sources: sourcesOf(
+			messages
+				.filter((m) => m.role === "assistant")
+				.map(replyText)
+				.join("\n"),
+		),
+		apps: appsUsed(view.steps.map((st) => st.tool)),
+	});
 	const browser = browserLinks(view.steps);
 
 	const start = useStartConversation();
 	const firstAsk =
 		view.lines.find((l) => l.kind === "you")?.text ?? conversation.title;
+	// The core says so only when a reply is refused; from then on it can only be continued.
+	const [ended, setEnded] = useState(false);
+	const continues = continueReason(conversation.channel, state, ended);
 
 	const send = async (text: string) => {
 		try {
@@ -141,9 +177,13 @@ export function ConversationView({
 			stream.current?.resume();
 			return true;
 		} catch (e) {
-			toast(
-				e instanceof ApiError ? e.message : "Something went wrong. Try again.",
-			);
+			if (replyEnded(e)) setEnded(true);
+			else
+				toast(
+					e instanceof ApiError
+						? e.message
+						: "Something went wrong. Try again.",
+				);
 			return false;
 		}
 	};
@@ -166,12 +206,16 @@ export function ConversationView({
 				aria-label={conversation.title}
 				className="flex min-h-0 min-w-0 flex-1 flex-col"
 			>
-				<div className="flex-none px-3 sm:px-7">
+				{/* the chat's title and switcher sit in the app's header, so the chat is only the chat */}
+				<InHeader>
 					<Switcher current={conversation} conversations={conversations} />
-				</div>
+				</InHeader>
 				{/* only the messages scroll; the switcher and the composer stay put */}
 				<ChatScroll>
 					<ConversationContent className="mx-auto max-w-[620px] px-3 pt-8 pb-7 sm:box-content sm:px-7 sm:pt-10">
+						{conversation.continued_from ? (
+							<ContinuedFrom from={conversation.continued_from} />
+						) : null}
 						<ChatMessages
 							messages={messages}
 							going={turnGoing(state)}
@@ -211,6 +255,14 @@ export function ConversationView({
 								</span>
 								<Button onClick={() => start(firstAsk)}>Start again</Button>
 							</div>
+						) : continues ? (
+							<ContinueHere
+								conversation={conversation}
+								reason={continues}
+								onStop={
+									turnGoing(state) || state === "expired" ? stop : undefined
+								}
+							/>
 						) : (
 							<Composer
 								label="Reply to your agent"
@@ -251,22 +303,58 @@ export function ChatMessages({
 }) {
 	return messages.map((m, n) => (
 		<Message key={m.id} from={m.role === "user" ? "user" : "assistant"}>
-			{m.parts.map((part, i) => (
-				<MessagePart
-					// biome-ignore lint/suspicious/noArrayIndexKey: parts only append, so a part's place never changes
-					key={`${m.id}:${i}`}
-					part={part}
-					from={m.role}
-					failed={failed}
-					live={isLive(`${m.id}:${i}`)}
-					// only the last message is the current turn; an earlier turn's open step really died
-					going={going && n === messages.length - 1}
-					approvals={approvals}
-					browser={browser}
-				/>
-			))}
+			{groupParts(m.parts).map((g) => {
+				// only the last message is the current turn; an earlier turn's open step really died
+				const now = going && n === messages.length - 1;
+				if ("type" in g) {
+					// a step under way is said by the thinking line; one left open when the turn ended shows
+					const shown = now ? g.parts.filter((p) => !isOpenPart(p)) : g.parts;
+					return (
+						// keyed where the run starts, so a new call swaps into the same line
+						<Fragment key={`${m.id}:${g.at}`}>
+							<ToolRun
+								parts={shown}
+								unfinished={!now}
+								linkFor={(p) => browser.get(p.toolCallId)}
+								noteFor={(p) =>
+									p.approval && approvals.has(p.approval.id)
+										? decidedNote(p)
+										: undefined
+								}
+							/>
+							{/* the pages the run's calls read, as cards under its line */}
+							{g.documents.map((d) => (
+								<DocumentCard key={d.id} document={d} />
+							))}
+						</Fragment>
+					);
+				}
+				return (
+					<MessagePart
+						key={`${m.id}:${g.at}`}
+						part={g.part}
+						from={m.role}
+						failed={failed}
+						live={isLive(`${m.id}:${g.at}`)}
+						going={now}
+						approvals={approvals}
+						browser={browser}
+					/>
+				);
+			})}
+			{/* a finished reply's pages in one short line; the right sidebar lists them */}
+			{m.role === "assistant" && !(going && n === messages.length - 1) ? (
+				<SourcesLine sources={sourcesOf(replyText(m))} onOpen={showActivity} />
+			) : null}
 		</Message>
 	));
+}
+
+/** Opens the right sidebar, where this chat's sources, steps and apps are listed. */
+function showActivity() {
+	writePref(toolsExpanded, true);
+	writePref(agentSidebarExpanded, false);
+	writePref(activityOpen, true);
 }
 
 /** One part of a message: words, something your agent did, an ask for your OK, or a failure. */
@@ -316,6 +404,8 @@ function MessagePart({
 				</AlertDescription>
 			</div>
 		);
+	if (part.type === "data-document")
+		return <DocumentCard document={part.data} />;
 	if (part.type !== "dynamic-tool") return null;
 	const approval = part.approval ? approvals.get(part.approval.id) : undefined;
 	if (approval && part.state === "approval-requested")
@@ -333,7 +423,7 @@ function MessagePart({
 }
 
 /** The conversation's title opens the others; the pencil starts a new one. */
-function Switcher({
+export function Switcher({
 	current,
 	conversations,
 }: {
@@ -341,17 +431,18 @@ function Switcher({
 	conversations: Conversation[];
 }) {
 	return (
-		<div className="flex h-11 items-center gap-1">
+		<div className="flex h-9 min-w-0 items-center gap-1">
 			<DropdownMenu>
 				<DropdownMenuTrigger
 					render={
+						// shrinks, so a long title truncates instead of pushing the pencil off a phone
 						<Button
 							variant="ghost"
-							className="h-8 max-w-[min(420px,100%)] gap-1.5 rounded-[9px] px-2.5 font-semibold text-[13.5px] text-foreground hover:bg-hover"
+							className="h-8 min-w-0 max-w-[min(420px,100%)] shrink gap-1.5 rounded-[9px] px-2.5 font-semibold text-[14px] text-foreground hover:bg-hover"
 						/>
 					}
 				>
-					<AgentMark size={24} />
+					<AgentMark size={20} />
 					<span className="truncate">{current.title}</span>
 					<Icon
 						name="chevron-right"
@@ -359,7 +450,7 @@ function Switcher({
 						className="rotate-90 text-muted-foreground"
 					/>
 				</DropdownMenuTrigger>
-				<DropdownMenuContent align="start" className="w-80">
+				<DropdownMenuContent align="center" className="w-80">
 					{conversations.map((c) => (
 						<DropdownMenuItem
 							key={c.id}
@@ -377,6 +468,13 @@ function Switcher({
 					))}
 				</DropdownMenuContent>
 			</DropdownMenu>
+			{current.started_by ? (
+				<span className="truncate text-[11.5px] text-muted-foreground">
+					{current.started_by === "trigger"
+						? "Started by a trigger"
+						: "Started by a schedule"}
+				</span>
+			) : null}
 			{/* A link, not a button: it goes somewhere. */}
 			<Link
 				to="/agent"

@@ -12,6 +12,7 @@ use mandate::channels::notify::{ApprovalNotify, CardUpdate, Cards};
 use mandate::channels::slack::{SlackAdapter, SlackApi, SlackDeliver, SlackHttp, SlackRevoke};
 use mandate::channels::twilio::Twilio;
 use mandate::channels::{CoreActions, CredentialStore, Deliver, Secret, gateway, proxy};
+use mandate::documents::Documents;
 use mandate::eve::EveClient;
 use mandate::events::email::Email;
 use mandate::events::posthog::Posthog;
@@ -234,7 +235,11 @@ async fn serve() -> Result<()> {
     });
     let memory = memory(&store, &aws);
     let mut tools: Vec<Arc<dyn Tool>> = vec![
-        Arc::new(ReadPage::new(backend.clone(), hosts)),
+        Arc::new(
+            ReadPage::new(backend.clone(), hosts).with_documents(Arc::new(Documents {
+                store: store.clone(),
+            })),
+        ),
         Arc::new(SubmitForm::new(backend)),
     ];
     tools.extend(session::tools(sessions.clone()));
@@ -256,8 +261,9 @@ async fn serve() -> Result<()> {
     tools.extend(mandate::tools::pending::tools(store.clone()));
     tools.extend(mandate::directory::tools(store.clone()));
     let mut catalog = Catalog::new(tools);
-    if let Some(c) = composio(&store)? {
-        catalog = catalog.with_composio(c);
+    let composio = composio(&store, &aws)?;
+    if let Some(c) = &composio {
+        catalog = catalog.with_composio(c.clone());
     }
 
     let workos = match (env("WORKOS_API_KEY"), env("WORKOS_CLIENT_ID")) {
@@ -351,7 +357,51 @@ async fn serve() -> Result<()> {
     } else {
         tracing::warn!("{notify_queue} not set: member-request notices are off");
     }
+    // Composio triggers (docs/tools.md 18.8): the signed webhook, its subscription, and the
+    // consumer that starts each run. Off without the key or the webhook's public URL.
+    let mut trigger_hooks = None;
+    let mut trigger_secret = None;
+    match (&composio, env("MANDATE_COMPOSIO_WEBHOOK_URL")) {
+        (Some(c), Ok(url)) => {
+            let secret = Arc::new(std::sync::RwLock::new(None));
+            trigger_secret = Some(tokio::spawn(mandate::composio::triggers::keep_secret(
+                c.clone(),
+                url,
+                secret.clone(),
+            )));
+            trigger_hooks = Some(mandate::composio::triggers::routes(Arc::new(
+                mandate::composio::triggers::Hooks {
+                    store: store.clone(),
+                    composio: c.clone(),
+                    secret,
+                    screen: screen(&aws, "trigger summaries are withheld"),
+                    guard: output_guard(&aws),
+                },
+            )));
+            // ponytail: on the bus it needs its own queue (ORY-101); without it runs are recorded
+            // but not started, rather than the core refusing to start.
+            let queue = mandate::events::run::queue_var("trigger-run");
+            match &conv {
+                Some(c) if env("MANDATE_EVENT_BUS").is_err() || env(&queue).is_ok() => {
+                    consumers.push(mandate::events::consumer(
+                        "trigger-run",
+                        mandate::composio::triggers::TriggerRun {
+                            web: Arc::new(c.clone()) as Arc<dyn mandate::schedules::run::WebRuns>,
+                        },
+                    ));
+                }
+                _ => tracing::warn!(
+                    "{queue} or the web conversations not set: trigger runs won't start"
+                ),
+            }
+        }
+        (Some(_), Err(_)) => {
+            tracing::info!("MANDATE_COMPOSIO_WEBHOOK_URL not set: Composio triggers are off");
+        }
+        _ => {}
+    }
     let mut events = mandate::events::start(&store, &aws, consumers).await?;
+    events.extend(trigger_secret);
     events.extend(fire);
     events.extend(email_tasks.into_iter().flatten());
     events.push(mandate::api::approvals::spawn_expiry_sweep(store.clone()));
@@ -370,6 +420,9 @@ async fn serve() -> Result<()> {
         app = app.merge(conversations::registry_routes(conv.clone()));
     }
     if let Some(routes) = channel_routes {
+        app = app.merge(routes);
+    }
+    if let Some(routes) = trigger_hooks {
         app = app.merge(routes);
     }
     // Last, so it wraps every route and reads its matched pattern.
@@ -446,16 +499,21 @@ fn memory(store: &Store, aws: &aws_config::SdkConfig) -> Option<Arc<Memory>> {
 }
 
 /// Composio app tools (docs/tools.md 18); off unless `MANDATE_COMPOSIO_API_KEY` is set.
-fn composio(store: &Store) -> Result<Option<Arc<mandate::composio::Composio>>> {
+fn composio(
+    store: &Store,
+    aws: &aws_config::SdkConfig,
+) -> Result<Option<Arc<mandate::composio::Composio>>> {
     let Ok(key) = env("MANDATE_COMPOSIO_API_KEY") else {
         tracing::info!("MANDATE_COMPOSIO_API_KEY not set: Composio apps are off");
         return Ok(None);
     };
     let api = mandate::composio::ComposioHttp::new(key)?;
-    Ok(Some(Arc::new(mandate::composio::Composio::new(
-        api,
-        store.clone(),
-    ))))
+    // skills.find's text passes both screens; unconfigured, each refuses (fail closed).
+    let c = mandate::composio::Composio::new(api, store.clone()).with_screens(
+        screen(aws, "Composio skills are refused"),
+        output_guard(aws),
+    );
+    Ok(Some(Arc::new(c)))
 }
 
 /// `web.search` on AgentCore Web Search in its own region; off unless `MANDATE_WEB_SEARCH_REGION`

@@ -46,10 +46,11 @@ pub enum Name {
     ToolsSchedules,
     SchedulesCreation,
     SchedulesRunMode,
+    ToolsComposioSkills,
 }
 
 impl Name {
-    pub const ALL: [Name; 16] = [
+    pub const ALL: [Name; 17] = [
         Name::ChannelsEnabled,
         Name::ChannelsAgent,
         Name::ChannelsStreaming,
@@ -66,6 +67,7 @@ impl Name {
         Name::ToolsSchedules,
         Name::SchedulesCreation,
         Name::SchedulesRunMode,
+        Name::ToolsComposioSkills,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -79,6 +81,7 @@ impl Name {
             Name::ApprovalsChannels => "approvals.channels",
             Name::ApprovalsThreadCards => "approvals.thread_cards",
             Name::ToolsWebSearch => "tools.web_search",
+            Name::ToolsComposioSkills => "tools.composio_skills",
             Name::ToolsMemory => "tools.memory",
             Name::MemorySpaces => "memory.spaces",
             Name::ToolsAskMember => "tools.ask_member",
@@ -103,7 +106,8 @@ impl Name {
             | Name::ToolsWebSearch
             | Name::ToolsMemory
             | Name::ToolsAskMember
-            | Name::ToolsSchedules => &[Scope::Org],
+            | Name::ToolsSchedules
+            | Name::ToolsComposioSkills => &[Scope::Org],
             Name::ThreadsMultiplayer
             | Name::SpacesGuestToolCalls
             | Name::ApprovalsThreadCards
@@ -133,6 +137,7 @@ impl Name {
             Name::ApprovalsChannels => Some(events::Setting::ApprovalChannels),
             Name::ApprovalsThreadCards => Some(events::Setting::ThreadApprovalCards),
             Name::ToolsWebSearch => Some(events::Setting::WebSearch),
+            Name::ToolsComposioSkills => Some(events::Setting::ComposioSkills),
             Name::ToolsMemory => Some(events::Setting::Memory),
             Name::MemorySpaces => Some(events::Setting::SpaceMemory),
             Name::ToolsAskMember => Some(events::Setting::AskMember),
@@ -233,6 +238,7 @@ impl Name {
                 | Name::ToolsAskMember
                 | Name::AskMemberAccept
                 | Name::ToolsSchedules
+                | Name::ToolsComposioSkills
         )
     }
 
@@ -301,7 +307,8 @@ impl Name {
             | Name::MemorySpaces
             | Name::ToolsAskMember
             | Name::AskMemberAccept
-            | Name::ToolsSchedules => is::<Switch>(v),
+            | Name::ToolsSchedules
+            | Name::ToolsComposioSkills => is::<Switch>(v),
             Name::SchedulesCreation => is::<Creation>(v),
             Name::SchedulesRunMode => is::<RunMode>(v),
             Name::ApprovalsChannels => serde_json::from_value::<Vec<ApprovalChannel>>(v.clone())

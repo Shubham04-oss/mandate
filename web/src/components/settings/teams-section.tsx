@@ -8,6 +8,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { DirectoryPicker } from "#/components/app/directory-picker.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { SettingsHeader } from "#/components/settings/parts.tsx";
@@ -48,8 +49,8 @@ import { Switch } from "#/components/ui/switch.tsx";
 import {
 	ApiError,
 	api,
+	type DirectoryNode,
 	type Me,
-	type Member,
 	type Role,
 	type Team,
 	type TeamApprovals,
@@ -57,6 +58,7 @@ import {
 	type TeamMember,
 	type TeamRole,
 } from "#/lib/api/index.ts";
+import { nodeKey } from "#/lib/directory.ts";
 import { focusAfter } from "#/lib/people.ts";
 import {
 	addError,
@@ -1005,46 +1007,17 @@ function AddDialog({
 }: {
 	team: TeamDetail;
 	onClose: () => void;
-	onAdded: (m: Member) => void;
+	onAdded: (m: DirectoryNode) => void;
 }) {
-	const [query, setQuery] = useState("");
-	const [people, setPeople] = useState<Member[] | null>(null);
-	// More people than the first page: the list says to search rather than "no one".
-	const [more, setMore] = useState(false);
-	const [loadError, setLoadError] = useState<string | null>(null);
-	const [picked, setPicked] = useState("");
+	const [who, setWho] = useState<DirectoryNode | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
-
-	useEffect(() => {
-		let live = true;
-		// a short pause, so each keystroke doesn't ask the core
-		const t = setTimeout(async () => {
-			try {
-				const page = await api.org.members(query.trim() || undefined);
-				if (!live) return;
-				setPeople(page.items);
-				setMore(page.next !== null);
-				setLoadError(null);
-			} catch (e) {
-				if (!live) return;
-				setPeople([]);
-				setMore(false);
-				setLoadError(message(e));
-			}
-		}, 200);
-		return () => {
-			live = false;
-			clearTimeout(t);
-		};
-	}, [query]);
-
-	const inTeam = new Set(team.members.map((m) => m.id));
-	const shown = (people ?? []).filter((p) => !inTeam.has(p.id));
+	const inTeam = new Set(
+		team.members.map((m) => nodeKey({ kind: "member", id: m.id })),
+	);
 
 	const go = async (e: FormEvent) => {
 		e.preventDefault();
-		const who = shown.find((p) => p.id === picked);
 		if (!who) {
 			setError("Choose who to add.");
 			return;
@@ -1083,63 +1056,15 @@ function AddDialog({
 						onSubmit={go}
 						className="flex flex-col gap-2"
 					>
-						<label
-							htmlFor="team-add-search"
-							className="font-semibold text-[12.5px]"
-						>
-							Who
-						</label>
-						<Input
+						<DirectoryPicker
 							id="team-add-search"
+							label="Who"
 							placeholder="Search people"
-							autoComplete="off"
-							value={query}
-							onChange={(e) => setQuery(e.target.value)}
-							className="h-10"
+							kind="member"
+							exclude={inTeam}
+							value={who}
+							onChange={setWho}
 						/>
-						<RadioGroup
-							aria-label="Who"
-							value={picked}
-							onValueChange={(v) => setPicked(String(v))}
-							className="max-h-56 gap-0.5 overflow-y-auto rounded-[14px] p-1 shadow-[inset_0_0_0_1px_var(--border-quiet)]"
-						>
-							{loadError ? (
-								<p
-									role="alert"
-									className="m-0 px-2.5 py-2 text-[12.5px] text-danger-foreground"
-								>
-									{loadError}
-								</p>
-							) : people === null ? (
-								<p className="m-0 px-2.5 py-2 text-[12.5px] text-muted-foreground">
-									Loading…
-								</p>
-							) : shown.length === 0 && !more ? (
-								<p className="m-0 px-2.5 py-2 text-[12.5px] text-muted-foreground">
-									No one else matches.
-								</p>
-							) : null}
-							{shown.map((p) => (
-								// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
-								<label
-									key={p.id}
-									className="flex cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-[13px] hover:bg-hover has-data-checked:bg-hover"
-								>
-									<RadioGroupItem value={p.id} />
-									<span className="flex min-w-0 flex-1 flex-col">
-										<span className="truncate">{p.name}</span>
-										<span className="truncate text-[11.5px] text-muted-foreground">
-											{p.email}
-										</span>
-									</span>
-								</label>
-							))}
-						</RadioGroup>
-						{more ? (
-							<p className="m-0 text-[12px] text-muted-foreground">
-								Showing the first people only. Search to find more people.
-							</p>
-						) : null}
 						{error ? (
 							<p
 								role="alert"

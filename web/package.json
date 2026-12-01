@@ -35,6 +35,7 @@
     "posthog-js": "1.449.2",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
+    "shiki": "4.6.0",
     "sonner": "^2.0.8",
     "streamdown": "2.8.1",
     "tailwindcss": "^4.1.18",

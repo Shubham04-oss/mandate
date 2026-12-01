@@ -34,6 +34,27 @@ export const sidebarExpanded: Pref<boolean> = {
 	store: (v) => (v ? "1" : "0"),
 };
 
+/** The left sidebar on the agent page, which has a sidebar on each side: collapsed until opened. */
+export const agentSidebarExpanded: Pref<boolean> = {
+	key: "mandate.agent-sidebar",
+	parse: (v) => v === "1",
+	store: (v) => (v ? "1" : "0"),
+};
+
+/** Whether the agent page's right sidebar (its tools) is open; never open with the left one. */
+export const toolsExpanded: Pref<boolean> = {
+	key: "mandate.tools-rail",
+	parse: (v) => v === "1",
+	store: (v) => (v ? "1" : "0"),
+};
+
+/** Whether the right sidebar's Activity list is open: closed until asked for, then remembered. */
+export const activityOpen: Pref<boolean> = {
+	key: "mandate.activity",
+	parse: (v) => v === "1",
+	store: (v) => (v ? "1" : "0"),
+};
+
 /** Which view the panel on Home's planet card shows. */
 export const homeViews = ["agents", "feed", "conversations", "access"] as const;
 export type HomeView = (typeof homeViews)[number];

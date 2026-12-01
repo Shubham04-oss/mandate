@@ -90,8 +90,8 @@ const palettes = {
 		soft: "#d6d3d1",
 	},
 	dark: {
-		frame: "#111111",
-		canvas: "#1e1e1e",
+		frame: "#0a0a0a",
+		canvas: "#101010",
 		card: "#242424",
 		line: "#353535",
 		ink: "#f2f2f2",

@@ -62,6 +62,9 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `tool_app.disabled.v1` | `app`, `actor` | `api::tools` (disable) | `posthog` |
 | `tool_connection.created.v1` | `connection`, `app`, `member` | `api::tools` (confirm) | `posthog` |
 | `tool_connection.removed.v1` | `connection`, `app`, `member` | `api::tools` (disconnect, disable, mode change) | `posthog` |
+| `tool_trigger.created.v1` | `trigger`, `app` | `api::triggers` (create) | `posthog` |
+| `tool_trigger.removed.v1` | `trigger`, `app` | `api::triggers` (remove, unticked type), `api::tools` (disconnect, disable, mode change) | `posthog` |
+| `tool_trigger.fired.v1` | `trigger`, `run` | `composio::triggers` (the webhook, for a started run only) | `posthog`, `trigger-run` |
 | `tool.called.v1` | `tool`, `effect`, `outcome`, `agent`, `principal`, + optional `member`, `app`, `action`, `refusal`, `approval` | `gate`, once per `/mcp` call: an ask or a refusal with its audit row; a run once the tool returns (`ran`, the tool's own `refused`, or `failed`) | `posthog` |
 | `member.created.v1` | `member`, `actor` | directory sync (`identity`), sign-up and first sign-in (`api::auth`) | `posthog` |
 | `member.updated.v1` | `member`, `actor` | directory sync | `posthog` |
@@ -91,6 +94,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `channel_identity.unlinked.v1` | `member`, `kind`, `actor` | `channels::identity` (unlink; member removal in directory sync) | `posthog` |
 | `notification.sent.v1` | `kind`, `cause`, + optional `member`, `approval` | `channels::notify` and `pending::notify` (member-request cards, no `approval`), once the provider accepts a card or its edit (`cause` is the event that asked; no `member` is a thread card) | `posthog` |
 | `message.withheld.v1` | `agent`, `kind`, `reason`, + optional `member`, `conversation` | `channels::proxy`; `api::conversations` (relay) | `posthog` |
+| `document.recorded.v1` | `document`, `agent`, `member`, `conversation` | `documents` (a page `web.read_page` or `web.session.read` returned) | `posthog` |
 | `memory.written.v1` | `record`, `scope`, `agent`, + optional `member`, `space` | `tools::memory` (save) | `posthog` |
 | `memory.removed.v1` | `record`, `actor` | `tools::memory` (forget), `api::memory` (delete) | `memory-purge`, `posthog` |
 | `schedule.created.v1` | `schedule`, `agent`, `by`, `run_mode`, `target` | `tools::schedule` (create) | `schedule-sync`, `posthog` |

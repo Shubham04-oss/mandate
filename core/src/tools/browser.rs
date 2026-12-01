@@ -1,5 +1,6 @@
 use super::{Tool, ToolError};
 use crate::assertion::Assertion;
+use crate::documents::{Documents, Read};
 use crate::ids::ToolId;
 use crate::policy::Effect;
 use async_trait::async_trait;
@@ -126,6 +127,8 @@ pub struct ReadPage {
     id: ToolId,
     backend: Arc<dyn BrowserBackend>,
     read_hosts: Vec<String>,
+    /// Where a page read in a member's conversation is kept for them to open (ORY-147).
+    documents: Option<Arc<Documents>>,
 }
 
 impl ReadPage {
@@ -135,7 +138,14 @@ impl ReadPage {
             id: tool_id("web.read_page"),
             backend,
             read_hosts,
+            documents: None,
         }
+    }
+
+    /// Keeps each page read in a member's conversation, for them to open beside the chat.
+    pub fn with_documents(mut self, documents: Arc<Documents>) -> Self {
+        self.documents = Some(documents);
+        self
     }
 }
 
@@ -191,7 +201,7 @@ impl Tool for ReadPage {
         reject_nul(args)?;
         parse_url(args).map(drop)
     }
-    async fn call(&self, _: &Assertion, args: Value) -> Result<Value, ToolError> {
+    async fn call(&self, who: &Assertion, args: Value) -> Result<Value, ToolError> {
         let url = parse_url(&args)?;
         // Same split as `effect`: a Read call may only reach the read allowlist.
         let hosts = if self.is_read(&url) {
@@ -199,7 +209,16 @@ impl Tool for ReadPage {
         } else {
             own_host(&url)
         };
-        Ok(to_json(self.backend.read_page(&url, &hosts).await?))
+        let out = to_json(self.backend.read_page(&url, &hosts).await?);
+        if let Some(documents) = &self.documents {
+            let read = Read {
+                title: out["title"].as_str().unwrap_or_default(),
+                url: Some(url.as_str()),
+                body: out["text"].as_str().unwrap_or_default(),
+            };
+            documents.record(who, &self.id, &args, &read).await;
+        }
+        Ok(out)
     }
 }
 
@@ -209,7 +228,12 @@ impl Tool for SubmitForm {
         &self.id
     }
     fn description(&self) -> &'static str {
-        "Fill the named fields of the form on an https page and submit it."
+        "Fill the named fields of the form on an https page and submit it. `fields` maps each \
+         field's name attribute to a string: the text for a text field; the chosen option's \
+         value or label for a radio group or a select, e.g. {\"size\": \"small\"}; the value or \
+         label of the box to tick for a checkbox, e.g. {\"topping\": \"cheese\"}, or \"true\" or \
+         \"false\" for a lone checkbox. A field or option the page lacks fails the call and \
+         nothing is submitted."
     }
     fn effect(&self, _: &Value) -> Effect {
         Effect::External

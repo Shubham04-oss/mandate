@@ -3,6 +3,7 @@ pub mod assertion;
 pub mod channels;
 pub mod composio;
 pub mod directory;
+pub mod documents;
 pub mod email;
 pub mod eve;
 pub mod events;

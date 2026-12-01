@@ -170,9 +170,12 @@ describe("othersLose", () => {
 		);
 	});
 
-	it("says when no one loses anything", () => {
+	it("never says no one else loses the right to approve", () => {
 		expect(othersLose([m("a")], "a")).toBe(
-			"No one else loses the right to approve.",
+			"Other members will no longer be able to approve.",
+		);
+		expect(othersLose([m("a", true), m("b")], "b")).toBe(
+			"Other members will no longer be able to approve.",
 		);
 	});
 });

@@ -106,7 +106,7 @@ impl Deliver for FakeDeliver {
     }
 }
 
-/// Blocks any text containing "BLOCK".
+/// Blocks any text containing "BLOCK"; masks `ann@example.com` as `{EMAIL}`.
 struct FakeGuard;
 
 #[async_trait]
@@ -114,6 +114,8 @@ impl Guard for FakeGuard {
     async fn check(&self, text: &str) -> Result<Verdict, GuardError> {
         Ok(if text.contains("BLOCK") {
             Verdict::Block
+        } else if text.contains("ann@example.com") {
+            Verdict::Mask(text.replace("ann@example.com", "{EMAIL}"))
         } else {
             Verdict::Pass
         })
@@ -783,6 +785,25 @@ async fn a_guard_blocked_summary_is_shown_nowhere() {
         assert_eq!(card.detail, None);
         // The decider can still decide, and open the request on the web.
         assert_eq!(card.buttons.len(), 2);
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_masked_summary_shows_only_the_masked_copy() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let r = rig(&s);
+    let args = json!({ "to": "ann@example.com" });
+    ask_in(&s, &t, "ann-bot", "bob", args, None).await;
+    let c = consumer("approval-notify", ApprovalNotify(r.cards.clone()));
+    deliver(&s, &t, "approval.requested.v1", &c).await;
+    let mut all = r.slack.posts();
+    all.extend(r.whatsapp.posts());
+    assert_eq!(all.len(), 2);
+    for (_, card) in all {
+        let detail = card.detail.expect("a masked summary is still shown");
+        assert_eq!(detail.args_summary, r#"{"to":"{EMAIL}"}"#);
     }
 }
 

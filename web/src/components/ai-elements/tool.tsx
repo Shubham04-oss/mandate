@@ -124,7 +124,7 @@ function ToolLine({
 				<Icon
 					name="chevron-right"
 					size={12}
-					className="transition-transform duration-150 group-data-[panel-open]:rotate-90"
+					className="transition-transform duration-150 ease-finish group-data-[panel-open]:rotate-90"
 				/>
 			</CollapsibleTrigger>
 			<CollapsibleContent>
@@ -153,5 +153,96 @@ function ToolMark({ status }: { status: ToolStatus }) {
 			size={15}
 			className="text-muted-foreground"
 		/>
+	);
+}
+
+/**
+ * A run of tool calls as one line: the latest step in the place of the ones before it, so a busy
+ * turn doesn't grow a list. With more than one, the count opens the whole run.
+ */
+export function ToolRun({
+	parts,
+	unfinished,
+	noteFor,
+	linkFor,
+}: {
+	parts: DynamicToolUIPart[];
+	unfinished: boolean;
+	noteFor: (part: DynamicToolUIPart) => string | undefined;
+	/** A browser step's link to its session's page (Watch live, Take over). */
+	linkFor?: (part: DynamicToolUIPart) => BrowserLink | undefined;
+}) {
+	const latest = parts.at(-1);
+	if (!latest) return null;
+	// a collapsed run still shows its browser links: Take over must never hide behind the count
+	const seen = new Set<string>();
+	const links = parts
+		.slice(0, -1)
+		.map((p) => linkFor?.(p))
+		.filter((l): l is BrowserLink => {
+			if (!l) return false;
+			const key = `${l.session}:${l.label}`;
+			if (seen.has(key)) return false;
+			seen.add(key);
+			return true;
+		});
+	if (parts.length === 1)
+		return (
+			<Tool
+				part={latest}
+				unfinished={unfinished}
+				note={noteFor(latest)}
+				link={linkFor?.(latest)}
+			/>
+		);
+	return (
+		<Collapsible>
+			<div className="flex items-center gap-2">
+				<div className="min-w-0">
+					<Tool
+						part={latest}
+						unfinished={unfinished}
+						note={noteFor(latest)}
+						link={linkFor?.(latest)}
+					/>
+				</div>
+				<CollapsibleTrigger className="group flex flex-none cursor-pointer items-center gap-1 rounded-full border-0 bg-hover px-2 py-0.5 text-[11.5px] text-muted-foreground tabular-nums hover:text-foreground">
+					{parts.length} steps
+					<Icon
+						name="chevron-right"
+						size={11}
+						className="transition-transform duration-150 ease-finish group-data-[panel-open]:rotate-90"
+					/>
+				</CollapsibleTrigger>
+			</div>
+			{links.length ? (
+				<div className="mt-1 ml-7 flex flex-wrap gap-3">
+					{links.map((l) => (
+						<Link
+							key={`${l.session}:${l.label}`}
+							to="/browser/$sessionId"
+							params={{ sessionId: l.session }}
+							className="w-fit text-[12.5px] text-soft-foreground underline underline-offset-2 hover:text-foreground"
+						>
+							{l.label}
+						</Link>
+					))}
+				</div>
+			) : null}
+			<CollapsibleContent>
+				<ol className="m-0 mt-2 ml-2.5 flex list-none flex-col gap-1.5 border-[var(--border-quiet)] border-l p-0 pl-3">
+					{parts.map((p) => (
+						<li key={p.toolCallId}>
+							<Tool
+								part={p}
+								unfinished={unfinished}
+								note={noteFor(p)}
+								link={linkFor?.(p)}
+							/>
+						</li>
+					))}
+				</ol>
+			</CollapsibleContent>
+		</Collapsible>
 	);
 }

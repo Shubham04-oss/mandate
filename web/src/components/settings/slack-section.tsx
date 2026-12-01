@@ -1,6 +1,7 @@
 import { getRouteApi } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import {
+	Quiet,
 	SettingRow,
 	SettingsCard,
 	SettingsGroup,
@@ -248,8 +249,4 @@ function AgentChoice({
 			</SelectContent>
 		</Select>
 	);
-}
-
-function Quiet({ children }: { children: React.ReactNode }) {
-	return <p className="m-0 text-[13px] text-muted-foreground">{children}</p>;
 }

@@ -25,6 +25,7 @@ import { Route as VerifyEmailRouteImport } from './routes/verify-email'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppActivityRouteImport } from './routes/_app/activity'
 import { Route as AppApprovalsRouteImport } from './routes/_app/approvals'
+import { Route as AppPendingRouteImport } from './routes/_app/pending'
 import { Route as MfaSetupRouteImport } from './routes/mfa_.setup'
 import { Route as PreviewPopupsRouteImport } from './routes/preview.popups'
 import { Route as SignInCodeRouteImport } from './routes/sign-in_.code'
@@ -116,6 +117,11 @@ const AppApprovalsRoute = AppApprovalsRouteImport.update({
   path: '/approvals',
   getParentRoute: () => AppRoute,
 } as any)
+const AppPendingRoute = AppPendingRouteImport.update({
+  id: '/pending',
+  path: '/pending',
+  getParentRoute: () => AppRoute,
+} as any)
 const MfaSetupRoute = MfaSetupRouteImport.update({
   id: '/mfa_/setup',
   path: '/mfa/setup',
@@ -188,6 +194,7 @@ export interface FileRoutesByFullPath {
   '/verify-email': typeof VerifyEmailRoute
   '/activity': typeof AppActivityRoute
   '/approvals': typeof AppApprovalsRoute
+  '/pending': typeof AppPendingRoute
   '/mfa/setup': typeof MfaSetupRoute
   '/preview/popups': typeof PreviewPopupsRoute
   '/sign-in/code': typeof SignInCodeRoute
@@ -215,6 +222,7 @@ export interface FileRoutesByTo {
   '/verify-email': typeof VerifyEmailRoute
   '/activity': typeof AppActivityRoute
   '/approvals': typeof AppApprovalsRoute
+  '/pending': typeof AppPendingRoute
   '/mfa/setup': typeof MfaSetupRoute
   '/preview/popups': typeof PreviewPopupsRoute
   '/sign-in/code': typeof SignInCodeRoute
@@ -245,6 +253,7 @@ export interface FileRoutesById {
   '/verify-email': typeof VerifyEmailRoute
   '/_app/activity': typeof AppActivityRoute
   '/_app/approvals': typeof AppApprovalsRoute
+  '/_app/pending': typeof AppPendingRoute
   '/mfa_/setup': typeof MfaSetupRoute
   '/preview/popups': typeof PreviewPopupsRoute
   '/sign-in_/code': typeof SignInCodeRoute
@@ -276,6 +285,7 @@ export interface FileRouteTypes {
     | '/verify-email'
     | '/activity'
     | '/approvals'
+    | '/pending'
     | '/mfa/setup'
     | '/preview/popups'
     | '/sign-in/code'
@@ -303,6 +313,7 @@ export interface FileRouteTypes {
     | '/verify-email'
     | '/activity'
     | '/approvals'
+    | '/pending'
     | '/mfa/setup'
     | '/preview/popups'
     | '/sign-in/code'
@@ -332,6 +343,7 @@ export interface FileRouteTypes {
     | '/verify-email'
     | '/_app/activity'
     | '/_app/approvals'
+    | '/_app/pending'
     | '/mfa_/setup'
     | '/preview/popups'
     | '/sign-in_/code'
@@ -480,6 +492,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppApprovalsRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/pending': {
+      id: '/_app/pending'
+      path: '/pending'
+      fullPath: '/pending'
+      preLoaderRoute: typeof AppPendingRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/mfa_/setup': {
       id: '/mfa_/setup'
       path: '/mfa/setup'
@@ -563,6 +582,7 @@ declare module '@tanstack/react-router' {
 interface AppRouteChildren {
   AppActivityRoute: typeof AppActivityRoute
   AppApprovalsRoute: typeof AppApprovalsRoute
+  AppPendingRoute: typeof AppPendingRoute
   AppIndexRoute: typeof AppIndexRoute
   AppAgentConversationIdRoute: typeof AppAgentConversationIdRoute
   AppAgentChatsRoute: typeof AppAgentChatsRoute
@@ -576,6 +596,7 @@ interface AppRouteChildren {
 const AppRouteChildren: AppRouteChildren = {
   AppActivityRoute: AppActivityRoute,
   AppApprovalsRoute: AppApprovalsRoute,
+  AppPendingRoute: AppPendingRoute,
   AppIndexRoute: AppIndexRoute,
   AppAgentConversationIdRoute: AppAgentConversationIdRoute,
   AppAgentChatsRoute: AppAgentChatsRoute,

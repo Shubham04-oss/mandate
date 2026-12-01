@@ -7,6 +7,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { DirectoryPicker } from "#/components/app/directory-picker.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { AppsSection } from "#/components/settings/apps-section.tsx";
@@ -37,25 +38,24 @@ import { Skeleton } from "#/components/ui/skeleton.tsx";
 import {
 	ApiError,
 	api,
+	type DirectoryNode,
 	type Grant,
 	type GrantPrincipal,
 	type ToolAppDetail,
 } from "#/lib/api/index.ts";
+import { grantNames, nodeName } from "#/lib/directory.ts";
 import {
 	allowAll,
 	appGrants,
-	type Choice,
 	catalog,
 	type Directory,
 	expiresAt,
 	expiryChoices,
-	grantChoices,
 	grantsAccess,
 	kindLabel,
-	principalKey,
+	knownNames,
 	principalName,
 	revokeAll,
-	searchChoices,
 	toolRows,
 	toolTitle,
 } from "#/lib/grants.ts";
@@ -103,22 +103,21 @@ const appSubject = (d: ToolAppDetail): Subject => ({
 const covers = (s: Subject, tool: string) =>
 	s.options?.find((o) => o.id === tool)?.title ?? toolTitle(tool);
 
-type Loaded = { grants: Grant[]; names: Directory; choices: Choice[] };
+type Loaded = { grants: Grant[]; names: Directory };
 
-// ponytail: people come from the first page of /v1/org/members, and agents from /v1/agents, which
-// lists only the agents the admin may use; noted for the lead.
+// Who to allow comes from the directory search; who a grant is for, from the lists or by id.
 async function load(): Promise<Loaded> {
-	const [grants, members, teams, agents] = await Promise.all([
+	const [grants, teams, agents] = await Promise.all([
 		api.grants.list(),
-		api.org.members(),
 		api.org.teams(),
 		api.agents(),
 	]);
-	const choices = grantChoices(members.items, teams.items, agents.items);
-	const names: Directory = new Map(
-		choices.map((c) => [principalKey(c.principal), c.name]),
+	const names = await grantNames(
+		grants.items,
+		knownNames(teams.items, agents.items),
+		api.directory.byId,
 	);
-	return { grants: grants.items, names, choices };
+	return { grants: grants.items, names };
 }
 
 const message = (e: unknown) =>
@@ -493,7 +492,7 @@ function GrantList({
 					subject={subject}
 					prefill={allowing.prefill}
 					prefillTool={allowing.tool}
-					choices={data.choices}
+					names={data.names}
 					grants={data.grants}
 					onClose={() => setAllowing(null)}
 					onAllowed={async () => {
@@ -616,7 +615,7 @@ function AllowDialog({
 	subject,
 	prefill,
 	prefillTool,
-	choices,
+	names,
 	grants,
 	onClose,
 	onAllowed,
@@ -625,14 +624,16 @@ function AllowDialog({
 	prefill?: GrantPrincipal;
 	/** For an app: the option an earlier grant named. */
 	prefillTool?: string;
-	choices: Choice[];
+	/** Who the grants are for, to name the prefilled one. */
+	names: Directory;
 	/** The grants already there, so a multi-tool tile renews them to one end date. */
 	grants: Grant[];
 	onClose: () => void;
 	onAllowed: () => Promise<void>;
 }) {
-	const [query, setQuery] = useState("");
-	const [picked, setPicked] = useState(prefill ? principalKey(prefill) : "");
+	const [who, setWho] = useState<DirectoryNode | null>(
+		prefill ? { ...prefill, name: principalName(prefill, names) } : null,
+	);
 	const [what, setWhat] = useState(prefillTool ?? subject.id);
 	const [whatQuery, setWhatQuery] = useState("");
 	const whatShown = (subject.options ?? []).filter(
@@ -646,7 +647,6 @@ function AllowDialog({
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 
-	const shown = searchChoices(choices, query, picked);
 	const until = new Date(expiresAt(Number(days))).toLocaleDateString([], {
 		weekday: "short",
 		day: "numeric",
@@ -655,8 +655,7 @@ function AllowDialog({
 
 	const submit = async (e: FormEvent) => {
 		e.preventDefault();
-		const choice = choices.find((c) => principalKey(c.principal) === picked);
-		if (!choice) {
+		if (!who) {
 			setError("Choose who to allow.");
 			return;
 		}
@@ -667,7 +666,7 @@ function AllowDialog({
 				api.grants,
 				subject.tools ?? [what],
 				{
-					principal: choice.principal,
+					principal: { kind: who.kind, id: who.id },
 					// ponytail: our tiles' tools are external, plain reads, or ride on web.session.open,
 					// so a standing grant would change nothing; noted for the lead.
 					standing: false,
@@ -681,7 +680,7 @@ function AllowDialog({
 			setBusy(false);
 			setError(
 				err instanceof ApiError && err.code === "conflict"
-					? `${choice.name} can already ${subject.verb}.`
+					? `${nodeName(who)} can already ${subject.verb}.`
 					: message(err),
 			);
 		}
@@ -708,49 +707,13 @@ function AllowDialog({
 						onSubmit={submit}
 						className="flex flex-col gap-5"
 					>
-						<div className="flex flex-col gap-2">
-							<label
-								htmlFor="grant-who"
-								className="font-semibold text-[12.5px]"
-							>
-								Who
-							</label>
-							<Input
-								id="grant-who"
-								placeholder="Search people, teams and agents"
-								value={query}
-								onChange={(e) => setQuery(e.target.value)}
-								className="h-10"
-							/>
-							<RadioGroup
-								aria-label="Who"
-								value={picked}
-								onValueChange={(v) => setPicked(String(v))}
-								className="max-h-44 gap-0.5 overflow-y-auto rounded-[14px] p-1 shadow-[inset_0_0_0_1px_var(--border-quiet)]"
-							>
-								{shown.length === 0 ? (
-									<p className="m-0 px-2.5 py-2 text-[12.5px] text-muted-foreground">
-										No one matches.
-									</p>
-								) : null}
-								{shown.map((c) => {
-									const key = principalKey(c.principal);
-									return (
-										// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
-										<label
-											key={key}
-											className="flex cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-[13px] hover:bg-hover has-data-checked:bg-hover"
-										>
-											<RadioGroupItem value={key} />
-											<span className="min-w-0 flex-1 truncate">{c.name}</span>
-											<span className="text-[11.5px] text-muted-foreground">
-												{kindLabel[c.principal.kind]}
-											</span>
-										</label>
-									);
-								})}
-							</RadioGroup>
-						</div>
+						<DirectoryPicker
+							id="grant-who"
+							label="Who"
+							placeholder="Search people, teams and agents"
+							value={who}
+							onChange={setWho}
+						/>
 
 						{subject.options ? (
 							<div className="flex flex-col gap-2">
