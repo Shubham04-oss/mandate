@@ -33,6 +33,7 @@ import {
 	type ToolAppMode,
 	type ToolAppPage,
 } from "#/lib/api/index.ts";
+import { appTiles } from "#/lib/apps.ts";
 import { brand } from "#/lib/brand.ts";
 import { errorText } from "#/lib/errors.ts";
 import {
@@ -116,14 +117,14 @@ function Chip({ tone, children }: { tone: "on" | "off"; children: ReactNode }) {
 	);
 }
 
-function StateChips({ app }: { app: ToolApp }) {
-	if (!app.state) return <Chip tone="off">Off</Chip>;
+function StateChips({ state }: { state: ToolApp["state"] }) {
+	if (!state) return <Chip tone="off">Off</Chip>;
 	return (
 		<span className="flex flex-wrap gap-1.5">
 			<Chip tone="on">
-				{app.state.mode === "member" ? "On · each member" : "On · shared"}
+				{state.mode === "member" ? "On · each member" : "On · shared"}
 			</Chip>
-			{app.state.connected ? (
+			{state.connected ? (
 				<Chip tone="on">
 					<Icon name="check" size={14} strokeWidth={2.2} />
 					Connected
@@ -164,9 +165,9 @@ async function confirmConnection(id: string): Promise<void> {
 }
 
 /**
- * Composio's catalogue (docs/tools.md 18): the org's apps first, then a searchable page of the
- * rest; choosing one opens its panel. The core decides everything; `admin` only spares a member
- * controls that would fail.
+ * Composio's catalogue (docs/tools.md 18): the org's apps first, then our curated ones; search
+ * reaches the rest. Choosing one opens its panel under its row. The core decides everything;
+ * `admin` only spares a member controls that would fail.
  */
 export function AppsSection({
 	admin,
@@ -177,6 +178,8 @@ export function AppsSection({
 	whoCanUse: (app: ToolAppDetail) => ReactNode;
 }) {
 	const [page, setPage] = useState<ToolAppPage | null>(null);
+	/** The search the page answers, which trails the box while typing pauses. */
+	const [query, setQuery] = useState("");
 	const [more, setMore] = useState<ToolApp[]>([]);
 	const [error, setError] = useState<unknown>(null);
 	const [search, setSearch] = useState("");
@@ -186,6 +189,7 @@ export function AppsSection({
 	const load = useCallback(async (q: string) => {
 		try {
 			setPage(await api.tools.apps(q || undefined));
+			setQuery(q);
 			setMore([]);
 			setError(null);
 		} catch (e) {
@@ -226,14 +230,14 @@ export function AppsSection({
 		);
 	}
 
-	// The org's apps lead, and are not repeated in the page below them.
-	const enabled = search ? [] : (page?.enabled ?? []);
-	const seen = new Set(enabled.map((a) => a.slug));
-	const rest = [...(page?.items ?? []), ...more].filter(
-		(a) => !seen.has(a.slug),
-	);
-	const shown = [...enabled, ...rest];
-	const cursor = more.length ? null : page?.next_cursor;
+	const shown = page
+		? appTiles(
+				{ enabled: page.enabled, items: [...page.items, ...more] },
+				query !== "",
+			)
+		: [];
+	// Only a search pages on: without one the curated list is the whole view.
+	const cursor = query && !more.length ? page?.next_cursor : null;
 
 	return (
 		<section aria-labelledby="apps-h" className="flex flex-col gap-2.5">
@@ -285,10 +289,11 @@ export function AppsSection({
 			) : shown.length === 0 ? (
 				<p className="m-0 text-muted-foreground text-ui">No app matches.</p>
 			) : (
-				<ul className="m-0 grid list-none grid-cols-1 gap-3 p-0 sm:grid-cols-2 lg:grid-cols-3">
-					{shown.map((app) => {
+				// Dense flow lets the tiles after an open panel fill its row, so it opens under that row.
+				<ul className="m-0 grid list-none grid-flow-row-dense grid-cols-1 gap-3 p-0 sm:grid-cols-2 lg:grid-cols-3">
+					{shown.flatMap((app) => {
 						const on = app.slug === chosen;
-						return (
+						const tile = (
 							<li key={app.slug}>
 								<button
 									type="button"
@@ -302,20 +307,36 @@ export function AppsSection({
 											<span className="truncate font-label text-foreground text-ui">
 												{app.name}
 											</span>
-											<span className="line-clamp-1 text-meta text-muted-foreground">
-												{app.description}
-											</span>
+											{app.about ? (
+												<span className="line-clamp-1 text-meta text-muted-foreground">
+													{app.about}
+												</span>
+											) : null}
 										</span>
 									</span>
 									<span className="flex items-end justify-between gap-2">
-										<StateChips app={app} />
-										<span className="flex-none text-meta text-muted-foreground tabular-nums">
-											{app.actions} actions
-										</span>
+										<StateChips state={app.state} />
+										{app.actions === null ? null : (
+											<span className="flex-none text-meta text-muted-foreground tabular-nums">
+												{app.actions} actions
+											</span>
+										)}
 									</span>
 								</button>
 							</li>
 						);
+						if (!on) return [tile];
+						return [
+							tile,
+							<li key={`${app.slug}-panel`} className="col-span-full">
+								<AppPanel
+									slug={app.slug}
+									admin={admin}
+									whoCanUse={whoCanUse}
+									onChanged={refresh}
+								/>
+							</li>,
+						];
 					})}
 				</ul>
 			)}
@@ -325,10 +346,7 @@ export function AppsSection({
 						variant="outline"
 						onClick={async () => {
 							try {
-								const next = await api.tools.apps(
-									search.trim() || undefined,
-									cursor,
-								);
+								const next = await api.tools.apps(query, cursor);
 								setMore(next.items);
 								setPage({
 									...next,
@@ -343,15 +361,6 @@ export function AppsSection({
 						Show more apps
 					</Button>
 				</div>
-			) : null}
-			{chosen ? (
-				<AppPanel
-					key={chosen}
-					slug={chosen}
-					admin={admin}
-					whoCanUse={whoCanUse}
-					onChanged={refresh}
-				/>
 			) : null}
 		</section>
 	);
