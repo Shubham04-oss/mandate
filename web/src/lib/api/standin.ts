@@ -10,7 +10,8 @@
  * To reach every sign-in step, the email before the @ picks the outcome: mfa@, setup@, orgs@,
  * verify@, sso@, method@ and noaccess@; member@ signs in as someone who isn't an admin; any other
  * email signs straight in. The code 000000 is always wrong, the password "wrong" never matches, and
- * the reset or invite token "expired" has expired.
+ * the reset or invite token "expired" has expired. A phone link takes any other six digits, and
+ * +15550000000 is linked to someone else.
  *
  * Conversations: an ask reads a page and answers; one that mentions a form or filling something in
  * then waits for approval; one with "fail" in it fails as the core does when the agent can't start.
@@ -376,7 +377,20 @@ const channels: Channel[] = [
 		}
 		return { kind: "slack", enabled: false, linked: false } as Channel;
 	})(),
+	// kept for this page load: linking a phone never leaves the page
+	{ kind: "whatsapp", enabled: false, linked: false },
+	{ kind: "sms", enabled: false, linked: false },
 ];
+const channelOf = (kind: string) =>
+	channels.find((c) => c.kind === kind) ?? channels[0];
+
+/** Codes the stand-ins "sent", by pending id; this number is someone else's. */
+const phoneLinks = new Map<
+	string,
+	{ kind: string; phone: string; expires: number; tries: number }
+>();
+const takenPhone = "+15550000000";
+
 const keepSlack = () => {
 	try {
 		store()?.setItem(slackKey, JSON.stringify(channels[0]));
@@ -1796,12 +1810,89 @@ const routes: [Method, RegExp, Handler][] = [
 		},
 	],
 	[
-		"DELETE",
-		/^\/v1\/channels\/identities\/slack$/,
-		() => {
+		"POST",
+		/^\/v1\/channels\/(whatsapp|sms)\/enable$/,
+		(m) => {
 			if (!signedIn()) return signedOut();
-			if (!channels[0].linked) return fail(404, "not_found", "Not found.");
-			channels[0].linked = false;
+			if (isMember()) return forbidden();
+			const c = channelOf(m[1]);
+			if (c.enabled)
+				return fail(409, "installed", "This channel is already on.");
+			c.enabled = true;
+			c.installation = { id: `ins_${c.kind}`, agent: null };
+			return json(201, { installation: c.installation.id });
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/channels\/(whatsapp|sms)\/link$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			// SMS stays off in the core until Twilio's sender can be trusted (docs/channels.md 1)
+			if (m[1] === "sms") return fail(404, "not_found", "Not found.");
+			if (!channelOf(m[1]).enabled)
+				return fail(
+					409,
+					"not_installed",
+					"Your organization has not turned this channel on.",
+				);
+			if (typeof b.phone !== "string" || !/^\+[1-9]\d{6,14}$/.test(b.phone))
+				return fail(
+					422,
+					"invalid_input",
+					"Enter the number in international format, like +15551234567.",
+				);
+			const pending = `pnd_${crypto.randomUUID()}`;
+			phoneLinks.set(pending, {
+				kind: m[1],
+				phone: b.phone,
+				expires: Date.now() + 10 * 60_000,
+				tries: 0,
+			});
+			return json(202, { pending });
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/channels\/(whatsapp|sms)\/link\/verify$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			if (m[1] === "sms") return fail(404, "not_found", "Not found.");
+			const wrong = () =>
+				fail(400, "wrong_code", "That code is wrong or has expired.");
+			const key = typeof b.pending === "string" ? b.pending : "";
+			const link = phoneLinks.get(key);
+			if (!link || link.kind !== m[1] || link.expires <= Date.now())
+				return wrong();
+			// stand-ins send no text: any six digits but 000000 are the code
+			if (
+				typeof b.code !== "string" ||
+				!/^\d{6}$/.test(b.code) ||
+				b.code === "000000"
+			) {
+				link.tries += 1;
+				if (link.tries >= 5) phoneLinks.delete(key);
+				return wrong();
+			}
+			phoneLinks.delete(key);
+			if (link.phone === takenPhone)
+				return fail(
+					409,
+					"taken",
+					"This number is already linked to someone else.",
+				);
+			channelOf(m[1]).linked = true;
+			return json(204);
+		},
+	],
+	[
+		"DELETE",
+		/^\/v1\/channels\/identities\/(slack|whatsapp|sms)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const c = channelOf(m[1]);
+			if (!c.linked) return fail(404, "not_found", "Not found.");
+			c.linked = false;
 			keepSlack();
 			return json(204);
 		},
@@ -1809,10 +1900,22 @@ const routes: [Method, RegExp, Handler][] = [
 	[
 		"DELETE",
 		/^\/v1\/channels\/installations\/([^/?]+)$/,
-		() => {
+		(m) => {
 			if (!signedIn()) return signedOut();
 			if (isMember()) return forbidden();
-			channels[0] = { kind: "slack", enabled: false, linked: false };
+			const i = channels.findIndex(
+				(c) => c.installation?.id === decodeURIComponent(m[1]),
+			);
+			if (i === -1) return fail(404, "not_found", "Not found.");
+			// as the core does, a phone stays linked while its channel is off
+			channels[i] =
+				i === 0
+					? { kind: "slack", enabled: false, linked: false }
+					: {
+							kind: channels[i].kind,
+							enabled: false,
+							linked: channels[i].linked,
+						};
 			keepSlack();
 			return json(204);
 		},

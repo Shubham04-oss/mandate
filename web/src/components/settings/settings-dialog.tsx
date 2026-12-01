@@ -7,6 +7,7 @@ import { AppearanceSection } from "#/components/settings/appearance-section.tsx"
 import { NotificationsSection } from "#/components/settings/notifications-section.tsx";
 import { OrganizationSection } from "#/components/settings/organization-section.tsx";
 import { PeopleSection } from "#/components/settings/people-section.tsx";
+import { PhoneSection } from "#/components/settings/phone-section.tsx";
 import { SlackSection } from "#/components/settings/slack-section.tsx";
 import { TeamsSection } from "#/components/settings/teams-section.tsx";
 import { ToolsSection } from "#/components/settings/tools-section.tsx";
@@ -26,6 +27,7 @@ const pages = {
 	notifications: NotificationsSection,
 	organization: OrganizationSection,
 	people: PeopleSection,
+	phone: PhoneSection,
 	slack: SlackSection,
 	teams: TeamsSection,
 	tools: ToolsSection,
@@ -71,6 +73,7 @@ const groups = (
 		sections: [
 			{ id: "tools", label: "Tools", icon: "link" },
 			{ id: "slack", label: "Slack", icon: "send" },
+			{ id: "phone", label: "WhatsApp and SMS", icon: "send" },
 		],
 	},
 ];

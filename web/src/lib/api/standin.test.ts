@@ -89,6 +89,95 @@ describe("stand-in grants", () => {
 	});
 });
 
+describe("stand-in phone links", () => {
+	const signIn = (email = "ada@northstar.io") =>
+		standIn("POST", "/v1/auth/password", { email, password: "anything" });
+	const whatsapp = async () => {
+		const res = await standIn("GET", "/v1/channels");
+		const { channels } = (await res.json()) as {
+			channels: { kind: string; enabled: boolean; linked: boolean }[];
+		};
+		return channels.find((c) => c.kind === "whatsapp");
+	};
+	const link = async (phone = "+15551234567") => {
+		const res = await standIn("POST", "/v1/channels/whatsapp/link", { phone });
+		return {
+			status: res.status,
+			body: res.status === 202 ? await res.json() : null,
+		};
+	};
+	const verify = (pending: string, code: string) =>
+		standIn("POST", "/v1/channels/whatsapp/link/verify", { pending, code });
+	const code = async (res: Response) => (await res.json()).error.code;
+
+	beforeEach(async () => {
+		await signIn();
+		await standIn("POST", "/v1/channels/whatsapp/enable");
+	});
+	afterEach(async () => {
+		await standIn("DELETE", "/v1/channels/identities/whatsapp");
+		vi.useRealTimers();
+	});
+
+	it("lets only an admin turn WhatsApp on, once", async () => {
+		expect((await whatsapp())?.enabled).toBe(true);
+		const again = await standIn("POST", "/v1/channels/whatsapp/enable");
+		expect(again.status).toBe(409);
+		expect(await code(again)).toBe("installed");
+		await signIn("member@northstar.io");
+		const member = await standIn("POST", "/v1/channels/sms/enable");
+		expect(member.status).toBe(403);
+	});
+
+	it("links a number with the code it was sent, then unlinks it", async () => {
+		const sent = await link();
+		expect(sent.status).toBe(202);
+		expect((await verify(sent.body.pending, "123456")).status).toBe(204);
+		expect((await whatsapp())?.linked).toBe(true);
+		const unlinked = await standIn(
+			"DELETE",
+			"/v1/channels/identities/whatsapp",
+		);
+		expect(unlinked.status).toBe(204);
+		expect((await whatsapp())?.linked).toBe(false);
+	});
+
+	it("refuses a wrong code as the core does, and spends it after five", async () => {
+		const { body } = await link();
+		for (let i = 0; i < 5; i++) {
+			const wrong = await verify(body.pending, "000000");
+			expect(wrong.status).toBe(400);
+			expect(await code(wrong)).toBe("wrong_code");
+		}
+		expect((await verify(body.pending, "123456")).status).toBe(400);
+		expect((await whatsapp())?.linked).toBe(false);
+	});
+
+	it("refuses a code after its 10 minutes", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const { body } = await link();
+		vi.setSystemTime(Date.now() + 10 * 60_000 + 1);
+		const late = await verify(body.pending, "123456");
+		expect(late.status).toBe(400);
+		expect(await code(late)).toBe("wrong_code");
+	});
+
+	it("refuses a number that isn't in international format", async () => {
+		const bad = await standIn("POST", "/v1/channels/whatsapp/link", {
+			phone: "07700900123",
+		});
+		expect(bad.status).toBe(422);
+	});
+
+	it("answers 404 for SMS links, which the core keeps halted", async () => {
+		await standIn("POST", "/v1/channels/sms/enable");
+		const sms = await standIn("POST", "/v1/channels/sms/link", {
+			phone: "+15551234567",
+		});
+		expect(sms.status).toBe(404);
+	});
+});
+
 describe("stand-in pending items", () => {
 	const signIn = () =>
 		standIn("POST", "/v1/auth/password", {
