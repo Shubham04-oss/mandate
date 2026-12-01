@@ -10,12 +10,11 @@ import {
 	catalog,
 	composioApp,
 	expiresAt,
-	grantChoices,
 	grantsAccess,
+	knownNames,
 	logoUrl,
 	principalName,
 	revokeAll,
-	searchChoices,
 	sessionTools,
 	toggled,
 	toolRows,
@@ -277,41 +276,6 @@ describe("revokeAll", () => {
 	});
 });
 
-describe("searching who to allow", () => {
-	const choices = grantChoices(
-		[
-			{ id: "m1", name: "Ada Brennan", email: "ada@northstar.io" },
-			{ id: "m2", name: "m2", email: null },
-		],
-		[
-			{
-				id: "t1",
-				name: "Platform",
-				source: "manual",
-				members: 3,
-				approvals: "any_member",
-				is_admin: false,
-				can_manage: false,
-			},
-		],
-		[],
-	);
-	const names = (q: string, picked = "") =>
-		searchChoices(choices, q, picked).map((c) => c.name);
-
-	it("includes a member with no email, without failing", () => {
-		expect(choices.find((c) => c.principal.id === "m2")?.detail).toBe("");
-		expect(names("")).toEqual(["Ada Brennan", "m2", "Platform"]);
-		expect(names("m2")).toEqual(["m2"]);
-	});
-
-	it("matches names and emails, and keeps the one already picked", () => {
-		expect(names("northstar")).toEqual(["Ada Brennan"]);
-		expect(names("plat")).toEqual(["Platform"]);
-		expect(names("zzz", "member:m2")).toEqual(["m2"]);
-	});
-});
-
 describe("principalName", () => {
 	it("names who a grant is for, or falls back to the id", () => {
 		const names = new Map([["team:t1", "Platform"]]);
@@ -320,9 +284,8 @@ describe("principalName", () => {
 	});
 
 	it("never shows an agent's id, even for an agent the admin can't list", () => {
-		const choices = grantChoices(
-			[],
-			[],
+		const names = knownNames(
+			[{ id: "t1", name: "Platform" }],
 			[
 				// an unnamed personal agent: the core sends its id as its name
 				{
@@ -341,9 +304,7 @@ describe("principalName", () => {
 				},
 			],
 		);
-		const names = new Map(
-			choices.map((c) => [`${c.principal.kind}:${c.principal.id}`, c.name]),
-		);
+		expect(principalName({ kind: "team", id: "t1" }, names)).toBe("Platform");
 		expect(principalName({ kind: "agent", id: "op-a616" }, names)).toBe(
 			"Personal agent",
 		);

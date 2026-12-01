@@ -32,6 +32,8 @@ import type {
 	Channel,
 	Conversation,
 	ConversationEvent,
+	DirectoryKind,
+	DirectoryNode,
 	Grant,
 	Invite,
 	Me,
@@ -945,6 +947,64 @@ const principalExists = (kind: unknown, id: unknown) =>
 	(kind === "team" && teamRows.some((t) => t.id === id)) ||
 	(kind === "agent" &&
 		[yourAgent, supportBot, opsBot, salesBot].some((a) => a.id === id));
+// The directory (core/src/directory): people, teams and enabled agents, with names, roles, teams and
+// owners only, never an email.
+const directoryNodes = (): DirectoryNode[] => [
+	...members().map(
+		(m): DirectoryNode => ({
+			kind: "member",
+			id: m.id,
+			name: m.name,
+			role: m.role,
+			teams: teamRows
+				.filter((t) => t.people.has(m.id))
+				.map((t) => ({ id: t.id, name: t.name })),
+		}),
+	),
+	...teamRows.map(
+		(t): DirectoryNode => ({ kind: "team", id: t.id, name: t.name }),
+	),
+	...[yourAgent, supportBot, opsBot, salesBot]
+		.filter((a) => a.enabled)
+		.map(
+			(a): DirectoryNode => ({
+				kind: "agent",
+				id: a.id,
+				name: a.name,
+				...(a.kind ? { agent_kind: a.kind } : {}),
+				...(a.owner
+					? {
+							owner: {
+								kind: a.kind === "team" ? "team" : "member",
+								id: a.owner.id,
+								name: a.owner.name,
+							},
+						}
+					: {}),
+			}),
+		),
+];
+const directoryKinds: readonly string[] = ["member", "agent", "team"];
+/** Each word typed starts a word of the name ("pri sh" finds Priya Shah), as the core matches. */
+const directoryMatch = (name: string, q: string) => {
+	const words = name.toLowerCase().split(/\s+/);
+	return q
+		.toLowerCase()
+		.split(/\s+/)
+		.every((t) => words.some((w) => w.startsWith(t)));
+};
+/** The query and kind as the core takes them, or null where it answers 400. */
+const directoryQuery = (
+	raw: string | undefined,
+	field: "q" | "mention",
+): { q: string; kind?: DirectoryKind } | null => {
+	const params = new URLSearchParams(raw ?? "");
+	const q = (params.get(field) ?? "").trim();
+	const kind = params.get("kind") ?? undefined;
+	if (!q || q.length > 64 || (kind && !directoryKinds.includes(kind)))
+		return null;
+	return { q, kind: kind as DirectoryKind | undefined };
+};
 const directoryTeam = () =>
 	fail(
 		409,
@@ -1665,6 +1725,49 @@ const routes: [Method, RegExp, Handler][] = [
 		/^\/v1\/activity(?:\?.*)?$/,
 		() =>
 			signedIn() ? json(200, { items: activity, next: null }) : signedOut(),
+	],
+	[
+		"GET",
+		/^\/v1\/directory\/search(?:\?(.*))?$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const query = directoryQuery(m[1], "q");
+			if (!query)
+				return fail(400, "invalid_input", "Please check what you entered.");
+			const items = directoryNodes()
+				.filter((n) => !query.kind || n.kind === query.kind)
+				.filter((n) => directoryMatch(n.name, query.q))
+				.slice(0, 20);
+			return json(200, { items });
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/directory\/resolve(?:\?(.*))?$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const query = directoryQuery(m[1], "mention");
+			if (!query)
+				return fail(400, "invalid_input", "Please check what you entered.");
+			// by id (`member:mem_ada`), else by name: one match resolves, more are ambiguous
+			const [kind, id] = query.q.split(":");
+			const found = directoryNodes().filter(
+				(n) =>
+					(!query.kind || n.kind === query.kind) &&
+					(id !== undefined
+						? n.kind === kind && n.id === id
+						: directoryMatch(n.name, query.q)),
+			);
+			if (found.length === 0) return json(200, { status: "none" });
+			if (found.length > 1)
+				return json(200, { status: "ambiguous", candidates: found });
+			return json(200, {
+				status: "resolved",
+				pick: found[0],
+				confidence: "exact",
+				alternates: [],
+			});
+		},
 	],
 	[
 		"GET",
