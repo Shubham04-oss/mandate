@@ -1,9 +1,11 @@
 import { ApiError } from "#/lib/api/index.ts";
 
-/** The part of a loader's context this needs; name the params when the loader reads them. */
-export type RefreshCtx<P extends object = object> = {
+/** The part of a loader's context this needs; name the params and deps when the loader reads them. */
+export type RefreshCtx<P extends object = object, D = unknown> = {
 	cause: "preload" | "enter" | "stay";
 	params: P;
+	/** What the loader reads from the address's search, when it has `loaderDeps`. */
+	deps?: D;
 };
 
 /**
@@ -15,10 +17,11 @@ export type RefreshCtx<P extends object = object> = {
 export function keepOnFailedRefresh<C extends RefreshCtx, T>(
 	load: (ctx: C) => Promise<T>,
 ): (ctx: C) => Promise<T> {
-	// Only the last load, keyed by params, so another conversation never shows this one's data.
+	// Only the last load, keyed by params and deps, so another conversation or search never shows
+	// this one's data.
 	let last: { key: string; data: T } | null = null;
 	return async (ctx) => {
-		const key = JSON.stringify(ctx.params);
+		const key = JSON.stringify([ctx.params, ctx.deps ?? null]);
 		try {
 			const data = await load(ctx);
 			last = { key, data };

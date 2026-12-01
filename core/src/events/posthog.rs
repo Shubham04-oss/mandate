@@ -248,6 +248,15 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             props.insert("conversation_id".into(), id(conversation));
             ("conversation_finished", None)
         }
+        Event::ConversationChanged {
+            conversation,
+            change,
+            by,
+        } => {
+            props.insert("conversation_id".into(), id(conversation));
+            props.insert("change".into(), change.as_str().into());
+            ("conversation_changed", by.as_ref().map(|m| m.as_str()))
+        }
         Event::GrantCreated { grant } => {
             props.insert("grant_id".into(), id(grant));
             ("grant_created", None)

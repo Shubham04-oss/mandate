@@ -252,8 +252,18 @@ export type Conversation = {
 	continued_from: { id: string; channel: ChannelKind } | null;
 	/** A run nobody typed: started by a schedule or a Composio trigger. */
 	started_by?: "schedule" | "trigger" | null;
+	/** Kept at the top of the list. */
+	pinned: boolean;
+	/** Out of the list and in Archived; nothing in it is deleted. */
+	archived: boolean;
 	created_at: string;
 	updated_at: string;
+};
+/** What the owner may change about a conversation; the core trims a title to 1 to 80 characters. */
+export type ConversationChange = {
+	title?: string;
+	pinned?: boolean;
+	archived?: boolean;
 };
 
 /** What a tool call has got to; the core sends no call id or target, only the tool and this. */
@@ -985,15 +995,41 @@ export const api = {
 			call<Agent>("PATCH", `/v1/agents/${encodeURIComponent(id)}`, { name }),
 	},
 	conversations: {
-		/** The person's own conversations, newest first. */
-		list: (cursor?: string) =>
-			call<Page<Conversation>>("GET", `/v1/conversations${query({ cursor })}`),
+		/**
+		 * The person's own conversations, pinned first, then newest first. `q` matches the title or
+		 * first message (up to 200 characters); archived ones are left out unless `archived` asks for
+		 * only them.
+		 */
+		list: ({
+			cursor,
+			q,
+			archived,
+		}: {
+			cursor?: string;
+			q?: string;
+			archived?: boolean;
+		} = {}) =>
+			call<Page<Conversation>>(
+				"GET",
+				`/v1/conversations${query({
+					cursor,
+					q: q?.trim(),
+					archived: archived ? "true" : undefined,
+				})}`,
+			),
 		/** One of the person's own conversations; 404 `not_found` for anyone else's. */
 		get: (id: string) =>
 			call<Conversation>("GET", `/v1/conversations/${encodeURIComponent(id)}`),
 		/** 403 `no_access` when the person has no agent yet. */
 		start: (message: string) =>
 			call<Conversation>("POST", "/v1/conversations", { message }),
+		/** Rename, pin or archive; the owner only (403 for one you only took part in). */
+		update: (id: string, change: ConversationChange) =>
+			call<Conversation>(
+				"PATCH",
+				`/v1/conversations/${encodeURIComponent(id)}`,
+				change,
+			),
 		send: (id: string, message: string) =>
 			call<void>(
 				"POST",

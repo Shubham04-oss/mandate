@@ -148,6 +148,32 @@ impl SignInMethod {
     }
 }
 
+/// What changed about a chat (ORY-177): its owner renamed, pinned or archived it (or undid one),
+/// or its agent titled it after the first reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationChange {
+    Renamed,
+    Titled,
+    Pinned,
+    Unpinned,
+    Archived,
+    Unarchived,
+}
+
+impl ConversationChange {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ConversationChange::Renamed => "renamed",
+            ConversationChange::Titled => "titled",
+            ConversationChange::Pinned => "pinned",
+            ConversationChange::Unpinned => "unpinned",
+            ConversationChange::Archived => "archived",
+            ConversationChange::Unarchived => "unarchived",
+        }
+    }
+}
+
 /// A member's org role, as the WorkOS role slug names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -505,6 +531,15 @@ pub enum Event {
     },
     #[serde(rename = "conversation.finished.v1")]
     ConversationFinished { conversation: Uuid },
+    /// A chat's title, pin or archive changed; `by` is absent when its agent titled it.
+    #[serde(rename = "conversation.changed.v1")]
+    ConversationChanged {
+        conversation: Uuid,
+        change: ConversationChange,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<String>")]
+        by: Option<MemberId>,
+    },
     #[serde(rename = "grant.created.v1")]
     GrantCreated { grant: Uuid },
     #[serde(rename = "grant.revoked.v1")]
@@ -893,6 +928,7 @@ impl Event {
             Event::NotificationSent { .. } => "notification.sent.v1",
             Event::MessageWithheld { .. } => "message.withheld.v1",
             Event::ConversationFinished { .. } => "conversation.finished.v1",
+            Event::ConversationChanged { .. } => "conversation.changed.v1",
             Event::GrantCreated { .. } => "grant.created.v1",
             Event::GrantRevoked { .. } => "grant.revoked.v1",
             Event::ToolAppEnabled { .. } => "tool_app.enabled.v1",
@@ -1071,6 +1107,11 @@ pub(crate) fn samples() -> Vec<Event> {
             member: m.clone(),
         },
         Event::ConversationFinished { conversation: u },
+        Event::ConversationChanged {
+            conversation: u,
+            change: ConversationChange::Renamed,
+            by: Some(m.clone()),
+        },
         Event::ChannelInstalled {
             installation: u,
             kind: ChannelKind::Slack,
@@ -1339,7 +1380,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 63, "add every new variant to samples()");
+        assert_eq!(all.len(), 64, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1438,6 +1479,8 @@ mod tests {
             "effect",
             "principal",
             "refusal",
+            // conversation.changed (ORY-177): what changed, as an enum; never the title.
+            "change",
         ];
         fn walk(v: &Value) {
             match v {
