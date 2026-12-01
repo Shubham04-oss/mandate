@@ -322,7 +322,7 @@ function MessagePart({
 }
 
 /** The conversation's title opens the others; the pencil starts a new one. */
-function Switcher({
+export function Switcher({
 	current,
 	conversations,
 }: {
@@ -334,9 +334,10 @@ function Switcher({
 			<DropdownMenu>
 				<DropdownMenuTrigger
 					render={
+						// shrinks, so a long title truncates instead of pushing the pencil off a phone
 						<Button
 							variant="ghost"
-							className="h-8 max-w-[min(420px,100%)] gap-1.5 rounded-[9px] px-2.5 font-semibold text-[13.5px] text-foreground hover:bg-hover"
+							className="h-8 min-w-0 max-w-[min(420px,100%)] shrink gap-1.5 rounded-[9px] px-2.5 font-semibold text-[13.5px] text-foreground hover:bg-hover"
 						/>
 					}
 				>
