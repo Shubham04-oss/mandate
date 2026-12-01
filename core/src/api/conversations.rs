@@ -2455,7 +2455,8 @@ async fn events(
 
 // ponytail: each open stream polls Postgres every `poll`; LISTEN/NOTIFY when that costs too much.
 /// The events after `after` this viewer may read, and the last seq looked at. An `approval_wait`
-/// is rendered for the viewer by the approvals inbox's rule, and left out if they may not see it.
+/// is rendered for the viewer by the approvals inbox's rule, and left out if they may not see it;
+/// a `document` card goes only to the member whose call read the page.
 async fn read_events(
     api: &ApiState,
     viewer: &Session,
@@ -2478,6 +2479,12 @@ async fn read_events(
     let mut out = Vec::with_capacity(rows.len());
     for (seq, kind, data) in rows {
         let mut data = data.0;
+        // ORY-158: another participant gets no title or address of it; a card naming no reader
+        // (written before this rule) shows to no one, and its reader still finds it in the list.
+        if kind == "document" && data["document"]["member"].as_str() != Some(viewer.member.as_str())
+        {
+            continue;
+        }
         if kind == "approval_wait" {
             let approval = data["approval"]["id"]
                 .as_str()

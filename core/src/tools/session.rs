@@ -4,7 +4,7 @@
 use super::browser::{check_url, parse_url, reject_nul, tool_id};
 use super::{GrantRule, Standing, Tool, ToolError};
 use crate::assertion::Assertion;
-use crate::documents::{self, Read};
+use crate::documents::{Documents, Read};
 use crate::events::TaskOutcome;
 use crate::ids::{MemberId, TenantId, ToolId};
 use crate::pending;
@@ -451,23 +451,27 @@ impl Sessions {
         }
     }
 
-    async fn read(&self, who: &Assertion, id: Uuid) -> Result<Value, ToolError> {
+    /// `args` are eve's own, so the relay links the document whatever form the id took.
+    async fn read(&self, who: &Assertion, id: Uuid, args: &Value) -> Result<Value, ToolError> {
         let mut tx = self.store.begin(&who.tenant).await.map_err(db)?;
         let row = self.own(&mut tx, who, id, false).await?;
         let page = self.backend.read(&row.started(), &row.hosts).await?;
         Self::touch(&mut tx, id).await.map_err(db)?;
+        tx.commit().await.map_err(db)?;
         let out = page_json(page);
-        // kept for the reader to open beside the chat, under its host only, as the result says
+        // kept for the reader to open beside the chat, under its host only, as the result says;
+        // like `web.read_page`, a failure to record never fails the read
         let read = Read {
             title: out["title"].as_str().unwrap_or_default(),
             url: out["host"].as_str(),
             body: out["text"].as_str().unwrap_or_default(),
         };
-        let args = json!({ "session": id.to_string() });
-        documents::insert(&mut tx, who, &tool_id("web.session.read"), &args, &read)
-            .await
-            .map_err(db)?;
-        tx.commit().await.map_err(db)?;
+        let documents = Documents {
+            store: self.store.clone(),
+        };
+        documents
+            .record(who, &tool_id("web.session.read"), args, &read)
+            .await;
         Ok(out)
     }
 
@@ -822,7 +826,10 @@ impl Tool for SessionTool {
         let out = async {
             match self.op {
                 Op::Open => s.open(who, parse_url(&args)?).await,
-                Op::Read => s.read(who, parse::<SessionArgs>(&args)?.session).await,
+                Op::Read => {
+                    let session = parse::<SessionArgs>(&args)?.session;
+                    s.read(who, session, &args).await
+                }
                 Op::Act => {
                     let a = act_args(&args)?;
                     s.act(who, a.session, a.actions).await

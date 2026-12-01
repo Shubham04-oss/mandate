@@ -23,7 +23,7 @@ export function Decide({
 }: {
 	approval: Approval;
 	/** Told what was said once the decision holds, e.g. to move focus when this card goes. */
-	onDecided?: (outcome: string) => void;
+	onDecided?: (outcome: string, approved: boolean) => void;
 }) {
 	const router = useRouter();
 	const [busy, setBusy] = useState(false);
@@ -54,7 +54,7 @@ export function Decide({
 			setBusy(false);
 			const text = approve ? "You approved it." : "You denied it.";
 			setOutcome(text);
-			onDecided?.(text);
+			onDecided?.(text, approve);
 			// The rail's count, the approvals page and Home all need the inbox again.
 			void router.invalidate();
 		} catch (e) {

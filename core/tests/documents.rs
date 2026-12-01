@@ -41,6 +41,28 @@ impl BrowserBackend for Fixed {
     }
 }
 
+/// A page whose title Postgres can't store (a NUL byte), so recording it fails.
+struct Unstorable;
+
+#[async_trait]
+impl BrowserBackend for Unstorable {
+    async fn read_page(&self, _: &Url, _: &[String]) -> Result<Page, ToolError> {
+        Ok(Page {
+            title: "Refund\0policy".into(),
+            text: "Yearly plans: 30 days.".into(),
+            live_view_url: None,
+        })
+    }
+    async fn fill_and_submit(
+        &self,
+        _: &Url,
+        _: &BTreeMap<String, String>,
+        _: &[String],
+    ) -> Result<Page, ToolError> {
+        Err(ToolError::Backend("not in these tests".into()))
+    }
+}
+
 fn who(t: &TenantId, member: &str, conversation: Option<Uuid>) -> Assertion {
     Assertion {
         tenant: t.clone(),
@@ -232,6 +254,28 @@ async fn nothing_is_kept_outside_a_members_conversation() {
         .call(&who(&t, "ann", None), ARGS())
         .await
         .unwrap();
+    let mut tx = s.begin(&t).await.unwrap();
+    let n: i64 = sqlx::query_scalar("select count(*) from documents")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_failed_record_never_fails_the_read() {
+    let s = app_store().await;
+    let t = tenant();
+    seed(&s, &t).await;
+    let c = conversation(&s, &t, "ann").await;
+    let out = ReadPage::new(Arc::new(Unstorable), vec!["help.acme.com".into()])
+        .with_documents(Arc::new(Documents { store: s.clone() }))
+        .call(&who(&t, "ann", Some(c)), ARGS())
+        .await
+        .unwrap();
+    // the agent still gets the page; the chat just shows no card for it
+    assert_eq!(out["text"], "Yearly plans: 30 days.");
     let mut tx = s.begin(&t).await.unwrap();
     let n: i64 = sqlx::query_scalar("select count(*) from documents")
         .fetch_one(&mut *tx)

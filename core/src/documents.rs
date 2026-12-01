@@ -1,7 +1,7 @@
 //! Documents the agent read in a conversation (ORY-147): each page `web.read_page` or
 //! `web.session.read` returns is recorded for the person whose call read it, so the web can show it
-//! beside the chat. The text is the member's own read, shown only to the conversation's
-//! participants and only as plain text; it never reaches an event, a span or a log.
+//! beside the chat. The text is the member's own read, shown only to that member and only as
+//! plain text; it never reaches an event, a span or a log.
 use crate::assertion::Assertion;
 use crate::events::{self, Event};
 use crate::gate::args_hash;
@@ -83,7 +83,7 @@ impl Documents {
 }
 
 /// Ties the newest unlinked document of a settled call to eve's call id, and returns the chat
-/// event that shows it: its id, title, address and source, never its text.
+/// event that shows it: its id, title, address, source and reader, never its text.
 /// ponytail: matched by conversation, tool and argument hash, since MCP never learns eve's call
 /// id; two identical reads in one conversation settle newest first, which shows the same page.
 pub async fn settle(
@@ -93,14 +93,14 @@ pub async fn settle(
     tool: &ToolId,
     args: &Value,
 ) -> Result<Option<Value>, sqlx::Error> {
-    let row: Option<(Uuid, String, Option<String>, String)> = sqlx::query_as(
+    let row: Option<(Uuid, String, Option<String>, String, String)> = sqlx::query_as(
         "update documents set call_id = $4 \
          where tenant_id = current_setting('mandate.tenant', true) and id = ( \
            select id from documents \
            where tenant_id = current_setting('mandate.tenant', true) and conversation = $1 \
              and tool = $2 and args_hash = $3 and call_id is null \
            order by created_at desc limit 1) \
-         returning id, title, url, source",
+         returning id, title, url, source, member",
     )
     .bind(conversation)
     .bind(tool.as_str())
@@ -108,7 +108,10 @@ pub async fn settle(
     .bind(call)
     .fetch_optional(&mut **tx)
     .await?;
-    Ok(row.map(|(id, title, url, source)| {
-        json!({ "id": id.to_string(), "title": title, "url": url, "source": source, "call": call })
+    Ok(row.map(|(id, title, url, source, member)| {
+        json!({
+            "id": id.to_string(), "title": title, "url": url, "source": source, "call": call,
+            "member": member,
+        })
     }))
 }
