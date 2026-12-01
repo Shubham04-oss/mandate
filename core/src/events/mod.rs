@@ -13,8 +13,8 @@ pub use run::start;
 
 pub use crate::channels::ChannelKind;
 use crate::composio::{App, Mode};
-use crate::ids::{AgentId, InvitationId, MemberId, SpaceId, TeamId, TenantId};
-pub use crate::policy::RunMode;
+use crate::ids::{AgentId, InvitationId, MemberId, SpaceId, TeamId, TenantId, ToolId};
+pub use crate::policy::{Effect, RunMode};
 use crate::store::{StoreError, Tx};
 pub use crate::telemetry::TraceParent;
 use schemars::JsonSchema;
@@ -346,6 +346,47 @@ pub enum TaskOutcome {
     Failed,
 }
 
+/// How a gated tool call ended: run, asked for approval, refused (by the gate or the tool
+/// itself), or failed at the tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CallOutcome {
+    Ran,
+    Asked,
+    Refused,
+    Failed,
+}
+
+impl CallOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CallOutcome::Ran => "ran",
+            CallOutcome::Asked => "asked",
+            CallOutcome::Refused => "refused",
+            CallOutcome::Failed => "failed",
+        }
+    }
+}
+
+/// Whom a tool call was for: a member's agent, a scheduled run, or a team bot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CallPrincipal {
+    Member,
+    Agent,
+    Team,
+}
+
+impl CallPrincipal {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CallPrincipal::Member => "member",
+            CallPrincipal::Agent => "agent",
+            CallPrincipal::Team => "team",
+        }
+    }
+}
+
 /// Who caused a lifecycle change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", content = "id", rename_all = "lowercase")]
@@ -364,6 +405,10 @@ pub enum Event {
         approval: Uuid,
         #[schemars(with = "String")]
         agent: AgentId,
+        /// The tool asked for; absent on events from before it was added.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<String>")]
+        tool: Option<ToolId>,
     },
     #[serde(rename = "approval.decided.v1")]
     ApprovalDecided {
@@ -755,6 +800,31 @@ pub enum Event {
         member: MemberId,
         actor: Actor,
     },
+    /// One per gated tool call (ORY-142). `member` is the speaker (none for a scheduled run);
+    /// `app` and `action` split a Composio tool; `approval` is the one asked for or spent.
+    #[serde(rename = "tool.called.v1")]
+    ToolCalled {
+        #[schemars(with = "String")]
+        tool: ToolId,
+        effect: Effect,
+        outcome: CallOutcome,
+        #[schemars(with = "String")]
+        agent: AgentId,
+        principal: CallPrincipal,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<String>")]
+        member: Option<MemberId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<String>")]
+        app: Option<App>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<String>,
+        /// The gate's or the tool's reason code, when refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refusal: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval: Option<Uuid>,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -820,6 +890,7 @@ impl Event {
             Event::TeamDeleted { .. } => "team.deleted.v1",
             Event::TeamMemberAdded { .. } => "team.member_added.v1",
             Event::TeamMemberRemoved { .. } => "team.member_removed.v1",
+            Event::ToolCalled { .. } => "tool.called.v1",
         }
     }
 
@@ -929,6 +1000,7 @@ pub(crate) fn samples() -> Vec<Event> {
         Event::ApprovalRequested {
             approval: u,
             agent: AgentId::parse("a1").unwrap(),
+            tool: Some(ToolId::parse("composio.gmail.send_email").unwrap()),
         },
         Event::ApprovalDecided {
             approval: u,
@@ -1166,7 +1238,19 @@ pub(crate) fn samples() -> Vec<Event> {
         Event::TeamMemberRemoved {
             team: TeamId::parse("eng").unwrap(),
             member: m.clone(),
-            actor: Actor::Member(m),
+            actor: Actor::Member(m.clone()),
+        },
+        Event::ToolCalled {
+            tool: ToolId::parse("composio.gmail.fetch_emails").unwrap(),
+            effect: Effect::External,
+            outcome: CallOutcome::Refused,
+            agent: AgentId::parse("a1").unwrap(),
+            principal: CallPrincipal::Member,
+            member: Some(m),
+            app: Some(App::parse("gmail").unwrap()),
+            action: Some("fetch_emails".into()),
+            refusal: Some("no_grant".into()),
+            approval: Some(u),
         },
     ]
 }
@@ -1179,7 +1263,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 56, "add every new variant to samples()");
+        assert_eq!(all.len(), 57, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1270,6 +1354,12 @@ mod tests {
             // Teams (ORY-93 step 4): the team id and where it comes from.
             "team",
             "source",
+            // tool.called (ORY-142): the tool id, its Composio action, enums and a reason code.
+            "tool",
+            "effect",
+            "principal",
+            "action",
+            "refusal",
         ];
         fn walk(v: &Value) {
             match v {
@@ -1314,6 +1404,10 @@ mod tests {
     fn data_from_before_the_optional_fields_still_decodes() {
         let u = Uuid::nil();
         let old = [
+            (
+                "approval.requested.v1",
+                serde_json::json!({"approval": u, "agent": "a1"}),
+            ),
             (
                 "approval.decided.v1",
                 serde_json::json!({"approval": u, "decision": "denied", "by": "m1"}),

@@ -189,6 +189,7 @@ async fn lifecycle_events_land_in_lifecycle_log() {
         Event::ApprovalRequested {
             approval: Uuid::new_v4(),
             agent: AgentId::parse("a1").unwrap(),
+            tool: None,
         },
     ] {
         publish(&mut tx, e).await.unwrap();

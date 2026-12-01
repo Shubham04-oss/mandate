@@ -60,6 +60,13 @@
             },
             "agent": {
               "type": "string"
+            },
+            "tool": {
+              "description": "The tool asked for; absent on events from before it was added.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -1867,6 +1874,79 @@
         "type",
         "data"
       ]
+    },
+    {
+      "description": "One per gated tool call (ORY-142). `member` is the speaker (none for a scheduled run);\n`app` and `action` split a Composio tool; `approval` is the one asked for or spent.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "tool.called.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "tool": {
+              "type": "string"
+            },
+            "effect": {
+              "$ref": "#/$defs/Effect"
+            },
+            "outcome": {
+              "$ref": "#/$defs/CallOutcome"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "principal": {
+              "$ref": "#/$defs/CallPrincipal"
+            },
+            "member": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "app": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "action": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "refusal": {
+              "description": "The gate's or the tool's reason code, when refused.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "approval": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "tool",
+            "effect",
+            "outcome",
+            "agent",
+            "principal"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
     }
   ],
   "$defs": {
@@ -2126,6 +2206,34 @@
       "enum": [
         "manual",
         "directory"
+      ]
+    },
+    "Effect": {
+      "type": "string",
+      "enum": [
+        "read",
+        "write",
+        "external",
+        "delete"
+      ]
+    },
+    "CallOutcome": {
+      "description": "How a gated tool call ended: run, asked for approval, refused (by the gate or the tool\nitself), or failed at the tool.",
+      "type": "string",
+      "enum": [
+        "ran",
+        "asked",
+        "refused",
+        "failed"
+      ]
+    },
+    "CallPrincipal": {
+      "description": "Whom a tool call was for: a member's agent, a scheduled run, or a team bot.",
+      "type": "string",
+      "enum": [
+        "member",
+        "agent",
+        "team"
       ]
     }
   }

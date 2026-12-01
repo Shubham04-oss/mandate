@@ -48,7 +48,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 
 | Type | `data` | Published by | Subscribers |
 | --- | --- | --- | --- |
-| `approval.requested.v1` | `approval`, `agent` | `store::request_approval`, for a new approval only | `posthog`, `email`, `approval-notify` |
+| `approval.requested.v1` | `approval`, `agent`, + optional `tool` | `store::request_approval`, for a new approval only | `posthog`, `email`, `approval-notify` |
 | `approval.decided.v1` | `approval`, `decision`, `by`, + optional `via` | `api::approvals::decide_approval` | `agent-resume`, `card-update`, `posthog` |
 | `approval.expired.v1` | `approval` | the expiry sweep (`api::approvals`) | `agent-resume`, `card-update`, `posthog` |
 | `conversation.started.v1` | `conversation`, + optional `channel`, `handoff_from` | `api::conversations` (start, web handoff), `channels::registry` (report) | `posthog` |
@@ -62,6 +62,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `tool_app.disabled.v1` | `app`, `actor` | `api::tools` (disable) | `posthog` |
 | `tool_connection.created.v1` | `connection`, `app`, `member` | `api::tools` (confirm) | `posthog` |
 | `tool_connection.removed.v1` | `connection`, `app`, `member` | `api::tools` (disconnect, disable, mode change) | `posthog` |
+| `tool.called.v1` | `tool`, `effect`, `outcome`, `agent`, `principal`, + optional `member`, `app`, `action`, `refusal`, `approval` | `gate`, once per `/mcp` call: an ask or a refusal with its audit row; a run once the tool returns (`ran`, the tool's own `refused`, or `failed`) | `posthog` |
 | `member.created.v1` | `member`, `actor` | directory sync (`identity`), sign-up and first sign-in (`api::auth`) | `posthog` |
 | `member.updated.v1` | `member`, `actor` | directory sync | `posthog` |
 | `member.removed.v1` | `member`, `actor` | directory sync, WorkOS membership sync, session re-check | `posthog` |
@@ -104,6 +105,15 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `member_request.cancelled.v1` | `request`, `actor` | `tools::pending` (cancel), `api::requests`, directory sync (member removed) | `member-request-notify`, `posthog` |
 | `tool_task.created.v1` | `task`, `kind`, `agent` | `tools::session` (handoff) | `posthog` |
 | `tool_task.completed.v1` | `task`, `outcome` | `api::browser` (release), `tools::session` (close, the session sweep), directory sync (member removed) | `agent-resume`, `posthog` |
+
+`tool.called.v1` (ORY-142) is the busiest type, one per gated call, so most of the `posthog`
+queue's volume. `outcome` is `ran`, `asked`, `refused` or `failed`; `principal` is `member`,
+`agent` (a scheduled run) or `team` (a team bot); `refusal` is the gate's or the tool's reason code;
+`approval` is the approval an ask opened or a run spent, so an approved call's run links to its
+ask, and the approval's decision publishes no `tool.called.v1` of its own. `app` and `action` split
+a Composio tool id (`gmail`, `fetch_emails`). It never carries arguments, results or text. A run's
+event is published after the tool returns, outside the gate's transaction, so a crash in between
+loses that one event (the audit row stays).
 
 `member.*` and `organization.created.v1` are also written to `lifecycle_log` in the same
 transaction. `invite.*` are not: an invitee is no member yet. `team.*` are not either. A member leaving the org publishes
