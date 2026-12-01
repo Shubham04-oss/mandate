@@ -4,31 +4,59 @@ import {
 	type Grant,
 	type GrantPrincipal,
 	type Me,
+	type NewGrant,
 	type Person,
 	type Team,
 } from "#/lib/api/index.ts";
 
+/** The core's browser session tools (core/src/tools/session.rs); "Use a browser" grants each one. */
+export const sessionTools = [
+	"web.session.open",
+	"web.session.read",
+	"web.session.act",
+	"web.session.handoff",
+	"web.session.close",
+] as const;
+
 /**
- * The core's tools in v1 (core/src/tools/browser.rs).
+ * The core's own tools, each tile granting one or more of its tool ids (core/src/tools).
  * ponytail: the core has no endpoint that lists its tools, so the web app names them; noted for the
  * lead.
  */
 export const catalog = [
 	{
 		id: "web.read_page",
+		tools: ["web.read_page"],
 		// the Oryxa Tools board's tiles: reading is the agent's own blue; a change is gold
 		icon: "globe",
 		tone: "read",
 		title: "Read a web page",
+		meta: "Reads as you",
 		about:
 			"Opens a page and reads it. Pages on your allowed sites open straight away; any other page asks first.",
+		note: "Pages off your allowed sites still ask first.",
 	},
 	{
 		id: "web.submit_form",
+		tools: ["web.submit_form"],
 		icon: "pencil",
 		tone: "change",
 		title: "Submit a form",
+		meta: "Always asks first",
 		about: "Fills in and sends a form on a site. It always asks first.",
+		note: "It still asks first each time.",
+	},
+	{
+		id: "web.session",
+		tools: sessionTools,
+		icon: "laptop",
+		tone: "change",
+		title: "Use a browser",
+		meta: "Asks before it acts",
+		about:
+			"Opens a live browser your agent drives; you can watch and take over.",
+		// session.rs: an open off the read allowlist and every act are External, so they ask
+		note: "Pages off your allowed sites ask before they open, and anything it does on a page (click, type, send) asks first.",
 	},
 ] as const;
 
@@ -53,7 +81,9 @@ export function actionWords(tool: string): string {
 
 /** What a tool is called on Home's agents card; a Composio one by its app and action. */
 export function toolTitle(tool: string): string {
-	const own = catalog.find((t) => t.id === tool);
+	const own = catalog.find((t) =>
+		(t.tools as readonly string[]).includes(tool),
+	);
 	if (own) return own.title;
 	const app = composioApp(tool);
 	if (!app) return tool;
@@ -126,15 +156,25 @@ export function accessRows(
 	const ended = grants
 		.filter((g) => g.state !== "active")
 		.sort((a, b) => b.expires_at.localeCompare(a.expires_at));
-	return [...live, ...ended].map((g) => ({
-		id: g.id,
-		kind: g.state === "active" ? "approved" : "expired",
-		title: `${principalName(g.principal, names)} · ${toolTitle(g.tool)}`,
-		detail:
-			g.state === "active"
-				? `Until ${day(g.expires_at)} · allowed by ${g.granted_by.name}`
-				: `Ended ${day(g.expires_at)}`,
-	}));
+	const rows = [...live, ...ended].map(
+		(g): AccessRow => ({
+			id: g.id,
+			kind: g.state === "active" ? "approved" : "expired",
+			title: `${principalName(g.principal, names)} · ${toolTitle(g.tool)}`,
+			detail:
+				g.state === "active"
+					? `Until ${day(g.expires_at)} · allowed by ${g.granted_by.name}`
+					: `Ended ${day(g.expires_at)}`,
+		}),
+	);
+	// "Use a browser" is five grants made together; one line says it.
+	const seen = new Set<string>();
+	return rows.filter((r) => {
+		const key = `${r.kind}|${r.title}|${r.detail}`;
+		if (seen.has(key)) return false;
+		seen.add(key);
+		return true;
+	});
 }
 
 export const MAX_DAYS = 90;
@@ -163,17 +203,75 @@ export function grantsAccess(
 	return "manage";
 }
 
-/** One tool's grants: live ones first, soonest to end at the top, then the expired. */
-export function forTool(grants: Grant[], tool: string): Grant[] {
-	return grants
-		.filter((g) => g.tool === tool)
-		.sort((a, b) =>
-			a.state === b.state
-				? a.expires_at.localeCompare(b.expires_at)
-				: a.state === "active"
-					? -1
-					: 1,
-		);
+/** Live grants first, soonest to end at the top, then the expired. */
+const liveFirst = (a: Grant, b: Grant) =>
+	a.state === b.state
+		? a.expires_at.localeCompare(b.expires_at)
+		: a.state === "active"
+			? -1
+			: 1;
+
+/**
+ * A tile's grants as rows, one per principal, so the five browser grants show and go as one. Each
+ * row leads with the grant it shows (live first, soonest to end), and rows are ordered by it.
+ */
+export function toolRows(grants: Grant[], tools: readonly string[]): Grant[][] {
+	const rows = new Map<string, Grant[]>();
+	for (const g of grants
+		.filter((g) => tools.includes(g.tool))
+		.sort(liveFirst)) {
+		const key = principalKey(g.principal);
+		rows.set(key, [...(rows.get(key) ?? []), g]);
+	}
+	return [...rows.values()];
+}
+
+type GrantCalls = {
+	create: (grant: NewGrant) => Promise<Grant>;
+	revoke: (id: string) => Promise<void>;
+};
+
+/**
+ * Grants each tool to one principal, one call each since the core takes one tool per grant. A tool
+ * they already have counts as allowed, so a partial set can be completed; if they have every one,
+ * the conflict is thrown. Any other failure revokes the grants made here, then is thrown.
+ */
+export async function allowAll(
+	calls: GrantCalls,
+	tools: readonly string[],
+	grant: Omit<NewGrant, "tool">,
+): Promise<void> {
+	const made: string[] = [];
+	let conflict: ApiError | null = null;
+	try {
+		for (const tool of tools) {
+			try {
+				made.push((await calls.create({ ...grant, tool })).id);
+			} catch (e) {
+				if (!(e instanceof ApiError && e.code === "conflict")) throw e;
+				conflict = e;
+			}
+		}
+	} catch (e) {
+		// ponytail: a revoke that fails here leaves its grant, which shows as a row to remove.
+		await Promise.allSettled(made.map((id) => calls.revoke(id)));
+		throw e;
+	}
+	if (made.length === 0 && conflict) throw conflict;
+}
+
+/** Revokes every grant of a row; one already gone counts as revoked. Throws the first failure. */
+export async function revokeAll(
+	calls: Pick<GrantCalls, "revoke">,
+	ids: string[],
+): Promise<void> {
+	const results = await Promise.allSettled(ids.map((id) => calls.revoke(id)));
+	for (const r of results)
+		if (
+			r.status === "rejected" &&
+			!(r.reason instanceof ApiError && r.reason.status === 404)
+		)
+			throw r.reason;
 }
 
 /** Who a grant is for, by kind and id; a grant names its principal by id only. */
