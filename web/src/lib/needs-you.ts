@@ -7,19 +7,31 @@ import { nameOf } from "#/lib/requests.ts";
 export type NeedsYouType = "approvals" | "questions" | "handoffs";
 /** What waits on the person themself, and what's only for their information. */
 export type NeedsYouTab = "you" | "fyi";
-/** `view=fyi` rather than `tab`, which the app frame keeps for the side panel's tabs. */
-export type NeedsYouSearch = { type?: NeedsYouType; view?: "fyi" };
+/**
+ * `view=fyi` rather than `tab`, which the app frame keeps for the side panel's tabs. `open` is the
+ * approval a channel card's link names (`/approvals/{id}`).
+ */
+export type NeedsYouSearch = {
+	type?: NeedsYouType;
+	view?: "fyi";
+	open?: string;
+};
 
 const types: NeedsYouType[] = ["approvals", "questions", "handoffs"];
+
+// the core's ids: letters, digits, `-` and `_` (a UUID for an approval)
+const ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** The page's address: a known type chip and the second tab; anything else opens the whole list. */
 export function readNeedsYouSearch(
 	search: Record<string, unknown>,
 ): NeedsYouSearch {
 	const type = types.find((t) => t === search.type);
+	const open = typeof search.open === "string" ? search.open : "";
 	return {
 		...(type ? { type } : {}),
 		...(search.view === "fyi" ? { view: "fyi" as const } : {}),
+		...(ID.test(open) ? { open } : {}),
 	};
 }
 

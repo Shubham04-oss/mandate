@@ -238,6 +238,18 @@ describe("the address", () => {
 		expect(readNeedsYouSearch({ type: "all", view: "you" })).toEqual({});
 		expect(readNeedsYouSearch({ type: ["approvals"], view: 1 })).toEqual({});
 	});
+
+	it("keeps an approval to open from its own link, only when it is an id", () => {
+		const id = "0b6f6c1e-3f0a-4c55-9d43-6f1f3a9e2b10";
+		expect(readNeedsYouSearch({ type: "approvals", open: id })).toEqual({
+			type: "approvals",
+			open: id,
+		});
+		for (const open of ["", "a/b", "<x>", "a".repeat(65), 7, ["apv_1"]])
+			expect(readNeedsYouSearch({ type: "approvals", open })).toEqual({
+				type: "approvals",
+			});
+	});
 });
 
 describe("a row's words", () => {

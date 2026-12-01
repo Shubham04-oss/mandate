@@ -169,6 +169,7 @@ async function show(
 		inbox?: MemberRequest[] | null;
 		tab?: NeedsYouTab;
 		type?: NeedsYouType;
+		open?: string;
 	} = {},
 ) {
 	host = document.createElement("div");
@@ -329,6 +330,64 @@ describe("the Needs you page", () => {
 		await act(async () => button("Cancel question", document.body)?.click());
 		expect(mocks.cancel).toHaveBeenCalledWith("req_sent");
 		expect(mocks.toast).toHaveBeenCalledWith("Question cancelled");
+	});
+
+	it("opens the approval a channel card links to, in its place in the list", async () => {
+		const refund = approval("apv_refund", {
+			args: { url: "https://billing.acme.com/refunds/77" },
+			requested_at: at(-20),
+		});
+		await show({
+			approvals: [approval("apv_1"), refund],
+			type: "approvals",
+			open: "apv_refund",
+		});
+		expect(titles()).toEqual([
+			"Submit a form on help.acme.com",
+			"Submit a form on billing.acme.com",
+		]);
+		expect(rows()[1].getAttribute("aria-current")).toBe("true");
+		expect(detail()?.getAttribute("aria-label")).toBe(
+			"Submit a form on billing.acme.com",
+		);
+		mocks.approve.mockResolvedValue({ ...refund, state: "approved" });
+		await act(async () => button("Approve", detail() ?? host)?.click());
+		expect(mocks.approve).toHaveBeenCalledWith("apv_refund");
+	});
+
+	it("brings the linked approval into sight on a phone, where it sits under the list", async () => {
+		const narrow = vi
+			.spyOn(window, "matchMedia")
+			.mockReturnValue({ matches: false } as MediaQueryList);
+		const scroll = vi.fn();
+		const had = HTMLElement.prototype.scrollIntoView;
+		HTMLElement.prototype.scrollIntoView = scroll;
+		try {
+			await show({ type: "approvals", open: "apv_1" });
+			await act(
+				() => new Promise<void>((r) => requestAnimationFrame(() => r())),
+			);
+			expect(scroll).toHaveBeenCalledTimes(1);
+			expect(scroll.mock.contexts[0]).toBe(detail());
+		} finally {
+			HTMLElement.prototype.scrollIntoView = had;
+			narrow.mockRestore();
+		}
+	});
+
+	it("shows the list as usual when the linked approval isn't one of yours waiting", async () => {
+		// decided, expired, another org's or never there: the core didn't list it, so it can't show
+		await show({ type: "approvals", open: "apv_gone" });
+		expect(detail()?.getAttribute("aria-label")).toBe(
+			"Submit a form on help.acme.com",
+		);
+		expect(rows()[0].getAttribute("aria-current")).toBe("true");
+		// waiting on another approver: under For your information, not shown as yours to decide
+		await act(async () => root.unmount());
+		host.remove();
+		await show({ type: "approvals", open: "apv_theirs" });
+		expect(titles()).toEqual(["Submit a form on help.acme.com"]);
+		expect(detail()?.textContent).not.toContain("Ada");
 	});
 
 	it("says when nothing needs you, and what a chip hides", async () => {
