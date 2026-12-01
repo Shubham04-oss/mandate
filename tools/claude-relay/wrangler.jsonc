@@ -17,5 +17,6 @@
     "WORKERS": "1,3"
   }
   // Secrets (wrangler secret put): LINEAR_WEBHOOK_SECRET, and W1_ID, W1_TOKEN … W4_ID, W4_TOKEN.
-  // ROUTINE_ID and ROUTINE_TOKEN are only used while WORKERS is unset.
+  // ROUTINE_ID and ROUTINE_TOKEN fire the single routine while WORKERS is unset, and stand in for
+  // W1_ID/W1_TOKEN when those aren't set. Removing them turns off worker 1 and the core lane.
 }

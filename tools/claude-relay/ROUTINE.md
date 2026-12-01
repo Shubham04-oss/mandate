@@ -28,11 +28,12 @@ Read `AGENTS.md`, `docs/design.md` and `docs/security.md` first and follow them.
 ## Claim before anything else
 
 1. Read the issue, its checklist and comments.
-2. If a comment says `Claimed by worker <M>` for another worker, and that claim is newer than the
-   last time `claude-auto` was added, stop: it is theirs.
-3. Otherwise post `Claimed by worker <N>` on the issue and move it to In Progress.
-4. Re-read the comments. If another worker's claim appeared before yours, delete your comment and
-   stop. The earliest claim wins.
+2. If a `Claimed by worker …` comment is newer than the last time `claude-auto` was added, stop: it
+   is taken, even when it names your own worker number (another run of yours may hold it).
+3. Otherwise post `Claimed by worker <N> (run <UTC time to the second>)` on the issue and move it
+   to In Progress.
+4. Re-read the comments. If any other claim (another worker, or another run of yours) appeared
+   before yours, delete your comment and stop. The earliest claim wins.
 
 ## Core issues (worker 1 only)
 

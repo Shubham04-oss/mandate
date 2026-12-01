@@ -111,8 +111,8 @@ async function fire(t: Target, issue: string): Promise<number> {
         "content-type": "application/json",
       },
       body: JSON.stringify({ text: issue }),
-      // Linear gives up on slow deliveries; a hung worker must not stall failover.
-      signal: AbortSignal.timeout(8_000),
+      // Linear gives up on a delivery after about 5 s; two workers must both fit inside that.
+      signal: AbortSignal.timeout(2_000),
     });
     return res.status;
   } catch {
