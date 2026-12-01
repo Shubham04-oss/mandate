@@ -1639,7 +1639,8 @@ the agent. The run mode is the trigger's own, lowered by the `schedules.run_mode
 approvals (`agent:<run>`), audit, token renewal and turn settlement need no other change.
 
 **What eve is told:** `Triggered run "<trigger name>" (<mode>). Event: <summary or "withheld">. Use
-your <app> tools to read what you need.` eve's instructions learn the `Triggered run` prefix next to
+your <app> tools to read what you need.` A trigger's run starts in a new web conversation for its
+owner (or the admin who set an org one); Slack threads are not a trigger target in this phase. eve's instructions learn the `Triggered run` prefix next to
 `Scheduled run`.
 
 **Ending a trigger.** Disconnecting, turning the app off, changing its mode, unticking the type, a
@@ -1653,7 +1654,17 @@ anywhere else, the core refuses to touch it and triggers stay off, with an error
 secret is stored.
 
 **Events:** `tool_trigger.created.v1`, `tool_trigger.removed.v1` and `tool_trigger.fired.v1`, ids
-only. The `trigger-run` consumer has its own queue, DLQ and alarms.
+only. The `trigger-run` consumer has its own queue, DLQ and alarms
+(`MANDATE_QUEUE_TRIGGER_RUN`); the webhook's public URL reaches the core as
+`MANDATE_COMPOSIO_WEBHOOK_URL`. Both are wired while the tofu variable `composio_enabled` is on.
+
+**Routes** (signed-in web session): `GET` and `POST /v1/tools/apps/{app}/triggers` (the types with
+whether each is allowed, and the viewer's triggers, all of them for an admin; set one),
+`PUT /v1/tools/apps/{app}/triggers/allowed` (admins), `PATCH /v1/tools/triggers/{id}`
+`{state: active|paused}` and `DELETE /v1/tools/triggers/{id}` (who set it, or an admin).
+
+**Removing.** A trigger's route stays after it goes, so a late event can still find and delete
+the instance at Composio; a removed member's triggers end with their connections the same way.
 
 **Web:** the app panel gains a **Triggers** section (admins tick the allowed types; members add,
 pause and remove their own). Runs show **Started by a trigger** in the chat and in Activity.
@@ -1665,9 +1676,12 @@ them; every step is still a gated action.
 
 Composio offers skills only through search, so they come to the agent as a tool, not a list:
 
-- **`composio.skills.find {use_case}`:** a `Read` core tool, granted while the agent has at least
-  one connected Composio app. The core opens (and caches for an hour) a tool-router session for the
-  agent's `user_id`, limited to the apps connected for that agent, and runs the search.
+- **`skills.find {use_case}`:** a `Read` core tool, listed only while the agent has at least one
+  connected Composio app. Its id stays out of the `composio.` prefix, where it would read as an
+  action of an app called "skills". The core opens a tool-router session for the agent's
+  `user_id`, limited to the apps connected for that agent, and runs the search. *ponytail:* a
+  session per search, not cached; two Composio calls each time.
+- **The use case** passes the output guard before it leaves, as a web search query does.
 - **What comes back:** the plan steps, known pitfalls and difficulty of a matching skill, plus its
   tools mapped to our `composio.<app>.<action>` ids. Tools the agent cannot use are left out. The
   text passes the injection screen and the output guard before the agent sees it; a refusal returns

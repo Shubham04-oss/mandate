@@ -96,6 +96,7 @@ in `settings::Name` and changed through `/v1/settings`; what enforces each lands
 | `tools.schedules` | org | `on`, `off` | `on` | org admins | `gate` (the built-in grant of `schedule.*`, and every scheduled run's calls); `schedules::fire` (no run starts while off) | `setting.changed.v1` (`schedules`) |
 | `schedules.creation` | org, overridable per agent | `ask`: `schedule.create` waits for a decider of the agent; `run`: it runs (a standing built-in grant) | `ask` | org admins (org and agent) | `gate` (the `standing` of `schedule.create`'s built-in grant) | `setting.changed.v1` (`schedule_creation`, optional `agent`) |
 | `schedules.run_mode` | org, overridable per agent | a ceiling: `read_only`, `writes_ask`, `read_write` | `writes_ask` | org admins (org and agent) | `gate` (Cedar `run_mode` = the strictest of the schedule's own mode, the agent's value and the org's value) | `setting.changed.v1` (`schedule_run_mode`, optional `agent`) |
+| `tools.composio_skills` | org | `on`, `off` | `on` | org admins | `gate` (the built-in grant of `skills.find`, tools.md 18.9) | `setting.changed.v1` (`composio_skills`) |
 
 `schedules.run_mode` is a ceiling at both scopes: an agent value narrows the org's and never widens
 it (unlike other settings, where the most specific value wins). The modes, strictest first:

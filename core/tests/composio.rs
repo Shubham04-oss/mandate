@@ -13,7 +13,9 @@ use http_body_util::BodyExt;
 use mandate::api::ApiState;
 use mandate::api::auth::WorkosAuth;
 use mandate::assertion::{self, Assertion};
-use mandate::composio::client::{Executed, Link, RawAction, Toolkit, ToolkitPage};
+use mandate::composio::client::{
+    Executed, Link, RawAction, SkillHit, Toolkit, ToolkitPage, TriggerType,
+};
 use mandate::composio::{App, Composio, ComposioApi, ComposioError};
 use mandate::ids::{AgentId, MemberId, TenantId};
 use mandate::mcp::{AppState, router};
@@ -35,6 +37,11 @@ struct Fake {
     deleted: Mutex<Vec<String>>,
     active: AtomicBool,
     evil_link: AtomicBool,
+    /// Trigger instances upserted: (slug, account, user, config).
+    upserted: Mutex<Vec<(String, String, String, Value)>>,
+    deleted_triggers: Mutex<Vec<String>>,
+    /// The use cases a skills search was asked, with the apps it was limited to.
+    searched: Mutex<Vec<(String, Vec<String>)>>,
 }
 
 fn action(slug: &str, tags: &[&str]) -> RawAction {
@@ -134,7 +141,61 @@ impl ComposioApi for Fake {
             error: None,
         })
     }
+    async fn trigger_types(&self, app: &App) -> Result<Vec<TriggerType>, ComposioError> {
+        if app.as_str() != "gmail" {
+            return Ok(vec![]);
+        }
+        Ok(["GMAIL_NEW_GMAIL_MESSAGE", "GMAIL_NEW_LABEL"]
+            .iter()
+            .map(|s| TriggerType {
+                slug: (*s).into(),
+                name: format!("{s} name"),
+                description: String::new(),
+                config: json!({ "type": "object" }),
+            })
+            .collect())
+    }
+    async fn upsert_trigger(
+        &self,
+        slug: &str,
+        account: &str,
+        user: &str,
+        config: &Value,
+    ) -> Result<String, ComposioError> {
+        let mut u = self.upserted.lock().unwrap();
+        u.push((slug.into(), account.into(), user.into(), config.clone()));
+        Ok(format!("ti_{}_{}", account, u.len()))
+    }
+    async fn set_trigger_enabled(&self, _: &str, _: bool) -> Result<(), ComposioError> {
+        Ok(())
+    }
+    async fn delete_trigger(&self, trigger: &str) -> Result<(), ComposioError> {
+        self.deleted_triggers.lock().unwrap().push(trigger.into());
+        Ok(())
+    }
+    async fn webhook_secret(&self, _: &str) -> Result<Option<String>, ComposioError> {
+        Ok(Some(SECRET.into()))
+    }
+    async fn skills(
+        &self,
+        _: &str,
+        apps: &[App],
+        use_case: &str,
+    ) -> Result<Option<SkillHit>, ComposioError> {
+        self.searched.lock().unwrap().push((
+            use_case.into(),
+            apps.iter().map(|a| a.as_str().to_owned()).collect(),
+        ));
+        Ok(Some(SkillHit {
+            difficulty: Some("easy".into()),
+            steps: vec!["Fetch the newest emails".into()],
+            pitfalls: vec!["Mind the page size".into()],
+            tools: vec!["GMAIL_FETCH_EMAILS".into(), "GITHUB_LIST_REPOS".into()],
+        }))
+    }
 }
+
+const SECRET: &str = "test-webhook-secret";
 
 fn key() -> SigningKey {
     SigningKey::from_bytes(&[7; 32])
@@ -750,4 +811,562 @@ async fn a_grant_may_name_an_enabled_app_or_one_of_its_actions() {
             api_support::call(&w, "POST", "/v1/grants", Some((&t, "ann")), body(bad)).await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}");
     }
+}
+
+// ── Triggers and skills (docs/tools.md 18.8, 18.9) ──────────────────────────────────────────────
+
+use base64::Engine;
+use hmac::{Hmac, KeyInit, Mac};
+use mandate::composio::triggers::{Hooks, routes as hook_routes};
+use mandate::guard::{Guard, GuardError, Screen, Verdict};
+
+/// Passes every text, or blocks every one.
+struct Pass(bool);
+
+#[async_trait]
+impl Guard for Pass {
+    async fn check(&self, _: &str) -> Result<Verdict, GuardError> {
+        Ok(if self.0 {
+            Verdict::Pass
+        } else {
+            Verdict::Block
+        })
+    }
+}
+
+#[async_trait]
+impl Screen for Pass {
+    async fn check(&self, _: &str) -> Result<Verdict, GuardError> {
+        Ok(if self.0 {
+            Verdict::Pass
+        } else {
+            Verdict::Block
+        })
+    }
+}
+
+fn hooks(store: &Store, fake: &Arc<Fake>, screens_pass: bool) -> axum::Router {
+    hook_routes(Arc::new(Hooks {
+        store: store.clone(),
+        composio: Arc::new(Composio::new(fake.clone(), store.clone())),
+        secret: Arc::new(std::sync::RwLock::new(Some(SECRET.into()))),
+        screen: Arc::new(Pass(screens_pass)),
+        guard: Arc::new(Pass(true)),
+    }))
+}
+
+/// One delivery as Composio signs it; `secret` lets a test forge one.
+async fn deliver(app: &axum::Router, secret: &str, id: &str, event: &Value) -> StatusCode {
+    let body = event.to_string();
+    let ts = OffsetDateTime::now_utc().unix_timestamp();
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+    mac.update(format!("{id}.{ts}.{body}").as_bytes());
+    let sig = base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
+    let req = Request::post("/v1/hooks/composio")
+        .header("content-type", "application/json")
+        .header("webhook-id", id)
+        .header("webhook-timestamp", ts.to_string())
+        .header("webhook-signature", format!("v1,{sig}"))
+        .body(Body::from(body))
+        .unwrap();
+    app.clone().oneshot(req).await.unwrap().status()
+}
+
+fn trigger_event(ti: &str, account: &str) -> Value {
+    json!({
+        "id": "ignored", "type": "composio.trigger.message", "timestamp": "2026-12-01T10:00:00Z",
+        "metadata": { "trigger_id": ti, "trigger_slug": "GMAIL_NEW_GMAIL_MESSAGE",
+            "toolkit_slug": "gmail", "connected_account_id": account, "auth_config_id": "ac_1",
+            "user_id": "u", "log_id": "l" },
+        "data": { "from": "client@example.com", "subject": "Invoice overdue", "body": "long text" }
+    })
+}
+
+/// Gmail on (member mode), bob connected as `ca_bob`, the new-message type allowed, and a trigger
+/// `ti_bob` of bob's starting `bob-bot`. Returns the trigger's id.
+async fn bob_trigger(t: &TenantId) -> Uuid {
+    enable(t, "member").await;
+    connected(t, "member", Some("bob"), "ca_bob").await;
+    let pool = admin_pool().await;
+    sqlx::query(
+        "insert into tool_app_triggers (tenant_id, app, trigger_slug, allowed_by) \
+         values ($1, 'gmail', 'GMAIL_NEW_GMAIL_MESSAGE', 'ann')",
+    )
+    .bind(t.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "insert into tool_triggers (tenant_id, id, app, trigger_slug, name, connection, agent, \
+           composio_id, config, state, created_by) \
+         select $1, $2, 'gmail', 'GMAIL_NEW_GMAIL_MESSAGE', 'New email', c.id, 'bob-bot', $3, '{}', 'active', 'bob' \
+         from tool_connections c where c.tenant_id = $1 and c.owner_id = 'bob'",
+    )
+    .bind(t.as_str())
+    .bind(id)
+    .bind(format!("ti_bob_{}", t.as_str()))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into tool_trigger_routes (composio_id, tenant_id, trigger) values ($1, $2, $3)",
+    )
+    .bind(format!("ti_bob_{}", t.as_str()))
+    .bind(t.as_str())
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    id
+}
+
+/// (run id, outcome, summary, conversation) of a trigger's runs, oldest first.
+async fn trigger_runs(
+    t: &TenantId,
+    trigger: Uuid,
+) -> Vec<(Uuid, String, Option<String>, Option<Uuid>)> {
+    sqlx::query_as(
+        "select id, outcome, summary, conversation from schedule_runs \
+         where tenant_id = $1 and trigger = $2 order by started_at, id",
+    )
+    .bind(t.as_str())
+    .bind(trigger)
+    .fetch_all(&admin_pool().await)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_forged_or_unsigned_trigger_event_is_refused() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let trigger = bob_trigger(&t).await;
+    let fake = Arc::new(Fake::default());
+    let app = hooks(&s, &fake, true);
+    let ti = format!("ti_bob_{}", t.as_str());
+    let ev = trigger_event(&ti, "ca_bob");
+    assert_eq!(
+        deliver(&app, "not-the-secret", "msg_1", &ev).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let unsigned = Request::post("/v1/hooks/composio")
+        .body(Body::from(ev.to_string()))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(unsigned).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(trigger_runs(&t, trigger).await.is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_trigger_event_starts_one_run_with_a_screened_summary() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let trigger = bob_trigger(&t).await;
+    let fake = Arc::new(Fake::default());
+    let app = hooks(&s, &fake, true);
+    let ev = trigger_event(&format!("ti_bob_{}", t.as_str()), "ca_bob");
+    assert_eq!(
+        deliver(&app, SECRET, "msg_1", &ev).await,
+        StatusCode::NO_CONTENT
+    );
+    // Composio delivers again: the same webhook-id starts nothing more.
+    assert_eq!(
+        deliver(&app, SECRET, "msg_1", &ev).await,
+        StatusCode::NO_CONTENT
+    );
+    let runs = trigger_runs(&t, trigger).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let (run, outcome, summary, conversation) = &runs[0];
+    assert_eq!(outcome, "started");
+    let summary = summary.clone().unwrap();
+    assert!(summary.contains("from: client@example.com"), "{summary}");
+    assert!(summary.contains("subject: Invoice overdue"), "{summary}");
+    let conversation = conversation.unwrap();
+    // Opened for bob, as the run, with eve told the trigger, mode and summary.
+    let (owner, schedule_run): (String, Option<Uuid>) = sqlx::query_as(
+        "select member, schedule_run from conversations where tenant_id = $1 and id = $2",
+    )
+    .bind(t.as_str())
+    .bind(conversation)
+    .fetch_one(&admin_pool().await)
+    .await
+    .unwrap();
+    assert_eq!((owner.as_str(), schedule_run), ("bob", Some(*run)));
+    // The bus carries ids only: the event's text is nowhere in the outbox.
+    let leaked: i64 = sqlx::query_scalar(
+        "select count(*) from outbox where tenant_id = $1 and data::text like '%client@example.com%'",
+    )
+    .bind(t.as_str())
+    .fetch_one(&admin_pool().await)
+    .await
+    .unwrap();
+    assert_eq!(leaked, 0);
+    assert!(
+        outbox_types(&s, &t)
+            .await
+            .contains(&"tool_trigger.fired.v1".to_owned())
+    );
+    // The run acts as bob-bot's agent principal while its trigger lives.
+    let mut tx = s.begin(&t).await.unwrap();
+    let live = mandate::schedules::live_run(
+        &mut tx,
+        &AgentId::parse("bob-bot").unwrap(),
+        *run,
+        OffsetDateTime::now_utc(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(live.creator.as_str(), "bob");
+    assert_eq!(live.schedule, None);
+    drop(tx);
+    // Disconnecting ends the trigger, and with it the run's authority.
+    sqlx::query("delete from tool_connections where tenant_id = $1 and owner_id = 'bob'")
+        .bind(t.as_str())
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+    let mut tx = s.begin(&t).await.unwrap();
+    let refused = mandate::schedules::live_run(
+        &mut tx,
+        &AgentId::parse("bob-bot").unwrap(),
+        *run,
+        OffsetDateTime::now_utc(),
+    )
+    .await
+    .unwrap();
+    assert!(refused.is_err(), "{refused:?}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_trigger_event_for_another_account_or_trigger_starts_nothing() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let trigger = bob_trigger(&t).await;
+    let fake = Arc::new(Fake::default());
+    let app = hooks(&s, &fake, true);
+    let ti = format!("ti_bob_{}", t.as_str());
+    // Composio names another account for bob's trigger: a hint we don't trust.
+    let wrong = trigger_event(&ti, "ca_someone_else");
+    assert_eq!(
+        deliver(&app, SECRET, "msg_1", &wrong).await,
+        StatusCode::NO_CONTENT
+    );
+    let unknown = trigger_event("ti_nobody", "ca_bob");
+    assert_eq!(
+        deliver(&app, SECRET, "msg_2", &unknown).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(trigger_runs(&t, trigger).await.is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_removed_trigger_is_deleted_at_composio_on_its_next_event() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let trigger = bob_trigger(&t).await;
+    let fake = Arc::new(Fake::default());
+    let app = hooks(&s, &fake, true);
+    let ti = format!("ti_bob_{}", t.as_str());
+    sqlx::query("delete from tool_triggers where tenant_id = $1 and id = $2")
+        .bind(t.as_str())
+        .bind(trigger)
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+    assert_eq!(
+        deliver(&app, SECRET, "msg_1", &trigger_event(&ti, "ca_bob")).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        fake.deleted_triggers.lock().unwrap().clone(),
+        vec![ti.clone()]
+    );
+    let route: i64 =
+        sqlx::query_scalar("select count(*) from tool_trigger_routes where composio_id = $1")
+            .bind(&ti)
+            .fetch_one(&admin_pool().await)
+            .await
+            .unwrap();
+    assert_eq!(route, 0);
+    assert!(trigger_runs(&t, trigger).await.is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn trigger_runs_are_capped_and_a_withheld_summary_still_starts_one() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let trigger = bob_trigger(&t).await;
+    let fake = Arc::new(Fake::default());
+    // The screen blocks the summary: the run starts with ids only.
+    let blocked = hooks(&s, &fake, false);
+    let ti = format!("ti_bob_{}", t.as_str());
+    assert_eq!(
+        deliver(&blocked, SECRET, "msg_0", &trigger_event(&ti, "ca_bob")).await,
+        StatusCode::NO_CONTENT
+    );
+    let runs = trigger_runs(&t, trigger).await;
+    assert_eq!((runs[0].1.as_str(), runs[0].2.clone()), ("started", None));
+    // Nine more fill the hour; the eleventh is recorded as skipped, with no run started.
+    let app = hooks(&s, &fake, true);
+    for i in 1..=10 {
+        let id = format!("msg_{i}");
+        assert_eq!(
+            deliver(&app, SECRET, &id, &trigger_event(&ti, "ca_bob")).await,
+            StatusCode::NO_CONTENT
+        );
+    }
+    let outcomes: Vec<String> = trigger_runs(&t, trigger)
+        .await
+        .into_iter()
+        .map(|r| r.1)
+        .collect();
+    assert_eq!(outcomes.iter().filter(|o| *o == "started").count(), 10);
+    assert_eq!(outcomes.iter().filter(|o| *o == "skipped_limit").count(), 1);
+}
+
+async fn trigger_count(t: &TenantId) -> i64 {
+    sqlx::query_scalar("select count(*) from tool_triggers where tenant_id = $1")
+        .bind(t.as_str())
+        .fetch_one(&admin_pool().await)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_member_sets_a_trigger_on_their_own_connection_and_disconnecting_ends_it() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let fake = Arc::new(Fake::default());
+    let w = web(&s, &fake);
+    enable(&t, "member").await;
+    let new = |slug: &str| Some(json!({ "type": slug, "config": { "labelIds": "INBOX" } }));
+    let uri = "/v1/tools/apps/gmail/triggers";
+    // Not allowed yet.
+    let (st, _) = api_support::call(
+        &w,
+        "POST",
+        uri,
+        Some((&t, "bob")),
+        new("GMAIL_NEW_GMAIL_MESSAGE"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // Only admins allow types, and only the app's own.
+    let allow = |types: Value| Some(json!({ "types": types }));
+    let (st, _) = api_support::call(
+        &w,
+        "PUT",
+        "/v1/tools/apps/gmail/triggers/allowed",
+        Some((&t, "bob")),
+        allow(json!(["GMAIL_NEW_GMAIL_MESSAGE"])),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = api_support::call(
+        &w,
+        "PUT",
+        "/v1/tools/apps/gmail/triggers/allowed",
+        Some((&t, "ann")),
+        allow(json!(["GITHUB_COMMIT_EVENT"])),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = api_support::call(
+        &w,
+        "PUT",
+        "/v1/tools/apps/gmail/triggers/allowed",
+        Some((&t, "ann")),
+        allow(json!(["GMAIL_NEW_GMAIL_MESSAGE"])),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    // Allowed, but bob has not connected.
+    let (st, _) = api_support::call(
+        &w,
+        "POST",
+        uri,
+        Some((&t, "bob")),
+        new("GMAIL_NEW_GMAIL_MESSAGE"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    connected(&t, "member", Some("bob"), "ca_bob").await;
+    // A member's trigger never names another agent.
+    let (st, _) = api_support::call(
+        &w,
+        "POST",
+        uri,
+        Some((&t, "bob")),
+        Some(json!({ "type": "GMAIL_NEW_GMAIL_MESSAGE", "agent": "ops" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, v) = api_support::call(
+        &w,
+        "POST",
+        uri,
+        Some((&t, "bob")),
+        new("GMAIL_NEW_GMAIL_MESSAGE"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    assert_eq!(v["agent"], "bob-bot");
+    assert_eq!(v["shared"], false);
+    let up = fake.upserted.lock().unwrap().clone();
+    assert_eq!(up[0].1, "ca_bob");
+    assert_eq!(up[0].2, format!("mandate:{t}:bob"));
+    // Listed for bob; cat sees none of bob's.
+    let (_, mine) = api_support::call(&w, "GET", uri, Some((&t, "bob")), None).await;
+    assert_eq!(mine["triggers"].as_array().unwrap().len(), 1);
+    let (_, cats) = api_support::call(&w, "GET", uri, Some((&t, "cat")), None).await;
+    assert_eq!(cats["triggers"].as_array().unwrap().len(), 0);
+    // cat may not remove it.
+    let gone = format!("/v1/tools/triggers/{}", v["id"].as_str().unwrap());
+    let (st, _) = api_support::call(&w, "DELETE", &gone, Some((&t, "cat")), None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    // Disconnecting removes the trigger with the connection.
+    let (_, detail) =
+        api_support::call(&w, "GET", "/v1/tools/apps/gmail", Some((&t, "bob")), None).await;
+    let conn = detail["connection"]["id"].as_str().unwrap().to_owned();
+    let (st, _) = api_support::call(
+        &w,
+        "DELETE",
+        &format!("/v1/tools/connections/{conn}"),
+        Some((&t, "bob")),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert_eq!(trigger_count(&t).await, 0);
+    assert!(
+        outbox_types(&s, &t)
+            .await
+            .contains(&"tool_trigger.removed.v1".to_owned())
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_org_trigger_needs_an_admin_and_an_agent_and_unticking_its_type_ends_it() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let fake = Arc::new(Fake::default());
+    let w = web(&s, &fake);
+    enable(&t, "org").await;
+    connected(&t, "org", None, "ca_org").await;
+    let allow = |types: Value| Some(json!({ "types": types }));
+    let (st, _) = api_support::call(
+        &w,
+        "PUT",
+        "/v1/tools/apps/gmail/triggers/allowed",
+        Some((&t, "ann")),
+        allow(json!(["GMAIL_NEW_GMAIL_MESSAGE"])),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let uri = "/v1/tools/apps/gmail/triggers";
+    let body = |agent: Option<&str>| {
+        let mut b = json!({ "type": "GMAIL_NEW_GMAIL_MESSAGE" });
+        if let Some(a) = agent {
+            b["agent"] = json!(a);
+        }
+        Some(b)
+    };
+    let (st, _) = api_support::call(&w, "POST", uri, Some((&t, "bob")), body(Some("ops"))).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = api_support::call(&w, "POST", uri, Some((&t, "ann")), body(None)).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, v) = api_support::call(&w, "POST", uri, Some((&t, "ann")), body(Some("ops"))).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    assert_eq!(
+        (v["agent"].as_str(), v["shared"].as_bool()),
+        (Some("ops"), Some(true))
+    );
+    assert_eq!(
+        fake.upserted.lock().unwrap()[0].2,
+        format!("mandate:{t}:org")
+    );
+    // Unticking the type removes its triggers here and at Composio.
+    let (st, _) = api_support::call(
+        &w,
+        "PUT",
+        "/v1/tools/apps/gmail/triggers/allowed",
+        Some((&t, "ann")),
+        allow(json!([])),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(trigger_count(&t).await, 0);
+    assert_eq!(fake.deleted_triggers.lock().unwrap().len(), 1);
+}
+
+fn mcp_with_skills(store: &Store, fake: &Arc<Fake>) -> axum::Router {
+    let c = Composio::new(fake.clone(), store.clone())
+        .with_screens(Arc::new(Pass(true)), Arc::new(Pass(true)));
+    router(Arc::new(AppState {
+        store: store.clone(),
+        policy: policy(),
+        catalog: Catalog::new(vec![]).with_composio(Arc::new(c)),
+        assertion_key: key().verifying_key(),
+        assertion_signing_key: key(),
+        workos: None,
+    }))
+}
+
+#[tokio::test]
+#[ignore]
+async fn skills_find_needs_a_connection_and_names_only_our_own_tools() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let fake = Arc::new(Fake::default());
+    let app = mcp_with_skills(&s, &fake);
+    let ann = token(&t, "ann", "ann-bot");
+    enable(&t, "member").await;
+    // Nothing connected: not listed, and a call is refused before Composio is asked.
+    assert!(
+        !listed(&app, &ann)
+            .await
+            .iter()
+            .any(|(n, _)| n == "skills.find")
+    );
+    let out = rpc(
+        &app,
+        &ann,
+        "tools/call",
+        json!({ "name": "skills.find", "arguments": { "use_case": "triage my inbox" } }),
+    )
+    .await;
+    assert_eq!(out["result"]["isError"], true, "{out}");
+    assert!(fake.searched.lock().unwrap().is_empty());
+    connected(&t, "member", Some("ann"), "ca_ann").await;
+    let tools = listed(&app, &ann).await;
+    assert!(
+        tools.contains(&("skills.find".to_owned(), "run".to_owned())),
+        "{tools:?}"
+    );
+    let out = rpc(
+        &app,
+        &ann,
+        "tools/call",
+        json!({ "name": "skills.find", "arguments": { "use_case": "triage my inbox" } }),
+    )
+    .await;
+    let skill = &out["result"]["structuredContent"]["skill"];
+    assert_eq!(skill["steps"], json!(["Fetch the newest emails"]), "{out}");
+    // GitHub isn't connected here, so its tool is left out.
+    assert_eq!(skill["tools"], json!([FETCH]));
+    assert_eq!(
+        fake.searched.lock().unwrap()[0],
+        ("triage my inbox".to_owned(), vec!["gmail".to_owned()])
+    );
 }

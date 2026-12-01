@@ -255,6 +255,14 @@ override_resource {
   values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-schedule-run.fifo", url = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-schedule-run.fifo" }
 }
 override_resource {
+  target = aws_sqs_queue.consumer["trigger-run"]
+  values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-trigger-run.fifo", url = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-trigger-run.fifo" }
+}
+override_resource {
+  target = aws_sqs_queue.dead_letter["trigger-run"]
+  values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-trigger-run-dlq.fifo" }
+}
+override_resource {
   target = aws_sqs_queue.dead_letter["schedule-run"]
   values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-schedule-run-dlq.fifo" }
 }
@@ -797,6 +805,7 @@ run "each_consumer_has_a_fifo_queue_with_a_dead_letter_queue" {
       "member_request.cancelled.v1", "tool_task.created.v1", "tool_task.completed.v1",
       "tool_app.enabled.v1", "tool_app.updated.v1", "tool_app.disabled.v1",
       "tool_connection.created.v1", "tool_connection.removed.v1", "directory.pick_confirmed.v1",
+      "tool_trigger.created.v1", "tool_trigger.removed.v1", "tool_trigger.fired.v1",
     ]) && awscc_eventsv2_subscriber.consumer["posthog"].filter_configuration.filters[0].scope == "SYSTEM_METADATA"
     error_message = "posthog receives every core event type, matched on the trusted detail type"
   }
@@ -1895,8 +1904,8 @@ run "agent_tools_are_off_by_default_and_change_nothing" {
       && length(aws_sqs_queue.schedule_fire) == 0 && length(aws_sqs_queue.schedule_fire_dead_letter) == 0
       && length(aws_sqs_queue.schedule_deliver_dead_letter) == 0 && length(aws_sqs_queue_policy.schedule_fire) == 0
       && length(aws_cloudwatch_metric_alarm.schedule_dlq) == 0 && !contains(keys(aws_cloudwatch_metric_alarm.consumer_stuck), "schedule-fire")
-      && length(setintersection(toset(keys(aws_sqs_queue.consumer)), toset(["memory-purge", "schedule-sync", "schedule-run"]))) == 0
-      && length(setintersection(toset(keys(awscc_eventsv2_subscriber.consumer)), toset(["memory-purge", "schedule-sync", "schedule-run"]))) == 0
+      && length(setintersection(toset(keys(aws_sqs_queue.consumer)), toset(["memory-purge", "schedule-sync", "schedule-run", "trigger-run"]))) == 0
+      && length(setintersection(toset(keys(awscc_eventsv2_subscriber.consumer)), toset(["memory-purge", "schedule-sync", "schedule-run", "trigger-run"]))) == 0
     )
     error_message = "with memory, web search and schedules off there is no memory, scheduler, fire queue, tool consumer or tool permission"
   }
@@ -2051,6 +2060,22 @@ run "composio_wires_only_the_cores_key" {
       for s in jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].secrets : s.valueFrom
     ], aws_secretsmanager_secret.this["core/composio-api-key"].arn)
     error_message = "eve never sees the Composio key"
+  }
+  assert {
+    condition = {
+      for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment : e.name => e.value
+      if contains(["MANDATE_COMPOSIO_WEBHOOK_URL", "MANDATE_QUEUE_TRIGGER_RUN"], e.name)
+      } == {
+      MANDATE_COMPOSIO_WEBHOOK_URL = "https://api.${var.domain}/v1/hooks/composio"
+      MANDATE_QUEUE_TRIGGER_RUN    = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-trigger-run.fifo"
+    }
+    error_message = "the core gets Composio's webhook URL and the trigger-run queue"
+  }
+  assert {
+    condition = jsondecode(awscc_eventsv2_subscriber.consumer["trigger-run"].filter_configuration.filters[0].pattern) == {
+      "aws:DetailType" = ["tool_trigger.fired.v1"]
+    }
+    error_message = "trigger-run takes only tool_trigger.fired.v1"
   }
 }
 

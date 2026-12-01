@@ -207,6 +207,20 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             };
             (name, Some(actor.as_str()))
         }
+        Event::ToolTriggerCreated { trigger, app } | Event::ToolTriggerRemoved { trigger, app } => {
+            props.insert("trigger_id".into(), id(trigger));
+            props.insert("app".into(), app.as_str().into());
+            let name = match event {
+                Event::ToolTriggerCreated { .. } => "tool_trigger_created",
+                _ => "tool_trigger_removed",
+            };
+            (name, None)
+        }
+        Event::ToolTriggerFired { trigger, run } => {
+            props.insert("trigger_id".into(), id(trigger));
+            props.insert("run_id".into(), id(run));
+            ("tool_trigger_fired", None)
+        }
         Event::ToolConnectionCreated {
             connection,
             app,
