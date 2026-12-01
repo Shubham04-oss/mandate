@@ -164,7 +164,8 @@ impl Tool for FindSkill {
         }
         Ok(json!({
             "skill": {
-                "difficulty": hit.difficulty,
+                // Composio's text: only the three values it documents pass.
+                "difficulty": hit.difficulty.filter(|d| ["easy", "medium", "hard"].contains(&d.as_str())),
                 "steps": steps,
                 "pitfalls": pitfalls,
                 "tools": tools,

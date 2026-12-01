@@ -283,7 +283,8 @@ async fn create(
             .fetch_one(&mut *tx)
             .await
             .map_err(store)?;
-            if !live {
+            // The admin must be able to use the agent themselves, or its runs would fail later.
+            if !live || !crate::store::may_use_agent(&mut tx, &session.member, &agent).await? {
                 return Err(ApiError::invalid_input());
             }
             (None, agent)
@@ -310,7 +311,7 @@ async fn create(
         .map_err(upstream)?
         .into_iter()
         .find(|t| t.slug == body.slug)
-        .map(|t| t.name)
+        .map(|t| crate::composio::triggers::clean_name(&t.name))
         .ok_or(ApiError::invalid_input())?;
     let user = user_id(&session.tenant, owner.as_ref());
     let ti = c

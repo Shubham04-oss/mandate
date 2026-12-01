@@ -857,8 +857,19 @@ fn hooks(store: &Store, fake: &Arc<Fake>, screens_pass: bool) -> axum::Router {
 
 /// One delivery as Composio signs it; `secret` lets a test forge one.
 async fn deliver(app: &axum::Router, secret: &str, id: &str, event: &Value) -> StatusCode {
-    let body = event.to_string();
     let ts = OffsetDateTime::now_utc().unix_timestamp();
+    deliver_at(app, secret, id, event, ts).await
+}
+
+/// `deliver`, signed (correctly) for timestamp `ts`.
+async fn deliver_at(
+    app: &axum::Router,
+    secret: &str,
+    id: &str,
+    event: &Value,
+    ts: i64,
+) -> StatusCode {
+    let body = event.to_string();
     let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).unwrap();
     mac.update(format!("{id}.{ts}.{body}").as_bytes());
     let sig = base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
@@ -885,8 +896,13 @@ fn trigger_event(ti: &str, account: &str) -> Value {
 /// Gmail on (member mode), bob connected as `ca_bob`, the new-message type allowed, and a trigger
 /// `ti_bob` of bob's starting `bob-bot`. Returns the trigger's id.
 async fn bob_trigger(t: &TenantId) -> Uuid {
+    bob_trigger_on(t, "ca_bob").await
+}
+
+/// `bob_trigger`, with bob's Gmail connected as `account`.
+async fn bob_trigger_on(t: &TenantId, account: &str) -> Uuid {
     enable(t, "member").await;
-    connected(t, "member", Some("bob"), "ca_bob").await;
+    connected(t, "member", Some("bob"), account).await;
     let pool = admin_pool().await;
     sqlx::query(
         "insert into tool_app_triggers (tenant_id, app, trigger_slug, allowed_by) \
@@ -1260,6 +1276,14 @@ async fn a_member_sets_a_trigger_on_their_own_connection_and_disconnecting_ends_
 async fn an_org_trigger_needs_an_admin_and_an_agent_and_unticking_its_type_ends_it() {
     let s = app_store().await;
     let t = org(&s).await;
+    // ann sets the ops bot's trigger, so she must be able to use the ops bot.
+    exec(
+        &s,
+        &t,
+        "insert into team_members (tenant_id, team_id, member_id) values ($1, 'ops-team', 'ann')",
+        &[],
+    )
+    .await;
     let fake = Arc::new(Fake::default());
     let w = web(&s, &fake);
     enable(&t, "org").await;
@@ -1369,4 +1393,130 @@ async fn skills_find_needs_a_connection_and_names_only_our_own_tools() {
         fake.searched.lock().unwrap()[0],
         ("triage my inbox".to_owned(), vec!["gmail".to_owned()])
     );
+}
+
+#[tokio::test]
+#[ignore]
+async fn concurrent_deliveries_never_pass_the_cap() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let trigger = bob_trigger(&t).await;
+    let fake = Arc::new(Fake::default());
+    let app = hooks(&s, &fake, true);
+    let ti = format!("ti_bob_{}", t.as_str());
+    let ev = trigger_event(&ti, "ca_bob");
+    // Twenty emails at once: each delivery counts and inserts under the same locks.
+    let ids: Vec<String> = (0..20).map(|i| format!("burst_{i}")).collect();
+    let statuses =
+        futures::future::join_all(ids.iter().map(|id| deliver(&app, SECRET, id, &ev))).await;
+    assert!(
+        statuses.iter().all(|st| *st == StatusCode::NO_CONTENT),
+        "{statuses:?}"
+    );
+    let runs = trigger_runs(&t, trigger).await;
+    assert_eq!(runs.len(), 10, "{runs:?}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_replayed_delivery_older_than_five_minutes_is_refused() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let trigger = bob_trigger(&t).await;
+    let fake = Arc::new(Fake::default());
+    let app = hooks(&s, &fake, true);
+    let ev = trigger_event(&format!("ti_bob_{}", t.as_str()), "ca_bob");
+    // Signed with the right secret, but six minutes ago.
+    let old = OffsetDateTime::now_utc().unix_timestamp() - 360;
+    assert_eq!(
+        deliver_at(&app, SECRET, "msg_old", &ev, old).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(trigger_runs(&t, trigger).await.is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn one_tenants_trigger_never_runs_on_another_tenants_account() {
+    let s = app_store().await;
+    let a = org(&s).await;
+    let b = org(&s).await;
+    let ta = bob_trigger_on(&a, "ca_bob_a").await;
+    let tb = bob_trigger_on(&b, "ca_bob_b").await;
+    let fake = Arc::new(Fake::default());
+    let app = hooks(&s, &fake, true);
+    // A's trigger with B's account, and B's with A's: both dropped.
+    let a_on_b = trigger_event(&format!("ti_bob_{}", a.as_str()), "ca_bob_b");
+    let b_on_a = trigger_event(&format!("ti_bob_{}", b.as_str()), "ca_bob_a");
+    assert_eq!(
+        deliver(&app, SECRET, "x1", &a_on_b).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        deliver(&app, SECRET, "x2", &b_on_a).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(trigger_runs(&a, ta).await.is_empty());
+    assert!(trigger_runs(&b, tb).await.is_empty());
+    // Each on its own account does start, so the drops above were the account check.
+    let own = trigger_event(&format!("ti_bob_{}", a.as_str()), "ca_bob_a");
+    assert_eq!(
+        deliver(&app, SECRET, "x3", &own).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(trigger_runs(&a, ta).await.len(), 1);
+    assert!(trigger_runs(&b, tb).await.is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_unknown_webhook_secret_answers_503() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let trigger = bob_trigger(&t).await;
+    let fake = Arc::new(Fake::default());
+    let app = hook_routes(Arc::new(Hooks {
+        store: s.clone(),
+        composio: Arc::new(Composio::new(fake.clone(), s.clone())),
+        secret: Arc::new(std::sync::RwLock::new(None)),
+        screen: Arc::new(Pass(true)),
+        guard: Arc::new(Pass(true)),
+    }));
+    let ev = trigger_event(&format!("ti_bob_{}", t.as_str()), "ca_bob");
+    assert_eq!(
+        deliver(&app, SECRET, "msg_1", &ev).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert!(trigger_runs(&t, trigger).await.is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_org_trigger_needs_an_agent_its_admin_may_use() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let fake = Arc::new(Fake::default());
+    let w = web(&s, &fake);
+    enable(&t, "org").await;
+    connected(&t, "org", None, "ca_org").await;
+    let (st, _) = api_support::call(
+        &w,
+        "PUT",
+        "/v1/tools/apps/gmail/triggers/allowed",
+        Some((&t, "ann")),
+        Some(json!({ "types": ["GMAIL_NEW_GMAIL_MESSAGE"] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    // ann is not on the ops team, so its runs (accounted to her) could never act.
+    let (st, _) = api_support::call(
+        &w,
+        "POST",
+        "/v1/tools/apps/gmail/triggers",
+        Some((&t, "ann")),
+        Some(json!({ "type": "GMAIL_NEW_GMAIL_MESSAGE", "agent": "bob-bot" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(fake.upserted.lock().unwrap().is_empty());
 }

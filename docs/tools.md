@@ -1621,7 +1621,10 @@ offers no triggers.
 3. **Once:** the run's unique key `(tenant, trigger, event_id)` on `webhook-id` makes a retry a
    no-op.
 4. **Limits:** 10 runs an hour per trigger and 60 per org; an event over either starts nothing and
-   leaves no row (logged by id), acknowledged so Composio does not retry it.
+   leaves no row (logged by id), acknowledged so Composio does not retry it. The caps are checked
+   before the screens (a capped delivery costs no Bedrock call) and again where the run is
+   inserted, under the org's advisory lock and then the trigger's row lock, so concurrent
+   deliveries are counted one at a time.
 5. **Summary:** up to 8 of the event's top-level text or number fields, preferring `from`,
    `sender`, `subject`, `title` and `name`, each cut to 120 characters and 600 in all. The
    injection screen and the output guard must pass it (`screen_stored`); if either refuses, the
@@ -1637,6 +1640,11 @@ it gains `trigger`, `event_id` and `summary`, and a check that exactly one of `s
 while the trigger is active, its app enabled, its connection active, and its creator may still use
 the agent. The run mode is the trigger's own, lowered by the `schedules.run_mode` ceiling. The gate,
 approvals (`agent:<run>`), audit, token renewal and turn settlement need no other change.
+
+**Switches.** `tools.schedules` does not stop trigger runs: a trigger has its own off switches
+(turning the app off, unticking its type, pausing or removing it), and a schedules switch that
+also silenced app events would surprise whoever turned it off. *Decided in review, 2026-12-01.*
+An org trigger's admin must be able to use the agent it names, since its runs are accounted to them.
 
 **What eve is told:** `Triggered run "<trigger name>" (<mode>). Event: <summary or "withheld">. Use
 your <app> tools to read what you need.` A trigger's run starts in a new web conversation for its

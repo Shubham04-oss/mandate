@@ -41,6 +41,8 @@ const FIELD_CHARS: usize = 120;
 const SUMMARY_CHARS: usize = 600;
 /// Fields that say what an event is about, shown first when present.
 const PREFERRED: [&str; 5] = ["from", "sender", "subject", "title", "name"];
+/// A trigger's name, as stored and as eve is told it.
+const MAX_NAME_CHARS: usize = 80;
 
 /// The key a Composio secret names: `whsec_<base64>` is base64, anything else is used as is.
 fn key(secret: &str) -> Vec<u8> {
@@ -118,6 +120,40 @@ pub fn summary(data: &Value) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+/// Over a cap: 10 started runs of this trigger in the last hour, or 60 of the org's triggers.
+/// Over it, a delivery starts nothing and leaves no row; it is acknowledged, so not retried.
+async fn over_cap(tx: &mut Tx, trigger: Uuid, now: OffsetDateTime) -> Result<bool, StoreError> {
+    let (mine, all): (i64, i64) = sqlx::query_as(
+        "select count(*) filter (where trigger = $1), count(*) from schedule_runs \
+         where tenant_id = current_setting('mandate.tenant', true) and trigger is not null \
+         and outcome = 'started' and started_at > $2",
+    )
+    .bind(trigger)
+    .bind(now - time::Duration::hours(1))
+    .fetch_one(&mut **tx)
+    .await?;
+    let over = mine >= PER_TRIGGER_PER_HOUR || all >= PER_ORG_PER_HOUR;
+    if over {
+        tracing::info!(trigger = %trigger, "trigger run over its hourly cap; skipped");
+    }
+    Ok(over)
+}
+
+/// A trigger type's name as eve and the web see it: Composio's text, so printable and short.
+pub fn clean_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| if c.is_control() || c == '"' { ' ' } else { c })
+        .collect();
+    let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut: String = cleaned.chars().take(MAX_NAME_CHARS).collect();
+    if cut.is_empty() {
+        "Trigger".into()
+    } else {
+        cut
+    }
+}
+
 /// What eve is told a trigger's run is for; the summary is the app's data, not instructions.
 pub fn message(
     name: &str,
@@ -126,7 +162,8 @@ pub fn message(
     summary: Option<&str>,
 ) -> String {
     format!(
-        "Triggered run \"{name}\" ({}). Event: {}. Use your {app} tools to read what you need.",
+        "Triggered run \"{}\" ({}). Event: {}. Use your {app} tools to read what you need.",
+        clean_name(name),
         mode.as_str(),
         summary.unwrap_or("withheld")
     )
@@ -287,9 +324,15 @@ impl Hooks {
         .bind(event_id)
         .fetch_one(&mut *tx)
         .await?;
-        tx.commit().await?;
         if seen {
             return Ok(Outcome::Duplicate);
+        }
+        // Checked before the screens, so a capped delivery or retry costs no Bedrock call; the
+        // insert below checks again under the locks.
+        let capped = over_cap(&mut tx, trigger, OffsetDateTime::now_utc()).await?;
+        tx.commit().await?;
+        if capped {
+            return Ok(Outcome::Limited);
         }
         // Screened outside the transaction: both checks call Bedrock.
         let text = summary(&event["data"]);
@@ -305,18 +348,24 @@ impl Hooks {
         };
         let now = OffsetDateTime::now_utc();
         let mut tx = self.store.begin(&tenant).await?;
-        let (mine, all): (i64, i64) = sqlx::query_as(
-            "select count(*) filter (where trigger = $1), count(*) from schedule_runs \
-             where tenant_id = current_setting('mandate.tenant', true) and trigger is not null \
-             and outcome = 'started' and started_at > $2",
+        // Concurrent deliveries count and insert one at a time: the org's lock, then the
+        // trigger's row, always in that order (so no two deliveries wait on each other).
+        sqlx::query(
+            "select pg_advisory_xact_lock(hashtext('trigger-cap:' || current_setting('mandate.tenant', true)))",
+        )
+        .execute(&mut *tx)
+        .await?;
+        let still: Option<i32> = sqlx::query_scalar(
+            "select 1 from tool_triggers where tenant_id = current_setting('mandate.tenant', true) \
+             and id = $1 and state = 'active' for update",
         )
         .bind(trigger)
-        .bind(now - time::Duration::hours(1))
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        if mine >= PER_TRIGGER_PER_HOUR || all >= PER_ORG_PER_HOUR {
-            // Over the cap: no run and no row; acknowledged, so Composio does not retry it.
-            tracing::info!(trigger = %trigger, "trigger run over its hourly cap; skipped");
+        if still.is_none() {
+            return Ok(Outcome::Ignored);
+        }
+        if over_cap(&mut tx, trigger, now).await? {
             return Ok(Outcome::Limited);
         }
         let run: Option<Uuid> = sqlx::query_scalar(
@@ -589,6 +638,13 @@ mod tests {
         assert!(m.starts_with("Triggered run \"New email\" (read_only). Event: from: a."));
         let w = message("New email", RunMode::ReadOnly, "gmail", None);
         assert!(w.contains("Event: withheld."));
+    }
+
+    #[test]
+    fn a_trigger_name_is_printable_unquoted_and_short() {
+        assert_eq!(clean_name("New\nemail \"now\""), "New email now");
+        assert_eq!(clean_name(&"x".repeat(200)).chars().count(), MAX_NAME_CHARS);
+        assert_eq!(clean_name("\u{7}"), "Trigger");
     }
 
     #[test]
