@@ -17,6 +17,8 @@ grant usage on schema public to :"role";
 grant select, insert, update, delete on members, teams, team_members, approvals to :"role";
 -- Agents are created by admins (personal operators only via `ensure_personal_agent`); the app disables them.
 grant select, update on agents to :"role";
+-- Team admins create team bots (ORY-193). No `owner_member`, so the app can never make a personal agent.
+grant insert (tenant_id, id, kind, owner_team, name, description) on agents to :"role";
 -- Grants: org admins create and revoke them through the core's API (`/v1/grants`); never rewritten.
 grant select, insert, delete on grants to :"role";
 -- Append-only: the app can never rewrite or erase history.

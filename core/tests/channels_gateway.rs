@@ -954,3 +954,43 @@ async fn no_provider_id_text_or_token_reaches_an_event() {
         }
     }
 }
+
+#[tokio::test]
+#[ignore]
+async fn a_paused_team_bot_is_never_forwarded_even_in_its_bound_thread() {
+    let e = env().await;
+    // The workspace answers with team `eng`'s bot.
+    let pool = common::admin_pool().await;
+    for sql in [
+        "insert into teams (tenant_id, id) values ($1, 'eng')",
+        "insert into agents (tenant_id, id, kind, owner_team) values ($1, 'eng-bot', 'team', 'eng')",
+        "update channel_installations set agent = 'eng-bot' where tenant_id = $1",
+    ] {
+        sqlx::query(sql)
+            .bind(e.t.as_str())
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        event(&e, mention("UANN", "9.1"), "Ev9a").await,
+        StatusCode::OK
+    );
+    assert_eq!(forwarded(&e).len(), 1);
+    // Paused (ORY-193): neither its bound thread nor a new mention reaches eve.
+    sqlx::query(
+        "update agents set disabled = true, disabled_reason = 'paused' where tenant_id = $1 and id = 'eng-bot'",
+    )
+    .bind(e.t.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let follow = json!({ "type": "message", "user": "UANN", "channel": "C1", "channel_type": "channel",
+                         "ts": "9.2", "thread_ts": "9.1", "text": "more" });
+    assert_eq!(event(&e, follow, "Ev9b").await, StatusCode::OK);
+    assert_eq!(
+        event(&e, mention("UANN", "9.3"), "Ev9c").await,
+        StatusCode::OK
+    );
+    assert_eq!(forwarded(&e).len(), 1);
+}

@@ -815,3 +815,40 @@ async fn a_thread_whose_old_session_went_idle_past_eves_end_starts_a_new_convers
         json!({ "conversation": new, "channel": "slack", "handoff_from": old })
     )));
 }
+
+#[tokio::test]
+#[ignore]
+async fn a_paused_or_removed_bot_starts_no_turn_but_its_turn_still_settles() {
+    let e = env().await;
+    let (_, turn) = started(&e).await;
+    let ann = forward(&e.t, "ann", e.x);
+    let (status, v) = post(&e, &ann, turn_report("turn.started", "s1", "turn_1")).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    // The thread's agent is a team bot, paused (ORY-193) while forward tokens were queued.
+    let pool = common::admin_pool().await;
+    for sql in [
+        "insert into teams (tenant_id, id) values ($1, 'eng')",
+        "insert into agents (tenant_id, id, kind, owner_team, disabled, disabled_reason) \
+         values ($1, 'ann-op', 'team', 'eng', true, 'paused')",
+    ] {
+        sqlx::query(sql)
+            .bind(e.t.as_str())
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    for body in [
+        turn_report("turn.started", "s1", "turn_2"),
+        report("session.started", "s2", "slack:C1:1.1"),
+    ] {
+        let (status, v) = post(&e, &another(&ann), body.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body} {v}");
+    }
+    // The turn under way still settles.
+    let (status, v) = post(&e, &turn, turn_report("turn.settled", "s1", "turn_1")).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(
+        count(&e, "select count(*) from conversation_turns").await,
+        1
+    );
+}

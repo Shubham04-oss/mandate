@@ -342,6 +342,10 @@ impl Gateway {
         let Some(agent) = agent else {
             return Ok(dropped());
         };
+        // A paused or removed team bot (or a disabled operator) starts no turn, bound thread or not.
+        if store::agent_disabled(&mut tx, &agent).await? {
+            return Ok(dropped());
+        }
         let (thread, conversation, opener) =
             bind_thread(&mut tx, inst.id, &space, &m.thread, &agent, &member).await?;
         // Two first messages can both find the thread unbound; under starter_only, the one whose

@@ -224,6 +224,42 @@ impl TeamSource {
     }
 }
 
+/// What a team or org admin changed about a team bot (ORY-193); never the text itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentChange {
+    Renamed,
+    Described,
+    Resumed,
+}
+
+impl AgentChange {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentChange::Renamed => "renamed",
+            AgentChange::Described => "described",
+            AgentChange::Resumed => "resumed",
+        }
+    }
+}
+
+/// Why a team or org admin turned a team bot off (ORY-193): paused until resumed, or removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentOff {
+    Paused,
+    Removed,
+}
+
+impl AgentOff {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentOff::Paused => "paused",
+            AgentOff::Removed => "removed",
+        }
+    }
+}
+
 /// Which setting changed; never its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -827,6 +863,31 @@ pub enum Event {
         agent: AgentId,
         actor: Actor,
     },
+    /// A team or org admin made a bot for `team` (ORY-193), with no grants.
+    #[serde(rename = "agent.created.v1")]
+    AgentCreated {
+        #[schemars(with = "String")]
+        agent: AgentId,
+        #[schemars(with = "String")]
+        team: TeamId,
+        actor: Actor,
+    },
+    /// A team bot renamed, described or resumed (ORY-193); one event per change.
+    #[serde(rename = "agent.updated.v1")]
+    AgentUpdated {
+        #[schemars(with = "String")]
+        agent: AgentId,
+        change: AgentChange,
+        actor: Actor,
+    },
+    /// A team bot paused or removed (ORY-193); a removal's unspent approvals and grants went with it.
+    #[serde(rename = "agent.disabled.v1")]
+    AgentDisabled {
+        #[schemars(with = "String")]
+        agent: AgentId,
+        reason: AgentOff,
+        actor: Actor,
+    },
     #[serde(rename = "team.created.v1")]
     TeamCreated {
         #[schemars(with = "String")]
@@ -971,6 +1032,9 @@ impl Event {
             Event::InviteRevoked { .. } => "invite.revoked.v1",
             Event::DirectoryPickConfirmed { .. } => "directory.pick_confirmed.v1",
             Event::AgentRenamed { .. } => "agent.renamed.v1",
+            Event::AgentCreated { .. } => "agent.created.v1",
+            Event::AgentUpdated { .. } => "agent.updated.v1",
+            Event::AgentDisabled { .. } => "agent.disabled.v1",
             Event::TeamCreated { .. } => "team.created.v1",
             Event::TeamUpdated { .. } => "team.updated.v1",
             Event::TeamDeleted { .. } => "team.deleted.v1",
@@ -1327,6 +1391,21 @@ pub(crate) fn samples() -> Vec<Event> {
             agent: AgentId::parse("a1").unwrap(),
             actor: Actor::Member(m.clone()),
         },
+        Event::AgentCreated {
+            agent: AgentId::parse("a1").unwrap(),
+            team: TeamId::parse("eng").unwrap(),
+            actor: Actor::Member(m.clone()),
+        },
+        Event::AgentUpdated {
+            agent: AgentId::parse("a1").unwrap(),
+            change: AgentChange::Resumed,
+            actor: Actor::Member(m.clone()),
+        },
+        Event::AgentDisabled {
+            agent: AgentId::parse("a1").unwrap(),
+            reason: AgentOff::Removed,
+            actor: Actor::Member(m.clone()),
+        },
         Event::TeamCreated {
             team: TeamId::parse("eng").unwrap(),
             source: TeamSource::Manual,
@@ -1380,7 +1459,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 64, "add every new variant to samples()");
+        assert_eq!(all.len(), 67, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");

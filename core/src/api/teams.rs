@@ -62,7 +62,7 @@ pub(crate) fn invisible(c: char) -> bool {
         | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
 }
 
-fn team_id(id: &str) -> Result<TeamId, ApiError> {
+pub(crate) fn team_id(id: &str) -> Result<TeamId, ApiError> {
     TeamId::parse(id).map_err(|_| ApiError::not_found())
 }
 
@@ -74,7 +74,7 @@ fn team_error(e: TeamError) -> ApiError {
     }
 }
 
-async fn limited(s: &ApiState, session: &Session) -> Result<(), ApiError> {
+pub(crate) async fn limited(s: &ApiState, session: &Session) -> Result<(), ApiError> {
     let key = format!("team-change:{}:{}", session.tenant, session.member);
     let now = OffsetDateTime::now_utc();
     match ratelimit::hit(&s.store, &key, CHANGES_PER_MINUTE, now).await? {
@@ -84,7 +84,7 @@ async fn limited(s: &ApiState, session: &Session) -> Result<(), ApiError> {
 }
 
 /// What the caller may do to a team, read now in the transaction (never from the session).
-struct Rights {
+pub(crate) struct Rights {
     org_admin: bool,
     team_admin: bool,
 }
@@ -104,7 +104,11 @@ async fn rights(tx: &mut Tx, session: &Session, team: &TeamId) -> Result<Rights,
 
 /// The team, locked, and the caller's rights to it: 404 if it is not in this tenant, 403 if the
 /// caller may not manage it.
-async fn managed(tx: &mut Tx, session: &Session, id: &TeamId) -> Result<(Team, Rights), ApiError> {
+pub(crate) async fn managed(
+    tx: &mut Tx,
+    session: &Session,
+    id: &TeamId,
+) -> Result<(Team, Rights), ApiError> {
     let team = teams::lock(tx, id).await?.ok_or_else(ApiError::not_found)?;
     let rights = rights(tx, session, id).await?;
     if !rights.manage() {

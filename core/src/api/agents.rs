@@ -21,7 +21,8 @@ use time::OffsetDateTime;
 /// Columns for `agent_view`, from agents `g` joined with `AGENT_JOINS`.
 pub(crate) const AGENT_COLS: &str = "g.id as g_id, g.name as g_name, g.kind as g_kind, \
      g.owner_member as g_om, om.name as g_om_name, om.email as g_om_email, \
-     g.owner_team as g_ot, ot.name as g_ot_name, g.disabled as g_disabled";
+     g.owner_team as g_ot, ot.name as g_ot_name, g.disabled as g_disabled, \
+     g.description as g_description, g.disabled_reason as g_reason";
 pub(crate) const AGENT_JOINS: &str = "left join members om on om.tenant_id = g.tenant_id and om.id = g.owner_member \
      left join teams ot on ot.tenant_id = g.tenant_id and ot.id = g.owner_team";
 
@@ -48,12 +49,14 @@ pub(crate) fn display_name(stored: Option<String>) -> String {
         .unwrap_or_else(|| DEFAULT_NAME.to_owned())
 }
 
-/// `GET /v1/agents`: the agents the caller may use, disabled ones marked so.
+/// `GET /v1/agents`: the agents the caller may use, disabled ones marked so; a removed team bot is
+/// gone.
 async fn list(State(s): State<Arc<ApiState>>, session: Session) -> Result<Json<Value>, ApiError> {
     let mut tx = s.store.begin(&session.tenant).await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "select {AGENT_COLS} from agents g {AGENT_JOINS} \
          where g.tenant_id = current_setting('mandate.tenant', true) \
+         and g.disabled_reason is distinct from 'removed' \
          and (g.owner_member = $1 or exists (select 1 from team_members tm \
            where tm.tenant_id = g.tenant_id and tm.team_id = g.owner_team and tm.member_id = $1)) \
          order by g.kind, g.id"
@@ -79,7 +82,7 @@ struct Rename {
 
 /// Whitespace collapsed; 1 to 40 characters with no control or invisible format characters, else
 /// `invalid_input`.
-fn agent_name(raw: &str) -> Result<String, ApiError> {
+pub(crate) fn agent_name(raw: &str) -> Result<String, ApiError> {
     let name = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     let n = name.chars().count();
     if n == 0 || n > MAX_NAME_CHARS || name.chars().any(|c| c.is_control() || invisible(c)) {
@@ -89,7 +92,8 @@ fn agent_name(raw: &str) -> Result<String, ApiError> {
 }
 
 /// `PATCH /v1/agents/{id}`: 200 with the agent. The owner renames their personal agent; org owners
-/// and admins rename any agent; anyone else gets 403. Another org's agent is not found.
+/// and admins rename any agent; anyone else gets 403. Another org's agent, or a
+/// removed team bot, is not found.
 #[tracing::instrument(name = "agents.rename", skip_all, fields(member = %session.member, agent = tracing::field::Empty))]
 async fn rename(
     State(s): State<Arc<ApiState>>,
@@ -114,8 +118,9 @@ async fn rename(
     let mut tx = s.store.begin(&session.tenant).await?;
     // Locked, so concurrent renames of one agent never interleave their audit rows and events.
     let owner: Option<Option<String>> = sqlx::query_scalar(
+        // A removed team bot is gone (ORY-193), so it is never renamed again.
         "select owner_member from agents where tenant_id = current_setting('mandate.tenant', true) \
-         and id = $1 for update",
+         and id = $1 and disabled_reason is distinct from 'removed' for update",
     )
     .bind(id.as_str())
     .fetch_optional(&mut *tx)
@@ -182,10 +187,14 @@ async fn audit(
     store::audit(tx, &entry).await
 }
 
-/// `Agent`; `id` stands in when the agent row is gone, shown as disabled.
+/// `Agent`; `id` stands in when the agent row is gone, shown as disabled. `paused` is a team bot
+/// its admins paused, which they may resume; any other disabled agent is not paused.
 pub(crate) fn agent_view(r: &PgRow, id: &str) -> Result<Value, sqlx::Error> {
     let Some(gid) = r.try_get::<Option<String>, _>("g_id")? else {
-        return Ok(json!({ "id": id, "name": id, "kind": null, "owner": null, "enabled": false }));
+        return Ok(json!({
+            "id": id, "name": id, "kind": null, "owner": null, "enabled": false,
+            "description": null, "paused": false,
+        }));
     };
     let owner = match r.try_get::<Option<String>, _>("g_om")? {
         Some(m) => person(&m, r.try_get("g_om_name")?, r.try_get("g_om_email")?),
@@ -203,6 +212,8 @@ pub(crate) fn agent_view(r: &PgRow, id: &str) -> Result<Value, sqlx::Error> {
         "kind": r.try_get::<String, _>("g_kind")?,
         "owner": owner,
         "enabled": !r.try_get::<bool, _>("g_disabled")?,
+        "description": r.try_get::<Option<String>, _>("g_description")?,
+        "paused": r.try_get::<Option<String>, _>("g_reason")?.as_deref() == Some("paused"),
     }))
 }
 

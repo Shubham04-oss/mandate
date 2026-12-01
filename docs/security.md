@@ -107,6 +107,25 @@
 - A person's name follows WorkOS at each sign-in, so the web shows it rather than their email; a
   name the directory gave them stays the directory's.
 
+## Team bots (ORY-193)
+
+- **Who manages a team's bots** (`/v1/org/teams/{id}/agents`) is read from the database in the
+  request's transaction: org owners and admins and that team's admins create, rename, describe,
+  pause, resume and remove them; the team's members and org admins read them. Anyone else gets 403;
+  another org's team or bot, a personal agent or another team's bot reads as not found.
+- **A new bot has no grants**; admins grant it through `/v1/grants`. The app role inserts only team
+  bots: its insert grant on `agents` leaves out `owner_member`.
+- **Paused or removed, a bot starts nothing.** The channel gateway forwards nothing to a disabled
+  agent, the registry starts no turn for one (a queued forward token included), its schedules skip,
+  and the gate refuses its calls. Resuming undoes only a pause: a bot an org admin turned off stays
+  off (409), and a deleted team's bots are off for good, a paused one included.
+- **Removal keeps the bot,** disabled, so its audit and conversations still resolve; its grants and
+  unspent approvals go in the same transaction, as a team delete's do.
+- Names follow the rules above; a description is display only, at most 280 characters, with no
+  control or invisible characters. Each change writes an audit row (text by hash only) and publishes
+  `agent.created.v1`, `agent.updated.v1` or `agent.disabled.v1` (ids and enums) in its transaction,
+  within teams' limit of 60 changes a minute per person.
+
 ## Removal
 
 - A member leaves one way, whatever noticed it (a directory event, a WorkOS membership event in the

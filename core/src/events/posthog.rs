@@ -553,6 +553,29 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             props.insert("agent_id".into(), agent.as_str().into());
             ("agent_renamed", actor_member(actor, &mut props))
         }
+        Event::AgentCreated { agent, team, actor } => {
+            props.insert("agent_id".into(), agent.as_str().into());
+            props.insert("team_id".into(), team.as_str().into());
+            ("agent_created", actor_member(actor, &mut props))
+        }
+        Event::AgentUpdated {
+            agent,
+            change,
+            actor,
+        } => {
+            props.insert("agent_id".into(), agent.as_str().into());
+            props.insert("change".into(), change.as_str().into());
+            ("agent_updated", actor_member(actor, &mut props))
+        }
+        Event::AgentDisabled {
+            agent,
+            reason,
+            actor,
+        } => {
+            props.insert("agent_id".into(), agent.as_str().into());
+            props.insert("reason".into(), reason.as_str().into());
+            ("agent_disabled", actor_member(actor, &mut props))
+        }
         Event::TeamCreated {
             team,
             source,
@@ -851,6 +874,41 @@ pub(crate) mod tests {
         assert_eq!(c["properties"]["agent_id"], "op-1");
         assert_eq!(c["properties"]["actor_kind"], "member");
         assert!(c["properties"].get("name").is_none());
+    }
+
+    #[test]
+    fn team_bot_events_carry_ids_and_enums_never_text() {
+        use crate::events::{AgentChange, AgentOff};
+        let m = crate::ids::MemberId::parse("m1").unwrap();
+        let agent = crate::ids::AgentId::parse("agent-1").unwrap();
+        let created = Event::AgentCreated {
+            agent: agent.clone(),
+            team: crate::ids::TeamId::parse("eng").unwrap(),
+            actor: Actor::Member(m.clone()),
+        };
+        let c = capture(&env(&created), &created);
+        assert_eq!(c["event"], "agent_created");
+        assert_eq!(c["distinct_id"], "m1");
+        assert_eq!(c["properties"]["agent_id"], "agent-1");
+        assert_eq!(c["properties"]["team_id"], "eng");
+        let updated = Event::AgentUpdated {
+            agent: agent.clone(),
+            change: AgentChange::Described,
+            actor: Actor::Member(m.clone()),
+        };
+        let c = capture(&env(&updated), &updated);
+        assert_eq!(c["event"], "agent_updated");
+        assert_eq!(c["properties"]["change"], "described");
+        assert!(c["properties"].get("description").is_none());
+        let disabled = Event::AgentDisabled {
+            agent,
+            reason: AgentOff::Paused,
+            actor: Actor::Member(m),
+        };
+        let c = capture(&env(&disabled), &disabled);
+        assert_eq!(c["event"], "agent_disabled");
+        assert_eq!(c["properties"]["reason"], "paused");
+        assert_eq!(c["properties"]["actor_kind"], "member");
     }
 
     #[test]

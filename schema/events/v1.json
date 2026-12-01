@@ -1909,6 +1909,105 @@
       ]
     },
     {
+      "description": "A team or org admin made a bot for `team` (ORY-193), with no grants.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "agent.created.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "team": {
+              "type": "string"
+            },
+            "actor": {
+              "$ref": "#/$defs/Actor"
+            }
+          },
+          "required": [
+            "agent",
+            "team",
+            "actor"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "A team bot renamed, described or resumed (ORY-193); one event per change.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "agent.updated.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "change": {
+              "$ref": "#/$defs/AgentChange"
+            },
+            "actor": {
+              "$ref": "#/$defs/Actor"
+            }
+          },
+          "required": [
+            "agent",
+            "change",
+            "actor"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "A team bot paused or removed (ORY-193); a removal's unspent approvals and grants went with it.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "agent.disabled.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/AgentOff"
+            },
+            "actor": {
+              "$ref": "#/$defs/Actor"
+            }
+          },
+          "required": [
+            "agent",
+            "reason",
+            "actor"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
       "type": "object",
       "properties": {
         "type": {
@@ -2447,6 +2546,23 @@
         "member",
         "agent",
         "team"
+      ]
+    },
+    "AgentChange": {
+      "description": "What a team or org admin changed about a team bot (ORY-193); never the text itself.",
+      "type": "string",
+      "enum": [
+        "renamed",
+        "described",
+        "resumed"
+      ]
+    },
+    "AgentOff": {
+      "description": "Why a team or org admin turned a team bot off (ORY-193): paused until resumed, or removed.",
+      "type": "string",
+      "enum": [
+        "paused",
+        "removed"
       ]
     },
     "TeamSource": {
