@@ -111,6 +111,9 @@ test("workers without both secrets are skipped; no WORKERS falls back to the sin
   assert.deepEqual(workers("ORY-157", false, { ...four, W2_TOKEN: undefined }), ["3", "4", "1"]);
   assert.deepEqual(workers("ORY-157", false, { ...four, WORKERS: "1, 2,bad-name" }), ["2", "1"]);
   assert.deepEqual(targets({ issue: "ORY-1", core: false }, env), [{ worker: "default", id: "trig_x", token: "tok" }]);
+  // worker 1 reuses the original routine's secrets when it has no W1_* of its own
+  const legacy = { ...four, W1_ID: undefined, W1_TOKEN: undefined };
+  assert.deepEqual(targets({ issue: "ORY-156", core: false }, legacy)[0], { worker: "1", id: "trig_x", token: "tok" });
   assert.deepEqual(targets({ issue: "ORY-1", core: false }, { ...env, ROUTINE_TOKEN: undefined } as typeof env), []);
 });
 

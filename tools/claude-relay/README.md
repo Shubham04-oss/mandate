@@ -42,7 +42,7 @@ For worker `<n>` (1–4):
    pbpaste | npx wrangler secret put W<n>_TOKEN; pbcopy </dev/null
    ```
 
-The existing routine becomes worker 1: put its id and token in `W1_ID` and `W1_TOKEN` too.
+The existing routine is worker 1. It keeps its `ROUTINE_ID`/`ROUTINE_TOKEN` secrets (no `W1_*` needed), but re-paste its prompt from [ROUTINE.md](ROUTINE.md) with worker `1`, slot `0`, so it claims issues and stops taking other workers' slots.
 
 ## Switch on
 

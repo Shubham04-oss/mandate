@@ -92,8 +92,9 @@ export function targets(p: Picked, env: Env): Target[] {
   }
   const out: Target[] = [];
   for (const worker of order) {
-    const id = env[`W${worker}_ID`];
-    const token = env[`W${worker}_TOKEN`];
+    // Worker 1 is the original routine, so it may keep its ROUTINE_ID/ROUTINE_TOKEN secrets.
+    const id = env[`W${worker}_ID`] ?? (worker === "1" ? env.ROUTINE_ID : undefined);
+    const token = env[`W${worker}_TOKEN`] ?? (worker === "1" ? env.ROUTINE_TOKEN : undefined);
     if (id && token) out.push({ worker, id, token });
   }
   return out;
