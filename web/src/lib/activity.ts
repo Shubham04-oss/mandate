@@ -362,7 +362,7 @@ export function handledToday(items: Activity[], now = new Date()): number {
 }
 
 /** The host an approval's URL points at, when it has one. */
-const host = (args: Record<string, unknown>) => {
+export const host = (args: Record<string, unknown>) => {
 	try {
 		return typeof args.url === "string" ? new URL(args.url).host : null;
 	} catch {

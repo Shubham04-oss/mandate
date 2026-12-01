@@ -272,7 +272,7 @@ export function AskDetail({
 }) {
 	const timeFormat = usePref(clock);
 	const pending = approval.state === "pending";
-	const choices = choiceLines(approval);
+	const choices = choiceLines(approval, mine);
 	const heading = "m-0 font-label text-meta text-muted-foreground";
 	return (
 		<article
@@ -281,13 +281,14 @@ export function AskDetail({
 			className="rim flex min-w-0 flex-1 flex-col gap-6 rounded-window bg-raised p-5 sm:p-7"
 		>
 			<header className="flex flex-col gap-4">
-				<div className="flex items-center gap-3">
+				{/* in a narrow detail the time drops below the requester rather than cutting their name */}
+				<div className="flex flex-wrap items-center gap-x-3 gap-y-2">
 					<PersonAvatar person={approval.requested_by} className="size-9" />
-					<div className="flex min-w-0 flex-1 flex-col">
-						<span className="truncate font-label text-foreground text-ui">
+					<div className="flex min-w-0 grow basis-48 flex-col">
+						<span className="font-label text-foreground text-ui [overflow-wrap:anywhere]">
 							{approval.requested_by.name}
 						</span>
-						<span className="truncate text-meta text-muted-foreground tabular-nums">
+						<span className="text-meta text-muted-foreground tabular-nums [overflow-wrap:anywhere]">
 							Asked through {agentName(approval.agent)} ·{" "}
 							{formatWhen(approval.requested_at, timeFormat)}
 						</span>

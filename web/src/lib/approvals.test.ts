@@ -91,12 +91,45 @@ describe("what an ask would do", () => {
 		expect(effectLine(ask({ effect: null }))).toContain("no longer describes");
 	});
 
+	it("words reading a page as a fetch, not as sending something out", () => {
+		// the core marks a page off the read allowlist "external" (core/src/tools/browser.rs)
+		for (const tool of ["web.read_page", "web.session.open"]) {
+			const line = effectLine(
+				ask({
+					tool,
+					effect: "external",
+					args: { url: "https://example.org/" },
+				}),
+			);
+			expect(line).toMatch(/^Opens example\.org and reads it\./);
+			expect(line).not.toContain("outside your organization");
+			// its address can still carry data to that site, so the warning stays
+			expect(line).toContain("can carry data to that site");
+		}
+		expect(
+			effectLine(ask({ tool: "web.read_page", effect: "external", args: {} })),
+		).toMatch(/^Opens a web page and reads it\./);
+	});
+
+	it("keeps the sends-outside line for actions that send", () => {
+		for (const tool of ["web.submit_form", "slack.reply", "gmail.send"])
+			expect(effectLine(ask({ tool, effect: "external" }))).toBe(
+				"Sends something outside your organization.",
+			);
+	});
+
 	it("says what each choice leads to", () => {
-		const lines = choiceLines(ask());
+		const lines = choiceLines(ask(), false);
 		expect(lines.approve).toBe(
 			"Support bot goes ahead once: submit a form on help.acme.com.",
 		);
-		expect(lines.deny).toContain("Priya Shah is told you said no");
+		expect(lines.deny).toBe(
+			"Nothing happens, and Priya Shah is told you said no.",
+		);
+	});
+
+	it("doesn't tell you about yourself when you asked", () => {
+		expect(choiceLines(ask(), true).deny).toBe("Nothing happens.");
 	});
 
 	it("says how a decided ask ended", () => {
