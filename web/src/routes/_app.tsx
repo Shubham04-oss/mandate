@@ -12,7 +12,7 @@ import {
 } from "#/components/settings/settings-dialog.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
-import { ApiError, api } from "#/lib/api/index.ts";
+import { type Agent, ApiError, api } from "#/lib/api/index.ts";
 import { type PanelSearch, readPanelSearch } from "#/lib/panels.ts";
 import { handoffs } from "#/lib/pending.ts";
 
@@ -30,7 +30,7 @@ export const Route = createFileRoute("/_app")({
 	}),
 	// A lost session goes to /sign-in from the API module itself (src/lib/api/index.ts).
 	loader: keepOnFailedRefresh(async () => {
-		const [me, pending, asking, handedOver] = await Promise.all([
+		const [me, pending, asking, handedOver, agents] = await Promise.all([
 			api.me(),
 			api.approvals.list("pending"),
 			// teammates' questions for the tray and the count: a failure leaves them out rather than
@@ -44,8 +44,13 @@ export const Route = createFileRoute("/_app")({
 				(r) => handoffs(r.items),
 				() => [],
 			),
+			// the sidebar's agents; without them it still links to "Your agent"
+			api.agents().then(
+				(r) => r.items,
+				(): Agent[] => [],
+			),
 		]);
-		return { me, pending: pending.items, asking, handoffs: handedOver };
+		return { me, pending: pending.items, asking, handoffs: handedOver, agents };
 	}),
 	errorComponent: AppUnavailable,
 	pendingComponent: AppLoading,

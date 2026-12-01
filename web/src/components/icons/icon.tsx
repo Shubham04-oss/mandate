@@ -79,6 +79,17 @@ const extra = {
 			<path d="M3 9h18M6.5 6.5h.01M9 6.5h.01" />
 		</>
 	),
+	// drawn to the Pika rules: a conversation
+	chat: (
+		<path d="M20 12.5a7.5 7.5 0 0 1-11.06 6.6L4 20l.9-4.94A7.5 7.5 0 1 1 20 12.5Z" />
+	),
+	// drawn to the Pika rules: a team, two people side by side
+	users: (
+		<>
+			<circle cx="9" cy="8" r="3.5" />
+			<path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.4A6.5 6.5 0 0 1 21.5 20" />
+		</>
+	),
 	// drawn to the Pika rules: a new conversation
 	pencil: (
 		<>

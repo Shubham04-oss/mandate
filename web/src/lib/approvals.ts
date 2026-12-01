@@ -1,4 +1,4 @@
-import { agentName, describeApproval } from "#/lib/activity.ts";
+import { agentName, describeApproval, host } from "#/lib/activity.ts";
 import type { Approval, RunMode, Schedule } from "#/lib/api/index.ts";
 import type { Clock } from "#/lib/preferences.ts";
 import { runModeLabel, whenText } from "#/lib/schedules.ts";
@@ -37,8 +37,14 @@ export function timeLeft(expiresAt: string, now = Date.now()): string {
 	return `${Math.floor(min / 60)} h left`;
 }
 
+/** Tools that only open a page and read it, though the core calls a page off its allowlist "external". */
+const pageReads = new Set(["web.read_page", "web.session.open"]);
+
 /** What saying yes would let happen, in a line, by the tool's effect as the core reports it. */
 export function effectLine(a: Approval): string {
+	if (pageReads.has(a.tool))
+		// a page's address can carry data to its site, so the approver still checks it
+		return `Opens ${host(a.args) ?? "a web page"} and reads it. Its address can carry data to that site, so check the page.`;
 	switch (a.effect) {
 		case "read":
 			// a read asks only for a site off the allowlist, and its address can carry data to that site
@@ -54,12 +60,17 @@ export function effectLine(a: Approval): string {
 	}
 }
 
-/** What Approve and Deny each lead to, so the choice is plain before it's made. */
-export function choiceLines(a: Approval): { approve: string; deny: string } {
+/** What Approve and Deny each lead to, so the choice is plain before it's made; `mine` when the viewer asked. */
+export function choiceLines(
+	a: Approval,
+	mine: boolean,
+): { approve: string; deny: string } {
 	const agent = agentName(a.agent);
 	return {
 		approve: `${agent} goes ahead once: ${describeApproval(a).toLowerCase()}.`,
-		deny: `Nothing happens, and ${a.requested_by.name} is told you said no.`,
+		deny: mine
+			? "Nothing happens."
+			: `Nothing happens, and ${a.requested_by.name} is told you said no.`,
 	};
 }
 

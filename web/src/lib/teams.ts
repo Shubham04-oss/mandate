@@ -46,6 +46,29 @@ export const canSetRoles = (team: TeamFacts) => team.can_manage;
  */
 export const losesTeam = (viewer: Role) => !manages(viewer);
 
+/** "1 member", "12 members". */
+export const memberCount = (n: number) =>
+	n === 0 ? "No members" : n === 1 ? "1 member" : `${n} members`;
+
+/** The approvals rule in a sentence, for someone who can only read it. */
+export const approvalsAbout: Record<TeamApprovals, string> = {
+	any_member:
+		"Anyone in the team can approve its bots' requests, except the person asking.",
+	approvers: "Only the people marked Approver can approve its bots' requests.",
+};
+
+/** Why a team (or the list of teams) can't be shown. */
+export function viewError(e: unknown, what: "team" | "list" = "team"): string {
+	if (!(e instanceof ApiError)) return fallback;
+	if (e.status === 403)
+		return what === "team"
+			? "You don't have access to this team."
+			: "You don't have access to the teams here.";
+	if (e.status === 404 && what === "team")
+		return "This team doesn't exist, or it was deleted.";
+	return errorText(e);
+}
+
 const tooMany = (e: ApiError) =>
 	`Too many changes. Try again ${waitFor(e.retryAfter)}.`;
 

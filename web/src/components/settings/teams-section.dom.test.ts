@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -44,6 +44,13 @@ vi.mock("#/lib/api/index.ts", async (real) => {
 		},
 	};
 });
+
+// A link as the router would write its address.
+vi.mock("@tanstack/react-router", async (real) => ({
+	...(await real<object>()),
+	Link: ({ to, children, ...rest }: { to: string; children: ReactNode }) =>
+		createElement("a", { ...rest, href: to }, children),
+}));
 
 const { Teams } = await import("./teams-section.tsx");
 const { ApiError } = await import("#/lib/api/index.ts");
@@ -171,6 +178,14 @@ describe("the list", () => {
 		expect(rows[0]).toContain("3 members · Anyone in the team approves");
 		expect(rows[0]).not.toContain("Managed by your directory");
 		expect(rows[1]).toContain("Managed by your directory");
+	});
+
+	it("points to the teams' own pages", async () => {
+		await render("member");
+		const link = [...host.querySelectorAll("a")].find(
+			(a) => a.textContent === "Teams now have their own pages",
+		);
+		expect(link?.getAttribute("href")).toBe("/teams");
 	});
 
 	it("offers Create team only to org owners and admins", async () => {

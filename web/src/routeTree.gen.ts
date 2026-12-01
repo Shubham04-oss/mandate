@@ -34,10 +34,13 @@ import { Route as SignInRequiredRouteImport } from './routes/sign-in_.required'
 import { Route as AppAgentIndexRouteImport } from './routes/_app/agent/index'
 import { Route as AppAgentConversationIdRouteImport } from './routes/_app/agent/$conversationId'
 import { Route as AppAgentChatsRouteImport } from './routes/_app/agent/chats'
+import { Route as AppApprovalsApprovalIdRouteImport } from './routes/_app/approvals_.$approvalId'
 import { Route as AppBrowserSessionIdRouteImport } from './routes/_app/browser/$sessionId'
 import { Route as AppRequestsIndexRouteImport } from './routes/_app/requests/index'
 import { Route as AppRequestsRequestIdRouteImport } from './routes/_app/requests/$requestId'
 import { Route as AppSettingsChannelsRouteImport } from './routes/_app/settings/channels'
+import { Route as AppTeamsIndexRouteImport } from './routes/_app/teams/index'
+import { Route as AppTeamsTeamIdRouteImport } from './routes/_app/teams/$teamId'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -163,6 +166,11 @@ const AppAgentChatsRoute = AppAgentChatsRouteImport.update({
   path: '/agent/chats',
   getParentRoute: () => AppRoute,
 } as any)
+const AppApprovalsApprovalIdRoute = AppApprovalsApprovalIdRouteImport.update({
+  id: '/approvals_/$approvalId',
+  path: '/approvals/$approvalId',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppBrowserSessionIdRoute = AppBrowserSessionIdRouteImport.update({
   id: '/browser/$sessionId',
   path: '/browser/$sessionId',
@@ -181,6 +189,16 @@ const AppRequestsRequestIdRoute = AppRequestsRequestIdRouteImport.update({
 const AppSettingsChannelsRoute = AppSettingsChannelsRouteImport.update({
   id: '/settings/channels',
   path: '/settings/channels',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppTeamsIndexRoute = AppTeamsIndexRouteImport.update({
+  id: '/teams/',
+  path: '/teams/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppTeamsTeamIdRoute = AppTeamsTeamIdRouteImport.update({
+  id: '/teams/$teamId',
+  path: '/teams/$teamId',
   getParentRoute: () => AppRoute,
 } as any)
 
@@ -208,11 +226,14 @@ export interface FileRoutesByFullPath {
   '/sign-in/required': typeof SignInRequiredRoute
   '/agent/$conversationId': typeof AppAgentConversationIdRoute
   '/agent/chats': typeof AppAgentChatsRoute
+  '/approvals/$approvalId': typeof AppApprovalsApprovalIdRoute
   '/browser/$sessionId': typeof AppBrowserSessionIdRoute
   '/requests/$requestId': typeof AppRequestsRequestIdRoute
   '/settings/channels': typeof AppSettingsChannelsRoute
+  '/teams/$teamId': typeof AppTeamsTeamIdRoute
   '/agent/': typeof AppAgentIndexRoute
   '/requests/': typeof AppRequestsIndexRoute
+  '/teams/': typeof AppTeamsIndexRoute
 }
 export interface FileRoutesByTo {
   '/choose-organization': typeof ChooseOrganizationRoute
@@ -238,11 +259,14 @@ export interface FileRoutesByTo {
   '/': typeof AppIndexRoute
   '/agent/$conversationId': typeof AppAgentConversationIdRoute
   '/agent/chats': typeof AppAgentChatsRoute
+  '/approvals/$approvalId': typeof AppApprovalsApprovalIdRoute
   '/browser/$sessionId': typeof AppBrowserSessionIdRoute
   '/requests/$requestId': typeof AppRequestsRequestIdRoute
   '/settings/channels': typeof AppSettingsChannelsRoute
+  '/teams/$teamId': typeof AppTeamsTeamIdRoute
   '/agent': typeof AppAgentIndexRoute
   '/requests': typeof AppRequestsIndexRoute
+  '/teams': typeof AppTeamsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -270,11 +294,14 @@ export interface FileRoutesById {
   '/_app/': typeof AppIndexRoute
   '/_app/agent/$conversationId': typeof AppAgentConversationIdRoute
   '/_app/agent/chats': typeof AppAgentChatsRoute
+  '/_app/approvals_/$approvalId': typeof AppApprovalsApprovalIdRoute
   '/_app/browser/$sessionId': typeof AppBrowserSessionIdRoute
   '/_app/requests/$requestId': typeof AppRequestsRequestIdRoute
   '/_app/settings/channels': typeof AppSettingsChannelsRoute
+  '/_app/teams/$teamId': typeof AppTeamsTeamIdRoute
   '/_app/agent/': typeof AppAgentIndexRoute
   '/_app/requests/': typeof AppRequestsIndexRoute
+  '/_app/teams/': typeof AppTeamsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -302,11 +329,14 @@ export interface FileRouteTypes {
     | '/sign-in/required'
     | '/agent/$conversationId'
     | '/agent/chats'
+    | '/approvals/$approvalId'
     | '/browser/$sessionId'
     | '/requests/$requestId'
     | '/settings/channels'
+    | '/teams/$teamId'
     | '/agent/'
     | '/requests/'
+    | '/teams/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/choose-organization'
@@ -332,11 +362,14 @@ export interface FileRouteTypes {
     | '/'
     | '/agent/$conversationId'
     | '/agent/chats'
+    | '/approvals/$approvalId'
     | '/browser/$sessionId'
     | '/requests/$requestId'
     | '/settings/channels'
+    | '/teams/$teamId'
     | '/agent'
     | '/requests'
+    | '/teams'
   id:
     | '__root__'
     | '/_app'
@@ -363,11 +396,14 @@ export interface FileRouteTypes {
     | '/_app/'
     | '/_app/agent/$conversationId'
     | '/_app/agent/chats'
+    | '/_app/approvals_/$approvalId'
     | '/_app/browser/$sessionId'
     | '/_app/requests/$requestId'
     | '/_app/settings/channels'
+    | '/_app/teams/$teamId'
     | '/_app/agent/'
     | '/_app/requests/'
+    | '/_app/teams/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -567,6 +603,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppAgentChatsRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/approvals_/$approvalId': {
+      id: '/_app/approvals_/$approvalId'
+      path: '/approvals/$approvalId'
+      fullPath: '/approvals/$approvalId'
+      preLoaderRoute: typeof AppApprovalsApprovalIdRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/browser/$sessionId': {
       id: '/_app/browser/$sessionId'
       path: '/browser/$sessionId'
@@ -595,6 +638,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSettingsChannelsRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/teams/': {
+      id: '/_app/teams/'
+      path: '/teams'
+      fullPath: '/teams/'
+      preLoaderRoute: typeof AppTeamsIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/teams/$teamId': {
+      id: '/_app/teams/$teamId'
+      path: '/teams/$teamId'
+      fullPath: '/teams/$teamId'
+      preLoaderRoute: typeof AppTeamsTeamIdRouteImport
+      parentRoute: typeof AppRoute
+    }
   }
 }
 
@@ -606,11 +663,14 @@ interface AppRouteChildren {
   AppIndexRoute: typeof AppIndexRoute
   AppAgentConversationIdRoute: typeof AppAgentConversationIdRoute
   AppAgentChatsRoute: typeof AppAgentChatsRoute
+  AppApprovalsApprovalIdRoute: typeof AppApprovalsApprovalIdRoute
   AppBrowserSessionIdRoute: typeof AppBrowserSessionIdRoute
   AppRequestsRequestIdRoute: typeof AppRequestsRequestIdRoute
   AppSettingsChannelsRoute: typeof AppSettingsChannelsRoute
+  AppTeamsTeamIdRoute: typeof AppTeamsTeamIdRoute
   AppAgentIndexRoute: typeof AppAgentIndexRoute
   AppRequestsIndexRoute: typeof AppRequestsIndexRoute
+  AppTeamsIndexRoute: typeof AppTeamsIndexRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
@@ -621,11 +681,14 @@ const AppRouteChildren: AppRouteChildren = {
   AppIndexRoute: AppIndexRoute,
   AppAgentConversationIdRoute: AppAgentConversationIdRoute,
   AppAgentChatsRoute: AppAgentChatsRoute,
+  AppApprovalsApprovalIdRoute: AppApprovalsApprovalIdRoute,
   AppBrowserSessionIdRoute: AppBrowserSessionIdRoute,
   AppRequestsRequestIdRoute: AppRequestsRequestIdRoute,
   AppSettingsChannelsRoute: AppSettingsChannelsRoute,
+  AppTeamsTeamIdRoute: AppTeamsTeamIdRoute,
   AppAgentIndexRoute: AppAgentIndexRoute,
   AppRequestsIndexRoute: AppRequestsIndexRoute,
+  AppTeamsIndexRoute: AppTeamsIndexRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)

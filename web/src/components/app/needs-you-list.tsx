@@ -6,11 +6,13 @@ import {
 	useReducer,
 	useRef,
 	useState,
+	useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
 import { AskDetail } from "#/components/app/approval-list.tsx";
 import { CancelDialog, RowAction } from "#/components/app/pending-list.tsx";
 import { RequestReply } from "#/components/app/request-reply.tsx";
+import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import type { Approval, MemberRequest, PendingItem } from "#/lib/api/index.ts";
@@ -52,6 +54,20 @@ const plural: Record<NeedsYouType, string> = {
 	handoffs: "browser handoffs",
 };
 
+// From here up the list and the detail sit side by side; below it the detail opens on its own.
+const wideQuery = "(min-width: 64rem)";
+const onWideChange = (change: () => void) => {
+	const q = window.matchMedia(wideQuery);
+	q.addEventListener("change", change);
+	return () => q.removeEventListener("change", change);
+};
+const useWide = () =>
+	useSyncExternalStore(
+		onWideChange,
+		() => window.matchMedia(wideQuery).matches,
+		() => true,
+	);
+
 /** What an empty view says, so a chip that hides everything doesn't read as an empty inbox. */
 function emptyText(tab: NeedsYouTab, type?: NeedsYouType): string {
 	if (tab === "you")
@@ -76,6 +92,7 @@ export function NeedsYouList({
 	me,
 	tab,
 	type,
+	open,
 	onView,
 }: {
 	/** Waiting approvals, from the app frame, so the count agrees with Home's. */
@@ -88,11 +105,15 @@ export function NeedsYouList({
 	me: string;
 	tab: NeedsYouTab;
 	type?: NeedsYouType;
+	/** The approval to show, from its own link (a Slack or Twilio card's Open). */
+	open?: string;
 	/** Moves to another tab or chip, in the address. */
 	onView: (view: NeedsYouSearch) => void;
 }) {
 	const router = useRouter();
-	const [chosen, setChosen] = useState<string | null>(null);
+	const [chosen, setChosen] = useState<string | null>(
+		open ? `approvals:${open}` : null,
+	);
 	// Where the handled item was, so the next one in its place is shown once it leaves the list.
 	const [at, setAt] = useState(0);
 	const [said, setSaid] = useState("");
@@ -112,7 +133,42 @@ export function NeedsYouList({
 		null;
 	const tabsId = useId();
 	const tabList = useRef<HTMLDivElement>(null);
+	const listBox = useRef<HTMLElement>(null);
 	const detail = useRef<HTMLElement>(null);
+	const single = useRef<HTMLDivElement>(null);
+	const wide = useWide();
+	// Below lg a picked item takes the list's place, as its own view with the way back above it.
+	const alone = !wide && shown !== null && shown.key === chosen;
+	const reveal = () => {
+		if (wide) return;
+		requestAnimationFrame(() => {
+			single.current?.scrollIntoView({
+				block: "start",
+				behavior: scrollBehavior(),
+			});
+			// the tapped row is hidden now, so focus goes to what took its place
+			detail.current
+				?.querySelector<HTMLElement>("h3")
+				?.focus({ preventScroll: true });
+		});
+	};
+	const back = () => {
+		setChosen(null);
+		// to the row it came from, which is still the one marked current
+		requestAnimationFrame(() =>
+			listBox.current
+				?.querySelector<HTMLElement>('li > button[aria-current="true"]')
+				?.focus(),
+		);
+	};
+	// A card's link shows its approval, also when followed with the page open. One the list doesn't
+	// hold (decided, expired, not yours) leaves the list as it is.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: only a new link moves the choice
+	useEffect(() => {
+		if (!open) return;
+		setChosen(`approvals:${open}`);
+		if (list.some((i) => i.key === `approvals:${open}`)) reveal();
+	}, [open]);
 	// Set once something is done: when the next item takes its place, focus goes to its heading.
 	const refocus = useRef(false);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: it must run when the shown item changes
@@ -144,9 +200,30 @@ export function NeedsYouList({
 		refocus.current = true;
 	};
 
+	const shownDetail =
+		shown?.type === "approvals" ? (
+			<AskDetail
+				key={shown.key}
+				ref={detail}
+				approval={shown.approval}
+				mine={shown.approval.requested_by.id === me}
+				onDecided={done}
+			/>
+		) : shown ? (
+			<WaitingDetail
+				key={shown.key}
+				ref={detail}
+				item={shown}
+				onDone={done}
+				onCancel={setCancelling}
+			/>
+		) : null;
+
 	return (
 		<div className="flex flex-1 flex-col gap-4 p-3 sm:p-5 lg:flex-row lg:items-start">
 			<section
+				ref={listBox}
+				hidden={alone}
 				aria-labelledby="needs-you-h"
 				className="flex w-full min-w-0 flex-none flex-col gap-3 lg:sticky lg:top-5 lg:w-[340px]"
 			>
@@ -211,8 +288,6 @@ export function NeedsYouList({
 						</button>
 					))}
 				</fieldset>
-				{/* outlives the item it came from, so what was done is still announced */}
-				<output className="sr-only">{said}</output>
 				<div
 					role="tabpanel"
 					id={`${tabsId}-panel`}
@@ -249,14 +324,7 @@ export function NeedsYouList({
 											setChosen(item.key);
 											setAt(i);
 											refocus.current = false;
-											// below lg the detail sits under the whole list, out of sight
-											if (!window.matchMedia("(min-width: 64rem)").matches)
-												requestAnimationFrame(() =>
-													detail.current?.scrollIntoView({
-														block: "start",
-														behavior: scrollBehavior(),
-													}),
-												);
+											reveal();
 										}}
 									/>
 								</li>
@@ -265,22 +333,23 @@ export function NeedsYouList({
 					)}
 				</div>
 			</section>
-			{shown?.type === "approvals" ? (
-				<AskDetail
-					key={shown.key}
-					ref={detail}
-					approval={shown.approval}
-					mine={shown.approval.requested_by.id === me}
-					onDecided={done}
-				/>
-			) : shown ? (
-				<WaitingDetail
-					key={shown.key}
-					ref={detail}
-					item={shown}
-					onDone={done}
-					onCancel={setCancelling}
-				/>
+			{/* outlives the item it came from, and the list it sat in, so what was done is still announced */}
+			<output className="sr-only">{said}</output>
+			{alone ? (
+				<div ref={single} className="flex min-w-0 flex-col gap-3">
+					<Button
+						variant="ghost"
+						size="sm"
+						onClick={back}
+						className="-ml-1.5 self-start pl-1.5 text-soft-foreground"
+					>
+						<Icon name="chevron-right" className="rotate-180" />
+						Back to the list
+					</Button>
+					{shownDetail}
+				</div>
+			) : wide ? (
+				shownDetail
 			) : null}
 			<CancelDialog row={cancelling} onClose={() => setCancelling(null)} />
 		</div>

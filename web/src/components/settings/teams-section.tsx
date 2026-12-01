@@ -1,4 +1,4 @@
-import { getRouteApi } from "@tanstack/react-router";
+import { getRouteApi, Link } from "@tanstack/react-router";
 import { ChevronDownIcon } from "lucide-react";
 import {
 	type FormEvent,
@@ -134,6 +134,16 @@ export function Teams({ me }: { me: Me }) {
 					: `The teams in ${me.org.name}, their admins, and who approves for their bots.`}
 			</SettingsHeader>
 
+			<p className="m-0 text-soft-foreground text-ui">
+				{/* a new address drops ?settings, so this closes Settings on the way */}
+				<Link
+					to="/teams"
+					className="text-foreground underline underline-offset-3 hover:text-foreground"
+				>
+					Teams now have their own pages
+				</Link>
+			</p>
+
 			<output className="sr-only">{status}</output>
 
 			{open ? (
@@ -228,7 +238,7 @@ export function Teams({ me }: { me: Me }) {
 	);
 }
 
-function DirectoryBadge() {
+export function DirectoryBadge() {
 	return (
 		<Badge variant="outline">
 			<Icon name="building" strokeWidth={1.8} />
@@ -908,7 +918,7 @@ function Confirm({
 }
 
 /** Create or rename: one name field, which takes focus when it opens and again after an error. */
-function NameDialog({
+export function NameDialog({
 	title,
 	description,
 	submit,

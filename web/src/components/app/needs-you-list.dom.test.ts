@@ -169,6 +169,7 @@ async function show(
 		inbox?: MemberRequest[] | null;
 		tab?: NeedsYouTab;
 		type?: NeedsYouType;
+		open?: string;
 	} = {},
 ) {
 	host = document.createElement("div");
@@ -331,6 +332,44 @@ describe("the Needs you page", () => {
 		expect(mocks.toast).toHaveBeenCalledWith("Question cancelled");
 	});
 
+	it("opens the approval a channel card links to, in its place in the list", async () => {
+		const refund = approval("apv_refund", {
+			args: { url: "https://billing.acme.com/refunds/77" },
+			requested_at: at(-20),
+		});
+		await show({
+			approvals: [approval("apv_1"), refund],
+			type: "approvals",
+			open: "apv_refund",
+		});
+		expect(titles()).toEqual([
+			"Submit a form on help.acme.com",
+			"Submit a form on billing.acme.com",
+		]);
+		expect(rows()[1].getAttribute("aria-current")).toBe("true");
+		expect(detail()?.getAttribute("aria-label")).toBe(
+			"Submit a form on billing.acme.com",
+		);
+		mocks.approve.mockResolvedValue({ ...refund, state: "approved" });
+		await act(async () => button("Approve", detail() ?? host)?.click());
+		expect(mocks.approve).toHaveBeenCalledWith("apv_refund");
+	});
+
+	it("shows the list as usual when the linked approval isn't one of yours waiting", async () => {
+		// decided, expired, another org's or never there: the core didn't list it, so it can't show
+		await show({ type: "approvals", open: "apv_gone" });
+		expect(detail()?.getAttribute("aria-label")).toBe(
+			"Submit a form on help.acme.com",
+		);
+		expect(rows()[0].getAttribute("aria-current")).toBe("true");
+		// waiting on another approver: under For your information, not shown as yours to decide
+		await act(async () => root.unmount());
+		host.remove();
+		await show({ type: "approvals", open: "apv_theirs" });
+		expect(titles()).toEqual(["Submit a form on help.acme.com"]);
+		expect(detail()?.textContent).not.toContain("Ada");
+	});
+
 	it("says when nothing needs you, and what a chip hides", async () => {
 		await show({ approvals: [], pending: [], inbox: [], sent: [] });
 		expect(host.textContent).toContain("Nothing needs you right now.");
@@ -363,5 +402,93 @@ describe("the Needs you page", () => {
 		host.remove();
 		await show({ approvals: [], pending: [], inbox: null, sent: [] });
 		expect(host.textContent).not.toContain("Nothing needs you right now.");
+	});
+});
+
+const viewport = (width: number, height: number) =>
+	(
+		window as unknown as {
+			happyDOM: { setViewport: (v: { width: number; height: number }) => void };
+		}
+	).happyDOM.setViewport({ width, height });
+const frame = () =>
+	act(() => new Promise<void>((r) => requestAnimationFrame(() => r())));
+const list = () =>
+	host.querySelector<HTMLElement>("section[aria-labelledby=needs-you-h]");
+
+describe("the Needs you page on a phone (375 px)", () => {
+	const scroll = vi.fn();
+	const had = HTMLElement.prototype.scrollIntoView;
+	beforeEach(() => {
+		viewport(375, 812);
+		scroll.mockClear();
+		HTMLElement.prototype.scrollIntoView = scroll;
+	});
+	afterEach(() => {
+		HTMLElement.prototype.scrollIntoView = had;
+		viewport(1024, 768);
+	});
+
+	it("shows the list alone, and a tapped item as its own view instead of under the list", async () => {
+		await show();
+		expect(list()?.hidden).toBe(false);
+		expect(titles()).toHaveLength(3);
+		expect(detail()).toBeNull();
+
+		await act(async () => rows()[1].click());
+		await frame();
+		// the item in place of the list, with the way back above it, brought to the top and focused
+		expect(list()?.hidden).toBe(true);
+		expect(detail()?.getAttribute("aria-label")).toBe(
+			"Your agent handed you the browser",
+		);
+		const back = button("Back to the list");
+		expect(back).toBeDefined();
+		expect(scroll.mock.contexts.at(-1)).toBe(back?.parentElement);
+		expect(document.activeElement).toBe(detail()?.querySelector("h3"));
+	});
+
+	it("goes back to the list, to the row it came from", async () => {
+		await show();
+		await act(async () => rows()[2].click());
+		await act(async () => button("Back to the list")?.click());
+		await frame();
+		expect(list()?.hidden).toBe(false);
+		expect(detail()).toBeNull();
+		expect(document.activeElement).toBe(rows()[2]);
+		expect(rows()[2].getAttribute("aria-current")).toBe("true");
+	});
+
+	it("opens the approval a channel card links to as its own view", async () => {
+		await show({ type: "approvals", open: "apv_1" });
+		await frame();
+		expect(list()?.hidden).toBe(true);
+		expect(detail()?.getAttribute("aria-label")).toBe(
+			"Submit a form on help.acme.com",
+		);
+		expect(scroll.mock.contexts.at(-1)).toBe(
+			button("Back to the list")?.parentElement,
+		);
+	});
+
+	it("keeps the list when the linked approval isn't one of yours waiting", async () => {
+		await show({ type: "approvals", open: "apv_gone" });
+		expect(list()?.hidden).toBe(false);
+		expect(titles()).toEqual(["Submit a form on help.acme.com"]);
+		expect(detail()).toBeNull();
+	});
+
+	it("goes back to the list once the item is decided", async () => {
+		mocks.approve.mockResolvedValue(approval("apv_1", { state: "approved" }));
+		await show();
+		await act(async () => rows()[0].click());
+		await act(async () => button("Approve", detail() ?? host)?.click());
+		expect(mocks.approve).toHaveBeenCalledWith("apv_1");
+		expect(mocks.toast).toHaveBeenCalledWith("You approved it.");
+		expect(host.querySelector("output.sr-only")?.textContent).toBe(
+			"You approved it.",
+		);
+		expect(list()?.hidden).toBe(false);
+		expect(detail()).toBeNull();
 	});
 });

@@ -7,7 +7,7 @@ import {
 	useRouter,
 	useSearch,
 } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import {
 	ActivityView,
@@ -20,9 +20,14 @@ import {
 	useBrowserSessions,
 } from "#/components/agent/panels.tsx";
 import {
+	CommandPalette,
+	useCommandPalette,
+} from "#/components/app/command-palette.tsx";
+import {
 	HeaderActions,
 	NeedsYouAction,
 } from "#/components/app/header-actions.tsx";
+import { HeaderBar } from "#/components/app/header-bar.tsx";
 import { HeaderSlot } from "#/components/app/header-slot.tsx";
 import { useLiveRefresh } from "#/components/app/live-refresh.ts";
 import { PersonAvatar } from "#/components/auth/parts.tsx";
@@ -54,8 +59,10 @@ import {
 	TooltipProvider,
 	TooltipTrigger,
 } from "#/components/ui/tooltip.tsx";
+import { agentLabel, ownAgent } from "#/lib/agent-name.ts";
 import { signedOut } from "#/lib/analytics.ts";
 import {
+	type Agent,
 	type Approval,
 	api,
 	type Me,
@@ -71,9 +78,11 @@ import {
 	readPanelSearch,
 	togglePanel,
 } from "#/lib/panels.ts";
+import { manages } from "#/lib/people.ts";
 import {
 	agentSidebarExpanded,
 	sidebarExpanded,
+	sidebarGroupOpen,
 	toolsExpanded,
 	usePref,
 	writePref,
@@ -99,7 +108,22 @@ const appRoute = getRouteApi("/_app");
 type RailItem = {
 	label: string;
 	icon: IconName;
-	to?: "/" | "/approvals" | "/requests" | "/pending" | "/agent" | "/activity";
+	to?:
+		| "/"
+		| "/needs-you"
+		| "/agent/chats"
+		| "/activity"
+		| "/agent"
+		| "/teams"
+		| "/teams/$teamId";
+	/** The team a team page opens. */
+	params?: { teamId: string };
+	/** Lit only while the address carries it, so a bot isn't marked as its team's page. */
+	hash?: string;
+	/** Lit only on this address itself, not on the pages under it. */
+	exact?: boolean;
+	/** A letter tile in place of the icon, so teams tell apart while the rail is narrow. */
+	initial?: string;
 	count?: number;
 	onClick?: () => void;
 	/** Shown in the tooltip, so the shortcut can be found. */
@@ -118,21 +142,82 @@ type RailItem = {
 /** A page in the menu; every one is a link. */
 type Place = RailItem & { to: NonNullable<RailItem["to"]> };
 
-// ponytail: no Teams page yet; it joins the list when there is one.
-// Each count is what needs the person there and nowhere else, so together they make the header's.
-const places = (waiting: number, asked: number, handed: number): Place[] => [
-	{ label: "Home", icon: "home", to: "/" },
+/**
+ * The places at the top of the sidebar. Needs you is the only count: the asks the person can
+ * decide, the questions waiting on them and the browsers handed to them, as its You tab lists them.
+ */
+export const places = (
+	waiting: number,
+	asked: number,
+	handed: number,
+): Place[] => [
+	{ label: "Home", icon: "home", to: "/", exact: true },
 	{
-		label: "Approvals",
+		label: "Needs you",
 		icon: "shield-check",
-		to: "/approvals",
-		count: waiting,
+		to: "/needs-you",
+		count: waiting + asked + handed,
 	},
-	{ label: "Requests", icon: "mail", to: "/requests", count: asked },
-	{ label: "Pending", icon: "clock", to: "/pending", count: handed },
-	{ label: "Your agent", icon: "agent", to: "/agent" },
+	{ label: "Chats", icon: "chat", to: "/agent/chats" },
 	{ label: "Activity", icon: "activity", to: "/activity" },
 ];
+
+/** Your teams: the ones the viewer is in, by name; owners and admins also get All teams. */
+export function teamPlaces(me: Pick<Me, "teams" | "role">): Place[] {
+	const mine = [...me.teams]
+		.sort((a, b) => a.name.localeCompare(b.name))
+		.map(
+			(t): Place => ({
+				label: t.name,
+				icon: "users",
+				to: "/teams/$teamId",
+				params: { teamId: t.id },
+				initial: t.name[0]?.toUpperCase(),
+			}),
+		);
+	return manages(me.role)
+		? [
+				...mine,
+				{ label: "All teams", icon: "users", to: "/teams", exact: true },
+			]
+		: mine;
+}
+
+/**
+ * Agents: the viewer's own by name (or "Your agent" until the list loads), then the team bots the
+ * core lets them use, each opening its team's page.
+ */
+export function agentPlaces(agents: Agent[], viewer: string): Place[] {
+	const own = ownAgent(agents, viewer);
+	const bots = agents.flatMap((a): Place[] =>
+		a.kind === "team" && a.enabled && a.owner
+			? [
+					{
+						label: a.name,
+						icon: "bot",
+						to: "/teams/$teamId",
+						params: { teamId: a.owner.id },
+						hash: a.id,
+						hint: agentLabel(a, viewer),
+					},
+				]
+			: [],
+	);
+	return [
+		{ label: own?.name ?? "Your agent", icon: "agent", to: "/agent" },
+		...bots,
+	];
+}
+
+/** A place's link, as the rail and the phone menu both render it. */
+const placeLink = (item: Place) => (
+	<Link
+		to={item.to}
+		params={item.params}
+		hash={item.hash}
+		activeOptions={{ exact: item.exact, includeHash: item.hash !== undefined }}
+	/>
+);
 
 /** Requests the person can decide now. Their own requests are listed too but aren't theirs to decide. */
 const decidable = (pending: Approval[]) => pending.filter((a) => a.can_decide);
@@ -159,6 +244,13 @@ function RailButton({
 			<span className="relative grid size-[18px] flex-none place-items-center">
 				{item.logo ? (
 					<AppLogo slug={item.logo.slug} name={item.logo.name} size={18} />
+				) : item.initial ? (
+					<span
+						aria-hidden="true"
+						className="grid size-[18px] place-items-center rounded-[5px] bg-selected font-label text-[11px] text-foreground leading-none shadow-ring"
+					>
+						{item.initial}
+					</span>
 				) : (
 					<Icon
 						name={item.icon}
@@ -222,13 +314,8 @@ function RailButton({
 							nativeButton={false}
 							aria-label={label}
 							className={look}
-							render={
-								<Link
-									to={item.to}
-									// Home is only itself; Your agent stays lit inside a conversation.
-									activeOptions={{ exact: item.to === "/" }}
-								/>
-							}
+							// Home is only itself; your agent stays lit inside a conversation.
+							render={placeLink({ ...item, to: item.to })}
 						/>
 					) : (
 						<Button
@@ -256,6 +343,62 @@ function RailButton({
 	);
 }
 
+/** A titled group of places (Your teams, Agents) that opens and closes, kept per person on this device. */
+function RailGroup({
+	label,
+	items,
+	expanded,
+	open,
+	onToggle,
+}: {
+	label: string;
+	items: Place[];
+	expanded: boolean;
+	open: boolean;
+	onToggle: () => void;
+}) {
+	const id = useId();
+	if (items.length === 0) return null;
+	// narrow, there's no title to open it by, so its icons always show
+	const shown = open || !expanded;
+	return (
+		<>
+			{expanded ? (
+				<button
+					type="button"
+					aria-expanded={open}
+					aria-controls={shown ? id : undefined}
+					onClick={onToggle}
+					className="mt-2 flex h-7 w-full flex-none cursor-pointer items-center gap-1 overflow-hidden rounded-item border-0 bg-transparent px-[11px] text-left text-meta text-muted-foreground transition-[background-color,color] duration-120 ease-finish hover:bg-hover hover:text-foreground"
+				>
+					<span className="min-w-0 truncate">{label}</span>
+					<Icon
+						name="chevron-right"
+						size={12}
+						className={`flex-none transition-transform duration-120 ease-finish ${open ? "rotate-90" : ""}`}
+					/>
+				</button>
+			) : (
+				// groups are apart by space, as the places are
+				<div aria-hidden="true" className="h-3 flex-none" />
+			)}
+			{shown ? (
+				<ul
+					id={id}
+					aria-label={label}
+					className="m-0 flex list-none flex-col gap-0.5 p-0"
+				>
+					{items.map((item) => (
+						<li key={`${item.to}:${item.params?.teamId ?? ""}:${item.label}`}>
+							<RailButton item={item} expanded={expanded} />
+						</li>
+					))}
+				</ul>
+			) : null}
+		</>
+	);
+}
+
 /** The page's title in the header; in a chat, the chat's own title and switcher take its place. */
 function PageTitle({
 	title,
@@ -268,7 +411,9 @@ function PageTitle({
 }) {
 	if (!chat)
 		return (
-			<h1 className="m-0 font-label text-body text-foreground">{title}</h1>
+			<h1 className="m-0 truncate font-label text-body text-foreground">
+				{title}
+			</h1>
 		);
 	return (
 		<>
@@ -533,12 +678,35 @@ function ThemeItem() {
 function HeaderMenu({
 	me,
 	items,
+	groups,
+	onSearch,
+	onApps,
 	onSettings,
 }: {
 	me: Me;
 	items: Place[];
+	/** Your teams and Agents, each under its title. */
+	groups: { label: string; items: Place[] }[];
+	onSearch: () => void;
+	onApps: () => void;
 	onSettings: () => void;
 }) {
+	const row = (item: Place) => (
+		<DropdownMenuItem
+			key={`${item.to}:${item.params?.teamId ?? ""}:${item.label}`}
+			render={placeLink(item)}
+			// a menu sits on the overlay, so the current place takes the translucent fill
+			className="data-[status=active]:bg-state-selected data-[status=active]:text-foreground"
+		>
+			<Icon name={item.icon} strokeWidth={1.8} />
+			<span className="min-w-0 flex-1 truncate">{item.label}</span>
+			{item.count ? (
+				<span className="ml-auto inline-grid h-[18px] min-w-[18px] place-items-center rounded-full bg-gold-soft px-[5px] font-label text-foreground text-meta tabular-nums leading-none shadow-ring-gold">
+					{item.count}
+				</span>
+			) : null}
+		</DropdownMenuItem>
+	);
 	return (
 		<DropdownMenu>
 			<DropdownMenuTrigger
@@ -566,30 +734,27 @@ function HeaderMenu({
 			<DropdownMenuContent align="start" sideOffset={6} className="w-60">
 				<DropdownMenuGroup>
 					<DropdownMenuLabel>{me.org.name}</DropdownMenuLabel>
-					{items.map((item) => (
-						<DropdownMenuItem
-							key={item.label}
-							render={
-								<Link
-									to={item.to}
-									// Home is only itself; Your agent stays lit inside a conversation.
-									activeOptions={{ exact: item.to === "/" }}
-								/>
-							}
-							// a menu sits on the overlay, so the current place takes the translucent fill
-							className="data-[status=active]:bg-state-selected data-[status=active]:text-foreground"
-						>
-							<Icon name={item.icon} strokeWidth={1.8} />
-							{item.label}
-							{item.count ? (
-								<span className="ml-auto inline-grid h-[18px] min-w-[18px] place-items-center rounded-full bg-gold-soft px-[5px] font-label text-foreground text-meta tabular-nums leading-none shadow-ring-gold">
-									{item.count}
-								</span>
-							) : null}
-						</DropdownMenuItem>
-					))}
+					{items.map(row)}
+					<DropdownMenuItem onClick={onSearch}>
+						<Icon name="search" strokeWidth={1.8} />
+						Search
+					</DropdownMenuItem>
 				</DropdownMenuGroup>
+				{groups.map((g) =>
+					g.items.length ? (
+						<DropdownMenuGroup key={g.label}>
+							<DropdownMenuLabel>{g.label}</DropdownMenuLabel>
+							{g.items.map(row)}
+						</DropdownMenuGroup>
+					) : null,
+				)}
 				<DropdownMenuSeparator />
+				<DropdownMenuGroup>
+					<DropdownMenuItem onClick={onApps}>
+						<Icon name="link" strokeWidth={1.8} />
+						Apps
+					</DropdownMenuItem>
+				</DropdownMenuGroup>
 				<AccountItems person={me.person} onSettings={onSettings} />
 			</DropdownMenuContent>
 		</DropdownMenu>
@@ -640,10 +805,18 @@ function RailAccount({
 // The app frame: a rail (narrow, or widened with labels) and a header on the surround colour, the canvas below them.
 // The header is as tall as the rail is wide, so the frame reads evenly on both sides.
 export function AppShell({ children }: { children: ReactNode }) {
-	const { me, pending, asking, handoffs } = appRoute.useLoaderData();
+	const { me, pending, asking, handoffs, agents } = appRoute.useLoaderData();
 	useLiveRefresh();
 	const waiting = decidable(pending);
 	const items = places(waiting.length, asking.length, handoffs.length);
+	const teamsPref = sidebarGroupOpen("teams", me.person.id);
+	const agentsPref = sidebarGroupOpen("agents", me.person.id);
+	const teamsOpen = usePref(teamsPref);
+	const agentsOpen = usePref(agentsPref);
+	const groups = [
+		{ label: "Your teams", items: teamPlaces(me) },
+		{ label: "Agents", items: agentPlaces(agents, me.person.id) },
+	];
 	const title = useMatches({
 		select: (matches) =>
 			[...matches].reverse().find((m) => m.staticData.title)?.staticData.title,
@@ -718,6 +891,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 		if (!rightOpen) writePref(leftPref, false);
 	};
 	useShortcut("b", toggleSidebar);
+	const palette = useCommandPalette();
 
 	return (
 		<TooltipProvider>
@@ -757,10 +931,35 @@ export function AppShell({ children }: { children: ReactNode }) {
 						</span>
 					</div>
 					<div aria-hidden="true" className="h-2 flex-none" />
-					{items.map((item) => (
-						<RailButton key={item.label} item={item} expanded={expanded} />
-					))}
-					<span className="flex-1" />
+					{/* the places and groups scroll when there are many teams; the footer stays */}
+					<div className="-mx-1 flex min-h-0 flex-1 flex-col gap-0.5 overflow-x-hidden overflow-y-auto px-1">
+						{items.map((item) => (
+							<RailButton key={item.label} item={item} expanded={expanded} />
+						))}
+						<RailButton
+							expanded={expanded}
+							item={{
+								label: "Search",
+								icon: "search",
+								onClick: () => palette.onOpenChange(true),
+								shortcut: shortcutLabel("k"),
+							}}
+						/>
+						<RailGroup
+							label={groups[0].label}
+							items={groups[0].items}
+							expanded={expanded}
+							open={teamsOpen}
+							onToggle={() => writePref(teamsPref, !teamsOpen)}
+						/>
+						<RailGroup
+							label={groups[1].label}
+							items={groups[1].items}
+							expanded={expanded}
+							open={agentsOpen}
+							onToggle={() => writePref(agentsPref, !agentsOpen)}
+						/>
+					</div>
 					{/* the tools for the app itself, apart from the places */}
 					<div
 						aria-hidden="true"
@@ -773,6 +972,15 @@ export function AppShell({ children }: { children: ReactNode }) {
 							icon: "sidebar",
 							onClick: toggleSidebar,
 							shortcut: shortcutLabel("b"),
+						}}
+					/>
+					<RailButton
+						expanded={expanded}
+						item={{
+							label: "Apps",
+							icon: "link",
+							hint: "Apps your agent can use",
+							onClick: () => showSettings("tools"),
 						}}
 					/>
 					<RailButton
@@ -792,14 +1000,31 @@ export function AppShell({ children }: { children: ReactNode }) {
 				</nav>
 
 				<div className="flex min-h-0 min-w-0 flex-1 flex-col">
-					<header className="relative flex h-12 flex-none items-center justify-center bg-background">
-						<div className="absolute top-2 left-2 split:hidden">
+					<HeaderBar
+						menu={
 							<HeaderMenu
 								me={me}
 								items={items}
+								groups={groups}
+								onSearch={() => palette.onOpenChange(true)}
+								onApps={() => showSettings("tools")}
 								onSettings={() => setSettings(true)}
 							/>
-						</div>
+						}
+						actions={
+							<>
+								{/* what needs you sits at the top of the right sidebar; phones, without one, keep it here */}
+								<HeaderActions>
+									<NeedsYouAction
+										waiting={waiting}
+										requests={asking}
+										handoffs={handoffs}
+									/>
+								</HeaderActions>
+								<PersonAvatar person={me.person} className="size-7" />
+							</>
+						}
+					>
 						{panel ? (
 							// the chat's title over the chat, the panel's tabs over the panel
 							<div className="flex h-full w-full min-w-0 items-end pr-28 split:pl-2">
@@ -821,23 +1046,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 						) : (
 							<PageTitle title={title} chat={inChat} slot={setSlot} />
 						)}
-						<div className="absolute top-2 right-3 flex items-center gap-2">
-							{/* what needs you sits at the top of the right sidebar; phones, without one, keep it here */}
-							<div className="split:hidden">
-								<HeaderActions>
-									<NeedsYouAction
-										waiting={waiting}
-										requests={asking}
-										handoffs={handoffs}
-									/>
-								</HeaderActions>
-							</div>
-							<PersonAvatar
-								person={me.person}
-								className="size-7 split:hidden"
-							/>
-						</div>
-					</header>
+					</HeaderBar>
 					<main
 						className={`relative mx-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto rounded-t-[17px] bg-canvas pb-[env(safe-area-inset-bottom)] shadow-[inset_0_0_0_1px_var(--canvas-edge)] split:mx-0`}
 					>
@@ -880,6 +1089,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 				/>
 			</div>
 			<SettingsDialog section={settings} onSection={showSettings} />
+			<CommandPalette {...palette} viewer={me} />
 		</TooltipProvider>
 	);
 }

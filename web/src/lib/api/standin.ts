@@ -2267,9 +2267,10 @@ const routes: [Method, RegExp, Handler][] = [
 	[
 		"GET",
 		/^\/v1\/agents$/,
+		// as the core: Ada's own agent and the bots of her teams (Platform, Finance), not Support's
 		() =>
 			signedIn()
-				? json(200, { items: [yourAgent, supportBot, opsBot, salesBot] })
+				? json(200, { items: [yourAgent, opsBot, salesBot] })
 				: signedOut(),
 	],
 	[

@@ -31,6 +31,16 @@ export function waitedMs(since: string, now = Date.now()): number | undefined {
 	return Number.isFinite(waited) ? Math.max(0, waited) : undefined;
 }
 
+/** What a search result opens; the query itself is never sent. */
+export const searchResultTypes = [
+	"chat",
+	"team",
+	"person",
+	"agent",
+	"page",
+] as const;
+export type SearchResultType = (typeof searchResultTypes)[number];
+
 type Field = readonly string[] | "boolean" | "number";
 
 /** Every event the web app sends and what each may carry: closed lists, booleans and numbers only. */
@@ -39,6 +49,8 @@ const events = {
 	conversation_stopped: {},
 	approval_shown: { can_decide: "boolean" },
 	approval_answered: { outcome: ["approved", "denied"], wait_ms: "number" },
+	search_opened: {},
+	search_result_opened: { type: searchResultTypes },
 } as const satisfies Record<string, Record<string, Field>>;
 
 export type EventName = keyof typeof events;

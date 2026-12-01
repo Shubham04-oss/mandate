@@ -1,0 +1,121 @@
+import { type FormEvent, type RefObject, useState } from "react";
+import { starters } from "#/components/agent/starters.ts";
+import { useStartConversation } from "#/components/agent/use-start-conversation.ts";
+import { AgentMark } from "#/components/icons/agent-mark.tsx";
+import { Icon } from "#/components/icons/icon.tsx";
+import {
+	InputGroup,
+	InputGroupAddon,
+	InputGroupButton,
+	InputGroupInput,
+} from "#/components/ui/input-group.tsx";
+
+// Starters help someone new; after a few chats they're in the way.
+const STARTERS_UNDER = 3;
+
+/** Starts a chat with your agent; its starters show until you've had a few chats. */
+export function Composer({
+	agent,
+	chats,
+	inputRef,
+}: {
+	/** Your agent's name, for the box's words. */
+	agent: string;
+	chats: number;
+	inputRef: RefObject<HTMLInputElement | null>;
+}) {
+	const [ask, setAsk] = useState("");
+	return (
+		<section aria-label="Ask your agent" className="flex flex-col gap-3">
+			<AskBox agent={agent} value={ask} onChange={setAsk} inputRef={inputRef} />
+			{chats < STARTERS_UNDER ? (
+				<Starters
+					onPick={(text) => {
+						setAsk(text);
+						inputRef.current?.focus();
+					}}
+				/>
+			) : null}
+		</section>
+	);
+}
+
+function AskBox({
+	agent,
+	value,
+	onChange,
+	inputRef,
+}: {
+	agent: string;
+	value: string;
+	onChange: (value: string) => void;
+	inputRef: RefObject<HTMLInputElement | null>;
+}) {
+	const start = useStartConversation();
+	const [sending, setSending] = useState(false);
+	const send = async (e: FormEvent) => {
+		e.preventDefault();
+		const words = value.trim();
+		if (!words || sending) return;
+		setSending(true);
+		// Opens the conversation; on failure the words stay in the box.
+		if (await start(words)) onChange("");
+		setSending(false);
+	};
+	return (
+		<form onSubmit={send} className="w-full">
+			{/* a disabled Send (empty box) must not dim the whole box, as the input group would */}
+			<InputGroup className="h-12 rounded-full bg-raised pr-1.5 pl-3 has-disabled:bg-raised has-disabled:opacity-100 shadow-field has-[[data-slot=input-group-control]:focus-visible]:shadow-[inset_0_0_0_1.5px_var(--text)]">
+				<InputGroupAddon align="inline-start" className="pl-0">
+					<AgentMark size={26} />
+				</InputGroupAddon>
+				<InputGroupInput
+					ref={inputRef}
+					aria-label={`Ask ${agent}`}
+					placeholder={`Ask ${agent} to read a page or fill in a form`}
+					value={value}
+					onChange={(e) => onChange(e.target.value)}
+					onKeyDown={(e) => {
+						if (e.key === "Escape") e.currentTarget.blur();
+					}}
+					className="text-read"
+				/>
+				<InputGroupAddon align="inline-end" className="gap-2.5 pr-0">
+					<InputGroupButton
+						type="submit"
+						variant="default"
+						size="icon-sm"
+						aria-label="Send"
+						disabled={!value.trim() || sending}
+						className="size-9 rounded-full"
+					>
+						<Icon name="send" size={16} />
+					</InputGroupButton>
+				</InputGroupAddon>
+			</InputGroup>
+		</form>
+	);
+}
+
+function Starters({ onPick }: { onPick: (text: string) => void }) {
+	return (
+		<ul
+			aria-label="Things your agent can do"
+			className="m-0 flex w-full list-none flex-wrap gap-2 p-0"
+		>
+			{starters.map((action) => (
+				<li key={action.title}>
+					<button
+						type="button"
+						title={action.meta}
+						onClick={() => onPick(action.prompt)}
+						className="tap-target relative inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border-0 bg-raised px-3 text-muted-foreground text-ui shadow-ring transition-[box-shadow,color] duration-140 ease-finish hover:text-foreground hover:shadow-ring-strong"
+					>
+						<Icon name={action.icon} size={14} strokeWidth={1.8} />
+						{action.title}
+					</button>
+				</li>
+			))}
+		</ul>
+	);
+}
