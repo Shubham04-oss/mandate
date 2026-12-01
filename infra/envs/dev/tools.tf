@@ -114,7 +114,8 @@ resource "aws_bedrockagentcore_browser" "main" {
   depends_on = [aws_iam_role_policy.browser_recordings]
 }
 
-# The output guard (spec 5.1): personal data masked, credentials and secrets blocked.
+# The output guard (spec 5.1): personal data masked, credentials and secrets blocked. Passwords and
+# PINs are masked, not blocked (Shubham, 2026-12-01): a sign-in code in a mail summary withheld the whole reply.
 resource "aws_bedrock_guardrail" "main" {
   name                      = local.name
   description               = "Output guard for everything an agent posts"
@@ -124,7 +125,7 @@ resource "aws_bedrock_guardrail" "main" {
   sensitive_information_policy_config {
     dynamic "pii_entities_config" {
       for_each = toset([
-        "AWS_ACCESS_KEY", "AWS_SECRET_KEY", "PASSWORD", "PIN", "CREDIT_DEBIT_CARD_NUMBER",
+        "AWS_ACCESS_KEY", "AWS_SECRET_KEY", "CREDIT_DEBIT_CARD_NUMBER",
         "CREDIT_DEBIT_CARD_CVV", "US_BANK_ACCOUNT_NUMBER", "INTERNATIONAL_BANK_ACCOUNT_NUMBER",
       ])
       content {
@@ -133,7 +134,9 @@ resource "aws_bedrock_guardrail" "main" {
       }
     }
     dynamic "pii_entities_config" {
-      for_each = toset(["EMAIL", "PHONE", "ADDRESS", "US_SOCIAL_SECURITY_NUMBER", "US_PASSPORT_NUMBER", "DRIVER_ID"])
+      for_each = toset([
+        "EMAIL", "PHONE", "ADDRESS", "US_SOCIAL_SECURITY_NUMBER", "US_PASSPORT_NUMBER", "DRIVER_ID", "PASSWORD", "PIN",
+      ])
       content {
         type   = pii_entities_config.value
         action = "ANONYMIZE"
@@ -164,6 +167,10 @@ resource "aws_bedrock_guardrail" "main" {
 resource "aws_bedrock_guardrail_version" "main" {
   guardrail_arn = aws_bedrock_guardrail.main.guardrail_arn
   description   = "deployed"
+  # A version is a frozen snapshot: a rule change must cut a new one, which rolls the core onto it.
+  lifecycle {
+    replace_triggered_by = [aws_bedrock_guardrail.main]
+  }
 }
 
 # The injection screen (docs/tools.md 3.5): prompt attacks only, on text the core is about to keep
