@@ -1145,6 +1145,41 @@ async fn unlinking_a_phone_publishes_its_event_and_stops_the_gateway_at_once() {
     assert!(e.forwarded().is_empty());
 }
 
+#[tokio::test]
+#[ignore]
+async fn the_channel_list_names_only_the_last_four_digits_of_the_callers_own_phone() {
+    let e = env().await;
+    let ending = |phone: &str| phone[phone.len() - 4..].to_owned();
+    let kind = |v: &Value, k: &str| {
+        v["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["kind"] == k)
+            .unwrap()
+            .clone()
+    };
+    for (who, phone) in [("ann", &e.ann), ("bob", &e.bob)] {
+        let (status, v) = call(&e, "GET", "/v1/channels", who, None).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(kind(&v, "whatsapp")["ending"], ending(phone), "{v}");
+        // Never a full number, the caller's or anyone else's.
+        let text = v.to_string();
+        for full in [&e.ann, &e.bob] {
+            assert!(!text.contains(full.as_str()), "{text}");
+            assert!(!text.contains(full.trim_start_matches('+')), "{text}");
+        }
+        // Slack is no phone.
+        assert!(kind(&v, "slack").get("ending").is_none(), "{v}");
+    }
+    let (_, ann) = call(&e, "GET", "/v1/channels", "ann", None).await;
+    assert_eq!(kind(&ann, "sms")["ending"], ending(&e.ann), "{ann}");
+    // Bob linked no SMS number, so there is nothing to name.
+    let (_, bob) = call(&e, "GET", "/v1/channels", "bob", None).await;
+    assert_eq!(kind(&bob, "sms")["linked"], false, "{bob}");
+    assert!(kind(&bob, "sms").get("ending").is_none(), "{bob}");
+}
+
 // ---- cards (no database) ----
 
 fn installation(kind: ChannelKind) -> Installation {

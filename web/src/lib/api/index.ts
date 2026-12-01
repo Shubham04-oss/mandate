@@ -175,6 +175,8 @@ export type Channel = {
 	kind: "slack" | "whatsapp" | "sms";
 	enabled: boolean;
 	linked: boolean;
+	/** The last four digits of your linked phone (WhatsApp, SMS); the core never sends the number. */
+	ending?: string;
 	installation?: { id: string; agent: string | null };
 };
 

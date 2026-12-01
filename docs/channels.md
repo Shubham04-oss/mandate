@@ -288,7 +288,7 @@ What the gateway does with a verified request, in order:
 
 | Method and path | Who | Request | Response | Errors |
 | --- | --- | --- | --- | --- |
-| `GET /v1/channels` | member | — | `{ "channels": [{ "kind", "enabled", "installation"?, "linked": bool }] }` | 401 |
+| `GET /v1/channels` | member | — | `{ "channels": [{ "kind", "enabled", "installation"?, "linked": bool, "ending"? }] }`; `ending` is the last four digits of the caller's own linked phone (`whatsapp`, `sms`), never the full number or anyone else's | 401 |
 | `POST /v1/channels/slack/install` | admin | `{}` | `{ "url" }` (Slack OAuth v2 authorize URL with a state bound to tenant and admin) | 403; 409 `installed` |
 | `GET /v1/channels/slack/install/callback?code&state` | admin (browser redirect) | — | 303 to `{web}/settings/channels?installed=slack` | 303 with `?error=<code>`: `state`, `taken` (workspace belongs to another org), `slack` |
 | `POST /v1/channels/{kind}/enable` | admin | `{}` (`whatsapp`, `sms`) | `201 { "installation" }` | 403; 409 `installed` |

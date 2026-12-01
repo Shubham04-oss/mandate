@@ -179,7 +179,7 @@ describe("Settings › WhatsApp and SMS linking a number", () => {
 		expect(host.textContent).toContain("the number ending 4567");
 
 		api.list.mockResolvedValue(
-			channels({ whatsapp: { enabled: true, linked: true } }),
+			channels({ whatsapp: { enabled: true, linked: true, ending: "4567" } }),
 		);
 		// the sixth digit sends it, as on sign-in
 		await type(codeField(), "123456");
@@ -265,6 +265,24 @@ describe("Settings › WhatsApp and SMS linking a number", () => {
 		await sendCode();
 		expect(host.textContent).toContain("WhatsApp isn't set up for oryxa yet.");
 		expect(phoneField()).toBeNull();
+	});
+
+	it("names a linked number by the ending the core gives, after a reload too", async () => {
+		api.list.mockResolvedValue(
+			channels({ whatsapp: { enabled: true, linked: true, ending: "4567" } }),
+		);
+		expect(await shown()).toContain(
+			"Linked to the number ending 4567. Messages from it run as you.",
+		);
+	});
+
+	it("says only Linked when the core names no ending", async () => {
+		api.list.mockResolvedValue(
+			channels({ whatsapp: { enabled: true, linked: true } }),
+		);
+		const text = await shown();
+		expect(text).toContain("Linked. Messages from your number run as you.");
+		expect(text).not.toContain("ending");
 	});
 
 	it("unlinks a linked number", async () => {
