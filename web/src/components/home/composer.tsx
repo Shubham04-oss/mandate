@@ -80,6 +80,7 @@ function AskBox({
 		value,
 		onChange,
 		onPick: (p) => setPicks((ps) => [...ps, p]),
+		picked: picks.map((p) => p.name),
 	});
 	const out = outgoing(value, picks);
 	const send = async (e: FormEvent) => {

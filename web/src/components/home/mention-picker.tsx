@@ -28,6 +28,7 @@ export function useMentionPicker({
 	value,
 	onChange,
 	onPick,
+	picked,
 }: {
 	/** The list's id; options build theirs from it. */
 	id: string;
@@ -35,6 +36,8 @@ export function useMentionPicker({
 	value: string;
 	onChange: (value: string) => void;
 	onPick: (pick: Pick) => void;
+	/** Names already picked, so a finished mention doesn't reopen the list. */
+	picked: string[];
 }) {
 	const [caret, setCaret] = useState(0);
 	// Escape, a blur or a pick closes the list until the next keystroke.
@@ -42,7 +45,7 @@ export function useMentionPicker({
 	const [found, setFound] = useState<Found>({ state: "idle" });
 	const [usable, setUsable] = useState<Agent[] | null>(null);
 	const [active, setActive] = useState(0);
-	const token = closed ? null : mentionAt(value, caret);
+	const token = closed ? null : mentionAt(value, caret, picked);
 	const open = token !== null;
 	const q = token?.query.trim() ?? "";
 
@@ -108,7 +111,8 @@ export function useMentionPicker({
 
 	/** True when the key was the picker's, so the box does nothing more with it. */
 	const onKeyDown = (e: KeyboardEvent<HTMLInputElement>): boolean => {
-		if (!open) return false;
+		// an IME's Enter confirms the composed name, not a pick
+		if (!open || e.nativeEvent.isComposing) return false;
 		if (e.key === "Escape") {
 			e.preventDefault();
 			setClosed(true);
@@ -134,7 +138,7 @@ export function useMentionPicker({
 		role: "combobox",
 		"aria-autocomplete": "list",
 		"aria-expanded": open,
-		"aria-controls": `${id}-list`,
+		"aria-controls": open ? `${id}-list` : undefined,
 		"aria-activedescendant": activeId,
 		autoComplete: "off",
 		onSelect: readCaret,

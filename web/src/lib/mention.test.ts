@@ -108,4 +108,45 @@ describe("outgoing", () => {
 		expect(outgoing("@Priya Shah ", [priya])).toBeNull();
 		expect(outgoing("@Helpdesk", [helpdesk])).toBeNull();
 	});
+
+	it("drops a deleted shorter pick whose name starts a longer one", () => {
+		const ana = { kind: "member" as const, id: "a", name: "Ana" };
+		const anaShah = { kind: "member" as const, id: "b", name: "Ana Shah" };
+		expect(outgoing("@Ana Shah hi", [ana, anaShah])).toEqual({
+			message: "Ask @Ana Shah (member:b): hi",
+			own: true,
+		});
+		const anaBot = { kind: "agent" as const, id: "bot", name: "Ana" };
+		expect(outgoing("@Ana Shah hi", [anaBot, anaShah])).toEqual({
+			message: "Ask @Ana Shah (member:b): hi",
+			own: true,
+		});
+		expect(outgoing("@Anand hi", [ana])).toEqual({ message: "@Anand hi" });
+	});
+
+	it("names a person picked twice once, and keeps $ in names as written", () => {
+		expect(outgoing("@Kenji hi", [kenji, kenji])).toEqual({
+			message: "Ask @Kenji (member:m2): hi",
+			own: true,
+		});
+		const cash = { kind: "member" as const, id: "c", name: "Ca$& Lee" };
+		expect(outgoing("@Ca$& Lee hi", [cash])).toEqual({
+			message: "Ask @Ca$& Lee (member:c): hi",
+			own: true,
+		});
+	});
+});
+
+describe("mentionAt after a pick", () => {
+	it("treats a picked name as finished, not as a new query", () => {
+		expect(mentionAt("@Ana Shah tell", 14, ["Ana Shah"])).toBeNull();
+		expect(mentionAt("@Ana Shah tell @Ke", 18, ["Ana Shah"])).toEqual({
+			start: 15,
+			query: "Ke",
+		});
+		expect(mentionAt("@Anand", 6, ["Ana"])).toEqual({
+			start: 0,
+			query: "Anand",
+		});
+	});
 });

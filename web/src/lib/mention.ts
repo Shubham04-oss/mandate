@@ -6,17 +6,29 @@ export type Pick = { kind: "member" | "agent"; id: string; name: string };
 /** The core answers 400 past 64 characters, so a longer run is plain text, not a mention. */
 const MAX_QUERY = 64;
 
+/** `@Name` as a whole mention: not followed by a letter or digit, so "@Ana" isn't found in "@Anand". */
+const mentionRe = (name: string) =>
+	new RegExp(
+		`@${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`,
+		"u",
+	);
+
 /**
  * The `@query` being typed just before the caret, or null. The @ starts the box or follows a space,
- * so an email address never opens the picker; the query may hold spaces ("pri sh").
+ * so an email address never opens the picker; the query may hold spaces ("pri sh"). An @ that is
+ * already one of the `picked` names is a finished mention, not a query.
  */
 export function mentionAt(
 	text: string,
 	caret: number,
+	picked: string[] = [],
 ): { start: number; query: string } | null {
 	const before = text.slice(0, caret);
 	const at = before.lastIndexOf("@");
 	if (at < 0 || (at > 0 && !/\s/.test(before[at - 1] ?? ""))) return null;
+	const from = text.slice(at);
+	// ponytail: a picked "@Ana" also stops a later "@Ana S…" query; "@Shah" still finds Ana Shah
+	if (picked.some((name) => from.search(mentionRe(name)) === 0)) return null;
 	const query = before.slice(at + 1);
 	if (query.length > MAX_QUERY || /^\s|\s\s|\n/.test(query)) return null;
 	return { start: at, query };
@@ -64,20 +76,40 @@ export function outgoing(
 	text: string,
 	picks: Pick[],
 ): { message: string; agent?: string; own?: true } | null {
-	const kept = picks.filter((p) => text.includes(`@${p.name}`));
-	const bot = kept.find((p) => p.kind === "agent");
-	const people = kept.filter((p) => p.kind === "member");
+	const unique = picks.filter(
+		(p, i) => picks.findIndex((q) => q.kind === p.kind && q.id === p.id) === i,
+	);
+	// Longest name first, so "@Ana Shah" is never read as "@Ana" followed by "Shah".
+	const longestFirst = [...unique].sort(
+		(a, b) => b.name.length - a.name.length,
+	);
+	const kept: Pick[] = [];
+	let marked = text;
+	for (const p of longestFirst) {
+		const re = mentionRe(p.name);
+		if (!re.test(marked)) continue;
+		const i = kept.push(p) - 1;
+		marked = marked.replace(re, () => `\uE000${i}\uE000`);
+	}
+	const fill = (as: (p: Pick) => string) =>
+		marked.replace(/\uE000(\d+)\uE000/g, (_, i: string) => {
+			const p = kept[Number(i)];
+			return p ? as(p) : "";
+		});
+	const inText = unique.filter((p) => kept.includes(p));
+	const bot = inText.find((p) => p.kind === "agent");
+	const people = inText.filter((p) => p.kind === "member");
 	const tag = (p: Pick) => `@${p.name} (member:${p.id})`;
 	if (bot) {
-		let words = text.replace(`@${bot.name}`, " ");
-		for (const p of people) words = words.replace(`@${p.name}`, tag(p));
-		words = tidy(words);
+		const words = tidy(
+			fill((p) =>
+				p === bot ? " " : p.kind === "member" ? tag(p) : `@${p.name}`,
+			),
+		);
 		return words ? { message: words, agent: bot.id } : null;
 	}
 	if (people.length) {
-		let rest = text;
-		for (const p of people) rest = rest.replace(`@${p.name}`, " ");
-		rest = tidy(rest).replace(/^[,:;]\s*/, "");
+		const rest = tidy(fill(() => " ")).replace(/^[,:;]\s*/, "");
 		if (!rest) return null;
 		const names = people.map(tag);
 		const who =
