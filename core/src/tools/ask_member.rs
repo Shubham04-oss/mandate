@@ -1,14 +1,16 @@
 //! `ask_member` and `member_request.answer` (docs/tools.md 5.2). Asking is async: the tool answers
 //! `Pending` at once, and the asked member's consent is the gate. Questions and answers pass the
-//! injection screen and the output guard before they are stored.
+//! injection screen and the output guard before they are stored. An operator's answer goes to the
+//! asker at once only if its draft used nothing private to the asked member; otherwise it is held
+//! for them (ORY-212).
 use super::browser::{reject_nul, tool_id};
 use super::{GrantRule, Standing, Tool, ToolError};
 use crate::assertion::Assertion;
-use crate::events::{AnswerVia, Audience};
+use crate::events::Audience;
 use crate::guard::{self, Guard, Screen};
 use crate::ids::{MemberId, ToolId};
 use crate::pending::requests::{
-    self, Answer, Ask, MAX_ANSWER_CHARS, MAX_HOP, MAX_QUESTION_CHARS, PER_HOUR, Refusal, TTL,
+    self, Ask, Drafted, MAX_ANSWER_CHARS, MAX_HOP, MAX_QUESTION_CHARS, PER_HOUR, Refusal, TTL,
 };
 use crate::pending::{self, Kind};
 use crate::policy::Effect;
@@ -274,13 +276,16 @@ impl Tool for AnswerTool {
         &self.id
     }
     fn description(&self) -> &'static str {
-        "Answer the request this conversation was opened for, with text the person approves \
-         exactly before it is sent. audience \"thread\" shows it in the thread it was asked in; \
-         the default shows it to the asker only."
+        "Answer the request this conversation was opened for. If nothing you used here was \
+         private to the person (their accounts, memory, browser or pending items), it goes to the \
+         asker at once; otherwise it is held for the person to send, edit or decline, and you \
+         cannot draft again. audience \"thread\" shows it in the thread it was asked in; the \
+         default shows it to the asker only."
     }
     fn effect(&self, _: &Value) -> Effect {
-        // External: it always asks, so the asked member approves the exact text.
-        Effect::External
+        // Write, run unattended: the call itself decides, from the conversation's recorded
+        // sources, whether the answer goes or is held for the asked member (ORY-212).
+        Effect::Write
     }
     fn input_schema(&self) -> Value {
         json!({
@@ -295,7 +300,7 @@ impl Tool for AnswerTool {
         })
     }
     fn grant(&self) -> GrantRule {
-        GrantRule::Builtin(settings::Name::ToolsAskMember, Standing::Never)
+        GrantRule::Builtin(settings::Name::ToolsAskMember, Standing::Always)
     }
     fn validate(&self, args: &Value) -> Result<(), ToolError> {
         answer_args(args).map(drop)
@@ -320,23 +325,28 @@ impl Tool for AnswerTool {
         guard::screen_stored(self.asks.screen.as_ref(), self.asks.guard.as_ref(), &a.text)
             .await
             .map_err(ToolError::Refused)?;
-        let answer = Answer {
-            by,
-            text: &a.text,
-            audience: a.audience.unwrap_or(Audience::Asker),
-            via: AnswerVia::Operator,
-        };
+        let audience = a.audience.unwrap_or(Audience::Asker);
         let mut tx = self.asks.store.begin(&who.tenant).await.map_err(db)?;
-        match requests::answer(&mut tx, a.request, &answer)
+        let drafted = match requests::draft(&mut tx, a.request, by, &a.text, audience)
             .await
             .map_err(db)?
         {
-            Ok(()) => {}
+            Ok(d) => d,
             Err(Refusal::NotFound) => return Err(ToolError::Refused("not_found")),
             Err(Refusal::Settled(_)) => return Err(ToolError::Refused("settled")),
-        }
+            Err(Refusal::Held | Refusal::NoDraft) => return Err(ToolError::Refused("held")),
+        };
         tx.commit().await.map_err(db)?;
-        Ok(json!({ "answered": true }))
+        Ok(match drafted {
+            Drafted::Sent => json!({ "answered": true, "held": false }),
+            // What it used is the asked member's to see, in Mandate; the agent learns only why.
+            Drafted::Held => json!({
+                "answered": false,
+                "held": true,
+                "reason": "This draft used something private to the person, so it waits for \
+                           them to send, edit or decline it in Mandate.",
+            }),
+        })
     }
 }
 

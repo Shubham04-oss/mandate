@@ -254,7 +254,10 @@ impl Tool for PendingTool {
                 }
                 match requests::cancel(&mut tx, id, me).await.map_err(db)? {
                     Ok(_) => {}
-                    Err(Refusal::NotFound) => return Err(ToolError::Refused("not_found")),
+                    // Cancelling never looks at a draft, so only the first two can happen.
+                    Err(Refusal::NotFound | Refusal::NoDraft | Refusal::Held) => {
+                        return Err(ToolError::Refused("not_found"));
+                    }
                     Err(Refusal::Settled(s)) => {
                         return Ok(json!({ "cancelled": false, "state": s.as_str() }));
                     }

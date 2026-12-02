@@ -243,8 +243,21 @@ async fn approvals(
     Ok(out)
 }
 
-/// The `/v1/requests` boxes: asked of the caller (waiting needs them; their agent drafting is
-/// FYI) and asked by the caller's agent (FYI while open). Settled ones are done.
+/// How a question asked of or by the caller shows (ORY-212): waiting, or a draft held for them,
+/// needs them; their agent drafting, their agent's own open ask, or an answer their agent sent on
+/// its own is FYI; anything else settled is done.
+fn question_tab(state: PendingState, asked_me: bool, held: bool, auto: bool) -> Tab {
+    match (state, asked_me) {
+        (PendingState::Waiting, true) => Tab::NeedsYou,
+        (PendingState::Working, true) if held => Tab::NeedsYou,
+        (s, _) if s.is_open() => Tab::Fyi,
+        (PendingState::Answered, true) if auto => Tab::Fyi,
+        _ => Tab::Done,
+    }
+}
+
+/// The `/v1/requests` boxes: asked of the caller and asked by the caller's agent. The question,
+/// draft and sources are on `/v1/requests/{id}`, never in a summary.
 async fn questions(
     tx: &mut Tx,
     me: &MemberId,
@@ -254,27 +267,30 @@ async fn questions(
     for asked_me in [true, false] {
         for r in requests::list(tx, me, asked_me).await? {
             let state = r.state_at(now);
-            let tab = match (state, asked_me) {
-                (PendingState::Waiting, true) => Tab::NeedsYou,
-                (s, _) if s.is_open() => Tab::Fyi,
-                _ => Tab::Done,
-            };
-            // A request settles within its day, so its asking time bounds how long it is done.
-            if tab == Tab::Done && r.created_at <= now - DONE_FOR {
+            let held = r.draft.is_some();
+            let auto = r.answer_path.as_deref() == Some("auto");
+            let tab = question_tab(state, asked_me, held, auto);
+            // A request settles within its day, so its asking time bounds how long it is done,
+            // and how long an answer sent on its own stays FYI.
+            if !state.is_open() && r.created_at <= now - DONE_FOR {
                 continue;
             }
             let summary = match (tab, asked_me) {
+                (Tab::NeedsYou, _) if held => "Your agent drafted an answer for you to review",
                 (Tab::NeedsYou, _) => "A teammate asked you a question",
+                (Tab::Fyi, true) if auto => "Your agent answered a teammate's question",
                 (Tab::Fyi, true) => "Your agent is drafting an answer",
                 (Tab::Fyi, false) => "Your agent asked a teammate a question",
                 (_, true) => "A question to you",
                 (_, false) => "A question your agent asked",
             };
             let link = match r.delegated_conversation {
-                Some(c) if state == PendingState::Working && asked_me => format!("/agent/{c}"),
+                Some(c) if state == PendingState::Working && asked_me && !held => {
+                    format!("/agent/{c}")
+                }
                 _ => format!("/requests/{}", r.id),
             };
-            let resolution = (tab == Tab::Done).then(|| Resolution {
+            let resolution = (!state.is_open()).then(|| Resolution {
                 how: state.as_str(),
                 by: r.answered_by.clone(),
                 at: None,
@@ -1042,6 +1058,31 @@ mod tests {
         ] {
             assert_eq!(approval_tab(s, true), Tab::Done);
             assert_eq!(approval_tab(s, false), Tab::Done);
+        }
+    }
+
+    #[test]
+    fn a_held_draft_needs_its_owner_and_an_answer_sent_on_its_own_is_fyi() {
+        use PendingState::*;
+        // (state, asked me, held, auto) -> tab
+        let rows = [
+            (Waiting, true, false, false, Tab::NeedsYou),
+            (Working, true, false, false, Tab::Fyi),
+            (Working, true, true, false, Tab::NeedsYou),
+            (Answered, true, false, true, Tab::Fyi),
+            (Answered, true, false, false, Tab::Done),
+            (Declined, true, true, false, Tab::Done),
+            (Expired, true, true, false, Tab::Done),
+            // The asker's side never changes with how it was answered.
+            (Working, false, true, false, Tab::Fyi),
+            (Answered, false, false, true, Tab::Done),
+        ];
+        for (state, asked_me, held, auto, want) in rows {
+            assert_eq!(
+                question_tab(state, asked_me, held, auto),
+                want,
+                "{state:?} {asked_me} {held} {auto}"
+            );
         }
     }
 

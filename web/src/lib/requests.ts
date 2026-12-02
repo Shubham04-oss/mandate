@@ -9,6 +9,16 @@ export const MAX_ANSWER = 4000;
 export const isOpen = (state: RequestState) =>
 	state === "waiting" || state === "working";
 
+/**
+ * Whether the asked member's agent drafted an answer that waits for them: it used something not
+ * known to be safe (ORY-212). The core gives the draft to the asked member alone.
+ */
+export const held = (r: MemberRequest) =>
+	r.state === "working" && Boolean(r.draft);
+
+/** Whether it waits on the asked member themself: unanswered, or a draft held for them. */
+export const waitsOnMe = (r: MemberRequest) => r.state === "waiting" || held(r);
+
 /** Someone's name, or a plain stand-in when the core only has their id (a removed member). */
 export const nameOf = (n: { name: string | null }, otherwise = "A teammate") =>
 	n.name?.trim() ? n.name : otherwise;
@@ -25,8 +35,8 @@ export function ordered(items: MemberRequest[]): MemberRequest[] {
 /** The row's mark: gold only where the person is the one who has to act. */
 export function requestMark(r: MemberRequest, tab: RequestTab): Mark {
 	if (isOpen(r.state)) {
-		// handed to your agent: it's drafting, you approve the words later
-		if (tab === "inbox" && r.state === "waiting") return "needs-you";
+		// handed to your agent: it's drafting, or holds a draft for you
+		if (tab === "inbox" && waitsOnMe(r)) return "needs-you";
 		return "working";
 	}
 	return r.state === "answered" || r.state === "done" ? "done" : "failed";
@@ -40,6 +50,7 @@ export function requestStatus(r: MemberRequest, tab: RequestTab): string {
 				? "Needs your answer"
 				: `Waiting for ${nameOf(r.to)}`;
 		case "working":
+			if (tab === "inbox" && held(r)) return "Your agent's draft waits for you";
 			return tab === "inbox"
 				? "Your agent is drafting"
 				: `${nameOf(r.to)}'s agent is drafting`;
@@ -59,7 +70,7 @@ export function requestStatus(r: MemberRequest, tab: RequestTab): string {
 
 /** The questions waiting on the person themself, for the menu's count. */
 export const needsAnswer = (inbox: MemberRequest[]) =>
-	inbox.filter((r) => r.state === "waiting").length;
+	inbox.filter(waitsOnMe).length;
 
 /** The boxes with a linked request added when the lists (at most 100 each) don't hold it. */
 export function withLinked(

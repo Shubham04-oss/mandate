@@ -3,6 +3,7 @@
 //! in the same transaction; `agent-resume` wakes the conversation that asked.
 pub mod notify;
 pub mod requests;
+pub mod sources;
 pub mod sweep;
 pub mod wake;
 

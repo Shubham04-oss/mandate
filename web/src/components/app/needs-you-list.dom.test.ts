@@ -132,6 +132,49 @@ const requests = new Map(
 			conversation: "cnv_draft",
 		}),
 		sent,
+		request("req_held", {
+			state: "working",
+			question: "What did Northwind agree to?",
+			conversation: "cnv_held",
+			draft: { text: "A two-year renewal.", audience: "asker" },
+			sources: [
+				{
+					tool: "composio.gmail.search",
+					effect: "read",
+					class: "private",
+					calls: 1,
+				},
+			],
+		}),
+		request("req_auto", {
+			state: "answered",
+			question: "Where is the Q4 deck?",
+			answer: {
+				text: "In the shared drive.",
+				audience: "asker",
+				by: "ada",
+				path: "auto",
+			},
+			sources: [
+				{ tool: "web.search", effect: "read", class: "public", calls: 1 },
+			],
+		}),
+		// what the asker's view would be if the core ever sent a draft: never shown to them
+		request("req_theirs_held", {
+			from: { id: "ada", name: "Ada" },
+			to: { id: "kenji", name: "Kenji" },
+			state: "working",
+			question: "Is the contract signed?",
+			draft: { text: "Kenji's private draft", audience: "asker" },
+			sources: [
+				{
+					tool: "composio.gmail.search",
+					effect: "read",
+					class: "private",
+					calls: 1,
+				},
+			],
+		}),
 	].map((r) => [r.id, r]),
 );
 
@@ -152,6 +195,25 @@ const inbox = (
 	link: null,
 	resolution: null,
 	...more,
+});
+
+const heldItem = inbox("question:req_held", {
+	summary: "Your agent drafted an answer for you to review",
+	agent: { id: "agt_priya", name: "Priya's agent" },
+	link: "/requests/req_held",
+});
+const autoItem = inbox("question:req_auto", {
+	tab: "fyi",
+	summary: "Your agent answered a teammate's question",
+	agent: { id: "agt_priya", name: "Priya's agent" },
+	link: "/requests/req_auto",
+	expires_at: null,
+});
+const theirsItem = inbox("question:req_theirs_held", {
+	tab: "fyi",
+	summary: "Your agent asked a teammate a question",
+	agent: { id: "agt_ada", name: "Atlas" },
+	link: "/requests/req_theirs_held",
 });
 
 /** The core's inbox, as `/v1/inbox` lists it: three that need you, three for your information. */
@@ -491,11 +553,11 @@ describe("the Needs you page", () => {
 			field.dispatchEvent(new Event("input", { bubbles: true }));
 		});
 		await act(async () => button("Send", detail() ?? host)?.click());
-		expect(mocks.answer).toHaveBeenCalledWith(
-			"req_in",
-			"Yes, it's final",
-			"asker",
-		);
+		expect(mocks.answer).toHaveBeenCalledWith("req_in", {
+			action: "self",
+			text: "Yes, it's final",
+			audience: "asker",
+		});
 		expect(mocks.toast).toHaveBeenLastCalledWith("You answered Priya.");
 
 		await act(async () => button("Decline", detail() ?? host)?.click());
@@ -520,6 +582,54 @@ describe("the Needs you page", () => {
 			(a) => a.textContent === "Open the full request",
 		);
 		expect(full?.getAttribute("href")).toBe("/requests/req_in");
+	});
+
+	it("shows a draft held for you, what it used, and sends it from the page", async () => {
+		mocks.answer.mockResolvedValue(undefined);
+		await show({ items: [heldItem] });
+		expect(titles()).toEqual([
+			"Your agent drafted an answer for you to review",
+		]);
+		expect(mocks.getRequest).toHaveBeenCalledWith("req_held");
+		const d = detail() ?? host;
+		expect(d.querySelector("h3")?.textContent).toBe(
+			"What did Northwind agree to?",
+		);
+		expect(d.textContent).toContain("A two-year renewal.");
+		expect(d.textContent).toContain("composio.gmail.search · private to you");
+		for (const label of ["Send as is", "Edit", "Write my own", "Decline"])
+			expect(button(label, d)).toBeDefined();
+		// it waits on you, not on your agent's chat
+		expect(d.textContent).not.toContain("Your agent is drafting");
+		const full = [...d.querySelectorAll("a")].find(
+			(a) => a.textContent === "Open the full request",
+		);
+		expect(full?.getAttribute("href")).toBe("/requests/req_held");
+		await act(async () => button("Send as is", d)?.click());
+		expect(mocks.answer).toHaveBeenCalledWith("req_held", { action: "send" });
+		expect(mocks.toast).toHaveBeenLastCalledWith("You answered Priya.");
+	});
+
+	it("tells you your agent answered on its own, what went, and links the request", async () => {
+		await show({ items: [autoItem], tab: "fyi" });
+		const d = detail() ?? host;
+		expect(d.querySelector("h3")?.textContent).toBe("Where is the Q4 deck?");
+		expect(d.textContent).toContain("In the shared drive.");
+		expect(d.textContent).toContain("Your agent answered at once");
+		expect(button("Send as is", d)).toBeUndefined();
+		const open = [...d.querySelectorAll("a")].find(
+			(a) => a.textContent === "Open the request",
+		);
+		expect(open?.getAttribute("href")).toBe("/requests/req_auto");
+	});
+
+	it("never shows the asker a draft or what it used", async () => {
+		await show({ items: [theirsItem], tab: "fyi" });
+		const d = detail() ?? host;
+		expect(d.querySelector("h3")?.textContent).toBe("Is the contract signed?");
+		expect(d.textContent).not.toContain("Kenji's private draft");
+		expect(d.textContent).not.toContain("composio.gmail.search");
+		expect(button("Send as is", d)).toBeUndefined();
 	});
 
 	it("links a handoff to taking over the browser, and names its site once it loads", async () => {

@@ -1784,6 +1784,7 @@
       ]
     },
     {
+      "description": "`path` is absent on answers from before brokered answers (ORY-212).",
       "type": "object",
       "properties": {
         "type": {
@@ -1805,6 +1806,16 @@
             },
             "audience": {
               "$ref": "#/$defs/Audience"
+            },
+            "path": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AnswerPath"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -1812,6 +1823,36 @@
             "by",
             "via",
             "audience"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "The operator's draft used something private to `by`, so it waits for them (ORY-212).",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "member_request.held.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "request": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "by": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "request",
+            "by"
           ]
         }
       },
@@ -2761,6 +2802,16 @@
       "enum": [
         "asker",
         "thread"
+      ]
+    },
+    "AnswerPath": {
+      "description": "Which way an answer went out (ORY-212): auto-sent because its draft used nothing private to\nthe asked member, the held draft sent as is or edited, or the asked member's own words.",
+      "type": "string",
+      "enum": [
+        "auto",
+        "send",
+        "edit",
+        "self"
       ]
     },
     "TaskKind": {

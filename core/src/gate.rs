@@ -3,6 +3,7 @@ use crate::assertion::{Assertion, Principal, PrincipalKind};
 use crate::composio::{self, Access};
 use crate::events::{self, CallOutcome, CallPrincipal, Event};
 use crate::ids::{AgentId, MemberId, TenantId, ToolId};
+use crate::pending::sources;
 use crate::policy::{Decision, Effect, Parent, Policy, PolicyInput, RunMode};
 use crate::schedules;
 use crate::settings::{self, Creation, Switch};
@@ -445,6 +446,10 @@ async fn run_in_tx(
         approval,
     };
     audit(tx, who, tool, hash, row).await?;
+    // A run in a drafting conversation is a source of its answer, recorded with the run (ORY-212).
+    if let (Outcome::Run, Some(c)) = (&outcome, who.conversation) {
+        sources::record(tx, c, tool, effect).await?;
+    }
     // Published with the audit row, so every decided call counts exactly once (ORY-70).
     let (event, run) = match outcome {
         Outcome::Run => (called.event(CallOutcome::Ran, None), Some(called)),

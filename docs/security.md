@@ -425,11 +425,26 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   title, prompt, timing, mode and conversation.
 - **A member request needs the asked member's consent** (T3, [tools.md](tools.md) 5). `ask_member`
   only records a question; nothing of the asked member's is read or sent until they answer on the
-  web, where they are signed in, or approve the exact text their own operator drafted
-  (`member_request.answer` is External, so it always asks them, and runs only in the conversation
-  the core opened for that request). Another tenant's member, a removed one, oneself, a guest
-  speaker, a scheduled run, a member who turned requests off, a third hop, a repeat and an eleventh
-  ask in an hour are refused before anything is stored.
+  web, where they are signed in, or hand it to their own operator (delegate). Another tenant's
+  member, a removed one, oneself, a guest speaker, a scheduled run, a member who turned requests
+  off, a third hop, a repeat and an eleventh ask in an hour are refused before anything is stored.
+- **Brokered answers go unreviewed only if nothing private was used** (ORY-212). Every tool call
+  the gate runs in a drafting conversation is recorded, by tool and effect only, in the run's own
+  transaction, so nothing runs there unrecorded. `member_request.answer` (runs only in the
+  conversation the core opened for that request, only for the asked member) decides under the
+  request's lock: if every recorded call is a public web read (`web.search`, `web.read_page` on the
+  read allowlist) or an org-wide directory read, the answer goes to the asker at once (`auto`).
+  Anything else, including the asked member's connected accounts even when the asker has the same
+  app, their memory, browser sessions or pending items, and any tool the core does not know, holds
+  the draft for them (fail closed); the operator cannot draft again while it is held. So does a
+  request a release before this one delegated (it recorded nothing), and any tool the drafting
+  conversation's own record shows outside the safe set (a call an older task served unrecorded
+  during a rolling deploy). A held draft is cleared once the request is answered, declined or
+  cancelled. The asked
+  member then sends it, edits it, writes their own or declines (`POST /v1/requests/{id}/answer`).
+  Only the answer text reaches the asker: the draft, what was used and how it was answered are
+  shown to the asked member alone. Each path writes an audit row (`answer_auto`, `answer_held`,
+  `answer_send`, `answer_edit`, `answer_self`, `answer_declined`; the text by hash only).
 - **Questions and answers are screened, fail closed.** Both pass the injection screen and the
   output guard before they are stored; a block, a mask or an error stores nothing. A card's preview and the
   email name only who asked; the question shows on the asked member's own DM card and on the web.

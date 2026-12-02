@@ -247,6 +247,9 @@ mod tests {
             answer_audience: Some("asker".into()),
             answered_by: Some("ana".into()),
             delegated_conversation: None,
+            draft: None,
+            draft_audience: None,
+            answer_path: None,
         }
     }
 

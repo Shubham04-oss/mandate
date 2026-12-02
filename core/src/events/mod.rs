@@ -386,6 +386,29 @@ pub enum AnswerVia {
     Operator,
 }
 
+/// Which way an answer went out (ORY-212): auto-sent because its draft used nothing private to
+/// the asked member, the held draft sent as is or edited, or the asked member's own words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerPath {
+    Auto,
+    Send,
+    Edit,
+    #[serde(rename = "self")]
+    Own,
+}
+
+impl AnswerPath {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AnswerPath::Auto => "auto",
+            AnswerPath::Send => "send",
+            AnswerPath::Edit => "edit",
+            AnswerPath::Own => "self",
+        }
+    }
+}
+
 /// Who an answer may be shown to: the asker alone, or the thread it was asked in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -851,6 +874,7 @@ pub enum Event {
         #[schemars(with = "String")]
         by: MemberId,
     },
+    /// `path` is absent on answers from before brokered answers (ORY-212).
     #[serde(rename = "member_request.answered.v1")]
     MemberRequestAnswered {
         request: Uuid,
@@ -858,6 +882,15 @@ pub enum Event {
         by: MemberId,
         via: AnswerVia,
         audience: Audience,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<AnswerPath>,
+    },
+    /// The operator's draft used something private to `by`, so it waits for them (ORY-212).
+    #[serde(rename = "member_request.held.v1")]
+    MemberRequestHeld {
+        request: Uuid,
+        #[schemars(with = "String")]
+        by: MemberId,
     },
     #[serde(rename = "member_request.declined.v1")]
     MemberRequestDeclined {
@@ -1087,6 +1120,7 @@ impl Event {
             Event::MemberRequestCreated { .. } => "member_request.created.v1",
             Event::MemberRequestDelegated { .. } => "member_request.delegated.v1",
             Event::MemberRequestAnswered { .. } => "member_request.answered.v1",
+            Event::MemberRequestHeld { .. } => "member_request.held.v1",
             Event::MemberRequestDeclined { .. } => "member_request.declined.v1",
             Event::MemberRequestExpired { .. } => "member_request.expired.v1",
             Event::MemberRequestCancelled { .. } => "member_request.cancelled.v1",
@@ -1447,6 +1481,11 @@ pub(crate) fn samples() -> Vec<Event> {
             by: m.clone(),
             via: AnswerVia::Operator,
             audience: Audience::Thread,
+            path: Some(AnswerPath::Auto),
+        },
+        Event::MemberRequestHeld {
+            request: u,
+            by: m.clone(),
         },
         Event::MemberRequestDeclined {
             request: u,
@@ -1560,7 +1599,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 74, "add every new variant to samples()");
+        assert_eq!(all.len(), 75, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1661,6 +1700,8 @@ mod tests {
             "refusal",
             // conversation.changed (ORY-177): what changed, as an enum; never the title.
             "change",
+            // Brokered answers (ORY-212): which way an answer went, as an enum; never its text.
+            "path",
             // conversation.admin_accessed (ORY-213): the access and the chat's owner; never the reason.
             "access",
             "owner",
