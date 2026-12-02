@@ -1,6 +1,7 @@
-import { type FormEvent, type RefObject, useState } from "react";
+import { type FormEvent, type RefObject, useId, useState } from "react";
 import { starters } from "#/components/agent/starters.ts";
 import { useStartConversation } from "#/components/agent/use-start-conversation.ts";
+import { useMentionPicker } from "#/components/home/mention-picker.tsx";
 import { AgentMark } from "#/components/icons/agent-mark.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import {
@@ -9,13 +10,14 @@ import {
 	InputGroupButton,
 	InputGroupInput,
 } from "#/components/ui/input-group.tsx";
+import { outgoing, type Pick } from "#/lib/mention.ts";
 
 // Starters help someone new; after a few chats they're in the way.
 const STARTERS_UNDER = 3;
 
 /**
  * Starts a chat with your agent, or with the team bot `agentId`; your agent's starters show until
- * you've had a few chats.
+ * you've had a few chats. `@` picks a teammate to ask through your agent, or a team bot to chat with.
  */
 export function Composer({
 	agent,
@@ -71,17 +73,30 @@ function AskBox({
 }) {
 	const start = useStartConversation();
 	const [sending, setSending] = useState(false);
+	const [picks, setPicks] = useState<Pick[]>([]);
+	const mention = useMentionPicker({
+		id: useId(),
+		inputRef,
+		value,
+		onChange,
+		onPick: (p) => setPicks((ps) => [...ps, p]),
+	});
+	const out = outgoing(value, picks);
 	const send = async (e: FormEvent) => {
 		e.preventDefault();
-		const words = value.trim();
-		if (!words || sending) return;
+		if (!out || sending) return;
 		setSending(true);
+		// A picked person is asked by your own agent, whatever bot this box is for.
+		const to = out.agent ?? (out.own ? undefined : agentId);
 		// Opens the conversation; on failure the words stay in the box.
-		if (await start(words, agentId)) onChange("");
+		if (await start(out.message, to)) {
+			onChange("");
+			setPicks([]);
+		}
 		setSending(false);
 	};
 	return (
-		<form onSubmit={send} className="w-full">
+		<form onSubmit={send} className="relative w-full">
 			{/* a disabled Send (empty box) must not dim the whole box, as the input group would */}
 			<InputGroup className="h-12 rounded-full bg-raised pr-1.5 pl-3 has-disabled:bg-raised has-disabled:opacity-100 shadow-field has-[[data-slot=input-group-control]:focus-visible]:shadow-[inset_0_0_0_1.5px_var(--text)]">
 				<InputGroupAddon align="inline-start" className="pl-0">
@@ -89,16 +104,18 @@ function AskBox({
 				</InputGroupAddon>
 				<InputGroupInput
 					ref={inputRef}
+					{...mention.inputProps}
 					aria-label={`Ask ${agent}`}
 					// a bot can do only what its team granted, so its box promises nothing
 					placeholder={
 						agentId
-							? `Ask ${agent}`
-							: `Ask ${agent} to read a page or fill in a form`
+							? `Ask ${agent}, or @ a teammate`
+							: `Ask ${agent} to read a page, or @ a teammate`
 					}
 					value={value}
 					onChange={(e) => onChange(e.target.value)}
 					onKeyDown={(e) => {
+						if (mention.onKeyDown(e)) return;
 						if (e.key === "Escape") e.currentTarget.blur();
 					}}
 					className="text-read"
@@ -109,13 +126,14 @@ function AskBox({
 						variant="default"
 						size="icon-sm"
 						aria-label="Send"
-						disabled={!value.trim() || sending}
+						disabled={!out || sending}
 						className="size-9 rounded-full"
 					>
 						<Icon name="send" size={16} />
 					</InputGroupButton>
 				</InputGroupAddon>
 			</InputGroup>
+			{mention.list}
 		</form>
 	);
 }
