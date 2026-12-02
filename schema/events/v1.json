@@ -2760,7 +2760,8 @@
       "type": "string",
       "enum": [
         "approval_requested",
-        "member_request"
+        "member_request",
+        "member_request_held"
       ]
     },
     "MemoryScope": {

@@ -17,7 +17,7 @@ export default function MemberRequest(p: {
       title={`${p.requester} asked you something`}
       preview={`${p.requester} asked you something through ${p.agent}.`}
       headline={`${p.requester} asked you something.`}
-      sub={`${p.requester} asked you through ${p.agent}. You decide whether to answer, decline, or let your own agent draft a reply for you to approve.`}
+      sub={`${p.requester} asked you through ${p.agent}. Answer, decline, or hand it to your own agent: it answers at once only from the web or your organization's directory, and anything else waits for you.`}
       label={
         <>
           <Ember />
@@ -30,7 +30,7 @@ export default function MemberRequest(p: {
       }
       caption={{
         title: "Why you're getting this",
-        body: `A teammate in ${p.organization} asked you through their agent. Nothing is shared until you answer.`,
+        body: `A teammate in ${p.organization} asked you through their agent. Nothing of yours is shared until you answer or hand it to your agent.`,
       }}
       to={p.email}
     >

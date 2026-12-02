@@ -44,6 +44,18 @@ pub const TEMPLATES: &[(&str, &[&str])] = &[
             "expires_in",
         ],
     ),
+    // The same for a held draft: never the draft, what it used or the question.
+    (
+        "member-request-held",
+        &[
+            "email",
+            "requester",
+            "agent",
+            "organization",
+            "url",
+            "expires_in",
+        ],
+    ),
 ];
 
 pub struct Email {
@@ -143,7 +155,33 @@ impl Email {
         env: &Envelope,
         request: Uuid,
     ) -> Result<(), HandlerError> {
+        self.request_email(tx, env, request, false).await
+    }
+
+    /// `member_request.held.v1` (for `member-request-notify`): tells the asked member their
+    /// operator's draft waits for them, while it still does; never the draft or the question.
+    pub async fn member_request_held(
+        &self,
+        tx: &mut Tx,
+        env: &Envelope,
+        request: Uuid,
+    ) -> Result<(), HandlerError> {
+        self.request_email(tx, env, request, true).await
+    }
+
+    async fn request_email(
+        &self,
+        tx: &mut Tx,
+        env: &Envelope,
+        request: Uuid,
+        held: bool,
+    ) -> Result<(), HandlerError> {
         let now = OffsetDateTime::now_utc();
+        let (name, kind) = if held {
+            ("member-request-held", EmailTemplate::MemberRequestHeld)
+        } else {
+            ("member-request", EmailTemplate::MemberRequest)
+        };
         let row: Option<RequestRow> = sqlx::query_as(
             "select r.target, m.email, req.name, g.name, p.expires_at, t.workos_org_id \
              from pending_items p \
@@ -153,10 +191,12 @@ impl Email {
              left join members req on req.tenant_id = p.tenant_id and req.id = p.requested_by \
              left join agents g on g.tenant_id = p.tenant_id and g.id = p.agent \
              where p.tenant_id = current_setting('mandate.tenant', true) and p.id = $1 \
-             and p.state in ('waiting', 'working') and p.expires_at > $2",
+             and p.state in ('waiting', 'working') and p.expires_at > $2 \
+             and (not $3 or (p.state = 'working' and r.draft is not null))",
         )
         .bind(request)
         .bind(now)
+        .bind(held)
         .fetch_optional(&mut **tx)
         .await
         .map_err(StoreError::from)?;
@@ -190,7 +230,7 @@ impl Email {
         let expires = expires_in(expires_at - now);
         let template = self
             .templates
-            .get("member-request")
+            .get(name)
             .ok_or_else(|| retry("member-request template not loaded"))?;
         let filled = template
             .fill(&[
@@ -211,11 +251,10 @@ impl Email {
                 ("tenant", env.tenant.as_str().to_owned()),
                 ("member", target.as_str().to_owned()),
                 ("event", env.id.to_string()),
-                ("template", EmailTemplate::MemberRequest.as_str().to_owned()),
+                ("template", kind.as_str().to_owned()),
             ],
         };
-        self.send_once(env, &target, EmailTemplate::MemberRequest, &mail)
-            .await
+        self.send_once(env, &target, kind, &mail).await
     }
 
     async fn approval_requested(

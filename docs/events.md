@@ -83,7 +83,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `member.signed_in.v1` | `member`, `method` | every new session (`api::auth`) | `posthog` |
 | `organization.chosen.v1` | `member` | the organization picker (`api::auth`) | `posthog` |
 | `setting.changed.v1` | `by`, `setting`, + optional `space`, `kind`, `agent` | turning two-step on (`api::auth`); `settings` (`PUT`, `DELETE /v1/settings/...`) | `posthog` |
-| `email.sent.v1` | `member`, `template`, `cause` | the `email` subscriber (and `member-request-notify` through it, `template` `member_request`), once SES accepts an email (`cause` is the event that asked for it) | `posthog` |
+| `email.sent.v1` | `member`, `template`, `cause` | the `email` subscriber (and `member-request-notify` through it, `template` `member_request` or `member_request_held`), once SES accepts an email (`cause` is the event that asked for it) | `posthog` |
 | `email.bounced.v1` | `member`, `template` | the SES feedback reader, on a permanent bounce | `posthog` |
 | `email.complained.v1` | `member`, `template` | the SES feedback reader, on a complaint | `posthog` |
 | `invite.sent.v1` | `invitation`, `role`, `actor` | `api::invites` (send), once WorkOS has the invitation | `posthog` |
@@ -117,7 +117,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `member_request.created.v1` | `request`, `agent`, `from`, `to`, `hop` | `tools::ask_member` | `member-request-notify`, `posthog` |
 | `member_request.delegated.v1` | `request`, `by` | `api::requests` (delegate) | `member-request-notify`, `posthog` |
 | `member_request.answered.v1` | `request`, `by`, `via`, `audience`, `path` (`auto`, `send`, `edit`, `self`; absent before ORY-212) | `api::requests` (answer), `tools::ask_member` (`member_request.answer`, when its draft used nothing private) | `agent-resume`, `member-request-notify`, `posthog` |
-| `member_request.held.v1` | `request`, `by` | `tools::ask_member` (`member_request.answer`, when its draft used something private or unknown; ORY-212) | none yet (`posthog` maps it) |
+| `member_request.held.v1` | `request`, `by` | `tools::ask_member` (`member_request.answer`, when its draft used something private or unknown; ORY-212) | `member-request-notify`, `posthog` |
 | `member_request.declined.v1` | `request`, `by` | `api::requests` (decline) | `agent-resume`, `member-request-notify`, `posthog` |
 | `member_request.expired.v1` | `request` | the pending sweep (`pending::sweep`) | `agent-resume`, `member-request-notify`, `posthog` |
 | `member_request.cancelled.v1` | `request`, `actor` | `tools::pending` (cancel), `api::requests`, directory sync (member removed) | `member-request-notify`, `posthog` |

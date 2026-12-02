@@ -63,7 +63,10 @@ test("the approval email never says what the agent wants to do", () => {
   assert.ok(!manifest["approval-requested"].placeholders.includes("tool"));
 });
 
-test("the member-request email never carries the question", () => {
-  const { placeholders } = manifest["member-request"];
-  for (const p of ["question", "answer", "text"]) assert.ok(!placeholders.includes(p), p);
+test("the member-request emails never carry the question, the draft or what it used", () => {
+  for (const name of ["member-request", "member-request-held"]) {
+    const { placeholders } = manifest[name];
+    for (const p of ["question", "answer", "text", "draft", "sources"])
+      assert.ok(!placeholders.includes(p), `${name}: ${p}`);
+  }
 });

@@ -802,7 +802,7 @@ run "each_consumer_has_a_fifo_queue_with_a_dead_letter_queue" {
       "memory.written.v1", "memory.removed.v1", "schedule.created.v1", "schedule.updated.v1",
       "schedule.removed.v1", "schedule.fired.v1", "member_request.created.v1", "member_request.delegated.v1",
       "member_request.answered.v1", "member_request.declined.v1", "member_request.expired.v1",
-      "member_request.cancelled.v1", "tool_task.created.v1", "tool_task.completed.v1",
+      "member_request.cancelled.v1", "member_request.held.v1", "tool_task.created.v1", "tool_task.completed.v1",
       "tool_app.enabled.v1", "tool_app.updated.v1", "tool_app.disabled.v1",
       "tool_connection.created.v1", "tool_connection.removed.v1", "directory.pick_confirmed.v1",
       "tool_trigger.created.v1", "tool_trigger.removed.v1", "tool_trigger.fired.v1", "tool.called.v1", "tool.failed.v1",
@@ -1931,8 +1931,9 @@ run "member_requests_are_always_wired" {
 
   assert {
     condition = jsondecode(awscc_eventsv2_subscriber.consumer["member-request-notify"].filter_configuration.filters[0].pattern) == { "aws:DetailType" = [
-      "member_request.created.v1", "member_request.delegated.v1", "member_request.answered.v1",
-      "member_request.declined.v1", "member_request.expired.v1", "member_request.cancelled.v1",
+      "member_request.created.v1", "member_request.delegated.v1", "member_request.held.v1",
+      "member_request.answered.v1", "member_request.declined.v1", "member_request.expired.v1",
+      "member_request.cancelled.v1",
     ] } && awscc_eventsv2_subscriber.consumer["member-request-notify"].filter_configuration.filters[0].scope == "SYSTEM_METADATA"
     error_message = "member-request-notify takes every member_request type of docs/tools.md 9, matched on the trusted detail type"
   }
