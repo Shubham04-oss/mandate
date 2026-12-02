@@ -295,6 +295,7 @@ async fn settle(
         AgentId::parse(&agent).map_err(StoreError::from)?,
         ToolId::parse(&tool).map_err(StoreError::from)?,
     );
+    let mut stale = None;
     let granted = if confirm {
         let kind = match kind.as_str() {
             "agent" => Kind::Agent,
@@ -311,21 +312,24 @@ async fn settle(
         };
         match grants::make(&mut tx, s, me, &grant, now).await {
             Ok(g) => Some(g),
+            // Settled as declined, or the open-suggestion index would return this stale one forever.
             Err(GrantError::Exists) => {
-                return Err(ApiError::conflict(
-                    "This agent already has a grant for this tool.",
-                ));
+                stale = Some(
+                    "This agent already has a grant for this tool, so the suggestion was set aside.",
+                );
+                None
             }
             // The agent was paused or removed, or the tool is no longer served.
             Err(GrantError::Invalid) => {
-                return Err(ApiError::conflict("This grant can no longer be made."));
+                stale = Some("This grant can no longer be made, so the suggestion was set aside.");
+                None
             }
             Err(GrantError::Store(e)) => return Err(e.into()),
         }
     } else {
         None
     };
-    let (next, decision) = if confirm {
+    let (next, decision) = if granted.is_some() {
         ("confirmed", "standing_confirmed")
     } else {
         ("declined", "standing_declined")
@@ -357,5 +361,8 @@ async fn settle(
     events::publish(&mut tx, event).await?;
     let v = view_one(&mut tx, id).await?;
     tx.commit().await.map_err(StoreError::from)?;
-    Ok(Json(v))
+    match stale {
+        Some(why) => Err(ApiError::conflict(why)),
+        None => Ok(Json(v)),
+    }
 }

@@ -473,14 +473,14 @@ async fn only_org_admins_settle_a_suggestion_and_other_tenants_never_see_it() {
 
 #[tokio::test]
 #[ignore]
-async fn a_grant_that_already_exists_or_can_no_longer_be_made_is_not_confirmed() {
+async fn a_grant_that_already_exists_or_can_no_longer_be_made_is_set_aside() {
     let s = app_store().await;
     let app = app(s.clone());
     let t = org(&s).await;
     let a = ask(&s, &t, "eng-bot", "ann", json!({})).await;
     let (_, v) = suggest(&app, &t, "cy", a).await;
     let id = v["id"].as_str().unwrap().to_owned();
-    // An admin already granted it by hand: confirming is a conflict, and the suggestion stays open.
+    // An admin already granted it by hand: confirming is a conflict, and the suggestion is declined.
     admin_exec(
         "insert into grants (tenant_id, principal_kind, principal_id, tool, standing, expires_at, granted_by) \
          values ($1, 'agent', 'eng-bot', 'web.submit_form', false, now() + interval '1 hour', 'eve')",
@@ -492,7 +492,18 @@ async fn a_grant_that_already_exists_or_can_no_longer_be_made_is_not_confirmed()
         StatusCode::CONFLICT
     );
     assert_eq!(grants(&t).await.len(), 1);
-    assert_eq!(inbox(&app, &t, "dee", "needs_you").await.len(), 1);
+    assert!(inbox(&app, &t, "dee", "needs_you").await.is_empty());
+    assert!(
+        audit(&t)
+            .await
+            .iter()
+            .any(|r| r.ends_with(":standing_declined"))
+    );
+    // Not stuck: the next "Always allow" makes a fresh suggestion.
+    let (_, v) = suggest(&app, &t, "cy", a).await;
+    let fresh = v["id"].as_str().unwrap().to_owned();
+    assert_ne!(fresh, id);
+    assert_eq!(v["state"], "open");
     // A removed bot can no longer be granted anything.
     admin_exec("delete from grants where tenant_id = $1", &[t.as_str()]).await;
     admin_exec(
@@ -501,10 +512,11 @@ async fn a_grant_that_already_exists_or_can_no_longer_be_made_is_not_confirmed()
     )
     .await;
     assert_eq!(
-        settle(&app, &t, "dee", &id, "confirm").await.0,
+        settle(&app, &t, "dee", &fresh, "confirm").await.0,
         StatusCode::CONFLICT
     );
     assert!(grants(&t).await.is_empty());
+    assert!(inbox(&app, &t, "dee", "needs_you").await.is_empty());
 }
 
 #[tokio::test]
