@@ -245,6 +245,16 @@ change. The `migrations` workflow fails a PR whose new or edited migration conta
 `RENAME` or `ALTER ... TYPE` (`scripts/lint-migrations.sh`); add the label
 `migration-destructive-ok` only for a contract step whose expand step is already live.
 
+**Indexes on busy tables** (`audit`, `approvals`: gate calls write them) are built with
+`create index concurrently`, so writes go on during the build (ORY-220, `0056`–`0059`). Postgres
+refuses that inside a transaction, and runs a string of several statements as one, so each such
+index is a migration of its own whose first line is `-- no-transaction` and whose only statement
+is the build. The build waits for transactions already open, so the migrate task takes at least
+as long as the longest of them. If it fails (or the task dies) part-way, Postgres can leave the
+index behind, invalid, and the next migrate fails with "already exists": as the migration role,
+run `drop index concurrently if exists <name>;`, then deploy again. Run one migrate at a time: a
+second one waiting for sqlx's lock deadlocks the build, and Postgres cancels one of them.
+
 ## 10. The web app
 
 The `dev` environment in `web/wrangler.jsonc` serves the app on `app.oryxa.in`. From the repository

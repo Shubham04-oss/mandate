@@ -9,15 +9,21 @@ use mandate::ids::{TeamId, TenantId};
 use mandate::store::Store;
 use mandate::{team_digest, teams};
 use serde_json::{Value, json};
-use time::OffsetDateTime;
-use time::macros::datetime;
+use std::sync::LazyLock;
+use time::macros::time;
+use time::{Date, Duration, OffsetDateTime};
 use uuid::Uuid;
 
-/// The run after the day: its digests are for 2026-11-14.
-const NOW: OffsetDateTime = datetime!(2026-11-15 03:00 UTC);
-const IN_DAY: OffsetDateTime = datetime!(2026-11-14 10:00 UTC);
-const DAY_BEFORE: OffsetDateTime = datetime!(2026-11-13 23:59:59 UTC);
-const DAY_AFTER: OffsetDateTime = datetime!(2026-11-15 00:00 UTC);
+/// Today's run, at 03:00 UTC: its digests are for yesterday (`DAY`), which the inbox still shows,
+/// since it picks digests by day. Fixed once, so a test that crosses midnight agrees with itself.
+static NOW: LazyLock<OffsetDateTime> =
+    LazyLock::new(|| OffsetDateTime::now_utc().replace_time(time!(03:00)));
+static DAY: LazyLock<Date> = LazyLock::new(|| NOW.date().previous_day().unwrap());
+static IN_DAY: LazyLock<OffsetDateTime> =
+    LazyLock::new(|| DAY.with_time(time!(10:00)).assume_utc());
+static DAY_BEFORE: LazyLock<OffsetDateTime> =
+    LazyLock::new(|| DAY.midnight().assume_utc() - Duration::seconds(1));
+static DAY_AFTER: LazyLock<OffsetDateTime> = LazyLock::new(|| NOW.date().midnight().assume_utc());
 
 /// Ann and Cy are on `eng` (with `eng-bot`), Cy also on `ops` (with `ops-bot`); Bob owns
 /// `bob-bot` and is on no team; Dee is an org admin on no team.
@@ -94,7 +100,7 @@ async fn requested(t: &TenantId, agent: &str, state: &str, at: OffsetDateTime) {
 
 async fn build(s: &Store, t: &TenantId) -> Vec<Uuid> {
     let mut tx = s.begin(t).await.unwrap();
-    let made = team_digest::build(&mut tx, NOW).await.unwrap();
+    let made = team_digest::build(&mut tx, *NOW).await.unwrap();
     tx.commit().await.unwrap();
     made
 }
@@ -129,29 +135,29 @@ async fn a_days_rows_give_each_team_its_counts() {
     let t = org(&s).await;
     // eng-bot: three calls run in the day, one either side of it; one refused, one withheld, and
     // an ask (counted as its approval, not as a call).
-    for at in [IN_DAY, IN_DAY, IN_DAY, DAY_BEFORE, DAY_AFTER] {
+    for at in [*IN_DAY, *IN_DAY, *IN_DAY, *DAY_BEFORE, *DAY_AFTER] {
         audited(&t, "eng-bot", "run", at).await;
     }
-    audited(&t, "eng-bot", "refuse", IN_DAY).await;
-    audited(&t, "eng-bot", "withheld", IN_DAY).await;
-    audited(&t, "eng-bot", "ask", IN_DAY).await;
+    audited(&t, "eng-bot", "refuse", *IN_DAY).await;
+    audited(&t, "eng-bot", "withheld", *IN_DAY).await;
+    audited(&t, "eng-bot", "ask", *IN_DAY).await;
     // Its asks: one approved, two denied, one expired in the day; one approved the day before,
     // one still open after it.
-    asked(&t, "eng-bot", Some(true), IN_DAY).await;
-    asked(&t, "eng-bot", Some(false), IN_DAY).await;
-    asked(&t, "eng-bot", Some(false), IN_DAY).await;
-    asked(&t, "eng-bot", None, IN_DAY).await;
-    asked(&t, "eng-bot", Some(true), DAY_BEFORE).await;
-    asked(&t, "eng-bot", None, DAY_AFTER).await;
+    asked(&t, "eng-bot", Some(true), *IN_DAY).await;
+    asked(&t, "eng-bot", Some(false), *IN_DAY).await;
+    asked(&t, "eng-bot", Some(false), *IN_DAY).await;
+    asked(&t, "eng-bot", None, *IN_DAY).await;
+    asked(&t, "eng-bot", Some(true), *DAY_BEFORE).await;
+    asked(&t, "eng-bot", None, *DAY_AFTER).await;
     // Its requests: one answered in the day, one declined, one still waiting.
-    requested(&t, "eng-bot", "answered", IN_DAY).await;
-    requested(&t, "eng-bot", "declined", IN_DAY).await;
-    requested(&t, "eng-bot", "waiting", IN_DAY).await;
+    requested(&t, "eng-bot", "answered", *IN_DAY).await;
+    requested(&t, "eng-bot", "declined", *IN_DAY).await;
+    requested(&t, "eng-bot", "waiting", *IN_DAY).await;
     // ops-bot ran once; Bob's own agent did plenty, which is no team's.
-    audited(&t, "ops-bot", "run", IN_DAY).await;
-    audited(&t, "bob-bot", "run", IN_DAY).await;
-    asked(&t, "bob-bot", Some(true), IN_DAY).await;
-    requested(&t, "bob-bot", "answered", IN_DAY).await;
+    audited(&t, "ops-bot", "run", *IN_DAY).await;
+    audited(&t, "bob-bot", "run", *IN_DAY).await;
+    asked(&t, "bob-bot", Some(true), *IN_DAY).await;
+    requested(&t, "bob-bot", "answered", *IN_DAY).await;
 
     let made = build(&s, &t).await;
     assert_eq!(made.len(), 2, "{made:?}");
@@ -168,7 +174,7 @@ async fn a_days_rows_give_each_team_its_counts() {
     assert_eq!(
         d["digest"],
         json!({
-            "day": "2026-11-14",
+            "day": DAY.to_string(),
             "calls_run": 3,
             "refused": 1,
             "withheld": 1,
@@ -180,8 +186,11 @@ async fn a_days_rows_give_each_team_its_counts() {
     );
     assert_eq!(
         d["summary"],
-        "2026-11-14: 3 calls run, 1 ask approved, 2 asks denied, 1 ask expired, \
-         1 request answered, 1 call refused, 1 message withheld"
+        format!(
+            "{}: 3 calls run, 1 ask approved, 2 asks denied, 1 ask expired, \
+             1 request answered, 1 call refused, 1 message withheld",
+            *DAY
+        )
     );
     let eng_digest = d["id"].as_str().unwrap().to_owned();
 
@@ -191,7 +200,7 @@ async fn a_days_rows_give_each_team_its_counts() {
     let ops = cy.iter().find(|d| d["team"]["id"] == "ops").unwrap();
     assert_eq!(ops["digest"]["calls_run"], 1);
     assert_eq!(ops["digest"]["asks_approved"], 0);
-    assert_eq!(ops["summary"], "2026-11-14: 1 call run");
+    assert_eq!(ops["summary"], format!("{}: 1 call run", *DAY));
     assert!(cy.iter().any(|d| d["id"] == eng_digest.as_str()));
 
     // One event per digest, ids only.
@@ -217,7 +226,7 @@ async fn only_the_teams_current_members_see_it() {
     let s = app_store().await;
     let app = app(s.clone());
     let t = org(&s).await;
-    audited(&t, "eng-bot", "run", IN_DAY).await;
+    audited(&t, "eng-bot", "run", *IN_DAY).await;
     assert_eq!(build(&s, &t).await.len(), 1);
     assert_eq!(digests(&app, &t, "ann").await.len(), 1);
 
@@ -262,7 +271,7 @@ async fn a_rerun_or_an_empty_day_makes_nothing() {
     let s = app_store().await;
     let app = app(s.clone());
     let t = org(&s).await;
-    audited(&t, "eng-bot", "run", IN_DAY).await;
+    audited(&t, "eng-bot", "run", *IN_DAY).await;
     assert_eq!(build(&s, &t).await.len(), 1);
     // A rerun of the same day makes nothing new.
     assert!(build(&s, &t).await.is_empty());
@@ -278,10 +287,108 @@ async fn a_rerun_or_an_empty_day_makes_nothing() {
 
     // A day with nothing (only activity outside it, or no team's) makes no digest.
     let quiet = org(&s).await;
-    audited(&quiet, "eng-bot", "run", DAY_BEFORE).await;
-    audited(&quiet, "bob-bot", "run", IN_DAY).await;
-    asked(&quiet, "eng-bot", None, DAY_AFTER).await;
+    audited(&quiet, "eng-bot", "run", *DAY_BEFORE).await;
+    audited(&quiet, "bob-bot", "run", *IN_DAY).await;
+    asked(&quiet, "eng-bot", None, *DAY_AFTER).await;
     assert!(build(&s, &quiet).await.is_empty());
     assert!(digests(&app, &quiet, "ann").await.is_empty());
     assert!(digest_events(&outbox(&s, &quiet).await).is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_bad_team_id_skips_that_team_only() {
+    let s = app_store().await;
+    let app = app(s.clone());
+    let t = org(&s).await;
+    // A team id `TeamId` refuses, as an older directory sync could have stored.
+    team_agent(&s, &t, "odd-bot", "Odd Team", &["ann"]).await;
+    audited(&t, "odd-bot", "run", *IN_DAY).await;
+    audited(&t, "eng-bot", "run", *IN_DAY).await;
+
+    // eng still gets its digest; the odd team gets none, and nothing is published for it.
+    let made = build(&s, &t).await;
+    assert_eq!(made.len(), 1, "{made:?}");
+    let ann = digests(&app, &t, "ann").await;
+    assert_eq!(ann.len(), 1, "{ann:?}");
+    assert_eq!(ann[0]["team"]["id"], "eng");
+    let events = digest_events(&outbox(&s, &t).await);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["team"], "eng");
+}
+
+/// `who`'s team digests in `tab`.
+async fn digests_in(app: &App, t: &TenantId, who: &str, tab: &str) -> Vec<Value> {
+    let (s, body) = call(
+        app,
+        "GET",
+        &format!("/v1/inbox?tab={tab}&type=team_digest"),
+        Some((t, who)),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    body["items"].as_array().unwrap().clone()
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_inbox_picks_digests_by_their_day() {
+    let s = app_store().await;
+    let app = app(s.clone());
+    let t = org(&s).await;
+    // Rows the run never makes, to pin the window to `day`: one for yesterday made long ago, and
+    // one for a day long past made now.
+    sqlx::query(
+        "insert into team_digests (tenant_id, team, day, calls_run, refused, withheld, \
+         asks_approved, asks_denied, asks_expired, requests_answered, created_at) values \
+         ($1, 'eng', current_date - 1, 1, 0, 0, 0, 0, 0, 0, now() - interval '20 days'), \
+         ($1, 'eng', current_date - 20, 2, 0, 0, 0, 0, 0, 0, now())",
+    )
+    .bind(t.as_str())
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    assert!(digests_in(&app, &t, "ann", "fyi").await.is_empty());
+    let done = digests_in(&app, &t, "ann", "done").await;
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert_eq!(done[0]["digest"]["calls_run"], 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_days_rows_are_indexed_by_time() {
+    app_store().await;
+    // Built concurrently (no-transaction migrations), so check each finished valid.
+    let rows: Vec<(String, String, bool)> = sqlx::query_as(
+        "select c.relname::text, pg_get_indexdef(i.indexrelid), i.indisvalid \
+         from pg_index i join pg_class c on c.oid = i.indexrelid \
+         where c.relname in ('audit_at', 'approvals_approved_at', 'approvals_denied_at', \
+           'approvals_expires_at') order by c.relname",
+    )
+    .fetch_all(&admin_pool().await)
+    .await
+    .unwrap();
+    let defs: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|(n, d, valid)| {
+            assert!(valid, "{n} is invalid");
+            (n.as_str(), d.split_once(" USING ").unwrap().1)
+        })
+        .collect();
+    assert_eq!(
+        defs,
+        [
+            (
+                "approvals_approved_at",
+                "btree (tenant_id, approved_at) WHERE (approved_at IS NOT NULL)"
+            ),
+            (
+                "approvals_denied_at",
+                "btree (tenant_id, denied_at) WHERE (denied_at IS NOT NULL)"
+            ),
+            ("approvals_expires_at", "btree (tenant_id, expires_at)"),
+            ("audit_at", "btree (tenant_id, at)"),
+        ]
+    );
 }

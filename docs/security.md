@@ -676,8 +676,10 @@ who a name means, never access: every call it leads to still goes through the ga
 - **Once per team and day.** The run claims the tenant's day in the transaction that writes its
   digests and publishes `team.digest_ready.v1` (digest and team ids only), and a digest is unique
   per team and day, so a rerun, a retry or a second core makes nothing new. A day with nothing
-  makes no digest. A failed run commits nothing and is tried again ten minutes later. A day is
-  built five minutes after it ends, so its last rows have committed.
+  makes no digest. A failed run commits nothing and is tried again ten minutes later; a team whose
+  stored id the core refuses is skipped (logged), not the whole tenant. A day is built five
+  minutes after it ends, so most of its last rows have committed: a row carries its
+  transaction's start time, so one still open then is missed.
 
 ## What a compromise of each part can do
 
