@@ -1,11 +1,13 @@
 //! Grants, managed by org admins: who may use which tool, until when. The gate reads them on
-//! every call, so a revoked or expired grant stops working at once.
+//! every call, so a revoked or expired grant stops working at once. Team admins only read their
+//! teams' and team bots' live grants.
 use crate::api::org::{is_admin, person, ts};
 use crate::api::session::Session;
 use crate::api::{ApiError, ApiState};
 use crate::events::{self, Event};
 use crate::ids::{AgentId, MemberId, TeamId, ToolId};
 use crate::store::{self, AuditEntry, StoreError, Tx};
+use crate::teams;
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
@@ -118,7 +120,7 @@ async fn audit(
     .await
 }
 
-/// Every route here is for org admins only, checked in the request's own transaction.
+/// Creating and revoking are for org admins only, checked in the request's own transaction.
 async fn admin_tx(s: &ApiState, session: &Session) -> Result<Tx, ApiError> {
     let mut tx = s.store.begin(&session.tenant).await?;
     if !is_admin(&mut tx, session).await? {
@@ -127,18 +129,37 @@ async fn admin_tx(s: &ApiState, session: &Session) -> Result<Tx, ApiError> {
     Ok(tx)
 }
 
-/// `GET /v1/grants`: every grant in the org, expired ones marked so.
+/// `GET /v1/grants`: for an org admin, every grant in the org, expired ones marked so. For a team
+/// admin (ORY-201), only the live grants to the teams they admin and to those teams' bots.
 async fn list(State(s): State<Arc<ApiState>>, session: Session) -> Result<Json<Value>, ApiError> {
-    let mut tx = admin_tx(&s, &session).await?;
+    let mut tx = s.store.begin(&session.tenant).await?;
+    let now = OffsetDateTime::now_utc();
     // ponytail: unpaged, capped at 1000; page it when an org has that many grants.
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{GRANT_SQL} order by r.principal_kind, r.principal_id, r.tool limit 1000"
-    )))
-    .fetch_all(&mut *tx)
-    .await
+    let rows = if is_admin(&mut tx, &session).await? {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "{GRANT_SQL} order by r.principal_kind, r.principal_id, r.tool limit 1000"
+        )))
+        .fetch_all(&mut *tx)
+        .await
+    } else {
+        let teams = teams::administered(&mut tx, &session.member).await?;
+        if teams.is_empty() {
+            return Err(ApiError::forbidden());
+        }
+        let teams: Vec<&str> = teams.iter().map(TeamId::as_str).collect();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "{GRANT_SQL} and r.expires_at > $2 and ((r.principal_kind = 'team' and r.principal_id = any($1)) \
+             or (r.principal_kind = 'agent' and r.principal_id in (select a.id from agents a \
+             where a.tenant_id = r.tenant_id and a.kind = 'team' and a.owner_team = any($1)))) \
+             order by r.principal_kind, r.principal_id, r.tool limit 1000"
+        )))
+        .bind(&teams)
+        .bind(now)
+        .fetch_all(&mut *tx)
+        .await
+    }
     .map_err(StoreError::from)?;
     tx.commit().await.map_err(StoreError::from)?;
-    let now = OffsetDateTime::now_utc();
     let items = rows
         .iter()
         .map(|r| view(r, now))

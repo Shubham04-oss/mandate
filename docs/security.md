@@ -127,6 +127,12 @@
   control or invisible characters. Each change writes an audit row (text by hash only) and publishes
   `agent.created.v1`, `agent.updated.v1` or `agent.disabled.v1` (ids and enums) in its transaction,
   within teams' limit of 60 changes a minute per person.
+- **Team admins see their bots' tools, read-only (ORY-201).** A team grant reaches the team's bots
+  at the gate, so `GET /v1/grants` gives a team admin (not an org admin) the live grants to the
+  teams they admin and to those teams' bots, in the same shape org admins get; members', personal
+  agents' and other teams' grants are left out. Who admins which team is read in the request's
+  transaction, so a demoted or removed team admin, like anyone who admins no team, gets 403.
+  Creating and revoking grants stay with org owners and admins (403 for anyone else).
 
 ## Removal
 
