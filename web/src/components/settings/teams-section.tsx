@@ -834,7 +834,7 @@ function TeamMemberRow({
 }
 
 /** A destructive change behind a confirm that says what goes with it. */
-function Confirm({
+export function Confirm({
 	open,
 	title,
 	action,

@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, getRouteApi, Link } from "@tanstack/react-router";
 import { ArchiveIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ChatList } from "#/components/agent/chat-list.tsx";
@@ -11,6 +11,8 @@ import { Input } from "#/components/ui/input.tsx";
 import { api } from "#/lib/api/index.ts";
 import { brand } from "#/lib/brand.ts";
 import { type ChatsSearch, readChatsSearch } from "#/lib/conversation.ts";
+
+const appRoute = getRouteApi("/_app");
 
 export const Route = createFileRoute("/_app/agent/chats")({
 	head: () => ({ meta: [{ title: `Your chats · ${brand.name}` }] }),
@@ -37,6 +39,7 @@ const headerLink =
 /** All your chats with your agent, pinned first then by day; the agent page shows only the latest few. */
 function Chats() {
 	const { conversations } = Route.useLoaderData();
+	const { agents } = appRoute.useLoaderData();
 	const { q, archived } = Route.useSearch();
 	const navigate = Route.useNavigate();
 	const [search, setSearch] = useState(q ?? "");
@@ -112,7 +115,12 @@ function Chats() {
 						className="h-10 pl-10"
 					/>
 				</div>
-				<ChatList conversations={conversations} archived={archived} query={q} />
+				<ChatList
+					conversations={conversations}
+					agents={agents}
+					archived={archived}
+					query={q}
+				/>
 			</section>
 		</div>
 	);

@@ -181,3 +181,23 @@ describe("archived chats", () => {
 		expect(host.textContent).toBe("No archived chats.");
 	});
 });
+
+describe("chats with a team's bot", () => {
+	const agents = [
+		{ id: "agt_ada", kind: "personal" as const },
+		{ id: "agt_ops", kind: "team" as const },
+	];
+
+	it("names the bot on its row, and nothing on a chat with your own agent", async () => {
+		await show({
+			conversations: [
+				{ ...refund, agent: { id: "agt_ops", name: "Ops bot" } },
+				{ ...launch, pinned: false, agent: { id: "agt_ada", name: "Atlas" } },
+			],
+			agents,
+		});
+		const [ops, yours] = [...host.querySelectorAll("li a")];
+		expect(ops.textContent).toContain("Ops bot");
+		expect(yours.textContent).not.toContain("Atlas");
+	});
+});
