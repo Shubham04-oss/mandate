@@ -1,12 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import { filterFeed, foldActivity } from "./activity.ts";
 import {
+	agentApprovals,
 	agentFeed,
 	agentStatus,
+	asksBot,
+	botMandates,
 	directoryAgent,
 	findAgent,
 	lastActive,
 	loadWeek,
+	managesBot,
 	offersRename,
 	ownerLine,
 	profileError,
@@ -19,7 +23,9 @@ import {
 	ApiError,
 	type Approval,
 	type Conversation,
+	type Grant,
 	type Person,
+	type Team,
 } from "./api/index.ts";
 
 const ada: Person = { id: "mem_ada", name: "Ada", email: null };
@@ -307,6 +313,12 @@ describe("readProfileSearch", () => {
 		expect(readProfileSearch({ tab: "settings" })).toEqual({
 			tab: "settings",
 		});
+		expect(readProfileSearch({ tab: "mandates" })).toEqual({
+			tab: "mandates",
+		});
+		expect(readProfileSearch({ tab: "approvals" })).toEqual({
+			tab: "approvals",
+		});
 		expect(readProfileSearch({ tab: "overview" })).toEqual({});
 		expect(readProfileSearch({ tab: "admin" })).toEqual({});
 		expect(readProfileSearch({})).toEqual({});
@@ -350,5 +362,88 @@ describe("findAgent", () => {
 			byId: async () => ({ status: "none" }),
 		});
 		await expect(missing).rejects.toMatchObject({ status: 404 });
+	});
+});
+
+describe("a paused bot", () => {
+	it("shows as paused, and one turned off any other way as disabled", () => {
+		expect(agentStatus({ ...ops, enabled: false, paused: true }, [], [])).toBe(
+			"paused",
+		);
+		expect(agentStatus({ ...ops, enabled: false }, [], [])).toBe("disabled");
+	});
+});
+
+describe("managesBot and asksBot", () => {
+	const team = (id: string, can_manage: boolean) =>
+		({ id, name: id, can_manage }) as Team;
+
+	it("offers a bot's controls only where the core says the viewer manages its team", () => {
+		expect(managesBot(ops, [team("team_eng", true)])).toBe(true);
+		expect(managesBot(ops, [team("team_eng", false)])).toBe(false);
+		expect(managesBot(ops, [team("team_ops", true)])).toBe(false);
+		expect(managesBot(ops, null)).toBe(false);
+		expect(managesBot(mine, [team("team_eng", true)])).toBe(false);
+	});
+
+	it("lets only the bot's team members ask it", () => {
+		expect(asksBot(ops, { teams: [{ id: "team_eng", name: "Eng" }] })).toBe(
+			true,
+		);
+		expect(asksBot(ops, { teams: [] })).toBe(false);
+		expect(asksBot(mine, { teams: [{ id: "team_eng", name: "Eng" }] })).toBe(
+			false,
+		);
+	});
+});
+
+describe("botMandates", () => {
+	const grant = (over: Partial<Grant>): Grant =>
+		({
+			id: "grt",
+			principal: { kind: "agent", id: "agt_ops" },
+			tool: "web.read_page",
+			standing: true,
+			state: "active",
+			expires_at: "2099-02-01T00:00:00Z",
+			...over,
+		}) as Grant;
+
+	it("puts exactly the agent's own /v1/grants on its three lines", () => {
+		const grants = [
+			grant({ id: "g1" }),
+			grant({ id: "g2", tool: "slack.reply", standing: false }),
+			grant({ id: "g3", tool: "web.submit_form", state: "expired" }),
+			// another bot's, and the team's: not this bot's own
+			grant({ id: "g4", principal: { kind: "agent", id: "agt_x" } }),
+			grant({ id: "g5", principal: { kind: "team", id: "team_eng" } }),
+		];
+		const m = botMandates(grants, ops);
+		expect(m.alone.flatMap((i) => i.ids)).toEqual(["g1"]);
+		expect(m.asks.flatMap((i) => i.ids)).toEqual(["g2"]);
+		expect(m.never.flatMap((i) => i.ids)).toEqual(["g3"]);
+		expect(m.alone[0].until).toBe("2099-02-01T00:00:00Z");
+	});
+});
+
+describe("agentApprovals", () => {
+	const ask = (id: string, agent: Agent, minutes: number) =>
+		({
+			id,
+			agent,
+			requested_at: new Date(Date.UTC(2026, 0, 1, 0, minutes)).toISOString(),
+		}) as Approval;
+
+	it("keeps the agent's asks once each, newest first", () => {
+		const list = agentApprovals(
+			[
+				ask("a1", ops, 1),
+				ask("a2", mine, 5),
+				ask("a3", ops, 9),
+				ask("a1", ops, 1),
+			],
+			"agt_ops",
+		);
+		expect(list.map((a) => a.id)).toEqual(["a3", "a1"]);
 	});
 });

@@ -7,12 +7,15 @@ import {
 	type Conversation,
 	type DirectoryNode,
 	type DirectoryResolution,
+	type Grant,
 	type Me,
 	type Page,
+	type Team,
 } from "#/lib/api/index.ts";
 import { nodeName } from "#/lib/directory.ts";
 import { errorText, fallback } from "#/lib/errors.ts";
 import { manages } from "#/lib/people.ts";
+import { type Mandates, mandatesFor } from "#/lib/team-space.ts";
 
 /**
  * What an agent's profile and the All agents page show. None of it is access control: the core
@@ -87,12 +90,18 @@ export function weekCounts(rows: FeedEntry[]): WeekCounts {
 export const lastActive = (items: Activity[], agentId: string) =>
 	items.find((a) => a.agent.id === agentId) ?? null;
 
-export type AgentStatus = "running" | "waiting" | "idle" | "disabled";
+export type AgentStatus =
+	| "running"
+	| "waiting"
+	| "idle"
+	| "paused"
+	| "disabled";
 
 export const statusLabel: Record<AgentStatus, string> = {
 	running: "Running",
 	waiting: "Waiting for approval",
 	idle: "Idle",
+	paused: "Paused",
 	disabled: "Disabled",
 };
 
@@ -107,7 +116,7 @@ export function agentStatus(
 	pending: Approval[],
 	chats: Conversation[],
 ): AgentStatus {
-	if (!agent.enabled) return "disabled";
+	if (!agent.enabled) return agent.paused ? "paused" : "disabled";
 	if (
 		pending.some((a) => a.agent.id === agent.id) ||
 		chats.some((c) => c.state === "waiting")
@@ -188,8 +197,57 @@ export function profileError(e: unknown, what: "agent" | "list"): string {
 	return errorText(e);
 }
 
+/** The team a bot belongs to, or null for any other agent. */
+export const botTeam = (agent: Agent): string | null =>
+	agent.kind === "team" && agent.owner ? agent.owner.id : null;
+
+/**
+ * Whether to offer a bot's Pause, Resume and description: the core's `can_manage` hint for its
+ * team (org owners and admins, and the team's admins). The core decides; a 403 hides them.
+ */
+export const managesBot = (agent: Agent, teams: Team[] | null) => {
+	const team = botTeam(agent);
+	return team !== null && !!teams?.some((t) => t.id === team && t.can_manage);
+};
+
+/**
+ * Whether Ask starts a chat with this bot: the core lets only its team's members speak to it
+ * (core/src/api/conversations.rs `usable`), and the viewer's teams say who they are.
+ */
+export const asksBot = (agent: Agent, me: Pick<Me, "teams">) => {
+	const team = botTeam(agent);
+	return team !== null && me.teams.some((t) => t.id === team);
+};
+
+/** A bot's own grants in the three plain lines; grants to its team reach it too, shown there. */
+export const botMandates = (
+	grants: Grant[],
+	agent: Pick<Agent, "id">,
+): Mandates => mandatesFor(grants, { kind: "agent", id: agent.id });
+
+/** This agent's asks among those loaded, each once, newest first. */
+export function agentApprovals(
+	approvals: Approval[],
+	agentId: string,
+): Approval[] {
+	const seen = new Set<string>();
+	return approvals
+		.filter((a) => {
+			if (a.agent.id !== agentId || seen.has(a.id)) return false;
+			seen.add(a.id);
+			return true;
+		})
+		.sort((a, b) => b.requested_at.localeCompare(a.requested_at));
+}
+
 /** A profile's tabs past the overview, kept in the address. */
-export const profileTabs = ["runs", "schedules", "settings"] as const;
+export const profileTabs = [
+	"runs",
+	"schedules",
+	"mandates",
+	"approvals",
+	"settings",
+] as const;
 export type ProfileTab = (typeof profileTabs)[number];
 export type ProfileSearch = { tab?: ProfileTab };
 

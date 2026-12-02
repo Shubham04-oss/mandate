@@ -8,14 +8,24 @@ import {
 	type RefreshCtx,
 } from "#/components/app/keep-on-refresh.ts";
 import { PageLoading } from "#/components/app/page-states.tsx";
-import { findAgent, loadWeek, readProfileSearch } from "#/lib/agent-profile.ts";
-import { ApiError, api, type Conversation } from "#/lib/api/index.ts";
+import {
+	agentApprovals,
+	botTeam,
+	findAgent,
+	loadWeek,
+	readProfileSearch,
+} from "#/lib/agent-profile.ts";
+import {
+	ApiError,
+	api,
+	type Conversation,
+	type Grant,
+	type Team,
+} from "#/lib/api/index.ts";
 import { brand } from "#/lib/brand.ts";
 
 const appRoute = getRouteApi("/_app");
 
-// ponytail: read-only but for a rename; Pause or Resume, Approvals and Mandates come with the
-// team-bot core work and team spaces (ORY-182).
 export const Route = createFileRoute("/_app/agents/$agentId")({
 	head: () => ({ meta: [{ title: `Agents · ${brand.name}` }] }),
 	staticData: { title: "Agents" },
@@ -43,7 +53,33 @@ export const Route = createFileRoute("/_app/agents/$agentId")({
 					(): Conversation[] => [],
 				),
 			]);
-			return { agent, week, schedules, chats };
+			const team = botTeam(agent);
+			// A bot's team settings, mandates and asks: each failure stays on its own tab.
+			const [teams, grants, approvals] = await Promise.all([
+				team
+					? api.org.teams().then(
+							(r) => r.items,
+							(): Team[] | null => null,
+						)
+					: null,
+				team
+					? api.grants.list().then(
+							(r): { items: Grant[] } | { error: unknown } => ({
+								items: r.items,
+							}),
+							(error: unknown) => ({ error }),
+						)
+					: null,
+				// ponytail: the newest page of each; an agent's older asks are on Needs you
+				Promise.all([
+					api.approvals.list("pending"),
+					api.approvals.list("decided"),
+				]).then(
+					([p, d]) => agentApprovals([...p.items, ...d.items], id),
+					() => null,
+				),
+			]);
+			return { agent, week, schedules, chats, teams, grants, approvals };
 		},
 	),
 	pendingComponent: PageLoading,
@@ -54,7 +90,8 @@ export const Route = createFileRoute("/_app/agents/$agentId")({
 });
 
 function Agent() {
-	const { agent, week, schedules, chats } = Route.useLoaderData();
+	const { agent, week, schedules, chats, teams, grants, approvals } =
+		Route.useLoaderData();
 	const { me, pending } = appRoute.useLoaderData();
 	const { tab } = Route.useSearch();
 	const navigate = Route.useNavigate();
@@ -65,6 +102,9 @@ function Agent() {
 			week={week}
 			schedules={schedules}
 			chats={chats}
+			teams={teams}
+			grants={grants}
+			approvals={approvals}
 			pending={pending}
 			me={me}
 			tab={tab}
