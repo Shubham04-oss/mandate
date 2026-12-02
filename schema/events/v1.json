@@ -719,6 +719,109 @@
       ]
     },
     {
+      "description": "A decider of `approval` asked for a standing grant to `agent` (ORY-210); it grants nothing.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "standing_suggestion.created.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "suggestion": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "approval": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "by": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "suggestion",
+            "approval",
+            "agent",
+            "by"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "An org admin confirmed it; `grant` was created in the same transaction.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "standing_suggestion.confirmed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "suggestion": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "grant": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "by": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "suggestion",
+            "grant",
+            "by"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "standing_suggestion.declined.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "suggestion": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "by": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "suggestion",
+            "by"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
       "description": "An admin enabled a Composio app (docs/tools.md 18.5).",
       "type": "object",
       "properties": {

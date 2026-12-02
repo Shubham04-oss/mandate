@@ -6,6 +6,7 @@ use crate::api::agents::{AGENT_COLS, AGENT_JOINS, display_name};
 use crate::api::approvals::{MAY_DECIDE, PENDING, State as ApprovalState, state_of};
 use crate::api::org::{PAGE, bounded, is_admin, person, ts};
 use crate::api::session::Session;
+use crate::api::standing;
 use crate::api::{ApiError, ApiState};
 use crate::ids::{MemberId, TeamId};
 use crate::pending::State as PendingState;
@@ -67,7 +68,7 @@ pub(crate) enum Kind {
     RunBlocked,
     RunFailed,
     GrantEnding,
-    /// Step D (ORY-185): reserved, nothing produces it yet.
+    /// "Always allow" asked for a standing grant (ORY-210).
     StandingSuggestion,
     /// An org admin opened one of the caller's chats as admin (ORY-213).
     AdminAccess,
@@ -128,6 +129,8 @@ struct Item {
     resolution: Option<Resolution>,
     /// The member who did it, when that is the news (an admin's access).
     by: Option<String>,
+    /// A standing suggestion's exact grant and evidence.
+    suggestion: Option<Value>,
 }
 
 impl Item {
@@ -224,6 +227,7 @@ async fn approvals(
             link: Some(format!("/approvals/{id}")),
             resolution,
             by: None,
+            suggestion: None,
         });
     }
     Ok(out)
@@ -279,6 +283,7 @@ async fn questions(
                 link: Some(link),
                 resolution,
                 by: None,
+                suggestion: None,
             });
         }
     }
@@ -348,6 +353,7 @@ async fn handoffs(
                 settled(state.as_str(), None, settled_at.or(Some(expires_at)))
             },
             by: None,
+            suggestion: None,
         });
     }
     Ok(out)
@@ -416,6 +422,7 @@ async fn failed_runs(
                     ),
                     resolution,
                     by: None,
+                    suggestion: None,
                 }
             },
         )
@@ -474,6 +481,7 @@ async fn grants_ending(
                     None
                 },
                 by: None,
+                suggestion: None,
             }
         })
         .collect())
@@ -523,9 +531,87 @@ async fn admin_accesses(
                     None
                 },
                 by: Some(admin),
+                suggestion: None,
             }
         })
         .collect())
+}
+
+/// Standing-grant suggestions: org admins, who confirm grants, decide open ones; the suggester
+/// waits on theirs, then sees how it went. Both under FYI, so the outcome reaches the suggester.
+// ponytail: a suggestion whose agent was since removed stays open until an admin declines it.
+async fn standing_suggestions(
+    tx: &mut Tx,
+    me: &MemberId,
+    admin: bool,
+    now: OffsetDateTime,
+) -> Result<Vec<Item>, StoreError> {
+    // Open first, so the limit keeps what still needs deciding over what was settled.
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "select {} from standing_suggestions x \
+         where x.tenant_id = current_setting('mandate.tenant', true) \
+         and ($1 or x.suggested_by = $2) and (x.state = 'open' or x.decided_at > $3 - $4::interval) \
+         order by x.state = 'open' desc, x.suggested_at desc, x.id desc limit $5",
+        standing::COLS
+    )))
+    .bind(admin)
+    .bind(me.as_str())
+    .bind(now)
+    .bind(pg_interval(DONE_FOR))
+    .bind(PER_SOURCE)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let id: Uuid = r.try_get("id")?;
+        let tool: String = r.try_get("tool")?;
+        let state: String = r.try_get("state")?;
+        let kind: String = r.try_get("principal_kind")?;
+        let principal: String = r.try_get("principal_id")?;
+        let mine = r.try_get::<String, _>("suggested_by")? == me.as_str();
+        let open = state == "open";
+        let tab = match (open, admin, mine) {
+            (true, true, _) => Tab::NeedsYou,
+            (_, _, true) => Tab::Fyi,
+            _ => Tab::Done,
+        };
+        let summary = if open && tab == Tab::NeedsYou {
+            let (n, m): (i32, i32) = (r.try_get("approved")?, r.try_get("asked")?);
+            let days: i32 = r.try_get("window_days")?;
+            format!("Always allow {tool}? Approved {n} of {m} times in {days} days")
+        } else if open {
+            format!("Waiting for an admin: always allow {tool}")
+        } else {
+            format!("Always allow {tool} {state}")
+        };
+        let resolution = if open {
+            None
+        } else {
+            let how = if state == "confirmed" {
+                "confirmed"
+            } else {
+                "declined"
+            };
+            settled(how, r.try_get("decided_by")?, r.try_get("decided_at")?)
+        };
+        out.push(Item {
+            kind: Kind::StandingSuggestion,
+            source: id.to_string(),
+            tab,
+            created_at: r.try_get("suggested_at")?,
+            expires_at: None,
+            agent: Some(r.try_get("agent")?),
+            team: (kind == "team").then_some(principal),
+            summary,
+            tool: Some(tool),
+            grant: r.try_get("granted")?,
+            link: Some("/?settings=tools".to_owned()),
+            resolution,
+            by: None,
+            suggestion: Some(standing::detail(r)?),
+        });
+    }
+    Ok(out)
 }
 
 /// A duration as a Postgres interval literal, for `$n::interval`.
@@ -547,6 +633,7 @@ async fn gather(
     items.extend(handoffs(tx, me, now).await?);
     items.extend(failed_runs(tx, me, now).await?);
     items.extend(grants_ending(tx, admin, now).await?);
+    items.extend(standing_suggestions(tx, me, admin, now).await?);
     items.extend(admin_accesses(tx, me, now).await?);
     sort(&mut items);
     Ok(items)
@@ -657,7 +744,7 @@ fn view(
         .and_then(|a| agents.get(a))
         .and_then(|a| a.owner.as_ref())
         .map(|o| json!({ "id": o["id"], "name": o["name"] }));
-    json!({
+    let mut v = json!({
         "id": i.id(),
         "type": i.kind.as_str(),
         "tab": i.tab.as_str(),
@@ -675,8 +762,15 @@ fn view(
             "by": r.by.as_deref().map(|m| named(m, members)),
             "at": r.at.map(ts),
         })),
-        "by": i.by.as_deref().map(|m| named(m, members)),
-    })
+    });
+    // Only on its own type, so every other item keeps its shape.
+    if let Some(x) = &i.suggestion {
+        v["suggestion"] = x.clone();
+    }
+    if let Some(b) = &i.by {
+        v["by"] = named(b, members);
+    }
+    v
 }
 
 #[derive(Deserialize)]
@@ -860,6 +954,7 @@ mod tests {
             link: None,
             resolution: None,
             by: None,
+            suggestion: None,
         }
     }
 

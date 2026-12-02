@@ -608,6 +608,30 @@ pub enum Event {
     GrantCreated { grant: Uuid },
     #[serde(rename = "grant.revoked.v1")]
     GrantRevoked { grant: Uuid },
+    /// A decider of `approval` asked for a standing grant to `agent` (ORY-210); it grants nothing.
+    #[serde(rename = "standing_suggestion.created.v1")]
+    StandingSuggestionCreated {
+        suggestion: Uuid,
+        approval: Uuid,
+        #[schemars(with = "String")]
+        agent: AgentId,
+        #[schemars(with = "String")]
+        by: MemberId,
+    },
+    /// An org admin confirmed it; `grant` was created in the same transaction.
+    #[serde(rename = "standing_suggestion.confirmed.v1")]
+    StandingSuggestionConfirmed {
+        suggestion: Uuid,
+        grant: Uuid,
+        #[schemars(with = "String")]
+        by: MemberId,
+    },
+    #[serde(rename = "standing_suggestion.declined.v1")]
+    StandingSuggestionDeclined {
+        suggestion: Uuid,
+        #[schemars(with = "String")]
+        by: MemberId,
+    },
     /// An admin enabled a Composio app (docs/tools.md 18.5).
     #[serde(rename = "tool_app.enabled.v1")]
     ToolAppEnabled {
@@ -1023,6 +1047,9 @@ impl Event {
             Event::ConversationAdminAccessed { .. } => "conversation.admin_accessed.v1",
             Event::GrantCreated { .. } => "grant.created.v1",
             Event::GrantRevoked { .. } => "grant.revoked.v1",
+            Event::StandingSuggestionCreated { .. } => "standing_suggestion.created.v1",
+            Event::StandingSuggestionConfirmed { .. } => "standing_suggestion.confirmed.v1",
+            Event::StandingSuggestionDeclined { .. } => "standing_suggestion.declined.v1",
             Event::ToolAppEnabled { .. } => "tool_app.enabled.v1",
             Event::ToolAppUpdated { .. } => "tool_app.updated.v1",
             Event::ToolAppDisabled { .. } => "tool_app.disabled.v1",
@@ -1262,6 +1289,21 @@ pub(crate) fn samples() -> Vec<Event> {
         },
         Event::GrantCreated { grant: u },
         Event::GrantRevoked { grant: u },
+        Event::StandingSuggestionCreated {
+            suggestion: u,
+            approval: u,
+            agent: AgentId::parse("a1").unwrap(),
+            by: m.clone(),
+        },
+        Event::StandingSuggestionConfirmed {
+            suggestion: u,
+            grant: u,
+            by: m.clone(),
+        },
+        Event::StandingSuggestionDeclined {
+            suggestion: u,
+            by: m.clone(),
+        },
         Event::ToolAppEnabled {
             app: App::parse("gmail").unwrap(),
             mode: Mode::Member,
@@ -1506,7 +1548,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 70, "add every new variant to samples()");
+        assert_eq!(all.len(), 73, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1610,6 +1652,8 @@ mod tests {
             // conversation.admin_accessed (ORY-213): the access and the chat's owner; never the reason.
             "access",
             "owner",
+            // Standing-grant suggestions (ORY-210): the suggestion's id.
+            "suggestion",
         ];
         fn walk(v: &Value) {
             match v {
