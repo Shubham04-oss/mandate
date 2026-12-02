@@ -76,6 +76,8 @@ grant update (state, eve_session, eve_cursor, updated_at, finished_at,
 grant select, insert on conversation_events, conversation_approvals, conversation_calls to :"role";
 -- A chat's owner shares it into a team and unshares it (ORY-208); a share is never rewritten.
 grant select, insert, delete on conversation_shares to :"role";
+-- An admin's access to a member's chat (ORY-213) is a record: never rewritten or deleted.
+grant select, insert on conversation_admin_access to :"role";
 
 -- Channels (RLS forced). Installations are created and disabled, never rewritten otherwise.
 grant select, insert on channel_installations to :"role";

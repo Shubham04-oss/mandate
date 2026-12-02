@@ -275,6 +275,17 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             };
             (name, Some(by.as_str()))
         }
+        Event::ConversationAdminAccessed {
+            conversation,
+            access,
+            by,
+            owner,
+        } => {
+            props.insert("conversation_id".into(), id(conversation));
+            props.insert("access_id".into(), id(access));
+            props.insert("owner_id".into(), owner.as_str().into());
+            ("conversation_admin_accessed", Some(by.as_str()))
+        }
         Event::GrantCreated { grant } => {
             props.insert("grant_id".into(), id(grant));
             ("grant_created", None)

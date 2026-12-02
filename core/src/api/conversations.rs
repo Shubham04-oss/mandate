@@ -1247,6 +1247,14 @@ pub(crate) const READER: &str = concat!(
        where s.tenant_id = c.tenant_id and s.conversation = c.id and tm.member_id = $2))"
 );
 
+/// An org owner or admin's unexpired "Access as admin" to the chat (ORY-213), read in the
+/// caller's transaction with their current role, so a demoted or removed admin reads nothing.
+/// Such a reader opens it and its steps, and writes nothing. Same `$1`, `$2` and `c` as above.
+const ADMIN_ACCESS: &str = "exists (select 1 from conversation_admin_access x \
+     join members m on m.tenant_id = x.tenant_id and m.id = x.admin and m.role in ('owner', 'admin') \
+     where x.tenant_id = c.tenant_id and x.conversation = c.id and x.admin = $2 \
+     and x.expires_at > now())";
+
 /// The caller's own conversation with an eve session: one eve never started or one that has
 /// finished is 409, not 404. `writes`: a message, which only a web conversation takes (a cancel
 /// stops a turn on any channel).
@@ -2594,11 +2602,11 @@ async fn read_events(
     Ok(Some((out, last)))
 }
 
-/// Whether `member` may read the conversation now (`READER`).
+/// Whether `member` may read the conversation now: `READER`, or under an admin's access.
 async fn readable(tx: &mut Tx, id: Uuid, member: &MemberId) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "select exists (select 1 from conversations c where c.tenant_id = current_setting('mandate.tenant', true) \
-         and c.id = $1 and {READER})"
+         and c.id = $1 and ({READER} or {ADMIN_ACCESS}))"
     )))
     .bind(id)
     .bind(member.as_str())

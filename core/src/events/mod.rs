@@ -594,6 +594,16 @@ pub enum Event {
         #[schemars(with = "String")]
         by: MemberId,
     },
+    /// An org owner or admin (`by`) opened `owner`'s chat read-only under `access` (ORY-213).
+    #[serde(rename = "conversation.admin_accessed.v1")]
+    ConversationAdminAccessed {
+        conversation: Uuid,
+        access: Uuid,
+        #[schemars(with = "String")]
+        by: MemberId,
+        #[schemars(with = "String")]
+        owner: MemberId,
+    },
     #[serde(rename = "grant.created.v1")]
     GrantCreated { grant: Uuid },
     #[serde(rename = "grant.revoked.v1")]
@@ -1034,6 +1044,7 @@ impl Event {
             Event::ConversationChanged { .. } => "conversation.changed.v1",
             Event::ConversationShared { .. } => "conversation.shared.v1",
             Event::ConversationUnshared { .. } => "conversation.unshared.v1",
+            Event::ConversationAdminAccessed { .. } => "conversation.admin_accessed.v1",
             Event::GrantCreated { .. } => "grant.created.v1",
             Event::GrantRevoked { .. } => "grant.revoked.v1",
             Event::StandingSuggestionCreated { .. } => "standing_suggestion.created.v1",
@@ -1232,6 +1243,12 @@ pub(crate) fn samples() -> Vec<Event> {
             conversation: u,
             team: TeamId::parse("eng").unwrap(),
             by: m.clone(),
+        },
+        Event::ConversationAdminAccessed {
+            conversation: u,
+            access: u,
+            by: m.clone(),
+            owner: MemberId::parse("m2").unwrap(),
         },
         Event::ChannelInstalled {
             installation: u,
@@ -1531,7 +1548,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 72, "add every new variant to samples()");
+        assert_eq!(all.len(), 73, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1632,6 +1649,9 @@ mod tests {
             "refusal",
             // conversation.changed (ORY-177): what changed, as an enum; never the title.
             "change",
+            // conversation.admin_accessed (ORY-213): the access and the chat's owner; never the reason.
+            "access",
+            "owner",
             // Standing-grant suggestions (ORY-210): the suggestion's id.
             "suggestion",
         ];

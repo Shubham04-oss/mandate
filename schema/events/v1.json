@@ -630,6 +630,45 @@
       ]
     },
     {
+      "description": "An org owner or admin (`by`) opened `owner`'s chat read-only under `access` (ORY-213).",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "conversation.admin_accessed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "conversation": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "access": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "by": {
+              "type": "string"
+            },
+            "owner": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "conversation",
+            "access",
+            "by",
+            "owner"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
       "type": "object",
       "properties": {
         "type": {

@@ -607,8 +607,33 @@ who a name means, never access: every call it leads to still goes through the ga
   quoting. An export carries at most 50,000 rows (`X-Mandate-Row-Cap`, `X-Mandate-Truncated`).
 - **Reading is audited.** Each read or export writes a row in its transaction (`audit.read` /
   `audit.export`, the reader in `member`, the fixed `admin-console` in `agent` so agent filters
-  skip it, the validated filter in `reason`). The `team` filter matches current membership. There is
-  no admin access to private chats here.
+  skip it, the validated filter in `reason`). The `team` filter matches current membership.
+
+## Admin access to a chat (ORY-213)
+
+- **Org owners and admins only, with a reason** (owner's decision, 2026-12-02).
+  `POST /v1/audit/access` with `{ conversation, reason }` reads the caller's role in the request's
+  transaction (403 for anyone else). The reason is one line of 1 to 200 characters, with no
+  control, bidi or zero-width characters (400 otherwise). Another org's chat, or none, is 404. The
+  admin's own chat is 409: they read it already. An org owner's chat is 403 to an admin; only
+  another owner may open it, so an admin can't read the person who can remove them.
+- **Read-only, for 30 minutes.** The access is a row in `conversation_admin_access` (forced RLS).
+  While it lasts, the read rule (`ADMIN_ACCESS` in `api/conversations.rs`, read in each request's
+  transaction) lets that admin open the chat and its event stream, nothing more. Sending, stopping,
+  continuing, renaming and sharing stay with the owner, the chat stays out of the admin's list, its
+  documents stay with their reader, and approval cards show by the approvals inbox's rule, so the
+  access lets no one decide anything. An open stream re-checks on every poll and ends when the
+  access expires.
+- **A demoted or removed admin reads nothing.** The rule joins `members` for the admin's current
+  role, so a demotion or removal ends every access they hold at once (the session re-check's lag
+  applies, as for every admin route). Promoted again before it expires, an access works again.
+- **Audited, published and told, in one transaction.** Each access writes an audit row (the admin
+  in `member`, the chat's agent in `agent`, `conversation.admin_access` / `conversation_admin_accessed`,
+  and the chat id, expiry and the admin's stated reason in `reason`), publishes
+  `conversation.admin_accessed.v1` (conversation, access, admin and owner ids; never the reason) and
+  stores the row that is the owner's inbox item: FYI while the access lasts, then done, naming the
+  admin, the chat and when. If any of it fails, none of it happens. Each access counts against
+  chats' limit of 60 changes a minute per person.
 
 ## What a compromise of each part can do
 
