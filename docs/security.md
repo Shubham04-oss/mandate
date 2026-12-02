@@ -547,6 +547,22 @@ who a name means, never access: every call it leads to still goes through the ga
   answers `confirm_recipient` and does not run. This guards against mistakes, not a compromised eve
   (which could confirm on its own); the gate decides the call either way.
 
+## Audit log (ORY-209)
+
+- **Org owners and admins only.** `GET /v1/audit`, `/v1/audit/{id}` and `/v1/audit.csv` read the
+  caller's role in the request's own transaction (RLS applies), so a demoted or removed admin gets
+  403 at once; another org's rows are never visible.
+- **Ids and stored fields only.** Rows carry ids, timestamps, the decision and its fixed reason;
+  never the arguments, their hash, message text or names. A row's approval shows who asked and
+  decided and when, never its arguments.
+- **Filters are validated, then bound.** Person, agent, team and tool are id types, the decision a
+  lowercase word, `from`/`to` RFC 3339; anything else is 400 and never reaches SQL.
+- **CSV is defused.** A cell starting with `= + - @`, tab or CR gets a leading `'`, then RFC 4180
+  quoting. An export carries at most 50,000 rows (`X-Mandate-Row-Cap`, `X-Mandate-Truncated`).
+- **Reading is audited.** Each read or export writes a row in its transaction (`audit.read` /
+  `audit.export`, the reader in `member` and `agent`, the validated filter in `reason`). There is
+  no admin access to private chats here.
+
 ## What a compromise of each part can do
 
 - **eve:** stall or confuse conversations; request tools the core will refuse; post guarded text
