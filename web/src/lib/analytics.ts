@@ -46,6 +46,7 @@ type Field = readonly string[] | "boolean" | "number";
 /** Every event the web app sends and what each may carry: closed lists, booleans and numbers only. */
 const events = {
 	message_sent: { length: lengthBuckets, first: "boolean" },
+	mention_picked: { kind: ["person", "bot"] },
 	conversation_stopped: {},
 	approval_shown: { can_decide: "boolean" },
 	approval_answered: { outcome: ["approved", "denied"], wait_ms: "number" },
