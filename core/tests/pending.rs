@@ -26,7 +26,7 @@ use mandate::events::consume::Outcome as Consumed;
 use mandate::events::email::{Email, TEMPLATES};
 use mandate::events::sign::{Keyring, Signer};
 use mandate::events::{Envelope, EventType, Source, consumer};
-use mandate::gate::{Outcome, authorize};
+use mandate::gate::{Outcome, authorize, authorize_tool};
 use mandate::guard::{Guard, GuardError, Screen, Verdict};
 use mandate::ids::{AgentId, MemberId, SpaceId, TenantId, ToolId};
 use mandate::mcp::AppState;
@@ -735,7 +735,8 @@ async fn only_the_target_answers_or_declines_and_the_first_settlement_wins() {
     assert_eq!(
         outbox(&t, "member_request.answered.v1").await,
         vec![
-            json!({ "request": id.to_string(), "by": "ana", "via": "direct", "audience": "asker" })
+            json!({ "request": id.to_string(), "by": "ana", "via": "direct",
+                     "audience": "asker", "path": "self" })
         ]
     );
     // Late transitions are told it is settled.
@@ -778,11 +779,12 @@ async fn a_done_request_keeps_its_answer_for_the_asker_and_the_asked_only() {
             (StatusCode::OK, Some("done")),
             "{m}"
         );
-        assert_eq!(
-            v["answer"],
-            json!({ "text": ANSWER, "audience": "asker", "by": "ana" }),
-            "{m}"
-        );
+        // How it was answered is Ana's alone (ORY-212).
+        let mut want = json!({ "text": ANSWER, "audience": "asker", "by": "ana" });
+        if m == "ana" {
+            want["path"] = json!("self");
+        }
+        assert_eq!(v["answer"], want, "{m}");
     }
     let (_, sent) = w.web(&t, "bo", "GET", "/v1/requests?box=sent", None).await;
     assert_eq!(sent["requests"][0]["answer"]["text"], ANSWER);
@@ -923,7 +925,8 @@ async fn the_web_lists_the_callers_open_items_and_where_to_take_over_a_handoff()
 
 #[tokio::test]
 #[ignore]
-async fn member_request_answer_always_asks_and_runs_only_in_its_drafting_conversation() {
+async fn member_request_answer_runs_only_in_its_drafting_conversation_and_goes_at_once_without_tools()
+ {
     let w = world().await;
     let t = tenant_named("t");
     seed(&w.store, &t).await;
@@ -968,43 +971,24 @@ async fn member_request_answer_always_asks_and_runs_only_in_its_drafting_convers
         (Some("ana"), Some(draft))
     );
 
-    // At the gate: External, so even a standing grant asks, and only Ana decides.
-    sqlx::query(
-        "insert into grants (tenant_id, principal_kind, principal_id, tool, standing, expires_at, granted_by) \
-         values ($1, 'agent', 'ana-op', 'member_request.answer', true, now() + interval '1 hour', 'admin')",
-    )
-    .bind(t.as_str())
-    .execute(&admin_pool().await)
-    .await
-    .unwrap();
+    // At the gate it runs unattended (ORY-212): the call itself decides to send or hold, and is
+    // not a source of its own answer.
     let ana = who(&t, "ana", Some(draft));
     let args = json!({ "request": id, "text": ANSWER });
-    let policy = Policy::load(std::path::Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../policies"
-    )))
-    .unwrap();
-    let tool = ToolId::parse("member_request.answer").unwrap();
-    let out = authorize(
+    let answer = w.tool("member_request.answer");
+    let out = authorize_tool(
         &w.store,
-        &policy,
+        &policy(),
         &ana,
-        &tool,
-        Effect::External,
+        answer.id(),
+        &answer.grant(),
+        answer.effect(&args),
         &args,
         OffsetDateTime::now_utc(),
     )
     .await;
-    let Outcome::Ask { approval } = out else {
-        panic!("expected an ask, got {out:?}");
-    };
-    let mut tx = w.store.begin(&t).await.unwrap();
-    let deciders =
-        mandate::api::approvals::decider_members(&mut tx, approval, OffsetDateTime::now_utc())
-            .await
-            .unwrap();
-    drop(tx);
-    assert_eq!(deciders, vec![MemberId::parse("ana").unwrap()]);
+    assert_eq!(out, Outcome::Run);
+    assert_eq!(sources_of(&t, id).await, Vec::<(String, String)>::new());
 
     // The tool itself: only Ana, only in that conversation.
     let elsewhere = who(&t, "ana", Some(Uuid::new_v4()));
@@ -1029,21 +1013,491 @@ async fn member_request_answer_always_asks_and_runs_only_in_its_drafting_convers
         refused(w.call("member_request.answer", &ana, injected).await),
         "screened_out"
     );
+    // No tools at all: it goes to Bo at once.
     let out = w
         .call("member_request.answer", &ana, args.clone())
         .await
         .unwrap();
-    assert_eq!(out["answered"], true);
+    assert_eq!(
+        (out["answered"].clone(), out["held"].clone()),
+        (json!(true), json!(false))
+    );
     assert_eq!(
         outbox(&t, "member_request.answered.v1").await,
         vec![
-            json!({ "request": id.to_string(), "by": "ana", "via": "operator", "audience": "asker" })
+            json!({ "request": id.to_string(), "by": "ana", "via": "operator",
+                     "audience": "asker", "path": "auto" })
         ]
     );
+    assert!(outbox(&t, "member_request.held.v1").await.is_empty());
+    assert_eq!(answer_audits(&t).await, vec!["answer_auto".to_owned()]);
     assert_eq!(
         refused(w.call("member_request.answer", &ana, args).await),
         "settled"
     );
+    // Ana is told in FYI, with the answer and what it used (nothing) on the request.
+    let (_, fyi) = w.web(&t, "ana", "GET", "/v1/inbox?tab=fyi", None).await;
+    let item = &fyi["items"][0];
+    assert_eq!(item["id"], format!("question:{id}"));
+    assert_eq!(item["summary"], "Your agent answered a teammate's question");
+    let (_, mine) = w
+        .web(&t, "ana", "GET", &format!("/v1/requests/{id}"), None)
+        .await;
+    assert_eq!(mine["answer"]["text"], ANSWER);
+    assert_eq!(mine["answer"]["path"], "auto");
+    assert_eq!(mine["sources"], json!([]));
+}
+
+fn policy() -> Policy {
+    Policy::load(std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../policies"
+    )))
+    .unwrap()
+}
+
+/// Every source recorded for `request`, as (tool, effect), in order.
+async fn sources_of(t: &TenantId, request: Uuid) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "select tool, effect from member_request_sources where tenant_id = $1 and request = $2 \
+         order by id",
+    )
+    .bind(t.as_str())
+    .bind(request)
+    .fetch_all(&admin_pool().await)
+    .await
+    .unwrap()
+}
+
+/// The answer-path audit rows in `t`, oldest first.
+async fn answer_audits(t: &TenantId) -> Vec<String> {
+    sqlx::query_scalar(
+        "select decision from audit where tenant_id = $1 and tool = 'member_request.answer' \
+         and decision like 'answer_%' order by id",
+    )
+    .bind(t.as_str())
+    .fetch_all(&admin_pool().await)
+    .await
+    .unwrap()
+}
+
+/// A live grant of `tool` to `agent`, standing so a write runs unattended.
+async fn grant(t: &TenantId, agent: &str, tool: &str) {
+    sqlx::query(
+        "insert into grants (tenant_id, principal_kind, principal_id, tool, standing, expires_at, \
+         granted_by) values ($1, 'agent', $2, $3, true, now() + interval '1 hour', 'admin')",
+    )
+    .bind(t.as_str())
+    .bind(agent)
+    .bind(tool)
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+}
+
+/// `who` calls `tool` through the gate with `effect`, as the MCP server does before running it.
+async fn gate(w: &World, who: &Assertion, tool: &str, effect: Effect) -> Outcome {
+    authorize(
+        &w.store,
+        &policy(),
+        who,
+        &ToolId::parse(tool).unwrap(),
+        effect,
+        &json!({}),
+        OffsetDateTime::now_utc(),
+    )
+    .await
+}
+
+const GMAIL: &str = "composio.gmail.gmail_fetch_emails";
+
+#[tokio::test]
+#[ignore]
+async fn an_answer_that_read_the_owners_gmail_is_held_even_when_the_asker_has_gmail_too() {
+    let w = world().await;
+    let t = tenant_named("t");
+    seed(&w.store, &t).await;
+    // Both have the same Gmail tool: the data Ana's agent reads is still Ana's.
+    for agent in ["ana-op", "bo-op"] {
+        grant(&t, agent, GMAIL).await;
+    }
+    let (id, draft) = delegate(&w, &t, "When is the launch?").await;
+    let ana = who(&t, "ana", Some(draft));
+    // A run in Ana's other chats is no source of this answer.
+    let other = web_conversation(&t, "ana").await;
+    assert_eq!(
+        gate(&w, &who(&t, "ana", Some(other)), GMAIL, Effect::Read).await,
+        Outcome::Run
+    );
+    assert!(sources_of(&t, id).await.is_empty());
+    assert_eq!(gate(&w, &ana, GMAIL, Effect::Read).await, Outcome::Run);
+    assert_eq!(
+        sources_of(&t, id).await,
+        vec![(GMAIL.to_owned(), "read".to_owned())]
+    );
+
+    let draft_text = "The launch is on the 14th, per the board email";
+    let args = json!({ "request": id, "text": draft_text });
+    let out = w
+        .call("member_request.answer", &ana, args.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        (out["answered"].clone(), out["held"].clone()),
+        (json!(false), json!(true))
+    );
+    // The agent learns only that it waits, never what it used.
+    assert!(!out.to_string().contains("gmail"), "{out}");
+    assert_eq!(state_of(&t, id).await, "working");
+    assert!(outbox(&t, "member_request.answered.v1").await.is_empty());
+    assert_eq!(
+        outbox(&t, "member_request.held.v1").await,
+        vec![json!({ "request": id.to_string(), "by": "ana" })]
+    );
+    assert_eq!(answer_audits(&t).await, vec!["answer_held".to_owned()]);
+    // One held draft: the operator cannot slip another past Ana.
+    let again = json!({ "request": id, "text": "Something else" });
+    assert_eq!(
+        refused(w.call("member_request.answer", &ana, again).await),
+        "held"
+    );
+
+    // Ana sees it in Needs you, and the question, draft and sources on the request.
+    let (_, needs) = w.web(&t, "ana", "GET", "/v1/inbox", None).await;
+    let item = needs["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == format!("question:{id}"))
+        .unwrap()
+        .clone();
+    assert_eq!(
+        item["summary"],
+        "Your agent drafted an answer for you to review"
+    );
+    assert_eq!(item["link"], format!("/requests/{id}"));
+    let (_, mine) = w
+        .web(&t, "ana", "GET", &format!("/v1/requests/{id}"), None)
+        .await;
+    assert_eq!(mine["question"], "When is the launch?");
+    assert_eq!(mine["draft"]["text"], draft_text);
+    assert_eq!(
+        mine["sources"],
+        json!([{ "tool": GMAIL, "effect": "read", "class": "private", "calls": 1 }])
+    );
+
+    // Bo sees none of it: no draft, no sources, no answer yet.
+    let (_, his) = w
+        .web(&t, "bo", "GET", &format!("/v1/requests/{id}"), None)
+        .await;
+    for key in ["draft", "sources", "answer"] {
+        assert!(his.get(key).is_none(), "{key}: {his}");
+    }
+    let got = w
+        .call("pending.get", &who(&t, "bo", None), json!({ "id": id }))
+        .await
+        .unwrap();
+    assert!(!got.to_string().contains(draft_text), "{got}");
+
+    // Ana sends it as drafted: only the answer text reaches Bo.
+    let path = format!("/v1/requests/{id}/answer");
+    let (s, _) = w
+        .web(&t, "ana", "POST", &path, Some(json!({ "action": "send" })))
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(
+        outbox(&t, "member_request.answered.v1").await,
+        vec![
+            json!({ "request": id.to_string(), "by": "ana", "via": "operator",
+                     "audience": "asker", "path": "send" })
+        ]
+    );
+    assert_eq!(
+        answer_audits(&t).await,
+        vec!["answer_held".to_owned(), "answer_send".to_owned()]
+    );
+    let (_, his) = w
+        .web(&t, "bo", "GET", &format!("/v1/requests/{id}"), None)
+        .await;
+    assert_eq!(
+        his["answer"],
+        json!({ "text": draft_text, "audience": "asker", "by": "ana" })
+    );
+    for key in ["draft", "sources"] {
+        assert!(his.get(key).is_none(), "{key}: {his}");
+    }
+    let (_, sent) = w.web(&t, "bo", "GET", "/v1/requests?box=sent", None).await;
+    assert!(!sent.to_string().contains(GMAIL), "{sent}");
+    let got = w
+        .call("pending.get", &who(&t, "bo", None), json!({ "id": id }))
+        .await
+        .unwrap();
+    assert_eq!(got["answer"], draft_text);
+    assert!(!got.to_string().contains(GMAIL), "{got}");
+    // The wake carries the answer, never what was used.
+    w.wake(&t, &["member_request.answered.v1"]).await;
+    for seen in w.eve.seen() {
+        assert!(!seen.body.to_string().contains(GMAIL), "{:?}", seen.body);
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_answer_using_only_public_web_reads_auto_sends_and_a_refused_private_call_holds_nothing()
+{
+    let w = world().await;
+    let t = tenant_named("t");
+    seed(&w.store, &t).await;
+    grant(&t, "ana-op", "web.search").await;
+    grant(&t, "ana-op", "web.read_page").await;
+    let (id, draft) = delegate(&w, &t, "What is the capital of France?").await;
+    let ana = who(&t, "ana", Some(draft));
+    assert_eq!(
+        gate(&w, &ana, "web.search", Effect::Read).await,
+        Outcome::Run
+    );
+    assert_eq!(
+        gate(&w, &ana, "web.read_page", Effect::Read).await,
+        Outcome::Run
+    );
+    // Ana's agent has no Gmail grant: refused, so it read nothing of hers.
+    assert!(matches!(
+        gate(&w, &ana, GMAIL, Effect::Read).await,
+        Outcome::Refuse { .. }
+    ));
+    let out = w
+        .call(
+            "member_request.answer",
+            &ana,
+            json!({ "request": id, "text": "Paris" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out["answered"], true, "{out}");
+    assert_eq!(
+        outbox(&t, "member_request.answered.v1").await[0]["path"],
+        "auto"
+    );
+    let (_, fyi) = w.web(&t, "ana", "GET", "/v1/inbox?tab=fyi", None).await;
+    assert!(
+        fyi["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == format!("question:{id}")),
+        "{fyi}"
+    );
+    let (_, mine) = w
+        .web(&t, "ana", "GET", &format!("/v1/requests/{id}"), None)
+        .await;
+    assert_eq!(
+        mine["sources"],
+        json!([
+            { "tool": "web.search", "effect": "read", "class": "public", "calls": 1 },
+            { "tool": "web.read_page", "effect": "read", "class": "public", "calls": 1 },
+        ])
+    );
+    let (_, his) = w
+        .web(&t, "bo", "GET", &format!("/v1/requests/{id}"), None)
+        .await;
+    assert_eq!(his["answer"]["text"], "Paris");
+    assert!(
+        his.get("sources").is_none() && his["answer"].get("path").is_none(),
+        "{his}"
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_message_typed_into_the_drafting_conversation_holds_the_draft() {
+    let w = world().await;
+    let t = tenant_named("t");
+    seed(&w.store, &t).await;
+    let (id, draft) = delegate(&w, &t, "What's the budget?").await;
+    // The core's note is a notice; what Ana types is a message the core cannot classify.
+    sqlx::query(
+        "insert into conversation_events (tenant_id, conversation, seq, kind, data) \
+         values ($1, $2, 99, 'message', $3)",
+    )
+    .bind(t.as_str())
+    .bind(draft)
+    .bind(json!({ "role": "user", "text": "It's 40k, but keep that to yourself", "member": "ana" }))
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    let out = w
+        .call(
+            "member_request.answer",
+            &who(&t, "ana", Some(draft)),
+            json!({ "request": id, "text": "Around 40k" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out["held"], true, "{out}");
+    let (_, mine) = w
+        .web(&t, "ana", "GET", &format!("/v1/requests/{id}"), None)
+        .await;
+    assert_eq!(
+        mine["sources"],
+        json!([{ "tool": "conversation.message", "effect": "read", "class": "unknown", "calls": 1 }])
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_unknown_tool_holds_the_draft_for_the_owner_to_edit_replace_or_decline() {
+    let w = world().await;
+    let t = tenant_named("t");
+    seed(&w.store, &t).await;
+    // A tool the classification has never heard of: fail closed.
+    grant(&t, "ana-op", "linear.read_issue").await;
+    let mut held = vec![];
+    for q in ["Is the deck ready?", "Who owns billing?", "Any blockers?"] {
+        let (id, draft) = delegate(&w, &t, q).await;
+        let ana = who(&t, "ana", Some(draft));
+        assert_eq!(
+            gate(&w, &ana, "linear.read_issue", Effect::Read).await,
+            Outcome::Run
+        );
+        let out = w
+            .call(
+                "member_request.answer",
+                &ana,
+                json!({ "request": id, "text": "From the tracker: SECRET-free notes" }),
+            )
+            .await;
+        // The guard blocks "SECRET": nothing is held, and the operator may draft again.
+        assert_eq!(refused(out), "screened_out");
+        let out = w
+            .call(
+                "member_request.answer",
+                &ana,
+                json!({ "request": id, "text": "From the tracker: yes", "audience": "thread" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out["held"], true);
+        held.push(id);
+    }
+    let (_, v) = w
+        .web(&t, "ana", "GET", &format!("/v1/requests/{}", held[0]), None)
+        .await;
+    assert_eq!(v["sources"][0]["class"], "unknown");
+    let answer = |id: Uuid| format!("/v1/requests/{id}/answer");
+
+    // Only Ana acts on it; a malformed action stores nothing.
+    for m in ["bo", "cy"] {
+        let (s, _) = w
+            .web(
+                &t,
+                m,
+                "POST",
+                &answer(held[0]),
+                Some(json!({ "action": "send" })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{m}");
+    }
+    let (s, _) = w
+        .web(
+            &t,
+            "ana",
+            "POST",
+            &answer(held[0]),
+            Some(json!({ "action": "send", "text": "Other words" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    // An edit is screened like any answer.
+    let (s, _) = w
+        .web(
+            &t,
+            "ana",
+            "POST",
+            &answer(held[0]),
+            Some(json!({ "action": "edit", "text": "The SECRET is out" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let (s, _) = w
+        .web(
+            &t,
+            "ana",
+            "POST",
+            &answer(held[0]),
+            Some(json!({ "action": "edit", "text": "Yes, on Friday" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = w
+        .web(
+            &t,
+            "ana",
+            "POST",
+            &answer(held[1]),
+            Some(json!({ "action": "self", "text": "Ask Cy", "audience": "asker" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = w
+        .web(
+            &t,
+            "ana",
+            "POST",
+            &answer(held[2]),
+            Some(json!({ "action": "decline" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(state_of(&t, held[2]).await, "declined");
+    // The edit keeps the draft's audience unless Ana chose one.
+    assert_eq!(
+        outbox(&t, "member_request.answered.v1").await,
+        vec![
+            json!({ "request": held[0].to_string(), "by": "ana", "via": "direct",
+                    "audience": "thread", "path": "edit" }),
+            json!({ "request": held[1].to_string(), "by": "ana", "via": "direct",
+                    "audience": "asker", "path": "self" }),
+        ]
+    );
+    assert_eq!(
+        answer_audits(&t).await,
+        [
+            "answer_held",
+            "answer_held",
+            "answer_held",
+            "answer_edit",
+            "answer_self",
+            "answer_declined"
+        ]
+    );
+    let (_, his) = w
+        .web(&t, "bo", "GET", &format!("/v1/requests/{}", held[0]), None)
+        .await;
+    assert_eq!(his["answer"]["text"], "Yes, on Friday");
+    // Settled: a late send is refused, and there is no draft on a request never held.
+    let (s, _) = w
+        .web(
+            &t,
+            "ana",
+            "POST",
+            &answer(held[0]),
+            Some(json!({ "action": "send" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let plain = w.asked(&who(&t, "bo", None), "ana", "Lunch?").await;
+    let (s, v) = w
+        .web(
+            &t,
+            "ana",
+            "POST",
+            &answer(plain),
+            Some(json!({ "action": "send" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(state_of(&t, plain).await, "waiting");
 }
 
 /// The drafting conversation's state and eve session (`''` until eve has its note).

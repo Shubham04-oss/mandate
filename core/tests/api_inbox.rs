@@ -5,7 +5,7 @@ use api_support::*;
 use common::{admin_pool, app_store};
 use http::StatusCode;
 use mandate::api::approvals::{Decision, decide_approval};
-use mandate::events::{AnswerVia, Audience};
+use mandate::events::{AnswerPath, AnswerVia, Audience};
 use mandate::ids::{AgentId, TenantId};
 use mandate::pending::{self, requests};
 use mandate::store::Store;
@@ -287,9 +287,10 @@ async fn settled_items_move_to_done_with_who_settled_them() {
     let ann = member("ann");
     let a = requests::Answer {
         by: &ann,
-        text: "Yes",
-        audience: Audience::Asker,
+        text: Some("Yes"),
+        audience: Some(Audience::Asker),
         via: AnswerVia::Direct,
+        path: AnswerPath::Own,
     };
     requests::answer(&mut tx, q, &a).await.unwrap().unwrap();
     tx.commit().await.unwrap();

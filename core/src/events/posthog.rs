@@ -490,6 +490,7 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             by,
             via,
             audience,
+            path,
         } => {
             props.insert("request_id".into(), id(request));
             let via = match via {
@@ -502,7 +503,14 @@ fn capture(env: &Envelope, event: &Event) -> Value {
                 Audience::Thread => "thread",
             };
             props.insert("audience".into(), audience.into());
+            if let Some(path) = path {
+                props.insert("answer_path".into(), path.as_str().into());
+            }
             ("member_request_answered", Some(by.as_str()))
+        }
+        Event::MemberRequestHeld { request, by } => {
+            props.insert("request_id".into(), id(request));
+            ("member_request_held", Some(by.as_str()))
         }
         Event::MemberRequestExpired { request } => {
             props.insert("request_id".into(), id(request));
@@ -999,12 +1007,22 @@ pub(crate) mod tests {
             by: m.clone(),
             via: AnswerVia::Direct,
             audience: Audience::Asker,
+            path: Some(crate::events::AnswerPath::Own),
         };
         let c = capture(&env(&answered), &answered);
         assert_eq!(c["event"], "member_request_answered");
         assert_eq!(c["distinct_id"], "m1");
         assert_eq!(c["properties"]["answered_via"], "direct");
         assert_eq!(c["properties"]["audience"], "asker");
+        assert_eq!(c["properties"]["answer_path"], "self");
+
+        let held = Event::MemberRequestHeld {
+            request: Uuid::nil(),
+            by: m.clone(),
+        };
+        let c = capture(&env(&held), &held);
+        assert_eq!(c["event"], "member_request_held");
+        assert_eq!(c["distinct_id"], "m1");
 
         let fired = Event::ScheduleFired {
             schedule: Uuid::nil(),

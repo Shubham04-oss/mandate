@@ -109,7 +109,8 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `schedule.fired.v1` | `schedule`, `run` | `schedules::fire` (the fire reader) | `schedule-run`, `posthog` |
 | `member_request.created.v1` | `request`, `agent`, `from`, `to`, `hop` | `tools::ask_member` | `member-request-notify`, `posthog` |
 | `member_request.delegated.v1` | `request`, `by` | `api::requests` (delegate) | `member-request-notify`, `posthog` |
-| `member_request.answered.v1` | `request`, `by`, `via`, `audience` | `api::requests` (answer), `tools::ask_member` (`member_request.answer`) | `agent-resume`, `member-request-notify`, `posthog` |
+| `member_request.answered.v1` | `request`, `by`, `via`, `audience`, `path` (`auto`, `send`, `edit`, `self`; absent before ORY-212) | `api::requests` (answer), `tools::ask_member` (`member_request.answer`, when its draft used nothing private) | `agent-resume`, `member-request-notify`, `posthog` |
+| `member_request.held.v1` | `request`, `by` | `tools::ask_member` (`member_request.answer`, when its draft used something private or unknown; ORY-212) | none yet (`posthog` maps it) |
 | `member_request.declined.v1` | `request`, `by` | `api::requests` (decline) | `agent-resume`, `member-request-notify`, `posthog` |
 | `member_request.expired.v1` | `request` | the pending sweep (`pending::sweep`) | `agent-resume`, `member-request-notify`, `posthog` |
 | `member_request.cancelled.v1` | `request`, `actor` | `tools::pending` (cancel), `api::requests`, directory sync (member removed) | `member-request-notify`, `posthog` |
