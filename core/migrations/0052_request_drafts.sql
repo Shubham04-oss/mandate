@@ -12,6 +12,10 @@ alter table member_requests add column drafted_at timestamptz;
 alter table member_requests add column answer_path text
   check (answer_path in ('auto', 'send', 'edit', 'self'));
 
+-- Set when this release delegates, so it records sources from then on. A request delegated by the
+-- previous release (which records none) keeps false and its draft is held: fail closed.
+alter table member_requests add column sources_tracked boolean not null default false;
+
 -- What a drafting conversation ran, by tool and effect only: never arguments or results.
 create table member_request_sources (
   tenant_id text not null,

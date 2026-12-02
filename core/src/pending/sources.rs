@@ -14,6 +14,22 @@ const ANSWER_TOOL: &str = "member_request.answer";
 /// the core cannot classify (the core's own note is a notice, not a message).
 pub const TYPED: &str = "conversation.message";
 
+/// A tool the drafting conversation's own record shows ran but the gate never recorded: a call
+/// served by a release before this one (during a rolling deploy or a rollback).
+pub const UNRECORDED: &str = "conversation.tool";
+
+/// A request delegated by a release that recorded no sources: nothing says what its draft used.
+pub const UNTRACKED: &str = "request.untracked";
+
+/// Tool names whose runs can be safe; any other name in the conversation's record holds the draft.
+const SAFE_NAMES: &[&str] = &[
+    ANSWER_TOOL,
+    "web.search",
+    "web.read_page",
+    "directory.resolve",
+    "directory.expand",
+];
+
 /// Tools that act with the asked member's own access: their connected accounts (Composio and
 /// its skills), their memory, their browser sessions and their pending items.
 const PRIVATE: &[&str] = &[
@@ -119,15 +135,25 @@ pub async fn of(tx: &mut Tx, request: Uuid) -> Result<Vec<Source>, StoreError> {
     .bind(request)
     .fetch_all(&mut **tx)
     .await?;
-    let typed: i64 = sqlx::query_scalar(
-        "select count(*) from conversation_events e join member_requests r \
-           on r.tenant_id = e.tenant_id and r.delegated_conversation = e.conversation \
-         where e.tenant_id = current_setting('mandate.tenant', true) and r.id = $1 \
-         and e.kind = 'message' and e.data->>'role' = 'user'",
+    // Every release writes the conversation's record, so these hold a draft whose calls an
+    // older release served without recording them.
+    let (typed, unrecorded, tracked): (i64, i64, bool) = sqlx::query_as(
+        "select \
+           (select count(*) from conversation_events e \
+            where e.tenant_id = r.tenant_id and e.conversation = r.delegated_conversation \
+            and e.kind = 'message' and e.data->>'role' = 'user'), \
+           (select count(*) from conversation_events e \
+            where e.tenant_id = r.tenant_id and e.conversation = r.delegated_conversation \
+            and e.kind = 'tool' and not (coalesce(e.data->>'name', '') = any($2))), \
+           r.sources_tracked or r.delegated_conversation is null \
+         from member_requests r \
+         where r.tenant_id = current_setting('mandate.tenant', true) and r.id = $1",
     )
     .bind(request)
-    .fetch_one(&mut **tx)
-    .await?;
+    .bind(SAFE_NAMES)
+    .fetch_optional(&mut **tx)
+    .await?
+    .unwrap_or((0, 0, false));
     let mut out: Vec<Source> = rows
         .into_iter()
         .map(|(tool, effect, calls)| Source {
@@ -136,12 +162,18 @@ pub async fn of(tx: &mut Tx, request: Uuid) -> Result<Vec<Source>, StoreError> {
             calls,
         })
         .collect();
-    if typed > 0 {
-        out.push(Source {
-            tool: TYPED.to_owned(),
-            effect: "read".to_owned(),
-            calls: typed,
-        });
+    for (tool, calls) in [
+        (TYPED, typed),
+        (UNRECORDED, unrecorded),
+        (UNTRACKED, i64::from(!tracked)),
+    ] {
+        if calls > 0 {
+            out.push(Source {
+                tool: tool.to_owned(),
+                effect: "read".to_owned(),
+                calls,
+            });
+        }
     }
     Ok(out)
 }

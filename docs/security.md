@@ -415,7 +415,11 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   read allowlist) or an org-wide directory read, the answer goes to the asker at once (`auto`).
   Anything else, including the asked member's connected accounts even when the asker has the same
   app, their memory, browser sessions or pending items, and any tool the core does not know, holds
-  the draft for them (fail closed); the operator cannot draft again while it is held. The asked
+  the draft for them (fail closed); the operator cannot draft again while it is held. So does a
+  request a release before this one delegated (it recorded nothing), and any tool the drafting
+  conversation's own record shows outside the safe set (a call an older task served unrecorded
+  during a rolling deploy). A held draft is cleared once the request is answered, declined or
+  cancelled. The asked
   member then sends it, edits it, writes their own or declines (`POST /v1/requests/{id}/answer`).
   Only the answer text reaches the asker: the draft, what was used and how it was answered are
   shown to the asked member alone. Each path writes an audit row (`answer_auto`, `answer_held`,

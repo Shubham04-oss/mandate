@@ -360,10 +360,13 @@ async fn settle(
         // Only `Send` comes without text; anything else is the caller's mistake, refused.
         (_, None, _) => return Ok(Err(Refusal::NoDraft)),
     };
-    let audience = a
-        .audience
-        .or_else(|| parse_audience(r.draft_audience.as_deref()))
-        .unwrap_or(Audience::Asker);
+    // The held draft, sent or edited, keeps the audience it was drafted for; the target's own
+    // words go to the asker unless they say otherwise.
+    let drafted = match a.path {
+        AnswerPath::Send | AnswerPath::Edit => parse_audience(r.draft_audience.as_deref()),
+        _ => None,
+    };
+    let audience = a.audience.or(drafted).unwrap_or(Audience::Asker);
     if !transition(tx, r.id, State::Answered).await? {
         return Ok(Err(Refusal::Settled(State::Answered)));
     }
@@ -373,7 +376,7 @@ async fn settle(
     };
     sqlx::query(
         "update member_requests set answer = $2, answer_audience = $3, answered_by = $4, \
-         answered_via = $5, answer_path = $6 \
+         answered_via = $5, answer_path = $6, draft = null, draft_audience = null \
          where tenant_id = current_setting('mandate.tenant', true) and id = $1",
     )
     .bind(r.id)
@@ -465,6 +468,7 @@ pub async fn decline(
     if !transition(tx, id, State::Declined).await? {
         return Ok(Err(Refusal::Settled(State::Declined)));
     }
+    clear_draft(tx, id).await?;
     audit(tx, &r, by, "answer_declined", None).await?;
     let event = Event::MemberRequestDeclined {
         request: id,
@@ -496,10 +500,23 @@ pub async fn delegate(
     Ok(Ok(r))
 }
 
+/// Drops a held draft once the request is settled: it may carry the target's private data.
+/// ponytail: a request that expires keeps its draft until a sweep clears it; only the target sees it.
+async fn clear_draft(tx: &mut Tx, id: Uuid) -> Result<(), StoreError> {
+    sqlx::query(
+        "update member_requests set draft = null, draft_audience = null \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1 and draft is not null",
+    )
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// Names the conversation the core opened for the target's operator to draft in.
 pub async fn set_delegated(tx: &mut Tx, id: Uuid, conversation: Uuid) -> Result<(), StoreError> {
     sqlx::query(
-        "update member_requests set delegated_conversation = $2 \
+        "update member_requests set delegated_conversation = $2, sources_tracked = true \
          where tenant_id = current_setting('mandate.tenant', true) and id = $1",
     )
     .bind(id)
@@ -529,6 +546,7 @@ pub async fn cancel(
     if !state.is_open() || !transition(tx, id, State::Cancelled).await? {
         return Ok(Err(Refusal::Settled(state)));
     }
+    clear_draft(tx, id).await?;
     let actor = Actor::Member(by.clone());
     events::publish(tx, Event::MemberRequestCancelled { request: id, actor }).await?;
     Ok(Ok(true))

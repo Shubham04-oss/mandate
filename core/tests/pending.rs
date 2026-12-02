@@ -2,7 +2,7 @@
 //! (a superuser), run with `--ignored`. eve, the screen, the guard, Slack and SES are fakes.
 mod api_support;
 mod common;
-use api_support::{WEB, add_member, personal_agent, sign_in};
+use api_support::{WEB, add_member, admin_exec, personal_agent, sign_in};
 use async_trait::async_trait;
 use axum::Json;
 use axum::body::Body;
@@ -2490,4 +2490,121 @@ async fn pending_list_in_a_shared_space_shows_only_that_spaces_asks() {
         .await
         .unwrap();
     assert_eq!(ids(alone), vec![here.to_string(), dm.to_string()]);
+}
+
+async fn op_answer(w: &World, t: &TenantId, id: Uuid, draft: Uuid) -> Value {
+    w.call(
+        "member_request.answer",
+        &who(t, "ana", Some(draft)),
+        json!({ "request": id, "text": "Around 40k" }),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_draft_is_held_when_an_older_release_delegated_it_or_ran_a_call_unrecorded() {
+    let w = world().await;
+    let t = tenant_named("t");
+    seed(&w.store, &t).await;
+    // Delegated before this release: nothing says what the draft used.
+    let (id, draft) = delegate(&w, &t, "What's the budget?").await;
+    admin_exec(
+        "update member_requests set sources_tracked = false where tenant_id = $1",
+        &[t.as_str()],
+    )
+    .await;
+    assert_eq!(op_answer(&w, &t, id, draft).await["held"], true);
+    // An older task served a Gmail read the gate never recorded; the conversation's record shows it.
+    let (id, draft) = delegate(&w, &t, "Did the vendor reply?").await;
+    sqlx::query(
+        "insert into conversation_events (tenant_id, conversation, seq, kind, data) \
+         values ($1, $2, 99, 'tool', $3)",
+    )
+    .bind(t.as_str())
+    .bind(draft)
+    .bind(json!({ "name": "composio.gmail.gmail_fetch_emails", "status": "completed" }))
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    assert_eq!(op_answer(&w, &t, id, draft).await["held"], true);
+    let (_, mine) = w
+        .web(&t, "ana", "GET", &format!("/v1/requests/{id}"), None)
+        .await;
+    assert_eq!(mine["sources"][0]["tool"], "conversation.tool", "{mine}");
+    // A safe tool in the record holds nothing.
+    let (id, draft) = delegate(&w, &t, "Any news?").await;
+    sqlx::query(
+        "insert into conversation_events (tenant_id, conversation, seq, kind, data) \
+         values ($1, $2, 99, 'tool', $3)",
+    )
+    .bind(t.as_str())
+    .bind(draft)
+    .bind(json!({ "name": "web.search", "status": "completed" }))
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    assert_eq!(op_answer(&w, &t, id, draft).await["held"], false);
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_owners_own_words_go_to_the_asker_and_a_settled_draft_is_cleared() {
+    let w = world().await;
+    let t = tenant_named("t");
+    seed(&w.store, &t).await;
+    grant(&t, "ana-op", "linear.read_issue").await;
+    let mut held = vec![];
+    for q in ["Is the deck ready?", "Who owns billing?"] {
+        let (id, draft) = delegate(&w, &t, q).await;
+        let ana = who(&t, "ana", Some(draft));
+        assert_eq!(
+            gate(&w, &ana, "linear.read_issue", Effect::Read).await,
+            Outcome::Run
+        );
+        let out = w
+            .call(
+                "member_request.answer",
+                &ana,
+                json!({ "request": id, "text": "From the tracker: yes", "audience": "thread" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out["held"], true);
+        held.push(id);
+    }
+    let answer = |id: Uuid| format!("/v1/requests/{id}/answer");
+    // No audience given: Ana's own words go to the asker, not the thread the draft was for.
+    let (s, _) = w
+        .web(
+            &t,
+            "ana",
+            "POST",
+            &answer(held[0]),
+            Some(json!({ "action": "self", "text": "Ask Cy" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = w
+        .web(
+            &t,
+            "ana",
+            "POST",
+            &answer(held[1]),
+            Some(json!({ "action": "decline" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let rows: Vec<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        "select answer_audience, draft, draft_audience from member_requests \
+         where tenant_id = $1 and id = any($2) order by array_position($2, id)",
+    )
+    .bind(t.as_str())
+    .bind(&held)
+    .fetch_all(&admin_pool().await)
+    .await
+    .unwrap();
+    assert_eq!(rows[0], (Some("asker".into()), None, None));
+    assert_eq!(rows[1], (None, None, None));
 }
