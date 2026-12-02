@@ -16,12 +16,19 @@ pub async fn admin_pool() -> PgPool {
 /// production privileges apply.
 pub async fn app_store() -> Store {
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
-    Store::connect_for_migration(&url)
-        .await
-        .unwrap()
-        .migrate()
-        .await
-        .unwrap();
+    // Once per test binary: a second migrator waiting on sqlx's lock holds a snapshot that a
+    // concurrent index build (a `-- no-transaction` migration) waits for, and they deadlock.
+    static MIGRATED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+    MIGRATED
+        .get_or_init(|| async {
+            Store::connect_for_migration(&url)
+                .await
+                .unwrap()
+                .migrate()
+                .await
+                .unwrap();
+        })
+        .await;
     // The file is written for psql: drop its meta-commands and fill in the role name.
     let grants: String = include_str!("../../sql/app_role.sql")
         .lines()

@@ -12,7 +12,8 @@ use uuid::Uuid;
 
 /// How often the run looks for a day to build; the first look is at start.
 const EVERY: std::time::Duration = std::time::Duration::from_secs(600);
-/// A day is built only this long after it ends, so rows written in its last moments have committed.
+/// A day is built only this long after it ends, so most rows written in its last moments have
+/// committed: a row's time is its transaction's start, so one still open this long after is missed.
 const SETTLE: Duration = Duration::minutes(5);
 
 /// What a team's bots did in one day.
@@ -85,8 +86,9 @@ pub fn day_for(now: OffsetDateTime) -> Option<Date> {
         .previous_day()
 }
 
-/// Each team's counts for the day `[$2, $3)`, inserted as digest `$1` where any is non-zero. Only
-/// the team's own bots count, so no member's private agent or requests show to their teammates.
+/// Each team in `$4`'s counts for the day `[$2, $3)`, inserted as digest `$1` where any is
+/// non-zero. Only the team's own bots count, so no member's private agent or requests show to their
+/// teammates.
 fn insert_sql() -> String {
     format!(
         "with bots as ( \
@@ -125,7 +127,7 @@ fn insert_sql() -> String {
              coalesce(r.n, 0)::int as requests_answered \
            from teams t left join calls c on c.team = t.id left join asks k on k.team = t.id \
            left join answered r on r.team = t.id \
-           where t.tenant_id = current_setting('mandate.tenant', true)) \
+           where t.tenant_id = current_setting('mandate.tenant', true) and t.id = any($4)) \
          insert into team_digests (tenant_id, team, day, calls_run, refused, withheld, \
            asks_approved, asks_denied, asks_expired, requests_answered) \
          select current_setting('mandate.tenant'), team, $1, calls_run, refused, withheld, \
@@ -155,11 +157,29 @@ pub async fn build(tx: &mut Tx, now: OffsetDateTime) -> Result<Vec<Uuid>, StoreE
     if claimed.is_none() {
         return Ok(vec![]);
     }
+    // A team id `TeamId` refuses (as an older directory sync could have stored) skips that team,
+    // not the tenant's whole day.
+    let teams: Vec<String> = sqlx::query_scalar(
+        "select id from teams where tenant_id = current_setting('mandate.tenant', true)",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let teams: Vec<String> = teams
+        .into_iter()
+        .filter(|t| match TeamId::parse(t) {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::warn!(error = %e, "team digest skipped a team with a bad id");
+                false
+            }
+        })
+        .collect();
     let from = day.midnight().assume_utc();
     let made: Vec<(Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(insert_sql()))
         .bind(day)
         .bind(from)
         .bind(from + Duration::days(1))
+        .bind(&teams)
         .fetch_all(&mut **tx)
         .await?;
     let mut ids = Vec::with_capacity(made.len());
@@ -171,7 +191,8 @@ pub async fn build(tx: &mut Tx, now: OffsetDateTime) -> Result<Vec<Uuid>, StoreE
     Ok(ids)
 }
 
-/// The digests of the teams `member` is on now, made after `since`, newest first.
+/// The digests of the teams `member` is on now, from the day a run at `since` builds, newest
+/// first. Picked by `day`, so the unique `(tenant_id, team, day)` index serves it.
 pub async fn of_member(
     tx: &mut Tx,
     member: &MemberId,
@@ -191,16 +212,17 @@ pub async fn of_member(
         i32,
         i32,
     );
+    let first = day_for(since).unwrap_or(Date::MIN);
     let rows: Vec<Row> = sqlx::query_as(
         "select d.id, d.team, d.day, d.created_at, d.calls_run, d.asks_approved, \
          d.asks_denied, d.asks_expired, d.requests_answered, d.refused, d.withheld \
          from team_digests d join team_members m on m.tenant_id = d.tenant_id \
            and m.team_id = d.team and m.member_id = $1 \
-         where d.tenant_id = current_setting('mandate.tenant', true) and d.created_at > $2 \
+         where d.tenant_id = current_setting('mandate.tenant', true) and d.day >= $2 \
          order by d.created_at desc, d.id desc limit $3",
     )
     .bind(member.as_str())
-    .bind(since)
+    .bind(first)
     .bind(limit)
     .fetch_all(&mut **tx)
     .await?;
@@ -235,8 +257,8 @@ pub async fn sweep(store: &Store, now: OffsetDateTime) -> Result<usize, StoreErr
         .await?;
     drop(tx);
     let mut n = 0;
-    // ponytail: one claim per tenant per pass, then one scan of the tenant's audit rows for the
-    // day; index `audit` by time if tenants grow.
+    // ponytail: tenants are built one after another; each reads its day through the time indexes
+    // (`audit_at`, `approvals_*_at`), but a pass over many tenants is still serial.
     for t in tenants {
         let built = async {
             let tenant = TenantId::parse(&t)?;
