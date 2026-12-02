@@ -483,7 +483,7 @@ async fn audit(
         approval_id,
         approved_by,
     };
-    store::audit_as(tx, &e, who.space.as_ref(), row.run).await
+    store::audit_as(tx, &e, who.space.as_ref(), row.run, who.conversation).await
 }
 
 /// Decides one call of a tool granted only by `grants` rows (`GrantRule::Own`).

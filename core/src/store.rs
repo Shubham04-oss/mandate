@@ -722,21 +722,22 @@ pub async fn audit_in(
     e: &AuditEntry,
     space: Option<&SpaceId>,
 ) -> Result<(), StoreError> {
-    audit_as(tx, e, space, None).await
+    audit_as(tx, e, space, None, None).await
 }
 
 /// An audit row for a call of scheduled run `run` (`principal_kind = 'agent'`, `member` = its
-/// creator), or a member's call when `None` (tools.md 4.3).
+/// creator), or a member's call when `None` (tools.md 4.3), made in `conversation` (the turn's).
 pub async fn audit_as(
     tx: &mut Tx,
     e: &AuditEntry,
     space: Option<&SpaceId>,
     run: Option<Uuid>,
+    conversation: Option<Uuid>,
 ) -> Result<(), StoreError> {
     let kind = if run.is_some() { "agent" } else { "member" };
     sqlx::query(
-        "insert into audit (tenant_id, agent, member, tool, args_hash, decision, reason, approval_id, approved_by, space, principal_kind, run) \
-         values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+        "insert into audit (tenant_id, agent, member, tool, args_hash, decision, reason, approval_id, approved_by, space, principal_kind, run, conversation) \
+         values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     )
     .bind(e.agent.as_str())
     .bind(e.member.as_str())
@@ -749,6 +750,7 @@ pub async fn audit_as(
     .bind(space.map(SpaceId::as_str))
     .bind(kind)
     .bind(run)
+    .bind(conversation)
     .execute(&mut **tx)
     .await?;
     Ok(())

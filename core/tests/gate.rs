@@ -142,6 +142,48 @@ async fn read_under_grant_runs_and_is_audited() {
 
 #[tokio::test]
 #[ignore]
+async fn every_call_records_the_conversation_it_was_made_in() {
+    let s = app_store().await;
+    let t = tenant();
+    seed(&t, &["docs.read", "mail.send"], true).await;
+    let now = OffsetDateTime::now_utc();
+    let chat = Uuid::new_v4();
+    let in_chat = Assertion {
+        conversation: Some(chat),
+        ..who(&t)
+    };
+    let calls = [
+        ("docs.read", Effect::Read),
+        ("mail.send", Effect::External),
+        ("docs.other", Effect::Read),
+    ];
+    for w in [&in_chat, &who(&t)] {
+        for (tl, effect) in calls {
+            authorize(&s, &policy(), w, &tool(tl), effect, &json!({}), now).await;
+        }
+    }
+    let mut tx = s.begin(&t).await.unwrap();
+    let rows: Vec<(String, Option<Uuid>)> =
+        sqlx::query_as("select decision, conversation from audit order by id")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    let row = |d: &str, c| (d.to_owned(), c);
+    assert_eq!(
+        rows,
+        [
+            row("run", Some(chat)),
+            row("ask", Some(chat)),
+            row("refuse", Some(chat)),
+            row("run", None),
+            row("ask", None),
+            row("refuse", None),
+        ]
+    );
+}
+
+#[tokio::test]
+#[ignore]
 async fn external_asks_then_runs_once_after_approval() {
     let s = app_store().await;
     let t = tenant();

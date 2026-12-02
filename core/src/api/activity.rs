@@ -1,11 +1,14 @@
 //! The activity feed: what agents did, from the audit log. Members see their own agent and their
-//! teams' bots; org admins see everything.
+//! teams' bots; org admins see everything. A team's feed (`?team=`) shows its bots and the chats
+//! shared into it, to its members and org admins (ORY-219).
 use crate::api::agents::{AGENT_COLS, AGENT_JOINS, agent_view};
-use crate::api::conversations::PARTICIPANT;
+use crate::api::conversations::{PARTICIPANT, READER};
 use crate::api::org::{PAGE, bounded, is_admin, person, ts};
 use crate::api::session::Session;
+use crate::api::teams::team_id;
 use crate::api::{ApiError, ApiState};
 use crate::store::StoreError;
+use crate::teams;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::routing::get;
@@ -26,7 +29,13 @@ pub fn routes() -> axum::Router<Arc<ApiState>> {
 struct ListQuery {
     #[serde(default)]
     cursor: Option<String>,
+    #[serde(default)]
+    team: Option<String>,
 }
+
+// The conversation a row's call was made in: its own (ORY-219), else its approval's or its
+// scheduled run's. As text, since `approvals.conversation` is.
+const CONVERSATION: &str = "coalesce(u.conversation::text, a.conversation, sr.conversation::text)";
 
 fn item(r: &PgRow) -> Result<Value, sqlx::Error> {
     let agent: String = r.try_get("agent")?;
@@ -56,7 +65,11 @@ fn item(r: &PgRow) -> Result<Value, sqlx::Error> {
 
 /// `GET /v1/activity`: newest first; the cursor is the last audit id shown. An ask carries how its
 /// approval ended (`outcome`); an approval approved but never used still reads as approved. A row
-/// names its conversation (its approval's, or its scheduled run's) only for a participant in it.
+/// names its conversation only for a participant in it.
+///
+/// `?team=`: the team's bots' calls and every call in a chat shared into the team, nothing else of
+/// a member's own agent; for the team's members and org admins only (404 for anyone else), read in
+/// the request's transaction. A row names its conversation for anyone who may read it (`READER`).
 async fn list(
     State(s): State<Arc<ApiState>>,
     session: Session,
@@ -67,11 +80,31 @@ async fn list(
         .map(|c| c.parse::<u64>().ok().and_then(|c| i64::try_from(c).ok()))
         .map(|c| c.ok_or(ApiError::invalid_input()))
         .transpose()?;
+    let team = q.team.as_deref().map(team_id).transpose()?;
     let mut tx = s.store.begin(&session.tenant).await?;
     let admin = is_admin(&mut tx, &session).await?;
+    if let Some(team) = &team {
+        // Another org's team, a missing one and one the viewer may not see all read the same.
+        let exists: bool = sqlx::query_scalar(
+            "select exists (select 1 from teams \
+             where tenant_id = current_setting('mandate.tenant', true) and id = $1)",
+        )
+        .bind(team.as_str())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(StoreError::from)?;
+        let member = teams::role_in(&mut tx, team, &session.member)
+            .await?
+            .is_some();
+        if !exists || !(member || admin) {
+            return Err(ApiError::not_found());
+        }
+    }
+    let link = if team.is_some() { READER } else { PARTICIPANT };
     // Decisions and grant changes are audited too; the feed shows only what agents did.
     // ponytail: `approvals.conversation` is text, so the conversation is matched as text (no index
-    // on it); fine for one page of 50, revisit if a tenant's conversations grow large.
+    // on it, nor on `audit.conversation`); fine for one page of 50, revisit if a tenant's
+    // conversations or audit grow large.
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "select u.id, u.at, u.agent, u.member, u.tool, u.decision, u.reason, u.approval_id, u.approved_by, \
          m.name as m_name, m.email as m_email, ab.name as ab_name, ab.email as ab_email, {AGENT_COLS}, \
@@ -80,7 +113,7 @@ async fn list(
            when a.expires_at <= now() then 'expired' else 'pending' end end as outcome, \
          case when sr.trigger is not null then 'trigger' when sr.schedule is not null then 'schedule' end as started_by, \
          (select c.id::text from conversations c where c.tenant_id = u.tenant_id \
-           and c.id::text = coalesce(a.conversation, sr.conversation::text) and {PARTICIPANT}) as conversation \
+           and c.id::text = {CONVERSATION} and {link}) as conversation \
          from audit u \
          left join schedule_runs sr on sr.tenant_id = u.tenant_id and sr.id = u.run \
          left join agents g on g.tenant_id = u.tenant_id and g.id = u.agent {AGENT_JOINS} \
@@ -89,16 +122,21 @@ async fn list(
          left join approvals a on a.tenant_id = u.tenant_id and a.id = u.approval_id \
          where u.tenant_id = current_setting('mandate.tenant', true) \
          and u.decision in ('run', 'ask', 'refuse') \
-         and ($3 or g.owner_member = $2 or exists (select 1 from team_members tm \
-           where tm.tenant_id = u.tenant_id and tm.team_id = g.owner_team and tm.member_id = $2)) \
+         and (case when $4::text is null then ($3 or g.owner_member = $2 \
+           or exists (select 1 from team_members tm \
+             where tm.tenant_id = u.tenant_id and tm.team_id = g.owner_team and tm.member_id = $2)) \
+           else (g.owner_team = $4 or exists (select 1 from conversation_shares cs \
+             where cs.tenant_id = u.tenant_id and cs.team = $4 \
+             and cs.conversation::text = {CONVERSATION})) end) \
          and ($1::bigint is null or u.id < $1) \
          order by u.id desc limit {}",
         PAGE + 1
     )))
-    // $2 is the viewer, as `PARTICIPANT` expects.
+    // $2 is the viewer, as `PARTICIPANT` and `READER` expect.
     .bind(cursor)
     .bind(session.member.as_str())
     .bind(admin)
+    .bind(team.as_ref().map(|t| t.as_str()))
     .fetch_all(&mut *tx)
     .await
     .map_err(StoreError::from)?;
