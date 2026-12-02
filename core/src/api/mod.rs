@@ -3,6 +3,7 @@
 pub mod activity;
 pub mod agents;
 pub mod approvals;
+pub mod audit;
 pub mod auth;
 pub mod browser;
 pub mod conversations;
@@ -223,7 +224,12 @@ fn cors(web_origin: &str) -> CorsLayer {
             HeaderName::from_static("traceparent"),
             HeaderName::from_static("tracestate"),
         ])
-        .expose_headers([header::RETRY_AFTER])
+        // The audit CSV states its row cap and whether it hit it (ORY-209).
+        .expose_headers([
+            header::RETRY_AFTER,
+            HeaderName::from_static(audit::CAP_HEADER),
+            HeaderName::from_static(audit::TRUNCATED_HEADER),
+        ])
 }
 
 /// Every `/v1` route of the web API, with its CSRF, CORS and body-size layers. A path nothing
@@ -238,6 +244,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .merge(auth::routes(&state))
         .merge(approvals::routes())
         .merge(activity::routes())
+        .merge(audit::routes())
         .merge(agents::routes())
         .merge(grants::routes())
         .merge(inbox::routes())
