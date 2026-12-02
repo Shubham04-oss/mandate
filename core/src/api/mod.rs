@@ -19,6 +19,7 @@ pub mod requests;
 pub mod schedules;
 pub mod session;
 pub mod team_agents;
+pub mod team_memory;
 pub mod teams;
 pub mod tools;
 pub mod triggers;
@@ -247,6 +248,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .merge(directory::routes())
         .merge(teams::routes())
         .merge(team_agents::routes())
+        .merge(team_memory::instruction_routes())
         .merge(invites::routes())
         .merge(documents::routes());
     with_routes(routes, state).fallback_service(not_found)

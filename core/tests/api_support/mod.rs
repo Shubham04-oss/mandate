@@ -80,6 +80,13 @@ pub fn app_with_state(state: Arc<ApiState>) -> App {
     }
 }
 
+/// `app`, with `extra` merged behind the API's layers, as `main` merges the optional routes.
+pub fn app_with_routes(store: Store, extra: axum::Router<Arc<ApiState>>) -> App {
+    let state = state(store.clone());
+    let router = api::router(state.clone()).merge(api::with_routes(extra, state));
+    App { router, store }
+}
+
 /// `app`, with `auth` in place of WorkOS.
 pub fn app_with_auth(store: Store, auth: Arc<dyn AuthProvider>) -> App {
     let router = api::router(state_auth(store.clone(), false, auth));

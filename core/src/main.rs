@@ -830,7 +830,8 @@ fn web_api(
         api_state.clone(),
     ));
     if let Some(m) = memory {
-        web = web.merge(api::with_routes(api::memory::routes(m), api_state.clone()));
+        let routes = api::memory::routes(m.clone()).merge(api::team_memory::routes(m));
+        web = web.merge(api::with_routes(routes, api_state.clone()));
     }
     web = web.merge(api::with_routes(
         api::schedules::routes(),
