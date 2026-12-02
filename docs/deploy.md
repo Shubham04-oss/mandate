@@ -220,10 +220,11 @@ the older one goes green last, only the newest deploys. Set it to `false` (or de
 
 Run the workflow by hand: `gh workflow run deploy.yml --ref main`, then `gh run watch`. It builds
 and pushes the images (tagged with the commit), runs the migrate task (migrations, then
-`core/sql/app_role.sql`) and fails if it exits non-zero, then rolls the core and eve (eve only once
-`agents/` exists; eve's old task stops before the new one starts, see Upgrading eve), following
-each new ECS deployment until its rollout is `COMPLETED`; `FAILED`
-(the circuit breaker rolled it back) or 25 minutes without finishing fails the job.
+`core/sql/app_role.sql`) in a fresh AWS session (the deploy role's sessions last an hour) and
+fails if it exits non-zero or is still running after 40 minutes, then rolls the core and eve (eve
+only once `agents/` exists; eve's old task stops before the new one starts, see Upgrading eve),
+following each new ECS deployment until its rollout is `COMPLETED`; `FAILED` (the circuit breaker
+rolled it back) or 25 minutes without finishing fails the job.
 
 Each step takes the newest revision of the task definition and swaps in the new image, so after a
 `tofu apply` that changes a task definition, run the workflow again to roll it out. A rerun of the
@@ -253,7 +254,9 @@ is the build. The build waits for transactions already open, so the migrate task
 as long as the longest of them. If it fails (or the task dies) part-way, Postgres can leave the
 index behind, invalid, and the next migrate fails with "already exists": as the migration role,
 run `drop index concurrently if exists <name>;`, then deploy again. Run one migrate at a time: a
-second one waiting for sqlx's lock deadlocks the build, and Postgres cancels one of them.
+second one waiting for sqlx's lock deadlocks the build, and Postgres cancels one of them. So if
+a deploy fails with the migrate task still running (past 40 minutes), it is left running: wait
+until `aws ecs describe-tasks` shows it `STOPPED` before deploying again.
 
 ## 10. The web app
 
