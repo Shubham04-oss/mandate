@@ -2452,9 +2452,16 @@ const routes: [Method, RegExp, Handler][] = [
 	],
 	[
 		"GET",
-		/^\/v1\/activity(?:\?.*)?$/,
-		() =>
-			signedIn() ? json(200, { items: activity, next: null }) : signedOut(),
+		/^\/v1\/activity(?:\?(.*))?$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			// `?team=`: the team's bots only, as the core scopes it (no shared chats here).
+			const team = new URLSearchParams(m[1] ?? "").get("team");
+			const items = team
+				? activity.filter((a) => a.agent.owner?.id === team)
+				: activity;
+			return json(200, { items, next: null });
+		},
 	],
 	[
 		"GET",

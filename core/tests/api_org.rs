@@ -471,6 +471,151 @@ async fn team_activity_shows_its_bots_and_its_shared_chats() {
 
 #[tokio::test]
 #[ignore]
+async fn team_activity_finds_a_chats_rows_by_index() {
+    app_store().await;
+    // Built concurrently (a no-transaction migration), so check it finished valid.
+    let (def, valid): (String, bool) = sqlx::query_as(
+        "select pg_get_indexdef(i.indexrelid), i.indisvalid from pg_index i \
+         join pg_class c on c.oid = i.indexrelid where c.relname = 'audit_conversation'",
+    )
+    .fetch_one(&common::admin_pool().await)
+    .await
+    .unwrap();
+    assert!(valid);
+    assert_eq!(
+        def.split_once(" USING ").unwrap().1,
+        "btree (tenant_id, conversation)"
+    );
+}
+
+/// An ask in `conversation` (or in none), approved by `by`: its approval names the conversation.
+async fn approval_in(s: &Store, t: &TenantId, by: &str, conversation: Option<Uuid>) -> Uuid {
+    let mut tx = s.begin(t).await.unwrap();
+    let (agent, who, tool) = (
+        AgentId::parse("bob-bot").unwrap(),
+        member(by),
+        ToolId::parse("web.submit_form").unwrap(),
+    );
+    let args = json!({ "n": Uuid::new_v4().to_string() });
+    let ask = store::ApprovalCall {
+        agent: &agent,
+        member: &who,
+        tool: &tool,
+        args: &args,
+        conversation,
+    };
+    let id = store::request_approval(&mut tx, &ask, time::OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    id
+}
+
+#[tokio::test]
+#[ignore]
+async fn team_activity_finds_older_rows_by_their_approval_or_run() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let app = app(s.clone());
+    let shared = conversation(&t, "bob", "bob-bot").await;
+    admin_exec(
+        "insert into conversation_shares (tenant_id, conversation, team, shared_by) \
+         values ($1, $2::uuid, 'eng', 'bob')",
+        &[t.as_str(), &shared.to_string()],
+    )
+    .await;
+    // Rows from before `audit.conversation`: the approval they spent names the shared chat.
+    let approval = approval_in(&s, &t, "bob", Some(shared)).await;
+    audit(&s, &t, "bob-bot", "bob", "run", Some((approval, "bob"))).await;
+    // An approval from before conversations holds an opaque reference, not a chat id.
+    let opaque = approval_in(&s, &t, "bob", None).await;
+    admin_exec(
+        "update approvals set conversation = 'thread-1' where tenant_id = $1 and id = $2::uuid",
+        &[t.as_str(), &opaque.to_string()],
+    )
+    .await;
+    audit(&s, &t, "bob-bot", "bob", "run", Some((opaque, "bob"))).await;
+    // A scheduled run's call: its run names the shared chat.
+    let (schedule, run) = (Uuid::new_v4(), Uuid::new_v4());
+    admin_exec(
+        "insert into schedules (tenant_id, id, agent, created_by, title, prompt, cron, timezone, \
+         target, run_mode, state) values ($1, $2::uuid, 'bob-bot', 'bob', 't', 'p', '0 9 * * *', \
+         'UTC', 'web', 'read_only', 'active')",
+        &[t.as_str(), &schedule.to_string()],
+    )
+    .await;
+    admin_exec(
+        "insert into schedule_runs (tenant_id, id, schedule, scheduled_for, outcome, conversation) \
+         values ($1, $2::uuid, $3::uuid, now(), 'started', $4::uuid)",
+        &[
+            t.as_str(),
+            &run.to_string(),
+            &schedule.to_string(),
+            &shared.to_string(),
+        ],
+    )
+    .await;
+    let mut tx = s.begin(&t).await.unwrap();
+    store::audit_as(
+        &mut tx,
+        &AuditEntry {
+            agent: AgentId::parse("bob-bot").unwrap(),
+            member: member("bob"),
+            tool: ToolId::parse("docs.read").unwrap(),
+            args_hash: [0; 32],
+            decision: "run".into(),
+            reason: None,
+            approval_id: None,
+            approved_by: None,
+        },
+        None,
+        Some(run),
+        None,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    // Bob's call outside any chat stays his.
+    audit(&s, &t, "bob-bot", "bob", "run", None).await;
+    let shared = json!(shared.to_string());
+    let rows = |v: &Value| -> Vec<(Value, Value)> {
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| (i["started_by"].clone(), i["conversation"].clone()))
+            .collect()
+    };
+
+    // Cy (on eng) sees the run's call and the approved call, each linking the shared chat; the
+    // opaque approval's call matches no chat.
+    let (st, v) = call(&app, "GET", "/v1/activity?team=eng", Some((&t, "cy")), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        rows(&v),
+        [
+            (json!("schedule"), shared.clone()),
+            (json!(null), shared.clone())
+        ],
+        "{v}"
+    );
+    // Bob's own feed reads the opaque approval's call as made in no conversation.
+    let (st, v) = call(&app, "GET", "/v1/activity", Some((&t, "bob")), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        rows(&v),
+        [
+            (json!(null), json!(null)),
+            (json!("schedule"), shared.clone()),
+            (json!(null), json!(null)),
+            (json!(null), shared)
+        ],
+        "{v}"
+    );
+}
+
+#[tokio::test]
+#[ignore]
 async fn admin_sees_all_activity() {
     let s = app_store().await;
     let t = org(&s).await;

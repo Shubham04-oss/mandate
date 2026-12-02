@@ -30,11 +30,7 @@ const agent = (id: string, over: Partial<Agent> = {}): Agent => ({
 	...over,
 });
 const opsBot = agent("agt_ops");
-const salesBot = agent("agt_sales", {
-	owner: { id: "team_sales", name: "Sales" },
-});
 const zedsAgent = agent("agt_zed", { kind: "personal", owner: zed });
-const annsAgent = agent("agt_ann", { kind: "personal", owner: ann });
 
 const step = (
 	id: string,
@@ -136,30 +132,23 @@ describe("why a team's bots can't be shown or changed", () => {
 });
 
 describe("teamFeed", () => {
-	it("shows only rows from the team's bots and its members", () => {
-		const rows = teamFeed(
-			[
-				step("a1", opsBot, zed),
-				step("a2", salesBot, zed),
-				step("a3", annsAgent, ann),
-				step("a4", zedsAgent, zed),
-				step("a5", salesBot, bob),
-			],
-			[opsBot],
-			[{ id: ann.id }, { id: bob.id }],
-		);
-		expect(rows.map((r) => r.id)).toEqual(["a1", "a3", "a5"]);
+	it("shows every row the core returns for the team", () => {
+		// The core scopes `?team=` (ORY-219): Zed's call in a chat shared into the team still shows
+		// after Zed left it, though neither Zed nor Zed's agent is the team's.
+		const rows = teamFeed([
+			step("a1", opsBot, bob),
+			step("a2", zedsAgent, zed, {
+				conversation: "6f1c2d3e-0000-4000-8000-000000000001",
+			}),
+		]);
+		expect(rows.map((r) => r.id)).toEqual(["a1", "a2"]);
 	});
 
 	it("folds an ask into the run it allowed, as Activity does", () => {
-		const rows = teamFeed(
-			[
-				step("run", opsBot, zed, { approval_id: "apr_1" }),
-				step("ask", opsBot, zed, { decision: "ask", approval_id: "apr_1" }),
-			],
-			[opsBot],
-			[],
-		);
+		const rows = teamFeed([
+			step("run", opsBot, zed, { approval_id: "apr_1" }),
+			step("ask", opsBot, zed, { decision: "ask", approval_id: "apr_1" }),
+		]);
 		expect(rows).toHaveLength(1);
 		expect(rows[0].steps.map((s) => s.id)).toEqual(["run", "ask"]);
 	});
