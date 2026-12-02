@@ -343,6 +343,9 @@ pub enum EmailTemplate {
     // A member asked the recipient something through their agent (docs/tools.md 5.2). Not a doc
     // comment: schemars would emit `oneOf` for it, which the contract check rejects as non-additive.
     MemberRequest,
+    // The asked member's operator drafted an answer that waits for them (ORY-212). Not a doc
+    // comment, as above.
+    MemberRequestHeld,
 }
 
 impl EmailTemplate {
@@ -350,6 +353,7 @@ impl EmailTemplate {
         match self {
             EmailTemplate::ApprovalRequested => "approval_requested",
             EmailTemplate::MemberRequest => "member_request",
+            EmailTemplate::MemberRequestHeld => "member_request_held",
         }
     }
 
@@ -357,6 +361,7 @@ impl EmailTemplate {
         match s {
             "approval_requested" => Some(EmailTemplate::ApprovalRequested),
             "member_request" => Some(EmailTemplate::MemberRequest),
+            "member_request_held" => Some(EmailTemplate::MemberRequestHeld),
             _ => None,
         }
     }

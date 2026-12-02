@@ -1,7 +1,8 @@
 //! `member-request-notify` (docs/tools.md 5.2): a card on the asked member's DM on every channel
 //! in their `approvals.channels`, through each kind's `Deliver::notice`, and email when listed;
-//! every later state edits the cards. No buttons: answering is on the web. It also starts a
-//! delegated request's drafting conversation, so SQS retries it while eve is down.
+//! every later state edits the cards, and a held draft emails them again. No buttons: answering
+//! is on the web. It also starts a delegated request's drafting conversation, so SQS retries it
+//! while eve is down.
 //!
 //! Never twice: each card is claimed in `channel_messages` (keyed by the event, installation and
 //! member, with `request`), in its own committed transaction, before the provider sees it, as
@@ -76,10 +77,11 @@ fn wanted(list: &Option<Vec<ApprovalChannel>>, kind: ChannelKind) -> bool {
     list.as_ref().is_none_or(|l| l.contains(&c))
 }
 
-/// The card's state for a request in `s`.
-fn notice_state(s: State) -> NoticeState {
+/// The card's state for a request in `s`; `held` when its operator's draft waits for the target.
+fn notice_state(s: State, held: bool) -> NoticeState {
     match s {
         State::Waiting => NoticeState::Waiting,
+        State::Working if held => NoticeState::Held,
         State::Working => NoticeState::Delegated,
         State::Answered | State::Done => NoticeState::Answered,
         State::Declined | State::Failed => NoticeState::Declined,
@@ -137,7 +139,7 @@ impl RequestNotify {
             .map_err(|_| HandlerError::Retry("notify: MANDATE_WEB_ORIGIN is not a URL".into()))?;
         Ok(Notice {
             request: r.id,
-            state: notice_state(state),
+            state: notice_state(state, r.draft.is_some()),
             requester,
             agent,
             // The question, guarded when it was asked, only while there is something to answer.
@@ -315,11 +317,12 @@ impl RequestNotify {
             return Ok(None);
         };
         let state = r.state_at(OffsetDateTime::now_utc());
-        if notice_state(state) == posted.state {
+        let now = notice_state(state, r.draft.is_some());
+        if now == posted.state {
             return Ok(None);
         }
         Ok(Some(Notice {
-            state: notice_state(state),
+            state: now,
             question: state.is_open().then(|| r.question.clone()),
             ..posted.clone()
         }))
@@ -418,15 +421,16 @@ impl Handler for RequestNotify {
         if env.source != Source::core() {
             return Ok(());
         }
-        let (request, created, delegated) = match Event::from_envelope(env) {
-            Ok(Event::MemberRequestCreated { request, .. }) => (request, true, false),
-            Ok(Event::MemberRequestDelegated { request, .. }) => (request, false, true),
+        let (request, created, delegated, held) = match Event::from_envelope(env) {
+            Ok(Event::MemberRequestCreated { request, .. }) => (request, true, false, false),
+            Ok(Event::MemberRequestDelegated { request, .. }) => (request, false, true, false),
+            Ok(Event::MemberRequestHeld { request, .. }) => (request, false, false, true),
             Ok(
                 Event::MemberRequestAnswered { request, .. }
                 | Event::MemberRequestDeclined { request, .. }
                 | Event::MemberRequestExpired { request }
                 | Event::MemberRequestCancelled { request, .. },
-            ) => (request, false, false),
+            ) => (request, false, false, false),
             _ => return Ok(()),
         };
         let Some(r) = requests::load(tx, request, false).await? else {
@@ -436,7 +440,12 @@ impl Handler for RequestNotify {
             self.start_draft(tx, env, &r).await?;
         }
         if !created {
-            return self.edit(tx, env, &r).await;
+            self.edit(tx, env, &r).await?;
+            // A held draft waits for the asked member: email says so too, only while it waits.
+            if let (true, Some(email)) = (held, &self.email) {
+                email.member_request_held(tx, env, r.id).await?;
+            }
+            return Ok(());
         }
         if !r.state_at(OffsetDateTime::now_utc()).is_open() {
             return Ok(());
@@ -463,9 +472,14 @@ mod tests {
     }
 
     #[test]
-    fn a_delegated_request_reads_as_drafting_and_a_settled_one_has_no_question_state() {
-        assert_eq!(notice_state(State::Working), NoticeState::Delegated);
-        assert_eq!(notice_state(State::Expired), NoticeState::Expired);
-        assert_eq!(notice_state(State::Cancelled), NoticeState::Cancelled);
+    fn a_delegated_request_reads_as_drafting_until_its_draft_is_held() {
+        assert_eq!(notice_state(State::Working, false), NoticeState::Delegated);
+        assert_eq!(notice_state(State::Working, true), NoticeState::Held);
+        // Settled, a cleared draft no longer matters.
+        assert_eq!(notice_state(State::Expired, true), NoticeState::Expired);
+        assert_eq!(
+            notice_state(State::Cancelled, false),
+            NoticeState::Cancelled
+        );
     }
 }

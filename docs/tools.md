@@ -752,6 +752,9 @@ Where the build differs from, or settles, the sections above:
   calls `Email::member_request`, which claims in `email_sends` like approval email. New
   `EmailTemplate` value `member_request` and template `member-request` (who asked, through which
   agent, the organization, the link; never the question).
+- **A held draft** (`member_request.held.v1`, ORY-217) edits the cards to "waiting for you" and
+  sends `member-request-held` (`EmailTemplate` `member_request_held`): the same fields, never the
+  draft, what it used or the question, and only while the draft still waits.
 - **Delegating** opens the drafting conversation in the delegation's transaction, with
   `member_request.delegated.v1`, and answers `201 { conversation }` without calling eve.
   `member-request-notify` starts it (`opened`, then `start_internal`) before editing the cards, and

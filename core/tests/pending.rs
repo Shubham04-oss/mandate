@@ -2162,6 +2162,121 @@ async fn the_asked_member_gets_one_card_and_one_email_without_the_question_in_ei
 
 #[tokio::test]
 #[ignore]
+async fn a_held_draft_tells_the_owner_it_waits_for_them_once_without_the_draft() {
+    let w = world().await;
+    let t = tenant_named("t");
+    seed(&w.store, &t).await;
+    ana_on_slack(&t).await;
+    grant(&t, "ana-op", "linear.read_issue").await;
+    let slack = Arc::new(FakeSlack::default());
+    let mails = Arc::new(Mails::default());
+    let email = Arc::new(Email::new(
+        w.store.clone(),
+        templates(),
+        mails.clone(),
+        Arc::new(Acme),
+        "https://app.example.com",
+    ));
+    let notify = consumer(
+        "member-request-notify",
+        RequestNotify::new(
+            w.store.clone(),
+            vec![slack.clone()],
+            Some(email),
+            None,
+            "https://app.example.com/",
+        ),
+    );
+    let deliver = |types: &'static [&'static str]| {
+        let (w, t, notify) = (&w, &t, &notify);
+        async move {
+            for raw in w.signed(t, types).await {
+                notify
+                    .process(&w.store, &w.keys, &raw, OffsetDateTime::now_utc())
+                    .await;
+            }
+        }
+    };
+    let q = "Is the planted-question deck ready?";
+    let (id, draft) = delegate(&w, &t, q).await;
+    deliver(&["member_request.created.v1", "member_request.delegated.v1"]).await;
+    let (_, card) = slack.notices.lock().unwrap().last().unwrap().clone();
+    assert_eq!(card.state, NoticeState::Delegated);
+    // A safe answer goes without Ana, so the card no longer promises she approves it.
+    let (_, blocks) = mandate::channels::slack::notice_blocks(&card);
+    assert!(!blocks.to_string().contains("approve"), "{blocks}");
+
+    // The draft read Ana's tracker, so it is held for her.
+    let ana = who(&t, "ana", Some(draft));
+    assert_eq!(
+        gate(&w, &ana, "linear.read_issue", Effect::Read).await,
+        Outcome::Run
+    );
+    let args = json!({ "request": id, "text": "planted-draft: yes, Friday" });
+    let out = w.call("member_request.answer", &ana, args).await.unwrap();
+    assert_eq!(out["held"], true);
+    for _ in 0..2 {
+        deliver(&["member_request.held.v1"]).await;
+    }
+    let notices = slack.notices.lock().unwrap().clone();
+    assert_eq!(notices.len(), 3, "posted, edited once delegated, once held");
+    let (edit, card) = notices.last().unwrap();
+    assert_eq!(edit.as_deref(), Some("D1:1"));
+    assert_eq!(
+        (card.state, card.question.as_deref()),
+        (NoticeState::Held, Some(q))
+    );
+    let (_, blocks) = mandate::channels::slack::notice_blocks(card);
+    assert!(blocks.to_string().contains("waiting for you"), "{blocks}");
+    assert!(!blocks.to_string().contains("planted-draft"), "{blocks}");
+
+    // One more email, however often the event comes: it waits for her, with no draft or question.
+    let sent = mails.0.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2, "asked, then held");
+    let held = &sent[1];
+    assert_eq!(held.to, "ana@example.com");
+    assert!(
+        held.tags
+            .contains(&("template", "member_request_held".to_owned())),
+        "{:?}",
+        held.tags
+    );
+    assert!(
+        held.text.starts_with(&format!(
+            "ana@example.com|Bo|Atlas|Acme|https://app.example.com/requests/{id}|"
+        )),
+        "{}",
+        held.text
+    );
+    let all = format!("{}{}{}", held.subject, held.html, held.text);
+    assert!(!all.contains("planted"), "{all}");
+
+    // A held event for a draft Ana already settled tells her nothing.
+    let (id, draft) = delegate(&w, &t, "Who owns billing?").await;
+    let ana = who(&t, "ana", Some(draft));
+    assert_eq!(
+        gate(&w, &ana, "linear.read_issue", Effect::Read).await,
+        Outcome::Run
+    );
+    let args = json!({ "request": id, "text": "From the tracker: Cy" });
+    let out = w.call("member_request.answer", &ana, args).await.unwrap();
+    assert_eq!(out["held"], true);
+    let (s, _) = w
+        .web(
+            &t,
+            "ana",
+            "POST",
+            &format!("/v1/requests/{id}/answer"),
+            Some(json!({ "action": "decline" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    deliver(&["member_request.held.v1"]).await;
+    assert_eq!(mails.0.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+#[ignore]
 async fn a_forged_or_stale_request_event_notifies_no_one() {
     let w = world().await;
     let t = tenant_named("t");

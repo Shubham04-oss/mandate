@@ -84,6 +84,9 @@ fn templates() -> Arc<Templates> {
         }, "member-request": {
             "subject": "{{requester}} asked you something",
             "placeholders": ["email", "requester", "agent", "organization", "url", "expires_in"],
+        }, "member-request-held": {
+            "subject": "Your agent's answer to {{requester}} is waiting for you",
+            "placeholders": ["email", "requester", "agent", "organization", "url", "expires_in"],
         }})
         .to_string(),
     )

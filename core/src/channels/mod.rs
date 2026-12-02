@@ -324,6 +324,8 @@ pub struct Notice {
 pub enum NoticeState {
     Waiting,
     Delegated,
+    /// The asked member's operator drafted an answer it may not send alone; it waits for them.
+    Held,
     Answered,
     Declined,
     Expired,

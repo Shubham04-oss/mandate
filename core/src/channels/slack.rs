@@ -903,7 +903,10 @@ pub fn notice_blocks(n: &Notice) -> (String, Value) {
     let preview = format!("{requester} asked you something");
     let state = match n.state {
         NoticeState::Waiting => "Waiting for your answer.",
-        NoticeState::Delegated => "Your agent is drafting an answer for you to approve.",
+        NoticeState::Delegated => {
+            "Your agent is drafting an answer. If it uses anything private, it waits for you."
+        }
+        NoticeState::Held => "Your agent drafted an answer. It's waiting for you.",
         NoticeState::Answered => "Answered.",
         NoticeState::Declined => "Declined.",
         NoticeState::Expired => "Expired.",

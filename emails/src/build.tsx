@@ -7,6 +7,7 @@ import { forOutlook } from "./outlook.ts";
 import ApprovalRequested, * as approvalRequested from "./templates/approval-requested.tsx";
 import Invitation, * as invitation from "./templates/invitation.tsx";
 import MemberRequest, * as memberRequest from "./templates/member-request.tsx";
+import MemberRequestHeld, * as memberRequestHeld from "./templates/member-request-held.tsx";
 import ResetPassword, * as resetPassword from "./templates/reset-password.tsx";
 import SignInCode, * as signInCode from "./templates/sign-in-code.tsx";
 import VerifyEmail, * as verifyEmail from "./templates/verify-email.tsx";
@@ -70,6 +71,18 @@ const templates: Record<string, Template> = {
       organization: "Acme",
       url: "https://app.oryxa.in/requests/sample",
       expiresIn: "24 hours",
+    },
+  },
+  "member-request-held": {
+    subject: memberRequestHeld.subject,
+    component: MemberRequestHeld as ComponentType<Props>,
+    sample: {
+      email: "ana@acme.com",
+      requester: "Bo Lin",
+      agent: "Bo's agent",
+      organization: "Acme",
+      url: "https://app.oryxa.in/requests/sample",
+      expiresIn: "20 hours",
     },
   },
 };
