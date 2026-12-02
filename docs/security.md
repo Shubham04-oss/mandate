@@ -134,6 +134,27 @@
   transaction, so a demoted or removed team admin, like anyone who admins no team, gets 403.
   Creating and revoking grants stay with org owners and admins (403 for anyone else).
 
+## Standing-grant suggestions (ORY-210)
+
+- **Suggesting grants nothing.** "Always allow" on an approval
+  (`POST /v1/approvals/{id}/suggest-standing`) records a suggestion only; no grant exists until an
+  org admin confirms it. Only someone who may decide that approval (the `decider!` rule, read in the
+  request's transaction) can suggest: anyone else gets what deciding would give them (404 if the
+  approval is hidden from them, 403 if it is not theirs to decide, 409 for a disabled agent).
+- **As narrow as the asks it replaces.** The suggested grant is for the approval's agent itself
+  (never its owner or team) and its tool, standing, for 90 days (`MAX_GRANT`) from the confirm.
+  The evidence (approved N of M asks by that agent for that tool in the last 14 days) is counted by
+  the core when suggested. At most one suggestion per principal and tool is open; a repeat returns it.
+- **Only org owners and admins settle one** (`/v1/standing-suggestions/{id}/confirm`, `/decline`),
+  read in the request's transaction, as for every grant change; team admins can't, since they don't
+  create grants. Confirming makes the grant through the same path as `POST /v1/grants` (its checks,
+  audit row and `grant.created.v1`) in the same transaction; a live grant for the agent and tool, a
+  disabled agent or a tool no longer served is 409, and nothing changes. The row is locked, so two
+  admins settling at once make at most one grant.
+- **Seen by** org admins (to decide, then as done) and the suggester (the outcome, under FYI) in
+  `/v1/inbox`; another org's suggestion reads as not found. Each step writes an audit row linked to
+  the approval and publishes `standing_suggestion.*.v1` (ids only) in its transaction.
+
 ## Removal
 
 - A member leaves one way, whatever noticed it (a directory event, a WorkOS membership event in the

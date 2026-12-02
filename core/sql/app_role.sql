@@ -21,6 +21,9 @@ grant select, update on agents to :"role";
 grant insert (tenant_id, id, kind, owner_team, name, description) on agents to :"role";
 -- Grants: org admins create and revoke them through the core's API (`/v1/grants`); never rewritten.
 grant select, insert, delete on grants to :"role";
+-- Standing-grant suggestions (ORY-210): made, then settled once; never deleted.
+grant select, insert on standing_suggestions to :"role";
+grant update (state, decided_by, decided_at, granted) on standing_suggestions to :"role";
 -- Append-only: the app can never rewrite or erase history.
 grant select, insert on audit to :"role";
 grant usage on sequence audit_id_seq to :"role";
