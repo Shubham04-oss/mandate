@@ -2,15 +2,17 @@
 //! teams made in Mandate and manage every team; a team admin manages their own: its name, its
 //! members, and its admins and approvers. A directory team's name and members are the
 //! directory's (409 here); its admins, approvers and approvals rule are Mandate's.
+use crate::api::conversations::{PAGE, READER, conversation_json};
 use crate::api::org::{is_admin, person};
 use crate::api::session::Session;
 use crate::api::{ApiError, ApiState, Input, ratelimit};
 use crate::events::{Actor, TeamSource};
-use crate::ids::{MemberId, TeamId};
+use crate::ids::{AgentId, MemberId, TeamId};
 use crate::store::{StoreError, Tx};
 use crate::teams::{self, Approvals, Team, TeamError, TeamRole};
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use http::StatusCode;
@@ -18,6 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use time::OffsetDateTime;
+use uuid::Uuid;
 
 pub fn routes() -> axum::Router<Arc<ApiState>> {
     axum::Router::new()
@@ -27,6 +30,7 @@ pub fn routes() -> axum::Router<Arc<ApiState>> {
             get(detail).patch(update).delete(delete),
         )
         .route("/v1/org/teams/{id}/members", post(add_member))
+        .route("/v1/org/teams/{id}/conversations", get(conversations))
         .route(
             "/v1/org/teams/{id}/members/{member}",
             patch(set_member).delete(remove_member),
@@ -439,6 +443,85 @@ async fn remove_member(
     }
     tx.commit().await.map_err(StoreError::from)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct ChatsQuery {
+    cursor: Option<String>,
+    agent: Option<String>,
+    /// The chat's owner.
+    person: Option<String>,
+}
+
+/// `GET /v1/org/teams/{id}/conversations` (ORY-208): the chats shared into the team and the chats
+/// with its bots, newest first, of those the caller may read (`READER`: a bot chat stays its
+/// owner's until shared), optionally only one bot's or one person's. Team members and org owners
+/// and admins only (403); another org's team is not found.
+async fn conversations(
+    State(s): State<Arc<ApiState>>,
+    session: Session,
+    Path(id): Path<String>,
+    q: Result<Query<ChatsQuery>, QueryRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let id = team_id(&id)?;
+    let Query(q) = q.map_err(|_| ApiError::invalid_input())?;
+    let cursor = q.cursor.as_deref().map(Uuid::parse_str).transpose();
+    let agent = q.agent.as_deref().map(AgentId::parse).transpose();
+    let owner = q.person.as_deref().map(MemberId::parse).transpose();
+    let (Ok(cursor), Ok(agent), Ok(owner)) = (cursor, agent, owner) else {
+        return Err(ApiError::invalid_input());
+    };
+    let mut tx = s.store.begin(&session.tenant).await?;
+    // A plain read, as the team's bots list is: never waits behind a change to the team.
+    let exists: bool = sqlx::query_scalar(
+        "select exists (select 1 from teams \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1)",
+    )
+    .bind(id.as_str())
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(StoreError::from)?;
+    if !exists {
+        return Err(ApiError::not_found());
+    }
+    let member = teams::role_in(&mut tx, &id, &session.member)
+        .await?
+        .is_some();
+    if !member && !is_admin(&mut tx, &session).await? {
+        return Err(ApiError::forbidden());
+    }
+    // `$2` is the caller, as `READER` expects; the cursor is the last row's place in the order.
+    let ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select c.id from conversations c where c.tenant_id = current_setting('mandate.tenant', true) \
+         and (exists (select 1 from conversation_shares s where s.tenant_id = c.tenant_id \
+             and s.conversation = c.id and s.team = $3) \
+           or exists (select 1 from agents g where g.tenant_id = c.tenant_id and g.id = c.agent \
+             and g.kind = 'team' and g.owner_team = $3)) \
+         and {READER} and ($4::text is null or c.agent = $4) and ($5::text is null or c.member = $5) \
+         and ($1::uuid is null or (c.created_at, c.id) < (select created_at, id from conversations \
+           where tenant_id = current_setting('mandate.tenant', true) and id = $1)) \
+         order by c.created_at desc, c.id desc limit $6"
+    )))
+    .bind(cursor)
+    .bind(session.member.as_str())
+    .bind(id.as_str())
+    .bind(agent.as_ref().map(AgentId::as_str))
+    .bind(owner.as_ref().map(MemberId::as_str))
+    .bind(PAGE + 1)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(StoreError::from)?;
+    let more = ids.len() as i64 > PAGE;
+    let mut items = Vec::new();
+    for c in ids.iter().take(PAGE as usize) {
+        let v = conversation_json(&mut tx, *c, &session.member)
+            .await
+            .map_err(StoreError::from)?;
+        items.push(v);
+    }
+    tx.commit().await.map_err(StoreError::from)?;
+    let next = more.then(|| ids[PAGE as usize - 1].to_string());
+    Ok(Json(json!({ "items": items, "next": next })))
 }
 
 #[cfg(test)]

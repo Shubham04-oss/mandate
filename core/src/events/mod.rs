@@ -576,6 +576,24 @@ pub enum Event {
         #[schemars(with = "Option<String>")]
         by: Option<MemberId>,
     },
+    /// A chat's owner shared it into `team` (ORY-208); the team's members read it from now on.
+    #[serde(rename = "conversation.shared.v1")]
+    ConversationShared {
+        conversation: Uuid,
+        #[schemars(with = "String")]
+        team: TeamId,
+        #[schemars(with = "String")]
+        by: MemberId,
+    },
+    /// A chat's owner or a team admin unshared it from `team` (ORY-208).
+    #[serde(rename = "conversation.unshared.v1")]
+    ConversationUnshared {
+        conversation: Uuid,
+        #[schemars(with = "String")]
+        team: TeamId,
+        #[schemars(with = "String")]
+        by: MemberId,
+    },
     #[serde(rename = "grant.created.v1")]
     GrantCreated { grant: Uuid },
     #[serde(rename = "grant.revoked.v1")]
@@ -990,6 +1008,8 @@ impl Event {
             Event::MessageWithheld { .. } => "message.withheld.v1",
             Event::ConversationFinished { .. } => "conversation.finished.v1",
             Event::ConversationChanged { .. } => "conversation.changed.v1",
+            Event::ConversationShared { .. } => "conversation.shared.v1",
+            Event::ConversationUnshared { .. } => "conversation.unshared.v1",
             Event::GrantCreated { .. } => "grant.created.v1",
             Event::GrantRevoked { .. } => "grant.revoked.v1",
             Event::ToolAppEnabled { .. } => "tool_app.enabled.v1",
@@ -1175,6 +1195,16 @@ pub(crate) fn samples() -> Vec<Event> {
             conversation: u,
             change: ConversationChange::Renamed,
             by: Some(m.clone()),
+        },
+        Event::ConversationShared {
+            conversation: u,
+            team: TeamId::parse("eng").unwrap(),
+            by: m.clone(),
+        },
+        Event::ConversationUnshared {
+            conversation: u,
+            team: TeamId::parse("eng").unwrap(),
+            by: m.clone(),
         },
         Event::ChannelInstalled {
             installation: u,
@@ -1459,7 +1489,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 67, "add every new variant to samples()");
+        assert_eq!(all.len(), 69, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");

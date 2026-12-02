@@ -6,6 +6,7 @@ pub mod approvals;
 pub mod audit;
 pub mod auth;
 pub mod browser;
+pub mod conversation_shares;
 pub mod conversations;
 pub mod debug;
 pub mod directory;
@@ -255,7 +256,8 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .merge(teams::routes())
         .merge(team_agents::routes())
         .merge(invites::routes())
-        .merge(documents::routes());
+        .merge(documents::routes())
+        .merge(conversation_shares::routes());
     with_routes(routes, state).fallback_service(not_found)
 }
 
