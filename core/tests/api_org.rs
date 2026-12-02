@@ -298,6 +298,7 @@ async fn activity_links_the_conversation_its_viewer_can_open() {
         },
         None,
         Some(run),
+        None,
     )
     .await
     .unwrap();
@@ -338,6 +339,134 @@ async fn activity_links_the_conversation_its_viewer_can_open() {
         [json!(null), json!(null), bobs.clone(), bobs],
         "{v}"
     );
+}
+
+/// A call `agent` ran for `by` in `conversation`, audited as the gate records one.
+async fn audit_in_chat(s: &Store, t: &TenantId, agent: &str, by: &str, conversation: Uuid) {
+    let mut tx = s.begin(t).await.unwrap();
+    store::audit_as(
+        &mut tx,
+        &AuditEntry {
+            agent: AgentId::parse(agent).unwrap(),
+            member: member(by),
+            tool: ToolId::parse("docs.read").unwrap(),
+            args_hash: [0; 32],
+            decision: "run".into(),
+            reason: None,
+            approval_id: None,
+            approved_by: None,
+        },
+        None,
+        None,
+        Some(conversation),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore]
+async fn team_activity_shows_its_bots_and_its_shared_chats() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    add_member(&s, &t, "dee", "Dee Ox", false).await;
+    team_agent(&s, &t, "ops-bot", "ops", &["dee"]).await;
+    let app = app(s.clone());
+    let (shared, private) = (
+        conversation(&t, "bob", "bob-bot").await,
+        conversation(&t, "bob", "bob-bot").await,
+    );
+    admin_exec(
+        "insert into conversation_shares (tenant_id, conversation, team, shared_by) \
+         values ($1, $2::uuid, 'eng', 'bob')",
+        &[t.as_str(), &shared.to_string()],
+    )
+    .await;
+    audit(&s, &t, "eng-bot", "cy", "refuse", None).await;
+    audit(&s, &t, "ops-bot", "dee", "run", None).await;
+    // Bob's own agent: outside any chat, in a chat he kept, then in the chat he shared into eng.
+    audit(&s, &t, "bob-bot", "bob", "run", None).await;
+    audit_in_chat(&s, &t, "bob-bot", "bob", private).await;
+    audit_in_chat(&s, &t, "bob-bot", "bob", shared).await;
+    let get = |who: &'static str, team: &'static str, cursor: Option<String>| {
+        let q = cursor.map_or(String::new(), |c| format!("&cursor={c}"));
+        let path = format!("/v1/activity?team={team}{q}");
+        let (app, t) = (&app, &t);
+        async move { call(app, "GET", &path, Some((t, who)), None).await }
+    };
+    let link = |v: &Value| -> Vec<Value> {
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["conversation"].clone())
+            .collect()
+    };
+
+    // Cy (on the team): the team's bot and the shared chat's call, never Bob's other calls or
+    // another team's bot; the shared chat is hers to open.
+    let (st, v) = get("cy", "eng", None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(agents_of(&v), ["bob-bot", "eng-bot"], "{v}");
+    assert_eq!(link(&v), [json!(shared.to_string()), json!(null)]);
+    assert_eq!(v["items"][1]["reason"], json!("no_grant"));
+    assert_eq!(v["next"], json!(null));
+    // Paged like `/v1/activity`.
+    let first = v["items"][0]["id"].as_str().unwrap().to_owned();
+    let (_, v) = get("cy", "eng", Some(first)).await;
+    assert_eq!(agents_of(&v), ["eng-bot"]);
+    // Ann (an org admin, not on the team) sees the same rows, but no link into Bob's chat.
+    let (st, v) = get("ann", "eng", None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(agents_of(&v), ["bob-bot", "eng-bot"]);
+    assert_eq!(link(&v), [json!(null), json!(null)]);
+    // Dee isn't on eng; Cy isn't on ops; nobody's team is not found.
+    for (who, team) in [
+        ("dee", "eng"),
+        ("cy", "ops"),
+        ("cy", "nope"),
+        ("cy", "a%20b"),
+    ] {
+        let (st, _) = get(who, team, None).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{who} {team}");
+    }
+    // Another tenant's eng is its own: none of this tenant's rows.
+    let other = tenant();
+    add_member(&s, &other, "bob", "Bob Other", false).await;
+    team_agent(&s, &other, "eng-bot", "eng", &["bob"]).await;
+    let (st, v) = call(
+        &app,
+        "GET",
+        "/v1/activity?team=eng",
+        Some((&other, "bob")),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(agents_of(&v), Vec::<String>::new());
+    // Unshared, the chat's calls drop out at once.
+    exec(
+        &s,
+        &t,
+        "delete from conversation_shares where tenant_id = $1 and team = 'eng'",
+        &[],
+    )
+    .await;
+    let (_, v) = get("cy", "eng", None).await;
+    assert_eq!(agents_of(&v), ["eng-bot"]);
+    // Leaving the team ends it at once.
+    exec(
+        &s,
+        &t,
+        "delete from team_members where tenant_id = $1 and member_id = 'cy'",
+        &[],
+    )
+    .await;
+    let (st, _) = get("cy", "eng", None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = call(&app, "GET", "/v1/activity?team=eng", None, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

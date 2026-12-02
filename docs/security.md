@@ -538,6 +538,17 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   `conversation.shared.v1` or `conversation.unshared.v1` (conversation, team and member ids) in its
   transaction, within chats' limit of 60 changes a minute per person.
 
+## Team activity (ORY-219)
+
+- **A team's feed** (`GET /v1/activity?team={id}`, owner's decision 2026-12-02) shows calls made
+  by the team's bots and calls made in chats shared into the team, by any agent; nothing else a
+  member's own agent did. Its members and org owners and admins read it; anyone else, another
+  org's team, a missing team or a malformed id gets 404. Membership, role and shares are read in
+  the request's transaction, so an unshare or a removal from the team applies at once.
+- **Where a call was made** is the turn's conversation from the core's own assertion, recorded on
+  its audit row by the gate (`audit.conversation`); older rows fall back to their approval's or
+  scheduled run's conversation. A row links its chat only for someone who may read it (`READER`).
+
 ## Composio app tools (ORY-102)
 
 Composio covers the long tail of apps ([tools.md](tools.md) 18). It holds the people's app

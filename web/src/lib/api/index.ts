@@ -848,6 +848,12 @@ export const api = {
 		team: {
 			get: (id: string) =>
 				call<TeamDetail>("GET", `/v1/org/teams/${encodeURIComponent(id)}`),
+			/** Its bots' calls and calls in chats shared into it; 404 unless a member or org admin. */
+			activity: (id: string, cursor?: string) =>
+				call<Page<Activity>>(
+					"GET",
+					`/v1/activity${query({ team: id, cursor })}`,
+				),
 			/** 409 when another team has the name (any case). */
 			create: (name: string) =>
 				call<TeamDetail>("POST", "/v1/org/teams", { name }),

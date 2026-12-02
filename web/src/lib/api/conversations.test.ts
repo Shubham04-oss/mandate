@@ -292,3 +292,18 @@ describe("a team's bots", () => {
 		).rejects.toMatchObject({ code: "invalid_input", status: 400 });
 	});
 });
+
+describe("a team's activity", () => {
+	it("asks the core for that team's feed, not the viewer's own", async () => {
+		await api.org.team.activity("team_platform");
+		expect(vi.mocked(standIn).mock.lastCall).toEqual([
+			"GET",
+			"/v1/activity?team=team_platform",
+			undefined,
+		]);
+		await api.org.team.activity("team_platform", "42");
+		expect(vi.mocked(standIn).mock.lastCall?.[1]).toBe(
+			"/v1/activity?team=team_platform&cursor=42",
+		);
+	});
+});

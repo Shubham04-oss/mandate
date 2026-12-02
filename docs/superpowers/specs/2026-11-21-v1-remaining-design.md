@@ -123,7 +123,7 @@ All bodies are JSON. Ids are the core's validated ids.
 | GET `/v1/approvals` | `?state=pending|decided&cursor` | 200 `{ items: [Approval], next }` |
 | POST `/v1/approvals/{id}/approve` | | 200 `Approval` (409 `conflict` if already decided) |
 | POST `/v1/approvals/{id}/deny` | | 200 `Approval` (409 if already decided) |
-| GET `/v1/activity` | `?cursor` | 200 `{ items: [Activity], next }` |
+| GET `/v1/activity` | `?cursor`, `?team` (ORY-219) | 200 `{ items: [Activity], next }` |
 | GET `/v1/agents` | | 200 `{ items: [Agent] }` |
 
 Shapes:
