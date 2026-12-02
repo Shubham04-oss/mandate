@@ -268,8 +268,11 @@ async fn fetch(tx: &mut Tx, f: &Filter, limit: i64) -> Result<Vec<AuditRow>, Sto
         .collect::<Result<_, _>>()?)
 }
 
-/// The read's own audit row, in its transaction: the reader in `member` (and `agent`, as a grant's
-/// row names its principal there), what was read in `reason`.
+/// Not an agent: names the console in a read's own audit row, so agent filters and counts skip it.
+const READER_AGENT: &str = "admin-console";
+
+/// The read's own audit row, in its transaction: the reader in `member`, `READER_AGENT` in `agent`
+/// (it can't be empty), what was read in `reason`.
 async fn audit_read(
     tx: &mut Tx,
     session: &Session,
@@ -278,7 +281,7 @@ async fn audit_read(
     what: String,
 ) -> Result<(), StoreError> {
     let entry = AuditEntry {
-        agent: AgentId::parse(session.member.as_str())?,
+        agent: AgentId::parse(READER_AGENT)?,
         member: session.member.clone(),
         tool: ToolId::parse(tool)?,
         args_hash: args_hash(&Value::String(what.clone())),
@@ -315,6 +318,13 @@ async fn list(
     Ok(Json(json!({ "items": items, "next": next })))
 }
 
+/// Keeps at most `cap` rows of a fetch of `cap + 1`; true when it dropped any (the export is cut).
+fn cap_rows<T>(rows: &mut Vec<T>, cap: usize) -> bool {
+    let truncated = rows.len() > cap;
+    rows.truncate(cap);
+    truncated
+}
+
 /// `GET /v1/audit.csv`: the same filtered view, at most `CSV_CAP` rows; a cursor pages it too.
 async fn export(
     State(s): State<Arc<ApiState>>,
@@ -326,8 +336,7 @@ async fn export(
     let f = Filter::parse(q)?;
     // ponytail: built in memory, at most 50,000 short rows (a few MB); stream it if the cap grows.
     let mut rows = fetch(&mut tx, &f, CSV_CAP + 1).await?;
-    let truncated = rows.len() as i64 > CSV_CAP;
-    rows.truncate(CSV_CAP as usize);
+    let truncated = cap_rows(&mut rows, CSV_CAP as usize);
     audit_read(
         &mut tx,
         &session,
@@ -449,6 +458,22 @@ async fn approval(tx: &mut Tx, id: Uuid) -> Result<(Value, Vec<Value>), StoreErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_export_past_the_cap_is_cut_and_says_so() {
+        let mut rows = vec![1, 2, 3, 4];
+        assert!(cap_rows(&mut rows, 3));
+        assert_eq!(rows, vec![1, 2, 3]);
+        let mut rows = vec![1, 2, 3];
+        assert!(!cap_rows(&mut rows, 3));
+        assert_eq!(rows.len(), 3);
+    }
+
+    #[test]
+    fn the_reader_row_names_the_console_not_a_member() {
+        assert!(AgentId::parse(READER_AGENT).is_ok());
+        assert!(!READER_AGENT.starts_with("op-") && !READER_AGENT.starts_with("bot-"));
+    }
 
     #[test]
     fn formula_cells_are_defused() {

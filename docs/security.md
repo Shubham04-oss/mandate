@@ -560,7 +560,8 @@ who a name means, never access: every call it leads to still goes through the ga
 - **CSV is defused.** A cell starting with `= + - @`, tab or CR gets a leading `'`, then RFC 4180
   quoting. An export carries at most 50,000 rows (`X-Mandate-Row-Cap`, `X-Mandate-Truncated`).
 - **Reading is audited.** Each read or export writes a row in its transaction (`audit.read` /
-  `audit.export`, the reader in `member` and `agent`, the validated filter in `reason`). There is
+  `audit.export`, the reader in `member`, the fixed `admin-console` in `agent` so agent filters
+  skip it, the validated filter in `reason`). The `team` filter matches current membership. There is
   no admin access to private chats here.
 
 ## What a compromise of each part can do

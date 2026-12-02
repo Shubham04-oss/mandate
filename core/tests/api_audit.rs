@@ -421,7 +421,7 @@ async fn every_read_and_export_is_audited_by_ids_only() {
     .unwrap();
     let row = |tool: &str, d: &str, what: String| {
         (
-            "ann".to_owned(),
+            "admin-console".to_owned(),
             "ann".to_owned(),
             tool.to_owned(),
             d.to_owned(),
