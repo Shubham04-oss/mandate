@@ -1768,9 +1768,11 @@ pub(crate) async fn me(
     )
     .fetch_one(&mut **tx)
     .await?;
-    let teams: Vec<String> = sqlx::query_scalar(
-        "select team_id from team_members where tenant_id = current_setting('mandate.tenant', true) \
-         and member_id = $1 order by team_id",
+    let teams: Vec<(String, Option<String>)> = sqlx::query_as(
+        "select tm.team_id, t.name from team_members tm join teams t \
+         on t.tenant_id = tm.tenant_id and t.id = tm.team_id \
+         where tm.tenant_id = current_setting('mandate.tenant', true) \
+         and tm.member_id = $1 order by tm.team_id",
     )
     .bind(member.as_str())
     .fetch_all(&mut **tx)
@@ -1799,8 +1801,12 @@ pub(crate) async fn me(
         "mfa_enabled": profile["mfa_enabled"].as_bool().unwrap_or(false),
         "is_admin": role.is_admin(),
         "role": role,
-        // ponytail: team names arrive with lane C's `teams.name`; the id stands in until then.
-        "teams": teams.iter().map(|t| json!({ "id": t, "name": t })).collect::<Vec<_>>(),
+        // A team with no name yet (a directory group before its name syncs) shows its id, as in
+        // `GET /v1/org/teams`.
+        "teams": teams
+            .into_iter()
+            .map(|(id, name)| json!({ "name": name.unwrap_or_else(|| id.clone()), "id": id }))
+            .collect::<Vec<_>>(),
     }))
 }
 
