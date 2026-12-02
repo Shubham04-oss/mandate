@@ -105,7 +105,8 @@ async fn list(
     let link = if team.is_some() { READER } else { PARTICIPANT };
     // Decisions and grant changes are audited too; the feed shows only what agents did.
     // ponytail: `?team=` ORs its bots with chats shared into it (older rows by approval or run), so
-    // no index drives it: a quiet team's page still walks the tenant's audit newest first.
+    // no index drives it: a quiet team's page still walks the tenant's audit newest first. A leg on
+    // `audit_conversation` alone doesn't help while the bot and older-row legs have none (ORY-222).
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "select u.id, u.at, u.agent, u.member, u.tool, u.decision, u.reason, u.approval_id, u.approved_by, \
          m.name as m_name, m.email as m_email, ab.name as ab_name, ab.email as ab_email, {AGENT_COLS}, \

@@ -527,6 +527,17 @@ async fn team_activity_finds_older_rows_by_their_approval_or_run() {
     // Rows from before `audit.conversation`: the approval they spent names the shared chat.
     let approval = approval_in(&s, &t, "bob", Some(shared)).await;
     audit(&s, &t, "bob-bot", "bob", "run", Some((approval, "bob"))).await;
+    // One whose approval names a chat shared into another team (ops) is that team's, not eng's.
+    team_agent(&s, &t, "ops-bot", "ops", &["bob"]).await;
+    let elsewhere = conversation(&t, "bob", "bob-bot").await;
+    admin_exec(
+        "insert into conversation_shares (tenant_id, conversation, team, shared_by) \
+         values ($1, $2::uuid, 'ops', 'bob')",
+        &[t.as_str(), &elsewhere.to_string()],
+    )
+    .await;
+    let theirs = approval_in(&s, &t, "bob", Some(elsewhere)).await;
+    audit(&s, &t, "bob-bot", "bob", "run", Some((theirs, "bob"))).await;
     // An approval from before conversations holds an opaque reference, not a chat id.
     let opaque = approval_in(&s, &t, "bob", None).await;
     admin_exec(
@@ -577,7 +588,7 @@ async fn team_activity_finds_older_rows_by_their_approval_or_run() {
     tx.commit().await.unwrap();
     // Bob's call outside any chat stays his.
     audit(&s, &t, "bob-bot", "bob", "run", None).await;
-    let shared = json!(shared.to_string());
+    let (shared, elsewhere) = (json!(shared.to_string()), json!(elsewhere.to_string()));
     let rows = |v: &Value| -> Vec<(Value, Value)> {
         v["items"]
             .as_array()
@@ -588,7 +599,7 @@ async fn team_activity_finds_older_rows_by_their_approval_or_run() {
     };
 
     // Cy (on eng) sees the run's call and the approved call, each linking the shared chat; the
-    // opaque approval's call matches no chat.
+    // opaque approval's call matches no chat, and the one for ops's chat stays hidden.
     let (st, v) = call(&app, "GET", "/v1/activity?team=eng", Some((&t, "cy")), None).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(
@@ -599,6 +610,17 @@ async fn team_activity_finds_older_rows_by_their_approval_or_run() {
         ],
         "{v}"
     );
+    // That call is ops's: its approval's chat finds it there.
+    let (st, v) = call(
+        &app,
+        "GET",
+        "/v1/activity?team=ops",
+        Some((&t, "bob")),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(rows(&v), [(json!(null), elsewhere.clone())], "{v}");
     // Bob's own feed reads the opaque approval's call as made in no conversation.
     let (st, v) = call(&app, "GET", "/v1/activity", Some((&t, "bob")), None).await;
     assert_eq!(st, StatusCode::OK, "{v}");
@@ -608,6 +630,7 @@ async fn team_activity_finds_older_rows_by_their_approval_or_run() {
             (json!(null), json!(null)),
             (json!("schedule"), shared.clone()),
             (json!(null), json!(null)),
+            (json!(null), elsewhere),
             (json!(null), shared)
         ],
         "{v}"
