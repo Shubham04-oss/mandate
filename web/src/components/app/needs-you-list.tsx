@@ -45,7 +45,7 @@ import {
 	scrollBehavior,
 	usePref,
 } from "#/lib/preferences.ts";
-import { nameOf } from "#/lib/requests.ts";
+import { nameOf, waitsOnMe } from "#/lib/requests.ts";
 
 const tabs: { id: NeedsYouTab; label: string }[] = [
 	{ id: "you", label: "Needs you" },
@@ -543,6 +543,24 @@ function QuestionDetail({ me, ...props }: DetailProps & { me: string }) {
 	const row = request ? questionRow(request, me) : null;
 	if (request && row)
 		return <WaitingDetail {...props} row={row} request={request} />;
+	// your agent answered on its own: what went, and the request it went to
+	if (request?.answer?.path === "auto" && request.to.id === me)
+		return (
+			<Shell
+				ref={ref}
+				item={item}
+				title={request.question}
+				who={`${nameOf(request.from)} · ${nameOf(request.agent, "an agent")}`}
+				status="Your agent answered at once: it used nothing private to you"
+			>
+				<p className="m-0 whitespace-pre-wrap text-body [overflow-wrap:anywhere]">
+					{request.answer.text}
+				</p>
+				<div>
+					<TargetLink target={{ to: "request", id: request.id }} />
+				</div>
+			</Shell>
+		);
 	// settled since the list loaded: what the inbox says
 	if (request) return <InfoDetail ref={ref} item={item} />;
 	return (
@@ -767,15 +785,17 @@ function WaitingDetail({
 	onDone,
 	onCancel,
 }: DetailProps & { row: WaitingRow; request: MemberRequest | null }) {
+	// a question asked of you, or your agent's draft of its answer held for you
 	const answerable =
 		item.tab === "needs_you" &&
-		r?.state === "waiting" &&
+		r !== null &&
+		waitsOnMe(r) &&
 		row.action.to === "request";
 	const note =
 		row.action.to === "cancel"
 			? `Your agent picks this up again once ${row.name || "your teammate"} answers, and tells you in the chat it came from.`
 			: r?.state === "working"
-				? "Your agent is drafting an answer. Nothing is sent until you approve the exact words."
+				? "Your agent is drafting an answer. If it uses nothing private to you, it goes at once; otherwise it waits here for you."
 				: "";
 	return (
 		<Shell

@@ -2,28 +2,20 @@ import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import { Button } from "#/components/ui/button.tsx";
 import { Input } from "#/components/ui/input.tsx";
-import { ApiError, api, type MemberRequest } from "#/lib/api/index.ts";
-import { MAX_ANSWER, nameOf } from "#/lib/requests.ts";
+import { Textarea } from "#/components/ui/textarea.tsx";
+import {
+	type AnswerSource,
+	ApiError,
+	api,
+	type MemberRequest,
+} from "#/lib/api/index.ts";
+import { held, MAX_ANSWER, nameOf } from "#/lib/requests.ts";
 
-/**
- * A quick answer to a teammate's question, for the tray: a line to write back, or hand it to your
- * agent, or say no. Only the asker sees a quick answer; the Requests page offers the thread too.
- */
-export function RequestReply({
-	request: r,
-	onDone,
-}: {
-	request: MemberRequest;
-	/** Told what was said once it holds, e.g. to move focus when this row goes. */
-	onDone?: (outcome: string) => void;
-}) {
+/** Runs one action: what it said goes to `onDone`, and why it failed shows under the form. */
+function useAction(onDone?: (outcome: string) => void) {
 	const router = useRouter();
-	const navigate = useNavigate();
-	const asker = nameOf(r.from);
-	const [text, setText] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const fieldId = useId();
 	const run = async (act: () => Promise<string>) => {
 		setBusy(true);
 		setError(null);
@@ -41,10 +33,47 @@ export function RequestReply({
 			setBusy(false);
 		}
 	};
+	return { busy, error, run };
+}
+
+/**
+ * A quick answer to a teammate's question, for the tray: a line to write back, or hand it to your
+ * agent, or say no. Only the asker sees a quick answer; the Requests page offers the thread too.
+ * A draft your agent holds for you shows instead, with what it used.
+ */
+export function RequestReply({
+	request: r,
+	onDone,
+}: {
+	request: MemberRequest;
+	/** Told what was said once it holds, e.g. to move focus when this row goes. */
+	onDone?: (outcome: string) => void;
+}) {
+	// a draft held for you is sent, edited, replaced or declined instead
+	if (held(r)) return <DraftReview request={r} onDone={onDone} />;
+	return <QuickReply request={r} onDone={onDone} />;
+}
+
+function QuickReply({
+	request: r,
+	onDone,
+}: {
+	request: MemberRequest;
+	onDone?: (outcome: string) => void;
+}) {
+	const navigate = useNavigate();
+	const asker = nameOf(r.from);
+	const [text, setText] = useState("");
+	const { busy, error, run } = useAction(onDone);
+	const fieldId = useId();
 	const trimmed = text.trim();
 	const send = () =>
 		run(async () => {
-			await api.requests.answer(r.id, trimmed, "asker");
+			await api.requests.answer(r.id, {
+				action: "self",
+				text: trimmed,
+				audience: "asker",
+			});
 			return `You answered ${asker}.`;
 		});
 	return (
@@ -106,6 +135,174 @@ export function RequestReply({
 				<span aria-hidden="true">·</span>
 				<span>Only {asker} sees it</span>
 			</div>
+			{error ? (
+				<p role="alert" className="m-0 text-danger-text text-ui">
+					{error}
+				</p>
+			) : null}
+		</div>
+	);
+}
+
+/** How safe each kind of source is, in the owner's words (core/src/pending/sources.rs `Class`). */
+const classWords: Record<AnswerSource["class"], string> = {
+	public: "public web",
+	shared: "shared in your org",
+	private: "private to you",
+	unknown: "not known to be safe",
+};
+
+/**
+ * Your agent's draft, held for you because it used something private to you or not known to be
+ * safe (ORY-212): what it says, what it used, and send it, edit it, write your own or decline.
+ * The core gives the draft and its sources to the asked member alone.
+ */
+export function DraftReview({
+	request: r,
+	onDone,
+}: {
+	request: MemberRequest;
+	onDone?: (outcome: string) => void;
+}) {
+	const asker = nameOf(r.from);
+	const draft = r.draft?.text ?? "";
+	// your own words go to whoever the draft was for, as a send or an edit does
+	const audience = r.draft?.audience ?? "asker";
+	const [mode, setMode] = useState<"review" | "edit" | "self">("review");
+	const [text, setText] = useState("");
+	const { busy, error, run } = useAction(onDone);
+	const fieldId = useId();
+	const trimmed = text.trim();
+	const sent = `You answered ${asker}.`;
+	const write = (next: "edit" | "self") => {
+		setMode(next);
+		setText(next === "edit" ? draft : "");
+	};
+	const linkClass =
+		"cursor-pointer border-0 bg-transparent p-0 text-soft-foreground underline-offset-2 transition-[color] duration-120 ease-finish hover:text-foreground hover:underline disabled:cursor-default";
+	return (
+		<div className="flex flex-col gap-3">
+			<section className="flex flex-col gap-1.5">
+				<h4 className="m-0 font-label text-meta text-muted-foreground">
+					Your agent's draft
+				</h4>
+				<p className="m-0 whitespace-pre-wrap text-body [overflow-wrap:anywhere]">
+					{draft}
+				</p>
+			</section>
+			<section className="flex flex-col gap-1">
+				<h4 className="m-0 font-label text-meta text-muted-foreground">
+					What it used
+				</h4>
+				{r.sources?.length ? (
+					<ul className="m-0 flex list-none flex-col gap-0.5 p-0 text-meta text-soft-foreground">
+						{r.sources.map((s) => (
+							<li key={`${s.tool}:${s.effect}`}>
+								{s.tool} · {classWords[s.class]}
+							</li>
+						))}
+					</ul>
+				) : (
+					<p className="m-0 text-meta text-soft-foreground">
+						It used no tools.
+					</p>
+				)}
+			</section>
+			{mode === "review" ? (
+				<div className="flex flex-wrap items-center gap-2">
+					<Button
+						size="sm"
+						disabled={busy}
+						onClick={() =>
+							run(async () => {
+								await api.requests.answer(r.id, { action: "send" });
+								return sent;
+							})
+						}
+					>
+						Send as is
+					</Button>
+					<Button
+						size="sm"
+						variant="outline"
+						disabled={busy}
+						onClick={() => write("edit")}
+					>
+						Edit
+					</Button>
+					<Button
+						size="sm"
+						variant="outline"
+						disabled={busy}
+						onClick={() => write("self")}
+					>
+						Write my own
+					</Button>
+					<Button
+						size="sm"
+						variant="ghost"
+						disabled={busy}
+						onClick={() =>
+							run(async () => {
+								await api.requests.answer(r.id, { action: "decline" });
+								return `You declined ${asker}'s request.`;
+							})
+						}
+					>
+						Decline
+					</Button>
+				</div>
+			) : (
+				<form
+					className="flex flex-col gap-2"
+					onSubmit={(e) => {
+						e.preventDefault();
+						if (!trimmed || busy) return;
+						void run(async () => {
+							await api.requests.answer(
+								r.id,
+								mode === "edit"
+									? { action: "edit", text: trimmed }
+									: { action: "self", text: trimmed, audience },
+							);
+							return sent;
+						});
+					}}
+				>
+					<label
+						htmlFor={fieldId}
+						className="font-label text-meta text-muted-foreground"
+					>
+						{mode === "edit" ? "Edit the draft" : "Your answer"}
+					</label>
+					<Textarea
+						id={fieldId}
+						value={text}
+						maxLength={MAX_ANSWER}
+						onChange={(e) => setText(e.target.value)}
+						placeholder={`Write back to ${asker}`}
+						className="min-h-24"
+					/>
+					<div className="flex flex-wrap items-center gap-2">
+						<Button type="submit" size="sm" disabled={busy || !trimmed}>
+							Send
+						</Button>
+						<button
+							type="button"
+							disabled={busy}
+							onClick={() => setMode("review")}
+							className={`${linkClass} text-meta`}
+						>
+							Back to the draft
+						</button>
+					</div>
+				</form>
+			)}
+			<p className="m-0 text-meta text-muted-foreground">
+				{audience === "thread"
+					? "Everyone in the thread it came from sees it."
+					: `Only ${asker} sees it.`}
+			</p>
 			{error ? (
 				<p role="alert" className="m-0 text-danger-text text-ui">
 					{error}

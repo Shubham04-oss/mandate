@@ -224,7 +224,11 @@ describe("focus after an action", () => {
 		api.answer.mockResolvedValue(undefined);
 		await open([dev], [bo, cy]);
 		await reply("Cy", "Yes");
-		expect(api.answer).toHaveBeenCalledWith("req_2", "Yes", "asker");
+		expect(api.answer).toHaveBeenCalledWith("req_2", {
+			action: "self",
+			text: "Yes",
+			audience: "asker",
+		});
 		await show([dev], [bo]);
 		expect(said()).toBe("You answered Cy.");
 		expect(document.activeElement).toBe(rows()[1]);

@@ -18,6 +18,7 @@ import {
 	usePref,
 } from "#/lib/preferences.ts";
 import {
+	held,
 	isOpen,
 	MAX_ANSWER,
 	nameOf,
@@ -27,7 +28,9 @@ import {
 	requestMark,
 	requestStatus,
 	shownRequest,
+	waitsOnMe,
 } from "#/lib/requests.ts";
+import { DraftReview } from "./request-reply.tsx";
 
 const tabs: { id: RequestTab; label: string }[] = [
 	{ id: "inbox", label: "For you" },
@@ -251,7 +254,7 @@ function RequestDetail({
 						</span>
 					</div>
 					<span
-						className={`inline-flex h-[22px] flex-none items-center gap-1 rounded-full px-2 font-label text-meta tabular-nums leading-none ${open && tab === "inbox" && r.state === "waiting" ? "bg-gold-soft text-foreground shadow-ring-gold" : "bg-state-selected text-soft-foreground shadow-hair"}`}
+						className={`inline-flex h-[22px] flex-none items-center gap-1 rounded-full px-2 font-label text-meta tabular-nums leading-none ${open && tab === "inbox" && waitsOnMe(r) ? "bg-gold-soft text-foreground shadow-ring-gold" : "bg-state-selected text-soft-foreground shadow-hair"}`}
 					>
 						{open ? timeLeft(r.expires_at) : requestStatus(r, tab)}
 					</span>
@@ -271,6 +274,10 @@ function RequestDetail({
 						{r.answer.audience === "thread"
 							? "everyone in the thread sees it"
 							: `only ${tab === "inbox" ? asker : "you"} ${tab === "inbox" ? "sees" : "see"} it`}
+						{/* `path` is the asked member's alone */}
+						{tab === "inbox" && r.answer.path === "auto"
+							? " · your agent sent it at once: it used nothing private to you"
+							: ""}
 					</h4>
 					<p className="m-0 whitespace-pre-wrap text-body [overflow-wrap:anywhere]">
 						{r.answer.text}
@@ -280,12 +287,20 @@ function RequestDetail({
 
 			{tab === "inbox" && r.state === "waiting" ? (
 				<AnswerForm request={r} />
+			) : tab === "inbox" && held(r) ? (
+				<section className="flex flex-col gap-3 border-border border-t pt-5">
+					<p className="m-0 text-body text-soft-foreground">
+						Your agent drafted an answer that uses something private to you, so
+						it waits for you.
+					</p>
+					<DraftReview request={r} />
+				</section>
 			) : r.state === "working" ? (
 				<section className="flex flex-col gap-2 border-border border-t pt-5">
 					<p className="m-0 text-body text-soft-foreground">
 						{tab === "inbox"
-							? "Your agent is drafting an answer. Nothing is sent until you approve the exact words."
-							: `${asked} handed it to their agent, which is drafting an answer for them to approve.`}
+							? "Your agent is drafting an answer. If it uses nothing private to you, it goes at once; otherwise it waits here for you."
+							: `${asked} handed it to their agent. An answer that uses nothing private to ${asked} comes straight back; anything else waits for ${asked} first.`}
 					</p>
 					{tab === "inbox" && r.conversation ? (
 						<Link
@@ -381,7 +396,13 @@ function AnswerForm({ request: r }: { request: MemberRequest }) {
 				<Button
 					disabled={busy || !trimmed}
 					onClick={() =>
-						run(() => api.requests.answer(r.id, trimmed, audience))
+						run(() =>
+							api.requests.answer(r.id, {
+								action: "self",
+								text: trimmed,
+								audience,
+							}),
+						)
 					}
 				>
 					Send answer
@@ -410,8 +431,9 @@ function AnswerForm({ request: r }: { request: MemberRequest }) {
 				</Button>
 			</div>
 			<p className="m-0 text-meta text-muted-foreground">
-				Your agent drafts in a new chat with your access; you approve the exact
-				words before anything reaches {asker}.
+				Your agent drafts in a new chat with your access. An answer that uses
+				nothing private to you goes to {asker} at once; anything else waits for
+				you here.
 			</p>
 			{error ? (
 				<p role="alert" className="m-0 text-danger-text text-ui">

@@ -70,6 +70,27 @@ describe("what's waiting", () => {
 		expect(you[1].title).toBe("Question req_in?");
 	});
 
+	it("puts a draft held for you on you, opening its request", () => {
+		const { you, agent } = waitingRows({
+			pending: [],
+			inbox: [
+				request("req_held", {
+					state: "working",
+					conversation: "cnv_held",
+					draft: { text: "Friday.", audience: "asker" },
+				}),
+			],
+			sent: [],
+		});
+		expect(agent).toEqual([]);
+		expect(you.map((r) => [r.status, r.action])).toEqual([
+			[
+				"Your agent's draft waits for you",
+				{ to: "request", request: "req_held" },
+			],
+		]);
+	});
+
 	it("puts a draft and your agent's open questions on your agent, cancellable by the item's id", () => {
 		const drafting = request("req_draft", {
 			state: "working",

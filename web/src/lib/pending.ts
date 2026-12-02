@@ -3,7 +3,7 @@ import {
 	type MemberRequest,
 	type PendingItem,
 } from "#/lib/api/index.ts";
-import { nameOf } from "#/lib/requests.ts";
+import { nameOf, waitsOnMe } from "#/lib/requests.ts";
 
 /** Where a row's one action goes: a page to open, or cancelling the ask. */
 export type WaitingAction =
@@ -76,10 +76,11 @@ export function waitingRows({
 			name: nameOf(r.from),
 			expires_at: r.expires_at,
 		};
-		if (r.state === "waiting")
+		// a draft held for you waits on you, not on your agent
+		if (waitsOnMe(r))
 			you.push({
 				...row,
-				status: "",
+				status: r.state === "working" ? "Your agent's draft waits for you" : "",
 				action: { to: "request", request: r.id },
 			});
 		else if (r.state === "working")
