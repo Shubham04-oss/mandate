@@ -599,10 +599,62 @@ pub enum Event {
         #[schemars(with = "Option<String>")]
         by: Option<MemberId>,
     },
+    /// A chat's owner shared it into `team` (ORY-208); the team's members read it from now on.
+    #[serde(rename = "conversation.shared.v1")]
+    ConversationShared {
+        conversation: Uuid,
+        #[schemars(with = "String")]
+        team: TeamId,
+        #[schemars(with = "String")]
+        by: MemberId,
+    },
+    /// A chat's owner or a team admin unshared it from `team` (ORY-208).
+    #[serde(rename = "conversation.unshared.v1")]
+    ConversationUnshared {
+        conversation: Uuid,
+        #[schemars(with = "String")]
+        team: TeamId,
+        #[schemars(with = "String")]
+        by: MemberId,
+    },
+    /// An org owner or admin (`by`) opened `owner`'s chat read-only under `access` (ORY-213).
+    #[serde(rename = "conversation.admin_accessed.v1")]
+    ConversationAdminAccessed {
+        conversation: Uuid,
+        access: Uuid,
+        #[schemars(with = "String")]
+        by: MemberId,
+        #[schemars(with = "String")]
+        owner: MemberId,
+    },
     #[serde(rename = "grant.created.v1")]
     GrantCreated { grant: Uuid },
     #[serde(rename = "grant.revoked.v1")]
     GrantRevoked { grant: Uuid },
+    /// A decider of `approval` asked for a standing grant to `agent` (ORY-210); it grants nothing.
+    #[serde(rename = "standing_suggestion.created.v1")]
+    StandingSuggestionCreated {
+        suggestion: Uuid,
+        approval: Uuid,
+        #[schemars(with = "String")]
+        agent: AgentId,
+        #[schemars(with = "String")]
+        by: MemberId,
+    },
+    /// An org admin confirmed it; `grant` was created in the same transaction.
+    #[serde(rename = "standing_suggestion.confirmed.v1")]
+    StandingSuggestionConfirmed {
+        suggestion: Uuid,
+        grant: Uuid,
+        #[schemars(with = "String")]
+        by: MemberId,
+    },
+    #[serde(rename = "standing_suggestion.declined.v1")]
+    StandingSuggestionDeclined {
+        suggestion: Uuid,
+        #[schemars(with = "String")]
+        by: MemberId,
+    },
     /// An admin enabled a Composio app (docs/tools.md 18.5).
     #[serde(rename = "tool_app.enabled.v1")]
     ToolAppEnabled {
@@ -1023,8 +1075,14 @@ impl Event {
             Event::MessageWithheld { .. } => "message.withheld.v1",
             Event::ConversationFinished { .. } => "conversation.finished.v1",
             Event::ConversationChanged { .. } => "conversation.changed.v1",
+            Event::ConversationShared { .. } => "conversation.shared.v1",
+            Event::ConversationUnshared { .. } => "conversation.unshared.v1",
+            Event::ConversationAdminAccessed { .. } => "conversation.admin_accessed.v1",
             Event::GrantCreated { .. } => "grant.created.v1",
             Event::GrantRevoked { .. } => "grant.revoked.v1",
+            Event::StandingSuggestionCreated { .. } => "standing_suggestion.created.v1",
+            Event::StandingSuggestionConfirmed { .. } => "standing_suggestion.confirmed.v1",
+            Event::StandingSuggestionDeclined { .. } => "standing_suggestion.declined.v1",
             Event::ToolAppEnabled { .. } => "tool_app.enabled.v1",
             Event::ToolAppUpdated { .. } => "tool_app.updated.v1",
             Event::ToolAppDisabled { .. } => "tool_app.disabled.v1",
@@ -1210,6 +1268,22 @@ pub(crate) fn samples() -> Vec<Event> {
             change: ConversationChange::Renamed,
             by: Some(m.clone()),
         },
+        Event::ConversationShared {
+            conversation: u,
+            team: TeamId::parse("eng").unwrap(),
+            by: m.clone(),
+        },
+        Event::ConversationUnshared {
+            conversation: u,
+            team: TeamId::parse("eng").unwrap(),
+            by: m.clone(),
+        },
+        Event::ConversationAdminAccessed {
+            conversation: u,
+            access: u,
+            by: m.clone(),
+            owner: MemberId::parse("m2").unwrap(),
+        },
         Event::ChannelInstalled {
             installation: u,
             kind: ChannelKind::Slack,
@@ -1249,6 +1323,21 @@ pub(crate) fn samples() -> Vec<Event> {
         },
         Event::GrantCreated { grant: u },
         Event::GrantRevoked { grant: u },
+        Event::StandingSuggestionCreated {
+            suggestion: u,
+            approval: u,
+            agent: AgentId::parse("a1").unwrap(),
+            by: m.clone(),
+        },
+        Event::StandingSuggestionConfirmed {
+            suggestion: u,
+            grant: u,
+            by: m.clone(),
+        },
+        Event::StandingSuggestionDeclined {
+            suggestion: u,
+            by: m.clone(),
+        },
         Event::ToolAppEnabled {
             app: App::parse("gmail").unwrap(),
             mode: Mode::Member,
@@ -1498,7 +1587,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 68, "add every new variant to samples()");
+        assert_eq!(all.len(), 74, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1601,6 +1690,11 @@ mod tests {
             "change",
             // Brokered answers (ORY-212): which way an answer went, as an enum; never its text.
             "path",
+            // conversation.admin_accessed (ORY-213): the access and the chat's owner; never the reason.
+            "access",
+            "owner",
+            // Standing-grant suggestions (ORY-210): the suggestion's id.
+            "suggestion",
         ];
         fn walk(v: &Value) {
             match v {

@@ -6,6 +6,7 @@ import {
 	type ConversationEvent,
 	type ToolStatus,
 } from "./api/index.ts";
+import { brand } from "./brand.ts";
 import {
 	applyEvent,
 	approvalState,
@@ -13,6 +14,8 @@ import {
 	browserLink,
 	chatChangeError,
 	chatGroups,
+	chatHead,
+	chatPageTitle,
 	chatSections,
 	continuedFrom,
 	continueError,
@@ -551,5 +554,31 @@ describe("the bot a chat speaks to", () => {
 		).toBe("Night bot");
 		expect(botName({ agent: null }, [yours])).toBeNull();
 		expect(botName({}, [yours])).toBeNull();
+	});
+
+	it("titles the page with the bot's name, and Your agent for your own or before it loads", () => {
+		expect(
+			chatPageTitle({ agent: { id: "agt_ops", name: "Retestbot" } }, [
+				yours,
+				ops,
+			]),
+		).toBe("Retestbot");
+		expect(
+			chatPageTitle({ agent: { id: "agt_ann", name: "Atlas" } }, [yours]),
+		).toBe("Your agent");
+		expect(chatPageTitle(undefined, [yours])).toBe("Your agent");
+	});
+
+	it("puts the bot's name in the browser tab, using the agents the app loaded", () => {
+		const conversation = {
+			agent: { id: "agt_ops", name: "Retestbot" },
+		} as Conversation;
+		const app = { routeId: "/_app", loaderData: { agents: [yours, ops] } };
+		expect(
+			chatHead({ loaderData: { conversation }, matches: [app] }).meta[0]?.title,
+		).toBe(`Retestbot · ${brand.name}`);
+		expect(chatHead({ matches: [app] }).meta[0]?.title).toBe(
+			`Your agent · ${brand.name}`,
+		);
 	});
 });

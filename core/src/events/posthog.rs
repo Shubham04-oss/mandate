@@ -257,6 +257,35 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             props.insert("change".into(), change.as_str().into());
             ("conversation_changed", by.as_ref().map(|m| m.as_str()))
         }
+        Event::ConversationShared {
+            conversation,
+            team,
+            by,
+        }
+        | Event::ConversationUnshared {
+            conversation,
+            team,
+            by,
+        } => {
+            props.insert("conversation_id".into(), id(conversation));
+            props.insert("team_id".into(), team.as_str().into());
+            let name = match event {
+                Event::ConversationShared { .. } => "conversation_shared",
+                _ => "conversation_unshared",
+            };
+            (name, Some(by.as_str()))
+        }
+        Event::ConversationAdminAccessed {
+            conversation,
+            access,
+            by,
+            owner,
+        } => {
+            props.insert("conversation_id".into(), id(conversation));
+            props.insert("access_id".into(), id(access));
+            props.insert("owner_id".into(), owner.as_str().into());
+            ("conversation_admin_accessed", Some(by.as_str()))
+        }
         Event::GrantCreated { grant } => {
             props.insert("grant_id".into(), id(grant));
             ("grant_created", None)
@@ -264,6 +293,30 @@ fn capture(env: &Envelope, event: &Event) -> Value {
         Event::GrantRevoked { grant } => {
             props.insert("grant_id".into(), id(grant));
             ("grant_revoked", None)
+        }
+        Event::StandingSuggestionCreated {
+            suggestion,
+            approval,
+            agent,
+            by,
+        } => {
+            props.insert("suggestion_id".into(), id(suggestion));
+            props.insert("approval_id".into(), id(approval));
+            props.insert("agent_id".into(), agent.as_str().into());
+            ("standing_suggestion_created", Some(by.as_str()))
+        }
+        Event::StandingSuggestionConfirmed {
+            suggestion,
+            grant,
+            by,
+        } => {
+            props.insert("suggestion_id".into(), id(suggestion));
+            props.insert("grant_id".into(), id(grant));
+            ("standing_suggestion_confirmed", Some(by.as_str()))
+        }
+        Event::StandingSuggestionDeclined { suggestion, by } => {
+            props.insert("suggestion_id".into(), id(suggestion));
+            ("standing_suggestion_declined", Some(by.as_str()))
         }
         Event::ToolAppEnabled { app, mode, actor } => {
             props.insert("app".into(), app.as_str().into());
@@ -882,6 +935,41 @@ pub(crate) mod tests {
         assert_eq!(c["properties"]["agent_id"], "op-1");
         assert_eq!(c["properties"]["actor_kind"], "member");
         assert!(c["properties"].get("name").is_none());
+    }
+
+    #[test]
+    fn standing_suggestion_events_are_their_suggesters_and_deciders() {
+        let (m, u) = (crate::ids::MemberId::parse("m1").unwrap(), Uuid::nil());
+        let created = Event::StandingSuggestionCreated {
+            suggestion: u,
+            approval: Uuid::from_u128(2),
+            agent: crate::ids::AgentId::parse("op-1").unwrap(),
+            by: m.clone(),
+        };
+        let c = capture(&env(&created), &created);
+        assert_eq!(c["event"], "standing_suggestion_created");
+        assert_eq!(c["distinct_id"], "m1");
+        assert_eq!(
+            c["properties"]["approval_id"],
+            Uuid::from_u128(2).to_string()
+        );
+        assert_eq!(c["properties"]["agent_id"], "op-1");
+        let confirmed = Event::StandingSuggestionConfirmed {
+            suggestion: u,
+            grant: Uuid::from_u128(3),
+            by: m.clone(),
+        };
+        let c = capture(&env(&confirmed), &confirmed);
+        assert_eq!(c["event"], "standing_suggestion_confirmed");
+        assert_eq!(c["distinct_id"], "m1");
+        assert_eq!(c["properties"]["grant_id"], Uuid::from_u128(3).to_string());
+        let declined = Event::StandingSuggestionDeclined {
+            suggestion: u,
+            by: m,
+        };
+        let c = capture(&env(&declined), &declined);
+        assert_eq!(c["event"], "standing_suggestion_declined");
+        assert_eq!(c["properties"]["suggestion_id"], u.to_string());
     }
 
     #[test]

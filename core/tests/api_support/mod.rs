@@ -663,3 +663,23 @@ impl AuthProvider for Roles {
         unfaked()
     }
 }
+
+/// One GET as `who`, with the raw response: status, headers and body bytes (for non-JSON routes).
+pub async fn get_raw(
+    app: &App,
+    uri: &str,
+    who: (&TenantId, &str),
+) -> (StatusCode, http::HeaderMap, Vec<u8>) {
+    let token = sign_in(&app.store, who.0, who.1).await;
+    let req = http::Request::builder()
+        .method("GET")
+        .uri(uri)
+        .header(http::header::ORIGIN, WEB)
+        .header(http::header::COOKIE, format!("mandate_session={token}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.router.clone().oneshot(req).await.unwrap();
+    let (parts, body) = res.into_parts();
+    let bytes = body.collect().await.unwrap().to_bytes().to_vec();
+    (parts.status, parts.headers, bytes)
+}

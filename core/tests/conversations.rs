@@ -4355,3 +4355,809 @@ async fn a_bot_chat_stays_private_to_the_member_who_started_it() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
     }
 }
+
+// ---- shared chats (ORY-208) ----
+
+/// Member `id` of `t`, named after it, seeded as the superuser.
+async fn add_member(t: &TenantId, id: &str) {
+    sqlx::query("insert into members (tenant_id, id, name) values ($1, $2, $2)")
+        .bind(t.as_str())
+        .bind(id)
+        .execute(&common::admin_pool().await)
+        .await
+        .unwrap();
+}
+
+/// Team `id` of `t` with `with` as its members (`(member, role)`), seeded as the superuser.
+async fn add_team(t: &TenantId, id: &str, with: &[(&str, &str)]) {
+    let db = common::admin_pool().await;
+    sqlx::query("insert into teams (tenant_id, id, name) values ($1, $2, $2)")
+        .bind(t.as_str())
+        .bind(id)
+        .execute(&db)
+        .await
+        .unwrap();
+    for (m, role) in with {
+        sqlx::query(
+            "insert into team_members (tenant_id, team_id, member_id, role) values ($1, $2, $3, $4)",
+        )
+        .bind(t.as_str())
+        .bind(id)
+        .bind(m)
+        .bind(role)
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+}
+
+async fn share(app: &Who, id: &str, team: &str) -> (StatusCode, Value) {
+    let path = format!("/v1/conversations/{id}/shares");
+    call(app, "POST", &path, Some(json!({ "team": team }))).await
+}
+
+async fn unshare(app: &Who, id: &str, team: &str) -> (StatusCode, Value) {
+    let path = format!("/v1/conversations/{id}/shares/{team}");
+    call(app, "DELETE", &path, None).await
+}
+
+/// The statuses of reading the chat and opening its event stream.
+async fn reads(app: &Who, id: &str) -> (StatusCode, StatusCode) {
+    let (one, _) = call(app, "GET", &format!("/v1/conversations/{id}"), None).await;
+    let events = open_sse(app, id, None).await.status();
+    (one, events)
+}
+
+const READS: (StatusCode, StatusCode) = (StatusCode::OK, StatusCode::OK);
+const HIDDEN: (StatusCode, StatusCode) = (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND);
+
+/// Ann's settled web chat with her operator; bob and cara are in team `eng`, dan is in no team.
+async fn shared_setup(h: &Harness, t: &TenantId) -> String {
+    seed(t).await;
+    add_member(t, "cara").await;
+    add_member(t, "dan").await;
+    add_team(
+        t,
+        "eng",
+        &[("ann", "member"), ("bob", "member"), ("cara", "admin")],
+    )
+    .await;
+    turn(&h.fake, 0, "the plan", "Here is the plan");
+    let id = start(h, t, "the plan").await;
+    h.settle(t, &id).await;
+    id
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_shared_chat_is_read_by_its_teams_members_only() {
+    let h = harness().await;
+    let t = tenant();
+    let id = shared_setup(&h, &t).await;
+    let (ann, bob, dan) = (
+        h.app(&t, "ann").await,
+        h.app(&t, "bob").await,
+        h.app(&t, "dan").await,
+    );
+    // Private until shared, even to her teammates.
+    assert_eq!(reads(&bob, &id).await, HIDDEN);
+    let (status, body) = share(&ann, &id, "eng").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["shared_with"], json!(["eng"]));
+    assert_eq!(body["owner"]["id"], "ann");
+    // A team member reads it and its steps.
+    assert_eq!(reads(&bob, &id).await, READS);
+    let (_, one) = call(&bob, "GET", &format!("/v1/conversations/{id}"), None).await;
+    assert_eq!(one["title"], "the plan");
+    assert_eq!(one["owner"]["id"], "ann");
+    let got = read_sse(&bob, &id, None, 2).await;
+    assert_eq!(got[0].data["text"], "the plan");
+    assert_eq!(got[1].data["text"], "Here is the plan");
+    // It is not in bob's own list: that stays his own chats.
+    let (_, list) = call(&bob, "GET", "/v1/conversations", None).await;
+    assert_eq!(list["items"], json!([]));
+    // Someone in no team, and another tenant's member with the same id, read nothing.
+    let other = tenant();
+    seed(&other).await;
+    for app in [&dan, &h.app(&other, "bob").await] {
+        assert_eq!(reads(app, &id).await, HIDDEN);
+    }
+    // Removed from the team: no longer a reader, at once.
+    sqlx::query("delete from team_members where tenant_id = $1 and member_id = 'bob'")
+        .bind(t.as_str())
+        .execute(&common::admin_pool().await)
+        .await
+        .unwrap();
+    assert_eq!(reads(&bob, &id).await, HIDDEN);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_shared_chat_is_read_only_for_its_readers() {
+    let h = harness().await;
+    let t = tenant();
+    let id = shared_setup(&h, &t).await;
+    let (ann, bob) = (h.app(&t, "ann").await, h.app(&t, "bob").await);
+    assert_eq!(share(&ann, &id, "eng").await.0, StatusCode::CREATED);
+    let (events, sent) = (h.event_count(&t).await, commands(&h));
+    // No turn, no stop, no rename, no share or unshare of someone else's chat.
+    let path = format!("/v1/conversations/{id}");
+    for (method, path, body) in [
+        (
+            "POST",
+            format!("{path}/messages"),
+            Some(json!({ "message": "mine now" })),
+        ),
+        ("POST", format!("{path}/cancel"), None),
+        ("PATCH", path.clone(), Some(json!({ "title": "Bob's" }))),
+    ] {
+        let (status, _) = call(&bob, method, &path, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
+    }
+    add_team(&t, "ops", &[("bob", "member")]).await;
+    assert_eq!(share(&bob, &id, "ops").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(unshare(&bob, &id, "eng").await.0, StatusCode::FORBIDDEN);
+    assert_eq!((h.event_count(&t).await, commands(&h)), (events, sent));
+    let (_, one) = call(&ann, "GET", &path, None).await;
+    assert_eq!(
+        (&one["title"], &one["shared_with"]),
+        (&json!("the plan"), &json!(["eng"]))
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn only_the_owner_shares_and_only_into_a_team_they_belong_to() {
+    let h = harness().await;
+    let t = tenant();
+    let id = shared_setup(&h, &t).await;
+    add_team(&t, "ops", &[("bob", "member")]).await;
+    let other = tenant();
+    seed(&other).await;
+    add_team(&other, "sales", &[("ann", "member")]).await;
+    let ann = h.app(&t, "ann").await;
+    for (team, want) in [
+        // A team she is not in, one that doesn't exist, another tenant's.
+        ("ops", StatusCode::FORBIDDEN),
+        ("nope", StatusCode::NOT_FOUND),
+        ("sales", StatusCode::NOT_FOUND),
+        ("../eng", StatusCode::BAD_REQUEST),
+    ] {
+        assert_eq!(share(&ann, &id, team).await.0, want, "{team}");
+    }
+    // Someone who can't read it learns nothing; another tenant's ann neither.
+    let dan = h.app(&t, "dan").await;
+    assert_eq!(share(&dan, &id, "eng").await.0, StatusCode::NOT_FOUND);
+    let (status, _) = share(&h.app(&other, "ann").await, &id, "sales").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(
+        outbox(&h.store, &t)
+            .await
+            .iter()
+            .all(|(k, _)| !k.starts_with("conversation.shared"))
+    );
+    // Sharing twice changes nothing the second time.
+    assert_eq!(share(&ann, &id, "eng").await.0, StatusCode::CREATED);
+    let (status, body) = share(&ann, &id, "eng").await;
+    assert_eq!(
+        (status, &body["shared_with"]),
+        (StatusCode::OK, &json!(["eng"]))
+    );
+    let shared = outbox(&h.store, &t).await;
+    let shared: Vec<_> = shared
+        .iter()
+        .filter(|(k, _)| k == "conversation.shared.v1")
+        .collect();
+    assert_eq!(shared.len(), 1);
+    // Only a web chat: a channel thread holds other people's words.
+    sqlx::query("update conversations set channel = 'slack' where tenant_id = $1")
+        .bind(t.as_str())
+        .execute(&common::admin_pool().await)
+        .await
+        .unwrap();
+    add_team(&t, "web", &[("ann", "member")]).await;
+    assert_eq!(share(&ann, &id, "web").await.0, StatusCode::CONFLICT);
+}
+
+/// The audit rows of `t` for sharing: (tool, decision, member, agent).
+async fn share_audit(h: &Harness, t: &TenantId) -> Vec<(String, String, String, String)> {
+    let mut tx = h.store.begin(t).await.unwrap();
+    sqlx::query_as(
+        "select tool, decision, member, agent from audit \
+         where tool like 'conversation.%share' order by id",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn unsharing_ends_access_at_once_with_its_event_and_audit() {
+    let h = harness().await;
+    let t = tenant();
+    let id = shared_setup(&h, &t).await;
+    let (ann, bob, cara) = (
+        h.app(&t, "ann").await,
+        h.app(&t, "bob").await,
+        h.app(&t, "cara").await,
+    );
+    assert_eq!(share(&ann, &id, "eng").await.0, StatusCode::CREATED);
+    // Bob's open stream ends when the share does, not when the stream would.
+    let mut stream = open_sse(&bob, &id, Some(2)).await.into_body();
+    assert_eq!(unshare(&ann, &id, "eng").await.0, StatusCode::NO_CONTENT);
+    let end = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(f) = stream.frame().await {
+            f.unwrap();
+        }
+    })
+    .await;
+    assert!(end.is_ok(), "the stream outlived the share");
+    assert_eq!(reads(&bob, &id).await, HIDDEN);
+    assert_eq!(unshare(&ann, &id, "eng").await.0, StatusCode::NOT_FOUND);
+    // A team admin unshares it too; a plain member may not.
+    assert_eq!(share(&ann, &id, "eng").await.0, StatusCode::CREATED);
+    assert_eq!(unshare(&bob, &id, "eng").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(unshare(&cara, &id, "eng").await.0, StatusCode::NO_CONTENT);
+    assert_eq!(reads(&bob, &id).await, HIDDEN);
+    // Each change published its event (ids only) and wrote its audit row.
+    let conversation = json!(id);
+    let events: Vec<(String, Value)> = outbox(&h.store, &t)
+        .await
+        .into_iter()
+        .filter(|(k, _)| k.contains("shared"))
+        .collect();
+    let event = |kind: &str, by: &str| {
+        let data = json!({ "conversation": conversation, "team": "eng", "by": by });
+        (kind.to_owned(), data)
+    };
+    assert_eq!(
+        events,
+        vec![
+            event("conversation.shared.v1", "ann"),
+            event("conversation.unshared.v1", "ann"),
+            event("conversation.shared.v1", "ann"),
+            event("conversation.unshared.v1", "cara"),
+        ]
+    );
+    let row = |tool: &str, decision: &str, by: &str| {
+        (tool.into(), decision.into(), by.into(), "ann-op".into())
+    };
+    assert_eq!(
+        share_audit(&h, &t).await,
+        vec![
+            row("conversation.share", "conversation_shared", "ann"),
+            row("conversation.unshare", "conversation_unshared", "ann"),
+            row("conversation.share", "conversation_shared", "ann"),
+            row("conversation.unshare", "conversation_unshared", "cara"),
+        ]
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_failed_publish_shares_and_unshares_nothing() {
+    // Migrated first, so the outbox exists for the trigger.
+    let h = harness().await;
+    sqlx::raw_sql(
+        // the grants lock of common::app_store: concurrent DDL on outbox fails one side
+        "begin; select pg_advisory_xact_lock(4242); \
+         create or replace function test_fail_share() returns trigger language plpgsql as $$ \
+         begin if new.tenant_id like 'tshr-%' and new.type like 'conversation.%shared.v1' \
+         then raise exception 'publish failed (test)'; end if; return new; end $$; \
+         drop trigger if exists test_fail_share on outbox; \
+         create trigger test_fail_share before insert on outbox \
+         for each row execute function test_fail_share(); commit;",
+    )
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+    let t = TenantId::parse(&format!(
+        "tshr-{}",
+        &Uuid::new_v4().simple().to_string()[..12]
+    ))
+    .unwrap();
+    let id = shared_setup(&h, &t).await;
+    let (ann, bob) = (h.app(&t, "ann").await, h.app(&t, "bob").await);
+    let (status, _) = share(&ann, &id, "eng").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(reads(&bob, &id).await, HIDDEN);
+    // Shared by hand: the unshare rolls back with its event, so bob still reads it.
+    sqlx::query(
+        "insert into conversation_shares (tenant_id, conversation, team, shared_by) \
+         values ($1, $2::uuid, 'eng', 'ann')",
+    )
+    .bind(t.as_str())
+    .bind(&id)
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+    let (status, _) = unshare(&ann, &id, "eng").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(reads(&bob, &id).await, READS);
+    assert!(share_audit(&h, &t).await.is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn deleting_a_team_removes_its_shares() {
+    let h = harness().await;
+    let t = tenant();
+    let id = shared_setup(&h, &t).await;
+    let ann = h.app(&t, "ann").await;
+    assert_eq!(share(&ann, &id, "eng").await.0, StatusCode::CREATED);
+    let mut tx = h.store.begin(&t).await.unwrap();
+    let team = mandate::ids::TeamId::parse("eng").unwrap();
+    assert!(mandate::store::delete_team(&mut tx, &team).await.unwrap());
+    tx.commit().await.unwrap();
+    let mut tx = h.store.begin(&t).await.unwrap();
+    let left: i64 = sqlx::query_scalar("select count(*) from conversation_shares")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    drop(tx);
+    // A new team with the old id starts with nothing shared into it.
+    add_team(&t, "eng", &[("bob", "member")]).await;
+    assert_eq!(reads(&h.app(&t, "bob").await, &id).await, HIDDEN);
+    let (_, one) = call(&ann, "GET", &format!("/v1/conversations/{id}"), None).await;
+    assert_eq!(one["shared_with"], json!([]));
+}
+
+async fn team_chats(app: &Who, team: &str, query: &str) -> (StatusCode, Vec<String>, Value) {
+    let path = format!("/v1/org/teams/{team}/conversations{query}");
+    let (status, body) = call(app, "GET", &path, None).await;
+    let ids = body["items"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|c| c["id"].as_str().unwrap().to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    (status, ids, body)
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_teams_chats_are_its_shared_chats_and_the_bot_chats_its_reader_may_read() {
+    let h = harness().await;
+    let t = tenant();
+    let plan = shared_setup(&h, &t).await;
+    // The team's bot, which bob and ann may use.
+    sqlx::query(
+        "insert into agents (tenant_id, id, kind, owner_team, name) \
+         values ($1, 'eng-bot', 'team', 'eng', 'Eng bot')",
+    )
+    .bind(t.as_str())
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+    turn(&h.fake, 1, "hi bot", "Hello from Eng");
+    let (_, body) = start_with(&h, &t, "ann", "eng-bot").await;
+    let ann_bot = body["id"].as_str().unwrap().to_owned();
+    h.settle(&t, &ann_bot).await;
+    turn(&h.fake, 2, "hi bot", "Hello bob");
+    let (_, body) = start_with(&h, &t, "bob", "eng-bot").await;
+    let bob_bot = body["id"].as_str().unwrap().to_owned();
+    h.settle(&t, &bob_bot).await;
+    // Shared into another team only: not this team's chat.
+    add_team(&t, "ops", &[("ann", "member"), ("bob", "member")]).await;
+    turn(&h.fake, 3, "ops", "Ops reply");
+    let ops = start(&h, &t, "ops").await;
+    h.settle(&t, &ops).await;
+    let ann = h.app(&t, "ann").await;
+    assert_eq!(share(&ann, &plan, "eng").await.0, StatusCode::CREATED);
+    assert_eq!(share(&ann, &ops, "ops").await.0, StatusCode::CREATED);
+    // Bob: what was shared into the team and his own bot chat, newest first; ann's private bot
+    // chat stays hers.
+    let bob = h.app(&t, "bob").await;
+    let (status, ids, body) = team_chats(&bob, "eng", "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(ids, vec![bob_bot.clone(), plan.clone()]);
+    assert_eq!(body["next"], Value::Null);
+    assert_eq!(body["items"][1]["owner"]["id"], "ann");
+    // Ann sees both her bot chat and her shared one.
+    let (_, ids, _) = team_chats(&ann, "eng", "").await;
+    assert_eq!(ids, vec![ann_bot, plan.clone()]);
+    // Filters by bot and by person, and the cursor picks up after a chat.
+    let (_, ids, _) = team_chats(&bob, "eng", "?agent=eng-bot").await;
+    assert_eq!(ids, vec![bob_bot.clone()]);
+    let (_, ids, _) = team_chats(&bob, "eng", "?person=ann").await;
+    assert_eq!(ids, vec![plan.clone()]);
+    let (_, ids, _) = team_chats(&bob, "eng", &format!("?cursor={bob_bot}")).await;
+    assert_eq!(ids, vec![plan.clone()]);
+    for bad in ["?cursor=nope", "?agent=../x", "?person=a%20b"] {
+        assert_eq!(
+            team_chats(&bob, "eng", bad).await.0,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    // Not in the team: 403; an org admin outside it lists only what they may read already.
+    let dan = h.app(&t, "dan").await;
+    assert_eq!(team_chats(&dan, "eng", "").await.0, StatusCode::FORBIDDEN);
+    sqlx::query("update members set role = 'admin' where tenant_id = $1 and id = 'dan'")
+        .bind(t.as_str())
+        .execute(&common::admin_pool().await)
+        .await
+        .unwrap();
+    let (status, ids, _) = team_chats(&dan, "eng", "").await;
+    assert_eq!((status, ids), (StatusCode::OK, vec![]));
+    // Another tenant's team, or no such team: 404.
+    let other = tenant();
+    seed(&other).await;
+    assert_eq!(
+        team_chats(&h.app(&other, "bob").await, "eng", "").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(team_chats(&bob, "nope", "").await.0, StatusCode::NOT_FOUND);
+    // Unshared: gone from the team's chats at once.
+    assert_eq!(unshare(&ann, &plan, "eng").await.0, StatusCode::NO_CONTENT);
+    let (_, ids, _) = team_chats(&bob, "eng", "").await;
+    assert_eq!(ids, vec![bob_bot]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn conversation_shares_are_isolated_by_tenant_under_forced_rls() {
+    let _h = harness().await;
+    let pool = common::admin_pool().await;
+    let (rls, forced): (bool, bool) = sqlx::query_as(
+        "select relrowsecurity, relforcerowsecurity from pg_class where relname = 'conversation_shares'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(rls && forced);
+    let policy: bool = sqlx::query_scalar(
+        "select exists (select 1 from pg_policies where tablename = 'conversation_shares' \
+         and policyname = 'tenant_isolation')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(policy);
+}
+
+// ---- admin access to a private chat (ORY-213) ----
+
+async fn access(app: &Who, id: &str, reason: Option<&str>) -> (StatusCode, Value) {
+    let body = match reason {
+        Some(r) => json!({ "conversation": id, "reason": r }),
+        None => json!({ "conversation": id }),
+    };
+    call(app, "POST", "/v1/audit/access", Some(body)).await
+}
+
+async fn set_role(t: &TenantId, member: &str, role: &str) {
+    sqlx::query("update members set role = $3 where tenant_id = $1 and id = $2")
+        .bind(t.as_str())
+        .bind(member)
+        .bind(role)
+        .execute(&common::admin_pool().await)
+        .await
+        .unwrap();
+}
+
+/// Ann's settled web chat (as `shared_setup`); dan is an org admin outside every team.
+async fn access_setup(h: &Harness, t: &TenantId) -> String {
+    let id = shared_setup(h, t).await;
+    set_role(t, "dan", "admin").await;
+    id
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_admin_with_a_reason_reads_a_members_chat_read_only() {
+    let h = harness().await;
+    let t = tenant();
+    let id = access_setup(&h, &t).await;
+    let (bob, dan) = (h.app(&t, "bob").await, h.app(&t, "dan").await);
+    // Private until an admin asks, with a reason.
+    assert_eq!(reads(&dan, &id).await, HIDDEN);
+    let long = "x".repeat(201);
+    for reason in [
+        None,
+        Some(""),
+        Some("   "),
+        Some("a\nb"),
+        Some("a\u{202e}b"),
+        Some(long.as_str()),
+    ] {
+        let (status, _) = access(&dan, &id, reason).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{reason:?}");
+    }
+    let (status, _) = access(&dan, "nope", Some("Security review")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // A member may not, even with a reason.
+    let (status, _) = access(&bob, &id, Some("Security review")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(reads(&dan, &id).await, HIDDEN);
+    // No such chat, and another tenant's admin with the same id: 404.
+    let (status, _) = access(&dan, &Uuid::new_v4().to_string(), Some("Review")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let other = tenant();
+    seed(&other).await;
+    add_member(&other, "dan").await;
+    set_role(&other, "dan", "admin").await;
+    let foreign = h.app(&other, "dan").await;
+    assert_eq!(
+        access(&foreign, &id, Some("Review")).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    let (status, body) = access(&dan, &id, Some("  Security review  ")).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["conversation"], json!(id));
+    assert!(Uuid::parse_str(body["id"].as_str().unwrap()).is_ok());
+    let until = OffsetDateTime::parse(
+        body["expires_at"].as_str().unwrap(),
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
+    let left = until - OffsetDateTime::now_utc();
+    assert!(left > time::Duration::minutes(29) && left <= time::Duration::minutes(30));
+    // Dan reads the chat and its steps; the other tenant's dan still doesn't.
+    assert_eq!(reads(&dan, &id).await, READS);
+    let got = read_sse(&dan, &id, None, 2).await;
+    assert_eq!(got[0].data["text"], "the plan");
+    assert_eq!(got[1].data["text"], "Here is the plan");
+    assert_eq!(reads(&foreign, &id).await, HIDDEN);
+    // Nothing more: it isn't in his list, and he sends, stops, renames and shares nothing.
+    let (_, list) = call(&dan, "GET", "/v1/conversations", None).await;
+    assert_eq!(list["items"], json!([]));
+    let (events, sent) = (h.event_count(&t).await, commands(&h));
+    let path = format!("/v1/conversations/{id}");
+    for (method, path, body) in [
+        (
+            "POST",
+            format!("{path}/messages"),
+            Some(json!({ "message": "mine now" })),
+        ),
+        ("POST", format!("{path}/cancel"), None),
+        (
+            "POST",
+            format!("{path}/continue"),
+            Some(json!({ "channel": "web" })),
+        ),
+        ("PATCH", path.clone(), Some(json!({ "title": "Dan's" }))),
+    ] {
+        let (status, _) = call(&dan, method, &path, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
+    }
+    add_team(&t, "ops", &[("dan", "admin")]).await;
+    assert_eq!(share(&dan, &id, "ops").await.0, StatusCode::NOT_FOUND);
+    assert_eq!((h.event_count(&t).await, commands(&h)), (events, sent));
+    // The org owner's chats are closed to admins; another owner may open them.
+    set_role(&t, "ann", "owner").await;
+    assert_eq!(
+        access(&dan, &id, Some("Security review")).await.0,
+        StatusCode::FORBIDDEN
+    );
+    set_role(&t, "dan", "owner").await;
+    assert_eq!(
+        access(&dan, &id, Some("Security review")).await.0,
+        StatusCode::CREATED
+    );
+    set_role(&t, "dan", "admin").await;
+    // An admin's own chat needs no access.
+    set_role(&t, "ann", "admin").await;
+    let ann = h.app(&t, "ann").await;
+    assert_eq!(
+        access(&ann, &id, Some("Mine")).await.0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn admin_access_ends_when_it_expires_or_the_admin_is_demoted() {
+    let h = harness().await;
+    let t = tenant();
+    let id = access_setup(&h, &t).await;
+    let dan = h.app(&t, "dan").await;
+    assert_eq!(
+        access(&dan, &id, Some("Review")).await.0,
+        StatusCode::CREATED
+    );
+    // Dan's open stream ends when the access does, not when the stream would.
+    let mut stream = open_sse(&dan, &id, Some(2)).await.into_body();
+    sqlx::query(
+        "update conversation_admin_access set expires_at = now() - interval '1 second' \
+         where tenant_id = $1",
+    )
+    .bind(t.as_str())
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+    let end = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(f) = stream.frame().await {
+            f.unwrap();
+        }
+    })
+    .await;
+    assert!(end.is_ok(), "the stream outlived the access");
+    assert_eq!(reads(&dan, &id).await, HIDDEN);
+    // Demoted: an open access ends at once, and he can't open another.
+    assert_eq!(
+        access(&dan, &id, Some("Again")).await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(reads(&dan, &id).await, READS);
+    set_role(&t, "dan", "member").await;
+    assert_eq!(reads(&dan, &id).await, HIDDEN);
+    assert_eq!(
+        access(&dan, &id, Some("Again")).await.0,
+        StatusCode::FORBIDDEN
+    );
+    // An owner opens one too.
+    set_role(&t, "dan", "owner").await;
+    assert_eq!(
+        access(&dan, &id, Some("Owner")).await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(reads(&dan, &id).await, READS);
+}
+
+/// The audit rows of `t` for admin access: (tool, decision, member, agent, reason).
+async fn access_audit(h: &Harness, t: &TenantId) -> Vec<(String, String, String, String, String)> {
+    let mut tx = h.store.begin(t).await.unwrap();
+    sqlx::query_as(
+        "select tool, decision, member, agent, reason from audit \
+         where tool = 'conversation.admin_access' order by id",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap()
+}
+
+/// The `admin_access` items in `member`'s inbox tab `tab`.
+async fn access_items(h: &Harness, t: &TenantId, member: &str, tab: &str) -> Vec<Value> {
+    let app = h.app(t, member).await;
+    let (status, body) = call(&app, "GET", &format!("/v1/inbox?tab={tab}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["type"] == "admin_access")
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+#[ignore]
+async fn admin_access_is_audited_published_and_told_to_the_owner() {
+    let h = harness().await;
+    let t = tenant();
+    let id = access_setup(&h, &t).await;
+    let dan = h.app(&t, "dan").await;
+    let (status, body) = access(&dan, &id, Some("Security review")).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let access_id = body["id"].as_str().unwrap().to_owned();
+    let until = body["expires_at"].clone();
+    // The audit row names the admin, the chat, the reason and the expiry.
+    let rows = access_audit(&h, &t).await;
+    assert_eq!(rows.len(), 1);
+    let (tool, decision, member, agent, reason) = &rows[0];
+    assert_eq!(
+        (
+            tool.as_str(),
+            decision.as_str(),
+            member.as_str(),
+            agent.as_str()
+        ),
+        (
+            "conversation.admin_access",
+            "conversation_admin_accessed",
+            "dan",
+            "ann-op"
+        )
+    );
+    assert_eq!(
+        reason,
+        &format!(
+            "conversation={id} until={} reason=Security review",
+            body["expires_at"].as_str().unwrap()
+        )
+    );
+    // The event carries ids only.
+    let events: Vec<(String, Value)> = outbox(&h.store, &t)
+        .await
+        .into_iter()
+        .filter(|(k, _)| k == "conversation.admin_accessed.v1")
+        .collect();
+    assert_eq!(
+        events,
+        vec![(
+            "conversation.admin_accessed.v1".to_owned(),
+            json!({ "conversation": id, "access": access_id, "by": "dan", "owner": "ann" })
+        )]
+    );
+    // Ann is told which admin opened which chat, and when; nobody else is.
+    let items = access_items(&h, &t, "ann", "fyi").await;
+    assert_eq!(items.len(), 1, "{items:?}");
+    let item = &items[0];
+    assert_eq!(item["id"], json!(format!("admin_access:{access_id}")));
+    assert_eq!(item["by"], json!({ "id": "dan", "name": "dan" }));
+    assert_eq!(item["link"], json!(format!("/agent/{id}")));
+    assert_eq!(item["agent"]["id"], "ann-op");
+    assert_eq!(item["expires_at"], body["expires_at"]);
+    assert!(!item["summary"].as_str().unwrap().contains("Security"));
+    for who in ["bob", "dan"] {
+        assert!(access_items(&h, &t, who, "fyi").await.is_empty(), "{who}");
+    }
+    let (_, count) = call(&h.app(&t, "ann").await, "GET", "/v1/inbox/count", None).await;
+    assert_eq!(count["fyi"], 1);
+    // Once the access has ended, it is done.
+    sqlx::query(
+        "update conversation_admin_access set expires_at = now() - interval '1 second' \
+         where tenant_id = $1",
+    )
+    .bind(t.as_str())
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+    assert!(access_items(&h, &t, "ann", "fyi").await.is_empty());
+    let done = access_items(&h, &t, "ann", "done").await;
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert_eq!(done[0]["resolution"]["how"], "expired");
+    assert_eq!(done[0]["by"]["id"], "dan");
+    assert_ne!(done[0]["expires_at"], until);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_failed_publish_opens_no_access() {
+    // Migrated first, so the outbox exists for the trigger.
+    let h = harness().await;
+    sqlx::raw_sql(
+        // the grants lock of common::app_store: concurrent DDL on outbox fails one side
+        "begin; select pg_advisory_xact_lock(4242); \
+         create or replace function test_fail_access() returns trigger language plpgsql as $$ \
+         begin if new.tenant_id like 'tacc-%' and new.type = 'conversation.admin_accessed.v1' \
+         then raise exception 'publish failed (test)'; end if; return new; end $$; \
+         drop trigger if exists test_fail_access on outbox; \
+         create trigger test_fail_access before insert on outbox \
+         for each row execute function test_fail_access(); commit;",
+    )
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+    let t = TenantId::parse(&format!(
+        "tacc-{}",
+        &Uuid::new_v4().simple().to_string()[..12]
+    ))
+    .unwrap();
+    let id = access_setup(&h, &t).await;
+    let dan = h.app(&t, "dan").await;
+    let (status, _) = access(&dan, &id, Some("Review")).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(reads(&dan, &id).await, HIDDEN);
+    assert!(access_audit(&h, &t).await.is_empty());
+    assert!(access_items(&h, &t, "ann", "fyi").await.is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn conversation_admin_access_is_isolated_by_tenant_under_forced_rls() {
+    let _h = harness().await;
+    let pool = common::admin_pool().await;
+    let (rls, forced): (bool, bool) = sqlx::query_as(
+        "select relrowsecurity, relforcerowsecurity from pg_class \
+         where relname = 'conversation_admin_access'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(rls && forced);
+    let policy: bool = sqlx::query_scalar(
+        "select exists (select 1 from pg_policies where tablename = 'conversation_admin_access' \
+         and policyname = 'tenant_isolation')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(policy);
+}

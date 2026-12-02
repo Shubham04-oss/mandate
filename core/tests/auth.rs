@@ -2964,6 +2964,13 @@ async fn me_returns_person_org_orgs_and_flags() {
     mandate::store::set_team_member(&mut tx, &team, &member, true)
         .await
         .unwrap();
+    // A team made in Mandate has a name, which `/v1/me` shows instead of its id (ORY-214).
+    let design = mandate::teams::create_manual(&mut tx, "Design", mandate::events::Actor::System)
+        .await
+        .unwrap();
+    mandate::store::set_team_member(&mut tx, &design, &member, true)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
 
     let r = h.get("/v1/me", Some(&cookie)).await;
@@ -2983,7 +2990,11 @@ async fn me_returns_person_org_orgs_and_flags() {
     );
     assert_eq!(me["mfa_enabled"], false);
     assert_eq!(me["is_admin"], true);
-    assert_eq!(me["teams"], json!([{ "id": "eng", "name": "eng" }]));
+    // A directory team with no name yet falls back to its id, as `GET /v1/org/teams` does.
+    assert_eq!(
+        me["teams"],
+        json!([{ "id": "eng", "name": "eng" }, { "id": design, "name": "Design" }])
+    );
 
     let r = h.get("/v1/me", None).await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
