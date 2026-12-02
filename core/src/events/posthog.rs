@@ -912,7 +912,10 @@ pub(crate) mod tests {
         let c = capture(&env(&created), &created);
         assert_eq!(c["event"], "standing_suggestion_created");
         assert_eq!(c["distinct_id"], "m1");
-        assert_eq!(c["properties"]["approval_id"], Uuid::from_u128(2).to_string());
+        assert_eq!(
+            c["properties"]["approval_id"],
+            Uuid::from_u128(2).to_string()
+        );
         assert_eq!(c["properties"]["agent_id"], "op-1");
         let confirmed = Event::StandingSuggestionConfirmed {
             suggestion: u,
@@ -923,7 +926,10 @@ pub(crate) mod tests {
         assert_eq!(c["event"], "standing_suggestion_confirmed");
         assert_eq!(c["distinct_id"], "m1");
         assert_eq!(c["properties"]["grant_id"], Uuid::from_u128(3).to_string());
-        let declined = Event::StandingSuggestionDeclined { suggestion: u, by: m };
+        let declined = Event::StandingSuggestionDeclined {
+            suggestion: u,
+            by: m,
+        };
         let c = capture(&env(&declined), &declined);
         assert_eq!(c["event"], "standing_suggestion_declined");
         assert_eq!(c["properties"]["suggestion_id"], u.to_string());
