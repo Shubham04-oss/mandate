@@ -69,10 +69,12 @@ pub(crate) enum Kind {
     GrantEnding,
     /// Step D (ORY-185): reserved, nothing produces it yet.
     StandingSuggestion,
+    /// An org admin opened one of the caller's chats as admin (ORY-213).
+    AdminAccess,
 }
 
 impl Kind {
-    const ALL: [Kind; 7] = [
+    const ALL: [Kind; 8] = [
         Kind::Approval,
         Kind::Question,
         Kind::Handoff,
@@ -80,6 +82,7 @@ impl Kind {
         Kind::RunFailed,
         Kind::GrantEnding,
         Kind::StandingSuggestion,
+        Kind::AdminAccess,
     ];
 
     fn as_str(self) -> &'static str {
@@ -91,6 +94,7 @@ impl Kind {
             Kind::RunFailed => "run_failed",
             Kind::GrantEnding => "grant_ending",
             Kind::StandingSuggestion => "standing_suggestion",
+            Kind::AdminAccess => "admin_access",
         }
     }
 
@@ -122,6 +126,8 @@ struct Item {
     grant: Option<Uuid>,
     link: Option<String>,
     resolution: Option<Resolution>,
+    /// The member who did it, when that is the news (an admin's access).
+    by: Option<String>,
 }
 
 impl Item {
@@ -217,6 +223,7 @@ async fn approvals(
             grant: None,
             link: Some(format!("/approvals/{id}")),
             resolution,
+            by: None,
         });
     }
     Ok(out)
@@ -271,6 +278,7 @@ async fn questions(
                 grant: None,
                 link: Some(link),
                 resolution,
+                by: None,
             });
         }
     }
@@ -339,6 +347,7 @@ async fn handoffs(
             } else {
                 settled(state.as_str(), None, settled_at.or(Some(expires_at)))
             },
+            by: None,
         });
     }
     Ok(out)
@@ -406,6 +415,7 @@ async fn failed_runs(
                             .map_or_else(|| "/activity".to_owned(), |c| format!("/agent/{c}")),
                     ),
                     resolution,
+                    by: None,
                 }
             },
         )
@@ -463,6 +473,56 @@ async fn grants_ending(
                 } else {
                     None
                 },
+                by: None,
+            }
+        })
+        .collect())
+}
+
+/// Each time an org admin opened one of the caller's chats as admin (ORY-213): FYI, naming the
+/// admin, the chat and when, while the access lasts; done once it has ended.
+async fn admin_accesses(
+    tx: &mut Tx,
+    me: &MemberId,
+    now: OffsetDateTime,
+) -> Result<Vec<Item>, StoreError> {
+    type AccessRow = (Uuid, Uuid, String, String, OffsetDateTime, OffsetDateTime);
+    let rows: Vec<AccessRow> = sqlx::query_as(
+        "select x.id, x.conversation, x.admin, c.agent, x.created_at, x.expires_at \
+         from conversation_admin_access x join conversations c \
+           on c.tenant_id = x.tenant_id and c.id = x.conversation \
+         where x.tenant_id = current_setting('mandate.tenant', true) and c.member = $1 \
+         and x.expires_at > $2 - $3::interval \
+         order by x.created_at desc, x.id desc limit $4",
+    )
+    .bind(me.as_str())
+    .bind(now)
+    .bind(pg_interval(DONE_FOR))
+    .bind(PER_SOURCE)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, conversation, admin, agent, created_at, expires_at)| {
+            let ended = expires_at <= now;
+            Item {
+                kind: Kind::AdminAccess,
+                source: id.to_string(),
+                tab: if ended { Tab::Done } else { Tab::Fyi },
+                created_at,
+                expires_at: Some(expires_at),
+                agent: Some(agent),
+                team: None,
+                summary: "An admin opened your chat to read it".to_owned(),
+                tool: None,
+                grant: None,
+                link: Some(format!("/agent/{conversation}")),
+                resolution: if ended {
+                    settled("expired", None, Some(expires_at))
+                } else {
+                    None
+                },
+                by: Some(admin),
             }
         })
         .collect())
@@ -487,6 +547,7 @@ async fn gather(
     items.extend(handoffs(tx, me, now).await?);
     items.extend(failed_runs(tx, me, now).await?);
     items.extend(grants_ending(tx, admin, now).await?);
+    items.extend(admin_accesses(tx, me, now).await?);
     sort(&mut items);
     Ok(items)
 }
@@ -614,6 +675,7 @@ fn view(
             "by": r.by.as_deref().map(|m| named(m, members)),
             "at": r.at.map(ts),
         })),
+        "by": i.by.as_deref().map(|m| named(m, members)),
     })
 }
 
@@ -715,7 +777,10 @@ async fn list(
     .await?;
     let by = shown
         .iter()
-        .filter_map(|i| i.resolution.as_ref().and_then(|r| r.by.clone()))
+        .flat_map(|i| {
+            let settled_by = i.resolution.as_ref().and_then(|r| r.by.clone());
+            settled_by.into_iter().chain(i.by.clone())
+        })
         .collect();
     let members = names(&mut tx, "members", by).await?;
     tx.commit().await.map_err(StoreError::from)?;
@@ -794,6 +859,7 @@ mod tests {
             grant: None,
             link: None,
             resolution: None,
+            by: None,
         }
     }
 
@@ -872,6 +938,7 @@ mod tests {
         assert_eq!(c["needs_you_by_type"]["approval"], 1);
         assert_eq!(c["needs_you_by_type"]["question"], 1);
         assert_eq!(c["needs_you_by_type"]["standing_suggestion"], 0);
+        assert_eq!(c["needs_you_by_type"]["admin_access"], 0);
         let eng = TeamId::parse("eng").unwrap();
         let c = counts(&items, Some(&eng));
         assert_eq!(c["needs_you"], 1);

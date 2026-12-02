@@ -58,6 +58,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `conversation.changed.v1` | `conversation`, `change`, + optional `by` | `api::conversations` (rename, pin, archive; the agent's title) | `posthog` |
 | `conversation.shared.v1` | `conversation`, `team`, `by` | `api::conversation_shares` (the owner shares a chat into a team) | `posthog` |
 | `conversation.unshared.v1` | `conversation`, `team`, `by` | `api::conversation_shares` (the owner or a team admin unshares it) | `posthog` |
+| `conversation.admin_accessed.v1` | `conversation`, `access`, `by`, `owner` | `api::admin_access` (an org owner or admin opens a member's chat read-only) | `posthog` |
 | `grant.created.v1` | `grant` | `api::grants` (create) | `posthog` |
 | `grant.revoked.v1` | `grant` | `api::grants` (revoke) | `posthog` |
 | `tool_app.enabled.v1` | `app`, `mode`, `actor` | `api::tools` (enable) | `posthog` |

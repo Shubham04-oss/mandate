@@ -1,6 +1,7 @@
 //! The web app's JSON API. The core authenticates every request from its own session cookie;
 //! the web app decides nothing and never talks to WorkOS.
 pub mod activity;
+pub mod admin_access;
 pub mod agents;
 pub mod approvals;
 pub mod audit;
@@ -257,7 +258,8 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .merge(team_agents::routes())
         .merge(invites::routes())
         .merge(documents::routes())
-        .merge(conversation_shares::routes());
+        .merge(conversation_shares::routes())
+        .merge(admin_access::routes());
     with_routes(routes, state).fallback_service(not_found)
 }
 
