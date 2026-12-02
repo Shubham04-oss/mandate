@@ -337,3 +337,150 @@ async fn expired_grant_gives_way_to_a_new_one() {
     let (_, v) = call(&app, "GET", "/v1/grants", Some((&t, "ann")), None).await;
     assert_eq!(v["items"], json!([g]));
 }
+
+/// Admin Ann; team `eng` (bot `eng-bot`) has Bob, its admin, and Cy; team `ops` (bot `ops-bot`)
+/// has Dee, its admin. Bob's operator is `bob-op`.
+async fn teams_org(s: &Store) -> TenantId {
+    let t = tenant();
+    add_member(s, &t, "ann", "Ann Lee", true).await;
+    for (id, name) in [("bob", "Bob Ray"), ("cy", "Cy Ng"), ("dee", "Dee Ko")] {
+        add_member(s, &t, id, name, false).await;
+    }
+    personal_agent(s, &t, "bob-op", "bob").await;
+    team_agent(s, &t, "eng-bot", "eng", &["bob", "cy"]).await;
+    team_agent(s, &t, "ops-bot", "ops", &["dee"]).await;
+    exec(
+        s,
+        &t,
+        "update team_members set role = 'admin' where tenant_id = $1 and member_id in ('bob', 'dee')",
+        &[],
+    )
+    .await;
+    t
+}
+
+/// Ann grants `tool` to the principal for an hour; the grant as the API returned it.
+async fn grant(app: &App, t: &TenantId, kind: &str, id: &str, tool: &str) -> Value {
+    let (st, g) = call(
+        app,
+        "POST",
+        "/v1/grants",
+        Some((t, "ann")),
+        Some(body(kind, id, tool, at(Duration::hours(1)))),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{g}");
+    g
+}
+
+#[tokio::test]
+#[ignore]
+async fn team_admin_sees_live_grants_of_their_teams_and_bots_only() {
+    let s = app_store().await;
+    let t = teams_org(&s).await;
+    let app = app(s.clone());
+    let team = grant(&app, &t, "team", "eng", "web.read_page").await;
+    let bot = grant(&app, &t, "agent", "eng-bot", "web.submit_form").await;
+    let expired = grant(&app, &t, "team", "eng", "web.submit_form").await;
+    admin_exec(
+        "update grants set expires_at = now() - interval '1 second' where tenant_id = $1 and id = $2::uuid",
+        &[t.as_str(), expired["id"].as_str().unwrap()],
+    )
+    .await;
+    // Another team's, a member's and a personal agent's grants are not Bob's to see.
+    let ops = grant(&app, &t, "team", "ops", "web.read_page").await;
+    let ops_bot = grant(&app, &t, "agent", "ops-bot", "web.read_page").await;
+    grant(&app, &t, "member", "cy", "web.read_page").await;
+    grant(&app, &t, "member", "bob", "web.read_page").await;
+    grant(&app, &t, "agent", "bob-op", "web.read_page").await;
+
+    let (st, v) = call(&app, "GET", "/v1/grants", Some((&t, "bob")), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["items"],
+        json!([bot, team]),
+        "same shape as an org admin's"
+    );
+    let (st, v) = call(&app, "GET", "/v1/grants", Some((&t, "dee")), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["items"], json!([ops_bot, ops]));
+    // The org admin still sees every grant, the expired one included.
+    let (_, v) = call(&app, "GET", "/v1/grants", Some((&t, "ann")), None).await;
+    assert_eq!(v["items"].as_array().unwrap().len(), 8);
+
+    // A plain team member gets 403, as before.
+    let (st, v) = call(&app, "GET", "/v1/grants", Some((&t, "cy")), None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["error"]["code"], json!("forbidden"));
+    // A team admin of another tenant sees nothing of this one.
+    let other = teams_org(&s).await;
+    let (st, v) = call(&app, "GET", "/v1/grants", Some((&other, "bob")), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["items"], json!([]));
+    // Demoted, then removed from the team: 403 again, read now and not from the session.
+    exec(
+        &s,
+        &t,
+        "update team_members set role = 'member' where tenant_id = $1 and member_id = 'bob'",
+        &[],
+    )
+    .await;
+    let (st, _) = call(&app, "GET", "/v1/grants", Some((&t, "bob")), None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    exec(
+        &s,
+        &t,
+        "update team_members set role = 'admin' where tenant_id = $1 and member_id = 'bob'",
+        &[],
+    )
+    .await;
+    assert_eq!(
+        call(&app, "GET", "/v1/grants", Some((&t, "bob")), None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    exec(
+        &s,
+        &t,
+        "delete from team_members where tenant_id = $1 and member_id = 'bob'",
+        &[],
+    )
+    .await;
+    let (st, _) = call(&app, "GET", "/v1/grants", Some((&t, "bob")), None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+#[ignore]
+async fn team_admin_cannot_create_or_revoke_grants() {
+    let s = app_store().await;
+    let t = teams_org(&s).await;
+    let app = app(s.clone());
+    let g = grant(&app, &t, "agent", "eng-bot", "web.read_page").await;
+    // Not for their own bot, not for their own team.
+    for b in [
+        body(
+            "agent",
+            "eng-bot",
+            "web.submit_form",
+            at(Duration::hours(1)),
+        ),
+        body("team", "eng", "web.submit_form", at(Duration::hours(1))),
+    ] {
+        let (st, v) = call(&app, "POST", "/v1/grants", Some((&t, "bob")), Some(b)).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+        assert_eq!(v["error"]["code"], json!("forbidden"));
+    }
+    let (st, v) = call(
+        &app,
+        "DELETE",
+        &format!("/v1/grants/{}", g["id"].as_str().unwrap()),
+        Some((&t, "bob")),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+    let (_, v) = call(&app, "GET", "/v1/grants", Some((&t, "bob")), None).await;
+    assert_eq!(v["items"], json!([g]), "nothing created or revoked");
+}

@@ -130,6 +130,21 @@ pub async fn role_in(
     Ok(role.as_deref().map(TeamRole::from_stored))
 }
 
+/// The teams the member is an admin of, by the same rule as `role_in`.
+pub async fn administered(tx: &mut Tx, member: &MemberId) -> Result<Vec<TeamId>, StoreError> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "select team_id, role from team_members \
+         where tenant_id = current_setting('mandate.tenant', true) and member_id = $1",
+    )
+    .bind(member.as_str())
+    .fetch_all(&mut **tx)
+    .await?;
+    rows.into_iter()
+        .filter(|(_, role)| TeamRole::from_stored(role) == TeamRole::Admin)
+        .map(|(team, _)| TeamId::parse(&team).map_err(StoreError::from))
+        .collect()
+}
+
 /// A new team made in Mandate, named `name` (already validated); publishes `team.created.v1`.
 pub async fn create_manual(tx: &mut Tx, name: &str, actor: Actor) -> Result<TeamId, TeamError> {
     let team =
