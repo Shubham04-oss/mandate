@@ -229,3 +229,66 @@ describe("finding, renaming, pinning and archiving chats", () => {
 		).rejects.toMatchObject({ status: 404, code: "not_found" });
 	});
 });
+
+describe("a chat with a team's bot", () => {
+	it("names the bot when starting, and the chat carries it", async () => {
+		const c = await api.conversations.start("Any deploys today?", "agt_ops");
+		expect(vi.mocked(standIn).mock.lastCall).toEqual([
+			"POST",
+			"/v1/conversations",
+			{ message: "Any deploys today?", agent: "agt_ops" },
+		]);
+		expect(c.agent).toEqual({ id: "agt_ops", name: "Ops bot" });
+	});
+
+	it("sends no agent without one, so the chat speaks to your own", async () => {
+		const c = await api.conversations.start("Summarise my week");
+		expect(vi.mocked(standIn).mock.lastCall?.[2]).toEqual({
+			message: "Summarise my week",
+		});
+		expect(c.agent).toEqual({ id: "agt_ada", name: "Atlas" });
+	});
+
+	it("is refused for a bot of a team you're not in, as the core does", async () => {
+		await expect(
+			api.conversations.start("Hello", "agt_support"),
+		).rejects.toMatchObject({ code: "no_access", status: 403 });
+	});
+});
+
+describe("a team's bots", () => {
+	it("are created, paused, resumed and removed by a team admin", async () => {
+		const made = await api.org.team.agents.create("team_platform", {
+			name: "  Docs   bot ",
+			description: "Answers docs questions",
+		});
+		expect(made).toMatchObject({
+			name: "Docs bot",
+			kind: "team",
+			enabled: true,
+			paused: false,
+			description: "Answers docs questions",
+		});
+		const paused = await api.org.team.agents.update("team_platform", made.id, {
+			paused: true,
+		});
+		expect(paused).toMatchObject({ enabled: false, paused: true });
+		const resumed = await api.org.team.agents.update("team_platform", made.id, {
+			paused: false,
+		});
+		expect(resumed).toMatchObject({ enabled: true, paused: false });
+		await api.org.team.agents.remove("team_platform", made.id);
+		const { items } = await api.org.team.agents.list("team_platform");
+		expect(items.map((b) => b.id)).not.toContain(made.id);
+		expect(items.map((b) => b.id)).toContain("agt_ops");
+	});
+
+	it("refuses a name that's empty or too long", async () => {
+		await expect(
+			api.org.team.agents.create("team_platform", { name: "   " }),
+		).rejects.toMatchObject({ code: "invalid_input", status: 400 });
+		await expect(
+			api.org.team.agents.create("team_platform", { name: "x".repeat(41) }),
+		).rejects.toMatchObject({ code: "invalid_input", status: 400 });
+	});
+});

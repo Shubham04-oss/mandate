@@ -23,11 +23,13 @@ import {
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu.tsx";
 import {
+	type Agent,
 	api,
 	type Conversation,
 	type ConversationChange,
 } from "#/lib/api/index.ts";
 import {
+	botName,
 	chatChangeError,
 	chatGroups,
 	chatSections,
@@ -40,10 +42,13 @@ import { clock, formatWhen, usePref } from "#/lib/preferences.ts";
  */
 export function ChatList({
 	conversations,
+	agents = [],
 	archived = false,
 	query,
 }: {
 	conversations: Conversation[];
+	/** The agents you may use, to tell your own from a team's bot, which each row names. */
+	agents?: Pick<Agent, "id" | "kind">[];
 	/** The archived chats, which have Unarchive in place of the menu. */
 	archived?: boolean;
 	/** What they were searched for, if anything, to say when nothing matched. */
@@ -103,6 +108,7 @@ export function ChatList({
 					<ul className="m-0 flex list-none flex-col p-0">
 						{section.chats.map((c) => {
 							const title = saving?.id === c.id ? saving.title : c.title;
+							const bot = botName(c, agents);
 							return (
 								<li
 									key={c.id}
@@ -123,6 +129,11 @@ export function ChatList({
 											className="flex h-full min-w-0 flex-1 items-center gap-3 rounded-row pl-3 text-foreground text-ui no-underline"
 										>
 											<span className="flex-1 truncate">{title}</span>
+											{bot ? (
+												<span className="max-w-[35%] truncate text-meta text-muted-foreground">
+													{bot}
+												</span>
+											) : null}
 											<StateMark state={c.state} />
 											<span className="text-meta text-muted-foreground tabular-nums">
 												{formatWhen(c.updated_at, timeFormat)}

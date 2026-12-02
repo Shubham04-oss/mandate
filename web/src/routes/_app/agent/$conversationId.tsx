@@ -1,4 +1,9 @@
-import { createFileRoute, Link, notFound } from "@tanstack/react-router";
+import {
+	createFileRoute,
+	getRouteApi,
+	Link,
+	notFound,
+} from "@tanstack/react-router";
 import { ConversationView } from "#/components/agent/conversation-view.tsx";
 import {
 	keepOnFailedRefresh,
@@ -6,6 +11,9 @@ import {
 } from "#/components/app/keep-on-refresh.ts";
 import { ApiError, api } from "#/lib/api/index.ts";
 import { brand } from "#/lib/brand.ts";
+import { botName } from "#/lib/conversation.ts";
+
+const appRoute = getRouteApi("/_app");
 
 export const Route = createFileRoute("/_app/agent/$conversationId")({
 	head: () => ({ meta: [{ title: `Your agent · ${brand.name}` }] }),
@@ -33,12 +41,14 @@ export const Route = createFileRoute("/_app/agent/$conversationId")({
 
 function Agent() {
 	const { conversation, conversations } = Route.useLoaderData();
+	const { agents } = appRoute.useLoaderData();
 	// A new view per conversation, so one's events never mix into another's.
 	return (
 		<ConversationView
 			key={conversation.id}
 			conversation={conversation}
 			conversations={conversations}
+			bot={botName(conversation, agents)}
 		/>
 	);
 }

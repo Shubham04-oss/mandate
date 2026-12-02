@@ -1,6 +1,7 @@
 import { Link, useRouter } from "@tanstack/react-router";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, type ReactNode, useRef, useState } from "react";
 import { RowItem } from "#/components/app/row-item.tsx";
+import { Composer } from "#/components/home/composer.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { MandateLines } from "#/components/team/mandate-lines.tsx";
@@ -34,6 +35,10 @@ import {
 } from "#/lib/grants.ts";
 import { clock, usePref } from "#/lib/preferences.ts";
 import {
+	askableBots,
+	botStatus,
+	botStatusLabel,
+	botsError,
 	type MandateItem,
 	mandateCounts,
 	mandateLabel,
@@ -47,16 +52,17 @@ import {
 
 /** What the team space loads besides the team; each part fails on its own. */
 export type TeamSpaceData = {
-	/** The team's bots, or null when the agents didn't load. */
-	bots: Agent[] | null;
+	/** The team's bots, or why the core didn't list them (a 403 says who may see them). */
+	bots: { items: Agent[] } | { error: unknown };
 	/** The newest activity the viewer may see, or null when it didn't load. */
 	activity: Activity[] | null;
 	/** Every grant, or why the core didn't list them (a 403 is read-only, not an error). */
 	grants: { items: Grant[] } | { error: unknown };
 };
 
-const card = "rim m-0 flex list-none flex-col rounded-window bg-raised p-0";
-const note =
+export const card =
+	"rim m-0 flex list-none flex-col rounded-window bg-raised p-0";
+export const note =
 	"rim m-0 rounded-window bg-raised px-4 py-3.5 text-muted-foreground text-ui";
 // ponytail: the Overview shows the newest 20 rows of the loaded page; Activity has the rest.
 const FEED_ROWS = 20;
@@ -97,7 +103,9 @@ export function TeamOverview({
 	data: TeamSpaceData;
 }) {
 	const timeFormat = usePref(clock);
-	const bots = data.bots ?? [];
+	const bots = "items" in data.bots ? data.bots.items : [];
+	// Only the team's members may ask its bots; the core checks again when the chat starts.
+	const inTeam = team.members.some((m) => m.id === me.person.id);
 	const feed =
 		data.activity === null
 			? null
@@ -108,32 +116,35 @@ export function TeamOverview({
 			: null;
 	return (
 		<>
+			{inTeam ? <TeamComposer bots={bots} /> : null}
+
 			<section aria-labelledby="team-bots-h" className="flex flex-col gap-2.5">
 				<h3 id="team-bots-h" className="m-0 font-label text-ui">
 					Bots
 				</h3>
-				{data.bots === null ? (
-					<p role="alert" className={note}>
-						The team's bots couldn't be loaded. Try again in a moment.
-					</p>
+				{"error" in data.bots ? (
+					<BotsUnavailable error={data.bots.error} />
 				) : bots.length === 0 ? (
 					<p className={note}>
-						No bots yet. Team admins will be able to add bots here.
+						No bots yet. Team admins add them in the Bots tab.
 					</p>
 				) : (
-					<ul className={card}>
+					<ul className={`${card} overflow-hidden`}>
 						{bots.map((b) => (
 							<li
 								key={b.id}
-								className="flex flex-wrap items-center gap-x-3 gap-y-1 border-border border-t px-4 py-3 first:border-t-0"
+								className="border-border border-t first:border-t-0"
 							>
-								<b className="min-w-0 flex-1 font-label text-foreground text-ui [overflow-wrap:anywhere]">
-									{agentName(b)}
-								</b>
-								<span className="flex items-center gap-1.5 text-soft-foreground text-ui">
-									<StatusMark mark={b.enabled ? "done" : "idle"} size={14} />
-									{b.enabled ? "Active" : "Paused"}
-								</span>
+								<Link
+									to="/agents/$agentId"
+									params={{ agentId: b.id }}
+									className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 no-underline outline-none transition-[background-color] duration-140 ease-finish hover:bg-state-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
+								>
+									<b className="min-w-0 flex-1 font-label text-foreground text-ui [overflow-wrap:anywhere]">
+										{agentName(b)}
+									</b>
+									<BotStatusMark bot={b} />
+								</Link>
 							</li>
 						))}
 					</ul>
@@ -213,6 +224,74 @@ export function TeamOverview({
 	);
 }
 
+/** Ask one of the team's bots that are on (the first by default); a paused bot is never offered. */
+function TeamComposer({ bots }: { bots: Agent[] }) {
+	const askable = askableBots(bots);
+	const [picked, setPicked] = useState<string | null>(null);
+	const input = useRef<HTMLInputElement>(null);
+	const bot = askable.find((b) => b.id === picked) ?? askable[0];
+	if (!bot) return null;
+	return (
+		<div className="flex flex-col gap-2">
+			{askable.length > 1 ? (
+				<Choice
+					label="Bot to ask"
+					value={bot.id}
+					options={askable.map((b) => ({ value: b.id, label: agentName(b) }))}
+					onChange={setPicked}
+				/>
+			) : null}
+			<Composer agent={agentName(bot)} agentId={bot.id} inputRef={input} />
+		</div>
+	);
+}
+
+/** On, paused by its team, or turned off outside it. */
+export function BotStatusMark({ bot }: { bot: Agent }) {
+	const status = botStatus(bot);
+	return (
+		<span className="flex items-center gap-1.5 text-soft-foreground text-ui">
+			<StatusMark mark={status === "active" ? "done" : "idle"} size={14} />
+			{botStatusLabel[status]}
+		</span>
+	);
+}
+
+/** Why the team's bots aren't shown: who may see them, or a failure to try again. */
+export function BotsUnavailable({ error }: { error: unknown }) {
+	if (error instanceof ApiError && error.status === 403)
+		return <Locked>{botsError(error)}</Locked>;
+	return <LoadFailed error={error} />;
+}
+
+/** Something the viewer may only look at, or not see, and why. */
+export function Locked({ children }: { children: ReactNode }) {
+	return (
+		<div className="rim flex items-start gap-3 rounded-window bg-raised px-4 py-3.5">
+			<span className="grid size-5 flex-none place-items-center text-muted-foreground">
+				<Icon name="lock" size={16} strokeWidth={1.8} />
+			</span>
+			<p className="m-0 text-soft-foreground text-ui">{children}</p>
+		</div>
+	);
+}
+
+/** What failed to load, with a way to try again. */
+function LoadFailed({ error }: { error: unknown }) {
+	const router = useRouter();
+	return (
+		<div className="rim flex flex-wrap items-center gap-3 rounded-window bg-raised px-4 py-3.5">
+			<StatusMark mark="error" size={18} />
+			<p role="alert" className="m-0 flex-1 text-soft-foreground text-ui">
+				{errorText(error)}
+			</p>
+			<Button variant="outline" onClick={() => router.invalidate()}>
+				Try again
+			</Button>
+		</div>
+	);
+}
+
 /** The team itself, then each of its bots, as grants name them. */
 const principals = (team: TeamDetail, bots: Agent[]): GrantPrincipal[] => [
 	{ kind: "team", id: team.id },
@@ -222,16 +301,11 @@ const principals = (team: TeamDetail, bots: Agent[]): GrantPrincipal[] => [
 /** Why the viewer can only look, or can't see the grants at all. */
 function ReadOnly({ org, hidden }: { org: string; hidden: boolean }) {
 	return (
-		<div className="rim flex items-start gap-3 rounded-window bg-raised px-4 py-3.5">
-			<span className="grid size-5 flex-none place-items-center text-muted-foreground">
-				<Icon name="lock" size={16} strokeWidth={1.8} />
-			</span>
-			<p className="m-0 text-soft-foreground text-ui">
-				{hidden
-					? `Only admins of ${org} can see and change mandates for now. If a bot needs a tool, ask one of them.`
-					: `Only admins of ${org} can grant or revoke mandates for now.`}
-			</p>
-		</div>
+		<Locked>
+			{hidden
+				? `Only admins of ${org} can see and change mandates for now. If a bot needs a tool, ask one of them.`
+				: `Only admins of ${org} can grant or revoke mandates for now.`}
+		</Locked>
 	);
 }
 
@@ -255,22 +329,12 @@ export function TeamMandates({
 		const e = data.grants.error;
 		if (e instanceof ApiError && e.status === 403)
 			return <ReadOnly org={me.org.name} hidden />;
-		return (
-			<div className="rim flex flex-wrap items-center gap-3 rounded-window bg-raised px-4 py-3.5">
-				<StatusMark mark="error" size={18} />
-				<p role="alert" className="m-0 flex-1 text-soft-foreground text-ui">
-					{errorText(e)}
-				</p>
-				<Button variant="outline" onClick={() => router.invalidate()}>
-					Try again
-				</Button>
-			</div>
-		);
+		return <LoadFailed error={e} />;
 	}
 
 	const grants = data.grants.items;
 	const manage = grantsAccess(me) === "manage" && !refused;
-	const bots = data.bots ?? [];
+	const bots = "items" in data.bots ? data.bots.items : [];
 	const fail = (e: unknown) => {
 		if (e instanceof ApiError && e.status === 403) setRefused(true);
 		setError(errorText(e));
@@ -297,7 +361,7 @@ export function TeamMandates({
 		...bots.map((b) => ({
 			who: { kind: "agent" as const, id: b.id },
 			name: agentName(b),
-			about: b.enabled ? "Bot" : "Bot · Paused",
+			about: b.enabled ? "Bot" : `Bot · ${botStatusLabel[botStatus(b)]}`,
 		})),
 	];
 
@@ -312,7 +376,7 @@ export function TeamMandates({
 					{error}
 				</p>
 			) : null}
-			{data.bots === null ? (
+			{"error" in data.bots ? (
 				<p role="alert" className={note}>
 					The team's bots couldn't be loaded, so only the team's own mandates
 					show.
@@ -420,7 +484,7 @@ function AllowTool({
 	);
 }
 
-function Choice({
+export function Choice({
 	label,
 	value,
 	options,

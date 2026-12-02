@@ -93,6 +93,34 @@ describe("the conversation's title row on a phone", () => {
 	});
 });
 
+describe("a chat with a team's bot", () => {
+	it("is headed with the bot's name before its title", () => {
+		act(() =>
+			root.render(
+				createElement(Switcher, {
+					current: long,
+					conversations: [long],
+					bot: "Ops bot",
+				}),
+			),
+		);
+		const title = host.querySelector("button");
+		expect(title?.textContent).toContain("Ops bot");
+		expect(title?.querySelector(".truncate:last-of-type")?.textContent).toBe(
+			long.title,
+		);
+	});
+
+	it("names no bot in a chat with your own agent", () => {
+		act(() =>
+			root.render(
+				createElement(Switcher, { current: long, conversations: [long] }),
+			),
+		);
+		expect(host.querySelector("button")?.textContent).not.toContain("bot");
+	});
+});
+
 describe("the chat's title row in the header", () => {
 	it("names every button and link in it, for screen readers", () => {
 		act(() =>

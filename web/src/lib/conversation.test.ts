@@ -9,6 +9,7 @@ import {
 import {
 	applyEvent,
 	approvalState,
+	botName,
 	browserLink,
 	chatChangeError,
 	chatGroups,
@@ -528,5 +529,27 @@ describe("the link back to the conversation a chat continues", () => {
 		expect(continuedFrom("whatsapp")).toBe("Continued from WhatsApp");
 		expect(continuedFrom("sms")).toBe("Continued from SMS");
 		expect(continuedFrom("web")).toBe("Continued from an earlier chat");
+	});
+});
+
+describe("the bot a chat speaks to", () => {
+	const yours = { id: "agt_ann", kind: "personal" as const };
+	const ops = { id: "agt_ops", kind: "team" as const };
+
+	it("names a team's bot, never your own agent", () => {
+		expect(
+			botName({ agent: { id: "agt_ops", name: "Ops bot" } }, [yours, ops]),
+		).toBe("Ops bot");
+		expect(
+			botName({ agent: { id: "agt_ann", name: "Atlas" } }, [yours, ops]),
+		).toBeNull();
+	});
+
+	it("still names a bot you can no longer use, and nothing for a chat without an agent", () => {
+		expect(
+			botName({ agent: { id: "bot-1", name: "Night bot" } }, [yours]),
+		).toBe("Night bot");
+		expect(botName({ agent: null }, [yours])).toBeNull();
+		expect(botName({}, [yours])).toBeNull();
 	});
 });

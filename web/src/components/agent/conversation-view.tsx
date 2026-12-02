@@ -95,9 +95,12 @@ import { sourcesOf } from "#/lib/sources.ts";
 export function ConversationView({
 	conversation,
 	conversations,
+	bot = null,
 }: {
 	conversation: Conversation;
 	conversations: Conversation[];
+	/** The team bot this chat speaks to, by name; null for your own agent. */
+	bot?: string | null;
 }) {
 	const [view, dispatch] = useReducer(applyEvent, emptyView);
 	const [lost, setLost] = useState(false);
@@ -216,6 +219,7 @@ export function ConversationView({
 					<Switcher
 						current={conversation}
 						conversations={conversations}
+						bot={bot}
 						status={runState(state, {
 							steps: view.steps,
 							asks: currentAsks(view),
@@ -441,10 +445,13 @@ function MessagePart({
 export function Switcher({
 	current,
 	conversations,
+	bot = null,
 	status,
 }: {
 	current: Conversation;
 	conversations: Conversation[];
+	/** The team bot this chat speaks to, named before the title; null for your own agent. */
+	bot?: string | null;
 	/** How this chat's run stands, in the words Home and Activity use. */
 	status?: RunStatus;
 }) {
@@ -489,7 +496,16 @@ export function Switcher({
 						}
 					>
 						<AgentMark size={18} />
-						<span className="truncate">{saving ?? current.title}</span>
+						{/* a phone has room for one name: the bot's; the title is in this menu */}
+						{bot ? (
+							<span className="min-w-0 truncate sm:max-w-[50%] sm:shrink-0 sm:text-muted-foreground">
+								{bot}
+								<span className="max-sm:hidden"> ·</span>
+							</span>
+						) : null}
+						<span className={cn("truncate", bot && "max-sm:hidden")}>
+							{saving ?? current.title}
+						</span>
 						<Icon
 							name="chevron-right"
 							size={14}

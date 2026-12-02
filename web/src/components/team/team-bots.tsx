@@ -1,0 +1,326 @@
+import { Link, useRouter } from "@tanstack/react-router";
+import { type FormEvent, useRef, useState } from "react";
+import { BusyButton, FormField } from "#/components/app/form.tsx";
+import { Confirm } from "#/components/settings/teams-section.tsx";
+import {
+	BotStatusMark,
+	BotsUnavailable,
+	card,
+	Locked,
+	note,
+	type TeamSpaceData,
+} from "#/components/team/team-space.tsx";
+import { Button } from "#/components/ui/button.tsx";
+import {
+	Dialog,
+	DialogBody,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+} from "#/components/ui/dialog.tsx";
+import { Input } from "#/components/ui/input.tsx";
+import { Textarea } from "#/components/ui/textarea.tsx";
+import { agentName } from "#/lib/activity.ts";
+import {
+	type Agent,
+	ApiError,
+	api,
+	type BotChange,
+	type TeamDetail,
+} from "#/lib/api/index.ts";
+import { botChangeError, botStatus } from "#/lib/team-space.ts";
+
+/**
+ * The Bots tab (ORY-204): the team's bots, which its admins and org admins create, change, pause
+ * and remove. The core decides each change (ORY-193); `can_manage` only spares others the controls.
+ */
+export function TeamBots({
+	team,
+	data,
+}: {
+	team: TeamDetail;
+	data: TeamSpaceData;
+}) {
+	const router = useRouter();
+	// The core may refuse a change even when the page offered it; from then on, read-only.
+	const [refused, setRefused] = useState(false);
+	const [busy, setBusy] = useState<string | null>(null);
+	const [error, setError] = useState<string | null>(null);
+	const [editing, setEditing] = useState<Agent | "new" | null>(null);
+	const [removing, setRemoving] = useState<Agent | null>(null);
+
+	if ("error" in data.bots) return <BotsUnavailable error={data.bots.error} />;
+
+	const bots = data.bots.items;
+	const manage = team.can_manage && !refused;
+	const failed = (e: unknown) => {
+		if (e instanceof ApiError && e.status === 403) setRefused(true);
+		return botChangeError(e);
+	};
+	const change = async (b: Agent, to: BotChange) => {
+		setBusy(b.id);
+		setError(null);
+		try {
+			await api.org.team.agents.update(team.id, b.id, to);
+			await router.invalidate();
+		} catch (e) {
+			setError(failed(e));
+		} finally {
+			setBusy(null);
+		}
+	};
+
+	return (
+		<>
+			<div className="flex flex-wrap items-center gap-2">
+				<h3 className="m-0 font-label text-ui">Bots</h3>
+				<span className="text-meta text-muted-foreground tabular-nums">
+					{bots.length || null}
+				</span>
+				{manage ? (
+					<Button className="ml-auto" onClick={() => setEditing("new")}>
+						New bot
+					</Button>
+				) : null}
+			</div>
+			{manage ? (
+				<p className="m-0 text-muted-foreground text-ui">
+					A new bot starts with no tools.{" "}
+					<Link
+						to="."
+						search={(prev) => ({ ...prev, tab: "mandates" as const })}
+						className="text-foreground underline underline-offset-3"
+					>
+						Give it tools in Mandates
+					</Link>
+				</p>
+			) : (
+				<Locked>
+					Only this team's admins and org admins can add or change its bots.
+				</Locked>
+			)}
+			{error ? (
+				<p
+					role="alert"
+					className="m-0 rounded-row bg-state-hover px-3 py-2.5 text-meta text-soft-foreground shadow-hair"
+				>
+					{error}
+				</p>
+			) : null}
+			{bots.length === 0 ? (
+				<p className={note}>No bots yet.</p>
+			) : (
+				<ul className={card}>
+					{bots.map((b) => {
+						const name = agentName(b);
+						const status = botStatus(b);
+						return (
+							<li
+								key={b.id}
+								className="flex flex-col gap-1.5 border-border border-t px-4 py-3 first:border-t-0"
+							>
+								<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+									<b className="min-w-0 flex-1 font-label text-foreground text-ui [overflow-wrap:anywhere]">
+										{name}
+									</b>
+									<BotStatusMark bot={b} />
+								</div>
+								{b.description ? (
+									<p className="m-0 text-muted-foreground text-ui [overflow-wrap:anywhere]">
+										{b.description}
+									</p>
+								) : null}
+								{manage ? (
+									<div className="-ml-2.5 flex flex-wrap gap-1">
+										<Button
+											variant="ghost"
+											size="xs"
+											aria-label={`Edit ${name}`}
+											onClick={() => setEditing(b)}
+										>
+											Edit
+										</Button>
+										{/* a bot turned off outside its team can't be resumed from here */}
+										{status === "off" ? null : (
+											<BusyButton
+												variant="ghost"
+												size="xs"
+												busy={busy === b.id}
+												aria-label={`${status === "active" ? "Pause" : "Resume"} ${name}`}
+												onClick={() =>
+													void change(b, { paused: status === "active" })
+												}
+											>
+												{status === "active" ? "Pause" : "Resume"}
+											</BusyButton>
+										)}
+										<Button
+											variant="ghost"
+											size="xs"
+											aria-label={`Remove ${name}`}
+											onClick={() => setRemoving(b)}
+										>
+											Remove
+										</Button>
+									</div>
+								) : null}
+							</li>
+						);
+					})}
+				</ul>
+			)}
+
+			{editing ? (
+				<BotDialog
+					bot={editing === "new" ? null : editing}
+					save={(bot) =>
+						editing === "new"
+							? api.org.team.agents.create(team.id, {
+									name: bot.name,
+									...(bot.description ? { description: bot.description } : {}),
+								})
+							: api.org.team.agents.update(team.id, editing.id, bot)
+					}
+					failed={failed}
+					onClose={() => setEditing(null)}
+					onSaved={async () => {
+						setEditing(null);
+						await router.invalidate();
+					}}
+				/>
+			) : null}
+			<Confirm
+				open={removing !== null}
+				title={`Remove ${removing ? agentName(removing) : ""}?`}
+				action="Remove bot"
+				run={() =>
+					removing
+						? api.org.team.agents.remove(team.id, removing.id)
+						: Promise.resolve()
+				}
+				fail={failed}
+				onClose={() => setRemoving(null)}
+				onDone={() => {
+					setRemoving(null);
+					void router.invalidate();
+				}}
+			>
+				Its pending approvals are cancelled and its mandates are revoked. Its
+				chats and history stay.
+			</Confirm>
+		</>
+	);
+}
+
+/** Creates a bot, or renames and describes one; the core trims and checks both. */
+function BotDialog({
+	bot,
+	save,
+	failed,
+	onClose,
+	onSaved,
+}: {
+	/** The bot to change, or null for a new one. */
+	bot: Agent | null;
+	save: (bot: { name: string; description: string }) => Promise<Agent>;
+	/** The words for a refusal; a 403 also turns the tab read-only. */
+	failed: (e: unknown) => string;
+	onClose: () => void;
+	onSaved: () => Promise<void>;
+}) {
+	const nameRef = useRef<HTMLInputElement>(null);
+	const [name, setName] = useState(bot ? agentName(bot) : "");
+	const [description, setDescription] = useState(bot?.description ?? "");
+	const [error, setError] = useState<string | null>(null);
+	const [busy, setBusy] = useState(false);
+
+	const go = async (e: FormEvent) => {
+		e.preventDefault();
+		if (busy) return;
+		if (!name.trim()) {
+			setError("Give the bot a name of 1 to 40 characters.");
+			nameRef.current?.focus();
+			return;
+		}
+		setBusy(true);
+		setError(null);
+		try {
+			await save({ name: name.trim(), description: description.trim() });
+			await onSaved();
+		} catch (err) {
+			setBusy(false);
+			setError(failed(err));
+			nameRef.current?.focus();
+		}
+	};
+
+	return (
+		<Dialog
+			open
+			onOpenChange={(open) => {
+				if (!open) onClose();
+			}}
+		>
+			<DialogContent className="w-[420px]">
+				<DialogBody>
+					<DialogHeader>
+						<DialogTitle className="[overflow-wrap:anywhere]">
+							{bot ? `Edit ${agentName(bot)}` : "Create a bot"}
+						</DialogTitle>
+						{bot ? null : (
+							<DialogDescription>
+								It starts with no tools: give it some in Mandates once it's
+								made.
+							</DialogDescription>
+						)}
+					</DialogHeader>
+					<form id="bot-form" onSubmit={go} className="flex flex-col gap-4">
+						<FormField id="bot-name" label="Name" error={error}>
+							{(control) => (
+								<Input
+									{...control}
+									ref={nameRef}
+									value={name}
+									maxLength={40}
+									autoComplete="off"
+									onChange={(e) => setName(e.target.value)}
+									className="h-10"
+								/>
+							)}
+						</FormField>
+						<FormField
+							id="bot-description"
+							label="Description"
+							optional
+							hint="What it's for, shown to the team. Up to 280 characters."
+						>
+							{(control) => (
+								<Textarea
+									{...control}
+									value={description}
+									maxLength={280}
+									onChange={(e) => setDescription(e.target.value)}
+								/>
+							)}
+						</FormField>
+					</form>
+					<DialogFooter className="justify-end">
+						<Button type="button" variant="outline" onClick={onClose}>
+							Cancel
+						</Button>
+						<BusyButton
+							type="submit"
+							form="bot-form"
+							busy={busy}
+							saving={bot ? "Saving…" : "Creating…"}
+						>
+							{bot ? "Save" : "Create bot"}
+						</BusyButton>
+					</DialogFooter>
+				</DialogBody>
+			</DialogContent>
+		</Dialog>
+	);
+}

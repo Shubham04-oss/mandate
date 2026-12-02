@@ -6,6 +6,7 @@ import {
 	DirectoryBadge,
 	NameDialog,
 } from "#/components/settings/teams-section.tsx";
+import { TeamBots } from "#/components/team/team-bots.tsx";
 import { TeamMembers } from "#/components/team/team-members.tsx";
 import {
 	TeamMandates,
@@ -30,8 +31,8 @@ import {
 } from "#/lib/teams.ts";
 
 /**
- * The Teams pages (ORY-178, ORY-195): changes to a team stay in Settings › Teams, and only grants
- * change from its Mandates tab. The core decides what each viewer sees; these only show it.
+ * The Teams pages (ORY-178, ORY-195, ORY-204): changes to a team stay in Settings › Teams; its bots
+ * change from its Bots tab and grants from its Mandates tab. The core decides what each viewer sees; these only show it.
  */
 
 const page = "flex flex-1 flex-col items-center px-4 pt-8 pb-12";
@@ -168,6 +169,8 @@ export function TeamView({
 				<TeamTabs tab={tab} />
 				{tab === "overview" ? (
 					<TeamOverview team={team} me={me} data={data} />
+				) : tab === "bots" ? (
+					<TeamBots team={team} data={data} />
 				) : tab === "mandates" ? (
 					<TeamMandates team={team} me={me} data={data} />
 				) : (

@@ -500,7 +500,7 @@ function PauseResume({
 		setBusy(true);
 		setError(null);
 		try {
-			await api.org.team.updateBot(team, agent.id, { paused: pause });
+			await api.org.team.agents.update(team, agent.id, { paused: pause });
 			await router.invalidate();
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 403) onRefused();
@@ -995,7 +995,7 @@ function BotDescription({
 		setBusy(true);
 		setError(null);
 		try {
-			const bot = await api.org.team.updateBot(team, agent.id, {
+			const bot = await api.org.team.agents.update(team, agent.id, {
 				description: text,
 			});
 			setText(bot.description ?? "");

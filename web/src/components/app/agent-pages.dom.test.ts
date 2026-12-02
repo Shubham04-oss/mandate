@@ -28,7 +28,7 @@ vi.mock("#/lib/api/index.ts", async (real) => {
 		...mod,
 		api: {
 			agent: { rename: mocks.rename },
-			org: { team: { updateBot: mocks.updateBot } },
+			org: { team: { agents: { update: mocks.updateBot } } },
 			conversations: { start: mocks.start },
 		},
 	};
