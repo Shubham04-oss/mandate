@@ -498,6 +498,31 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   per turn, and ask the team's approvers, never the requester, exactly as for a Slack thread: the
   gate, `ask` and the `decider!` rule are unchanged. Reads add the agent's id and display name.
 
+## Shared chats (ORY-208)
+
+- **Private until shared** (owner's decision, 2026-12-01). Only those who took part read a chat
+  until its owner shares it into a team they belong to (`POST /v1/conversations/{id}/shares`).
+  Only web chats: a channel thread holds other people's words (409). Another reader of it gets
+  403, as does a team the owner is not in; a chat the caller can't read, or a team not in this
+  org, is 404 (another tenant's included).
+- **Read-only, for the team's current members.** The read rule (`READER` in
+  `api/conversations.rs`) is read in each request's transaction: a member of a team the chat is
+  shared into opens it and its event stream, nothing more. Sending, stopping, renaming, sharing
+  and its documents stay with the owner (and participants) as before, and approval cards still
+  show by the approvals inbox's rule, so sharing lets no one decide anything. An unshare, or
+  leaving the team or the org, ends access at once: an open stream re-checks on every poll and
+  ends.
+- **Unsharing** (`DELETE /v1/conversations/{id}/shares/{team}`): the owner or that team's admins;
+  anyone else 403. A deleted team's shares go in the delete's own statement (a foreign key). A
+  share stays when its owner leaves the team or the org, as grants they gave do, until unshared.
+- **A team's chats** (`GET /v1/org/teams/{id}/conversations`): its members and org owners and
+  admins only (403; another org's team 404). It lists chats shared into the team and chats with
+  its bots, but only those the caller may already read: a bot chat stays its owner's until shared,
+  and an org admin outside the team sees only their own.
+- Each share and unshare writes an audit row (arguments by hash) and publishes
+  `conversation.shared.v1` or `conversation.unshared.v1` (conversation, team and member ids) in its
+  transaction, within chats' limit of 60 changes a minute per person.
+
 ## Composio app tools (ORY-102)
 
 Composio covers the long tail of apps ([tools.md](tools.md) 18). It holds the people's app
@@ -567,6 +592,23 @@ who a name means, never access: every call it leads to still goes through the ga
   speaker's agent was only given as a medium-confidence pick, in this conversation in the last day,
   answers `confirm_recipient` and does not run. This guards against mistakes, not a compromised eve
   (which could confirm on its own); the gate decides the call either way.
+
+## Audit log (ORY-209)
+
+- **Org owners and admins only.** `GET /v1/audit`, `/v1/audit/{id}` and `/v1/audit.csv` read the
+  caller's role in the request's own transaction (RLS applies), so a demoted or removed admin gets
+  403 at once; another org's rows are never visible.
+- **Ids and stored fields only.** Rows carry ids, timestamps, the decision and its fixed reason;
+  never the arguments, their hash, message text or names. A row's approval shows who asked and
+  decided and when, never its arguments.
+- **Filters are validated, then bound.** Person, agent, team and tool are id types, the decision a
+  lowercase word, `from`/`to` RFC 3339; anything else is 400 and never reaches SQL.
+- **CSV is defused.** A cell starting with `= + - @`, tab or CR gets a leading `'`, then RFC 4180
+  quoting. An export carries at most 50,000 rows (`X-Mandate-Row-Cap`, `X-Mandate-Truncated`).
+- **Reading is audited.** Each read or export writes a row in its transaction (`audit.read` /
+  `audit.export`, the reader in `member`, the fixed `admin-console` in `agent` so agent filters
+  skip it, the validated filter in `reason`). The `team` filter matches current membership. There is
+  no admin access to private chats here.
 
 ## What a compromise of each part can do
 

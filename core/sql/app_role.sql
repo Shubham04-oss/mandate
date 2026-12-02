@@ -74,6 +74,8 @@ grant select, insert on conversations to :"role";
 grant update (state, eve_session, eve_cursor, updated_at, finished_at,
   title, title_pending, pinned_at, archived_at) on conversations to :"role";
 grant select, insert on conversation_events, conversation_approvals, conversation_calls to :"role";
+-- A chat's owner shares it into a team and unshares it (ORY-208); a share is never rewritten.
+grant select, insert, delete on conversation_shares to :"role";
 
 -- Channels (RLS forced). Installations are created and disabled, never rewritten otherwise.
 grant select, insert on channel_installations to :"role";

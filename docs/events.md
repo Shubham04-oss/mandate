@@ -56,6 +56,8 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `conversation.joined.v1` | `conversation`, `member` | `channels::registry` (turn report) | `posthog` |
 | `conversation.finished.v1` | `conversation` | `api::conversations` (finish) | `posthog` |
 | `conversation.changed.v1` | `conversation`, `change`, + optional `by` | `api::conversations` (rename, pin, archive; the agent's title) | `posthog` |
+| `conversation.shared.v1` | `conversation`, `team`, `by` | `api::conversation_shares` (the owner shares a chat into a team) | `posthog` |
+| `conversation.unshared.v1` | `conversation`, `team`, `by` | `api::conversation_shares` (the owner or a team admin unshares it) | `posthog` |
 | `grant.created.v1` | `grant` | `api::grants` (create) | `posthog` |
 | `grant.revoked.v1` | `grant` | `api::grants` (revoke) | `posthog` |
 | `standing_suggestion.created.v1` | `suggestion`, `approval`, `agent`, `by` | `api::standing` (a decider of the approval asks for a standing grant; it grants nothing), with its audit row | `posthog` maps it; not routed to it yet |

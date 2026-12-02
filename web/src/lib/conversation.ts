@@ -10,6 +10,7 @@ import {
 	type DocumentRef,
 	type ToolStatus,
 } from "#/lib/api/index.ts";
+import { brand } from "#/lib/brand.ts";
 import { errorText } from "#/lib/errors.ts";
 import { waitFor } from "#/lib/people.ts";
 import { toolWords } from "#/lib/tool-words.ts";
@@ -352,6 +353,33 @@ export function botName(
 	return agents.some((x) => x.id === a.id && x.kind === "personal")
 		? null
 		: a.name;
+}
+
+/** A chat page's title: the team bot it speaks to, or Your agent (also while it loads). */
+export function chatPageTitle(
+	c: Pick<Conversation, "agent"> | undefined,
+	agents: Pick<Agent, "id" | "kind">[],
+): string {
+	return (c && botName(c, agents)) ?? "Your agent";
+}
+
+/**
+ * A chat page's head, its title naming the team bot it speaks to. Typed by hand: inferring it from
+ * the route would make the route's loader data refer to itself.
+ */
+export function chatHead({
+	loaderData,
+	matches,
+}: {
+	loaderData?: { conversation: Conversation };
+	matches: { routeId: string; loaderData?: unknown }[];
+}) {
+	// the app's loader holds the agents, so a chat with your own agent stays "Your agent"
+	const app = matches.find((m) => m.routeId === "/_app")?.loaderData as
+		| { agents?: Agent[] }
+		| undefined;
+	const title = chatPageTitle(loaderData?.conversation, app?.agents ?? []);
+	return { meta: [{ title: `${title} · ${brand.name}` }] };
 }
 
 export type ChatsSearch = { q?: string; archived?: true };

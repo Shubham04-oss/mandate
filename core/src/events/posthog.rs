@@ -257,6 +257,24 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             props.insert("change".into(), change.as_str().into());
             ("conversation_changed", by.as_ref().map(|m| m.as_str()))
         }
+        Event::ConversationShared {
+            conversation,
+            team,
+            by,
+        }
+        | Event::ConversationUnshared {
+            conversation,
+            team,
+            by,
+        } => {
+            props.insert("conversation_id".into(), id(conversation));
+            props.insert("team_id".into(), team.as_str().into());
+            let name = match event {
+                Event::ConversationShared { .. } => "conversation_shared",
+                _ => "conversation_unshared",
+            };
+            (name, Some(by.as_str()))
+        }
         Event::GrantCreated { grant } => {
             props.insert("grant_id".into(), id(grant));
             ("grant_created", None)
