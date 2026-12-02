@@ -615,7 +615,8 @@ who a name means, never access: every call it leads to still goes through the ga
   `POST /v1/audit/access` with `{ conversation, reason }` reads the caller's role in the request's
   transaction (403 for anyone else). The reason is one line of 1 to 200 characters, with no
   control, bidi or zero-width characters (400 otherwise). Another org's chat, or none, is 404. The
-  admin's own chat is 409: they read it already.
+  admin's own chat is 409: they read it already. An org owner's chat is 403 to an admin; only
+  another owner may open it, so an admin can't read the person who can remove them.
 - **Read-only, for 30 minutes.** The access is a row in `conversation_admin_access` (forced RLS).
   While it lasts, the read rule (`ADMIN_ACCESS` in `api/conversations.rs`, read in each request's
   transaction) lets that admin open the chat and its event stream, nothing more. Sending, stopping,

@@ -4929,6 +4929,18 @@ async fn an_admin_with_a_reason_reads_a_members_chat_read_only() {
     add_team(&t, "ops", &[("dan", "admin")]).await;
     assert_eq!(share(&dan, &id, "ops").await.0, StatusCode::NOT_FOUND);
     assert_eq!((h.event_count(&t).await, commands(&h)), (events, sent));
+    // The org owner's chats are closed to admins; another owner may open them.
+    set_role(&t, "ann", "owner").await;
+    assert_eq!(
+        access(&dan, &id, Some("Security review")).await.0,
+        StatusCode::FORBIDDEN
+    );
+    set_role(&t, "dan", "owner").await;
+    assert_eq!(
+        access(&dan, &id, Some("Security review")).await.0,
+        StatusCode::CREATED
+    );
+    set_role(&t, "dan", "admin").await;
     // An admin's own chat needs no access.
     set_role(&t, "ann", "admin").await;
     let ann = h.app(&t, "ann").await;

@@ -51,7 +51,7 @@ fn reason(raw: &str) -> Option<&str> {
 
 /// `POST /v1/audit/access` with `{ conversation, reason }`: org owners and admins only (403).
 /// 201 with `{ id, conversation, expires_at }`; 400 without a reason, 404 for a chat not in this
-/// org, 409 for the caller's own chat.
+/// org, 409 for the caller's own chat, 403 for an org owner's chat unless the caller is an owner.
 #[tracing::instrument(name = "audit.access", skip_all, fields(member = %session.member, conversation = %body.conversation))]
 async fn open(
     State(api): State<Arc<ApiState>>,
@@ -64,17 +64,28 @@ async fn open(
     if !is_admin(&mut tx, &session).await? {
         return Err(ApiError::forbidden());
     }
-    let chat: Option<(String, String)> = sqlx::query_as(
-        "select member, agent from conversations \
-         where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+    // Roles read now, not from the session: is the chat's starter the org owner, and is the caller?
+    let chat: Option<(String, String, bool, bool)> = sqlx::query_as(
+        "select c.member, c.agent, \
+           exists (select 1 from members m where m.tenant_id = c.tenant_id and m.id = c.member \
+                   and m.role = 'owner'), \
+           exists (select 1 from members m where m.tenant_id = c.tenant_id and m.id = $2 \
+                   and m.role = 'owner') \
+         from conversations c \
+         where c.tenant_id = current_setting('mandate.tenant', true) and c.id = $1",
     )
     .bind(body.conversation)
+    .bind(session.member.as_str())
     .fetch_optional(&mut *tx)
     .await
     .map_err(StoreError::from)?;
-    let (owner, agent) = chat.ok_or_else(ApiError::not_found)?;
+    let (owner, agent, owners_chat, by_owner) = chat.ok_or_else(ApiError::not_found)?;
     if owner == session.member.as_str() {
         return Err(OWN_CHAT);
+    }
+    // An admin never reads the org owner's private chats; only another owner may.
+    if owners_chat && !by_owner {
+        return Err(ApiError::forbidden());
     }
     let (owner, agent) = (
         MemberId::parse(&owner).map_err(StoreError::from)?,
