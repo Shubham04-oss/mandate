@@ -100,7 +100,7 @@ async fn requested(t: &TenantId, agent: &str, state: &str, at: OffsetDateTime) {
 
 async fn build(s: &Store, t: &TenantId) -> Vec<Uuid> {
     let mut tx = s.begin(t).await.unwrap();
-    let made = team_digest::build(&mut tx, *NOW).await.unwrap();
+    let made = team_digest::build(&mut tx, t, *NOW).await.unwrap();
     tx.commit().await.unwrap();
     made
 }
@@ -333,26 +333,40 @@ async fn digests_in(app: &App, t: &TenantId, who: &str, tab: &str) -> Vec<Value>
 
 #[tokio::test]
 #[ignore]
-async fn the_inbox_picks_digests_by_their_day() {
+async fn the_inbox_picks_digests_by_their_day_and_when_they_were_made() {
     let s = app_store().await;
     let app = app(s.clone());
     let t = org(&s).await;
-    // Rows the run never makes, to pin the window to `day`: one for yesterday made long ago, and
-    // one for a day long past made now.
-    sqlx::query(
-        "insert into team_digests (tenant_id, team, day, calls_run, refused, withheld, \
-         asks_approved, asks_denied, asks_expired, requests_answered, created_at) values \
-         ($1, 'eng', current_date - 1, 1, 0, 0, 0, 0, 0, 0, now() - interval '20 days'), \
-         ($1, 'eng', current_date - 20, 2, 0, 0, 0, 0, 0, 0, now())",
-    )
-    .bind(t.as_str())
-    .execute(&admin_pool().await)
-    .await
-    .unwrap();
+    // The inbox shows a digest for 8 days after it is made (a day under FYI, then a week under
+    // done). Every time here is UTC, from the clock the inbox reads, never Postgres' own date.
+    let now = OffsetDateTime::now_utc();
+    let early = now - Duration::days(8) - Duration::hours(1);
+    // Rows the run never makes, to pin the window: one for a day long past made now (out by its
+    // day); one made just before the window for the day before it (its day is in range, so only
+    // when it was made keeps it out); and one made three days ago, which is done.
+    let rows = [
+        (now.date() - Duration::days(20), now, 2),
+        (early.date().previous_day().unwrap(), early, 1),
+        (now.date() - Duration::days(4), now - Duration::days(3), 3),
+    ];
+    for (day, made, calls_run) in rows {
+        sqlx::query(
+            "insert into team_digests (tenant_id, team, day, calls_run, refused, withheld, \
+             asks_approved, asks_denied, asks_expired, requests_answered, created_at) values \
+             ($1, 'eng', $2, $3, 0, 0, 0, 0, 0, 0, $4)",
+        )
+        .bind(t.as_str())
+        .bind(day)
+        .bind(calls_run)
+        .bind(made)
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+    }
     assert!(digests_in(&app, &t, "ann", "fyi").await.is_empty());
     let done = digests_in(&app, &t, "ann", "done").await;
     assert_eq!(done.len(), 1, "{done:?}");
-    assert_eq!(done[0]["digest"]["calls_run"], 1);
+    assert_eq!(done[0]["digest"]["calls_run"], 3);
 }
 
 #[tokio::test]

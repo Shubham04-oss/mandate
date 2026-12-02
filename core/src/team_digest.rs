@@ -139,11 +139,35 @@ fn insert_sql() -> String {
     )
 }
 
-/// Builds this tenant's digests for `day_for(now)`, once: claims the day, writes a digest
+/// The team ids `TeamId` accepts. One it refuses (as an older directory sync could have stored) is
+/// logged and skipped, so it costs that team its digest, not the tenant's whole day.
+fn valid_teams(tenant: &TenantId, teams: Vec<String>) -> Vec<String> {
+    teams
+        .into_iter()
+        .filter(|t| match TeamId::parse(t) {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::warn!(
+                    tenant = %tenant,
+                    error = %e,
+                    "team digest skipped a team with a bad id"
+                );
+                false
+            }
+        })
+        .collect()
+}
+
+/// Builds `tenant`'s digests for `day_for(now)`, once: claims the day, writes a digest
 /// for each team with anything to count and publishes `team.digest_ready.v1` for each, all in
-/// `tx`. Returns the digests made; none if the day was already built or nothing happened.
+/// `tx` (`tenant`'s). Returns the digests made; none if the day was already built or nothing
+/// happened.
 #[tracing::instrument(name = "team_digest.build", skip_all)]
-pub async fn build(tx: &mut Tx, now: OffsetDateTime) -> Result<Vec<Uuid>, StoreError> {
+pub async fn build(
+    tx: &mut Tx,
+    tenant: &TenantId,
+    now: OffsetDateTime,
+) -> Result<Vec<Uuid>, StoreError> {
     let Some(day) = day_for(now) else {
         return Ok(vec![]);
     };
@@ -157,23 +181,12 @@ pub async fn build(tx: &mut Tx, now: OffsetDateTime) -> Result<Vec<Uuid>, StoreE
     if claimed.is_none() {
         return Ok(vec![]);
     }
-    // A team id `TeamId` refuses (as an older directory sync could have stored) skips that team,
-    // not the tenant's whole day.
     let teams: Vec<String> = sqlx::query_scalar(
         "select id from teams where tenant_id = current_setting('mandate.tenant', true)",
     )
     .fetch_all(&mut **tx)
     .await?;
-    let teams: Vec<String> = teams
-        .into_iter()
-        .filter(|t| match TeamId::parse(t) {
-            Ok(_) => true,
-            Err(e) => {
-                tracing::warn!(error = %e, "team digest skipped a team with a bad id");
-                false
-            }
-        })
-        .collect();
+    let teams = valid_teams(tenant, teams);
     let from = day.midnight().assume_utc();
     let made: Vec<(Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(insert_sql()))
         .bind(day)
@@ -191,8 +204,9 @@ pub async fn build(tx: &mut Tx, now: OffsetDateTime) -> Result<Vec<Uuid>, StoreE
     Ok(ids)
 }
 
-/// The digests of the teams `member` is on now, from the day a run at `since` builds, newest
-/// first. Picked by `day`, so the unique `(tenant_id, team, day)` index serves it.
+/// The digests of the teams `member` is on now, made after `since`, newest first. Picked by `day`
+/// first (from the day a run at `since` builds), so the unique `(tenant_id, team, day)` index
+/// serves it; that day can be up to a day older than `since`, hence the recheck.
 pub async fn of_member(
     tx: &mut Tx,
     member: &MemberId,
@@ -219,10 +233,12 @@ pub async fn of_member(
          from team_digests d join team_members m on m.tenant_id = d.tenant_id \
            and m.team_id = d.team and m.member_id = $1 \
          where d.tenant_id = current_setting('mandate.tenant', true) and d.day >= $2 \
-         order by d.created_at desc, d.id desc limit $3",
+           and d.created_at > $3 \
+         order by d.created_at desc, d.id desc limit $4",
     )
     .bind(member.as_str())
     .bind(first)
+    .bind(since)
     .bind(limit)
     .fetch_all(&mut **tx)
     .await?;
@@ -263,7 +279,7 @@ pub async fn sweep(store: &Store, now: OffsetDateTime) -> Result<usize, StoreErr
         let built = async {
             let tenant = TenantId::parse(&t)?;
             let mut tx = store.begin(&tenant).await?;
-            let made = build(&mut tx, now).await?;
+            let made = build(&mut tx, &tenant, now).await?;
             tx.commit().await?;
             Ok::<_, StoreError>(made.len())
         }
@@ -296,7 +312,53 @@ pub fn spawn(store: Store) -> tokio::task::JoinHandle<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
     use time::macros::{date, datetime};
+
+    /// Log lines, as JSON.
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Lines {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_bad_team_id_is_skipped_and_logged_with_its_tenant() {
+        let lines = Lines::default();
+        let writer = lines.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(move || writer.clone())
+            .finish();
+        let tenant = TenantId::parse("acme").unwrap();
+        let kept = tracing::subscriber::with_default(subscriber, || {
+            valid_teams(&tenant, vec!["eng".into(), "Odd Team".into(), "ops".into()])
+        });
+        assert_eq!(kept, ["eng", "ops"]);
+        let out = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        let logged: Vec<Value> = out
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let [line] = logged.as_slice() else {
+            panic!("one line, got {out}")
+        };
+        assert_eq!(line["level"], "WARN");
+        assert_eq!(
+            line["fields"]["message"],
+            "team digest skipped a team with a bad id"
+        );
+        assert_eq!(line["fields"]["tenant"], "acme", "{line}");
+        // The id itself is never logged: only why it was refused.
+        assert!(!out.contains("Odd Team"), "{out}");
+    }
 
     #[test]
     fn a_run_builds_the_day_that_ended_once_it_has_settled() {
