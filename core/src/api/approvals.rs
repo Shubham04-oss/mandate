@@ -237,7 +237,7 @@ pub async fn decide_approval(
 
 /// Why `by` could not decide: hidden from them (404), their agent disabled (409), not theirs to
 /// decide (403: a team member who is not an approver, or the requester), or no longer pending (409).
-async fn why_not(
+pub(crate) async fn why_not(
     tx: &mut Tx,
     approval: Uuid,
     by: &MemberId,

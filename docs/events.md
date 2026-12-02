@@ -60,6 +60,9 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `conversation.unshared.v1` | `conversation`, `team`, `by` | `api::conversation_shares` (the owner or a team admin unshares it) | `posthog` |
 | `grant.created.v1` | `grant` | `api::grants` (create) | `posthog` |
 | `grant.revoked.v1` | `grant` | `api::grants` (revoke) | `posthog` |
+| `standing_suggestion.created.v1` | `suggestion`, `approval`, `agent`, `by` | `api::standing` (a decider of the approval asks for a standing grant; it grants nothing), with its audit row | `posthog` maps it; not routed to it yet |
+| `standing_suggestion.confirmed.v1` | `suggestion`, `grant`, `by` | `api::standing` (an org admin confirms; the grant and its `grant.created.v1` in the same transaction), with its audit row | `posthog` maps it; not routed to it yet |
+| `standing_suggestion.declined.v1` | `suggestion`, `by` | `api::standing` (an org admin declines), with its audit row | `posthog` maps it; not routed to it yet |
 | `tool_app.enabled.v1` | `app`, `mode`, `actor` | `api::tools` (enable) | `posthog` |
 | `tool_app.updated.v1` | `app`, `actor` | `api::tools` (mode, allow list) | `posthog` |
 | `tool_app.disabled.v1` | `app`, `actor` | `api::tools` (disable) | `posthog` |

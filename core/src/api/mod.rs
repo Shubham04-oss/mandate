@@ -20,6 +20,7 @@ pub mod ratelimit;
 pub mod requests;
 pub mod schedules;
 pub mod session;
+pub mod standing;
 pub mod team_agents;
 pub mod teams;
 pub mod tools;
@@ -248,6 +249,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .merge(audit::routes())
         .merge(agents::routes())
         .merge(grants::routes())
+        .merge(standing::routes())
         .merge(inbox::routes())
         .merge(tools::routes())
         .merge(triggers::routes())
