@@ -68,6 +68,7 @@ import {
 	type Person,
 	type ToolApp,
 } from "#/lib/api/index.ts";
+import { chatPageTitle } from "#/lib/conversation.ts";
 import {
 	browserIds,
 	frontTab,
@@ -795,10 +796,17 @@ export function AppShell({ children }: { children: ReactNode }) {
 		{ label: "Your teams", items: teamPlaces(me) },
 		{ label: "Agents", items: agentPlaces(agents, me.person.id) },
 	];
-	const title = useMatches({
+	// a chat with a team bot is headed by the bot's name, not Your agent
+	const chat = useMatches({
+		select: (matches) =>
+			matches.find((m) => m.routeId === "/_app/agent/$conversationId")
+				?.loaderData?.conversation,
+	});
+	const pageTitle = useMatches({
 		select: (matches) =>
 			[...matches].reverse().find((m) => m.staticData.title)?.staticData.title,
 	});
+	const title = chat ? chatPageTitle(chat, agents) : pageTitle;
 	// Settings is a pop-up kept in the address (?settings=appearance), so it survives a reload and
 	// Back closes it.
 	const settings = useSearch({ strict: false, select: (s) => s.settings });
