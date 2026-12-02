@@ -195,6 +195,15 @@ impl Owner {
         }
     }
 
+    /// The owner column as each live index has it, so lookups stay on an index. A fixed string,
+    /// so formatting it into SQL is safe.
+    fn column(&self) -> &'static str {
+        match self {
+            Owner::Member(_) | Owner::Space(_) => "coalesce(member, space)",
+            Owner::Team(_) => "team",
+        }
+    }
+
     fn id(&self) -> &str {
         match self {
             Owner::Member(m) => m.as_str(),
@@ -347,20 +356,22 @@ impl Memory {
                 // orphan records would take slots.
                 let owner = audience.owner();
                 let mut tx = self.store.begin(tenant).await.map_err(db)?;
-                let rows: Vec<IndexRow> = sqlx::query_as(
+                let sql = format!(
                     "select id, backend_record, scope, member, space, team, visibility, created_at, agent \
                      from memory_records where tenant_id = current_setting('mandate.tenant', true) \
-                     and scope = $1 and coalesce(member, space, team) = $2 and removed_at is null \
+                     and scope = $1 and {} = $2 and removed_at is null \
                      and cardinality(visibility) > 0 and visibility <@ $3 \
                      order by created_at desc, id desc limit $4",
-                )
-                .bind(owner.scope())
-                .bind(owner.id())
-                .bind(vec![Tag::of(&owner).0])
-                .bind(i64::from(k))
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(db)?;
+                    owner.column()
+                );
+                let rows: Vec<IndexRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                    .bind(owner.scope())
+                    .bind(owner.id())
+                    .bind(vec![Tag::of(&owner).0])
+                    .bind(i64::from(k))
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(db)?;
                 drop(tx);
                 let recs: Vec<BackendRecord> = rows
                     .iter()
@@ -855,31 +866,35 @@ impl Save {
 
     /// The live record with this text, if one exists.
     async fn existing(tx: &mut Tx, owner: &Owner, hash: &[u8]) -> Result<Option<Uuid>, StoreError> {
-        Ok(sqlx::query_scalar(
+        let sql = format!(
             "select id from memory_records where tenant_id = current_setting('mandate.tenant', true) \
-             and scope = $1 and coalesce(member, space, team) = $2 and content_hash = $3 and removed_at is null",
-        )
-        .bind(owner.scope())
-        .bind(owner.id())
-        .bind(hash)
-        .fetch_optional(&mut **tx)
-        .await?)
+             and scope = $1 and {} = $2 and content_hash = $3 and removed_at is null",
+            owner.column()
+        );
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(owner.scope())
+            .bind(owner.id())
+            .bind(hash)
+            .fetch_optional(&mut **tx)
+            .await?)
     }
 
     /// `limit` when the owner is full or the writer saved too much this hour.
     async fn over_limit(tx: &mut Tx, owner: &Owner, member: &MemberId) -> Result<bool, StoreError> {
-        let (live, recent): (i64, i64) = sqlx::query_as(
+        let sql = format!(
             "select \
                (select count(*) from memory_records where tenant_id = current_setting('mandate.tenant', true) \
-                and scope = $1 and coalesce(member, space, team) = $2 and removed_at is null), \
+                and scope = $1 and {} = $2 and removed_at is null), \
                (select count(*) from memory_records where tenant_id = current_setting('mandate.tenant', true) \
                 and written_by = $3 and created_at > now() - interval '1 hour')",
-        )
-        .bind(owner.scope())
-        .bind(owner.id())
-        .bind(member.as_str())
-        .fetch_one(&mut **tx)
-        .await?;
+            owner.column()
+        );
+        let (live, recent): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(owner.scope())
+            .bind(owner.id())
+            .bind(member.as_str())
+            .fetch_one(&mut **tx)
+            .await?;
         let cap = match owner {
             Owner::Member(_) => MEMBER_CAP,
             Owner::Space(_) => SPACE_CAP,
