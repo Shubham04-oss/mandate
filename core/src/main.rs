@@ -406,6 +406,7 @@ async fn serve() -> Result<()> {
     events.extend(email_tasks.into_iter().flatten());
     events.push(mandate::api::approvals::spawn_expiry_sweep(store.clone()));
     events.push(mandate::pending::sweep::spawn_sweep(store.clone()));
+    events.push(mandate::team_digest::spawn(store.clone()));
     events.push(session::spawn_sweep(
         store.clone(),
         sessions.backend.clone(),

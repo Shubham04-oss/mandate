@@ -78,6 +78,8 @@ grant select, insert on conversation_events, conversation_approvals, conversatio
 grant select, insert, delete on conversation_shares to :"role";
 -- An admin's access to a member's chat (ORY-213) is a record: never rewritten or deleted.
 grant select, insert on conversation_admin_access to :"role";
+-- Team digests (ORY-218): a tenant's day is claimed and its digests written once; never rewritten.
+grant select, insert on team_digests, team_digest_runs to :"role";
 
 -- Channels (RLS forced). Installations are created and disabled, never rewritten otherwise.
 grant select, insert on channel_installations to :"role";

@@ -1014,6 +1014,13 @@ pub enum Event {
         member: MemberId,
         actor: Actor,
     },
+    /// `team`'s daily digest (ORY-218) is ready for its members; its counts are on the row.
+    #[serde(rename = "team.digest_ready.v1")]
+    TeamDigestReady {
+        digest: Uuid,
+        #[schemars(with = "String")]
+        team: TeamId,
+    },
     /// One per gated tool call (ORY-142), published with the gate's decision. `member` is the
     /// speaker (none for a scheduled run, or when the gate could not read who the call was for);
     /// `approval` is the one asked for or spent.
@@ -1132,6 +1139,7 @@ impl Event {
             Event::TeamDeleted { .. } => "team.deleted.v1",
             Event::TeamMemberAdded { .. } => "team.member_added.v1",
             Event::TeamMemberRemoved { .. } => "team.member_removed.v1",
+            Event::TeamDigestReady { .. } => "team.digest_ready.v1",
             Event::ToolCalled { .. } => "tool.called.v1",
             Event::ToolFailed { .. } => "tool.failed.v1",
         }
@@ -1558,6 +1566,10 @@ pub(crate) fn samples() -> Vec<Event> {
             member: m.clone(),
             actor: Actor::Member(m.clone()),
         },
+        Event::TeamDigestReady {
+            digest: u,
+            team: TeamId::parse("eng").unwrap(),
+        },
         Event::ToolCalled {
             tool: ToolId::parse("composio.gmail.fetch_emails").unwrap(),
             effect: Effect::External,
@@ -1695,6 +1707,8 @@ mod tests {
             "owner",
             // Standing-grant suggestions (ORY-210): the suggestion's id.
             "suggestion",
+            // team.digest_ready (ORY-218): the digest's id; its counts stay on the row.
+            "digest",
         ];
         fn walk(v: &Value) {
             match v {
