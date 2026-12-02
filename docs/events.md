@@ -99,6 +99,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `team.deleted.v1` | `team`, `actor` | `teams` (`api::teams` delete; the directory sync, on a deleted group) | `posthog` |
 | `team.member_added.v1` | `team`, `member`, `actor` | `teams` (`api::teams`; the directory sync) | `posthog` |
 | `team.member_removed.v1` | `team`, `member`, `actor` | `teams` (`api::teams`; the directory sync) | `posthog` |
+| `team.digest_ready.v1` | `digest`, `team` | `team_digest` (the daily run, one per team with anything to count for the previous UTC day) | `posthog` maps it; not routed to it yet |
 | `channel.installed.v1` | `installation`, `kind`, `by` | `channels::identity` (install callback, enable) | `posthog` |
 | `channel.updated.v1` | `installation`, `kind`, `by` | `channels::identity` (set agent) | `posthog` |
 | `channel.removed.v1` | `installation`, `kind`, `actor` | `channels::identity` (admin), `channels::gateway` (Slack lifecycle) | `channel-cleanup`, `posthog` |

@@ -635,6 +635,24 @@ who a name means, never access: every call it leads to still goes through the ga
   admin, the chat and when. If any of it fails, none of it happens. Each access counts against
   chats' limit of 60 changes a minute per person.
 
+## Team digest (ORY-218)
+
+- **Counts only, from the core's own rows.** Once a day, for the previous UTC day, each team whose
+  bots did anything gets one digest: the calls its bots ran, had refused and had withheld (audit),
+  its bots' asks approved, denied and expired (approvals), and the requests its bots asked that
+  were answered (member requests). Only the team's own bots count, so a member's personal agent
+  and the requests people ask each other stay theirs. Never arguments, message text, questions,
+  answers or prompts.
+- **For the team's current members only.** `/v1/inbox` shows a digest (FYI for a day, then done)
+  to the members of its team, read in the request's transaction: an org admin not on the team
+  doesn't see it, and leaving the team ends it at once. Another org's digest is never visible
+  (forced RLS), and a deleted team's digests go with it.
+- **Once per team and day.** The run claims the tenant's day in the transaction that writes its
+  digests and publishes `team.digest_ready.v1` (digest and team ids only), and a digest is unique
+  per team and day, so a rerun, a retry or a second core makes nothing new. A day with nothing
+  makes no digest. A failed run commits nothing and is tried again ten minutes later. A day is
+  built five minutes after it ends, so its last rows have committed.
+
 ## What a compromise of each part can do
 
 - **eve:** stall or confuse conversations; request tools the core will refuse; post guarded text

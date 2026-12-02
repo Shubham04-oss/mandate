@@ -671,6 +671,11 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             };
             (name, actor_member(actor, &mut props))
         }
+        Event::TeamDigestReady { digest, team } => {
+            props.insert("digest_id".into(), id(digest));
+            props.insert("team_id".into(), team.as_str().into());
+            ("team_digest_ready", None)
+        }
     };
     props.insert(
         "$groups".into(),

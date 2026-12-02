@@ -12,6 +12,7 @@ use crate::ids::{MemberId, TeamId};
 use crate::pending::State as PendingState;
 use crate::pending::requests;
 use crate::store::{StoreError, Tx};
+use crate::team_digest;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::routing::get;
@@ -27,6 +28,8 @@ use uuid::Uuid;
 const GRANT_WARNING: Duration = Duration::days(3);
 /// How long a settled item stays under `done`.
 const DONE_FOR: Duration = Duration::days(7);
+/// A team digest is news for a day, until the next one.
+const DIGEST_NEWS_FOR: Duration = Duration::days(1);
 /// The most rows read from each source; counts and pages are over what was read.
 // ponytail: a member with more than this many items of one type in a week sees the newest only.
 const PER_SOURCE: i64 = 200;
@@ -72,10 +75,12 @@ pub(crate) enum Kind {
     StandingSuggestion,
     /// An org admin opened one of the caller's chats as admin (ORY-213).
     AdminAccess,
+    /// What one of the caller's teams' bots did yesterday (ORY-218).
+    TeamDigest,
 }
 
 impl Kind {
-    const ALL: [Kind; 8] = [
+    const ALL: [Kind; 9] = [
         Kind::Approval,
         Kind::Question,
         Kind::Handoff,
@@ -84,6 +89,7 @@ impl Kind {
         Kind::GrantEnding,
         Kind::StandingSuggestion,
         Kind::AdminAccess,
+        Kind::TeamDigest,
     ];
 
     fn as_str(self) -> &'static str {
@@ -96,6 +102,7 @@ impl Kind {
             Kind::GrantEnding => "grant_ending",
             Kind::StandingSuggestion => "standing_suggestion",
             Kind::AdminAccess => "admin_access",
+            Kind::TeamDigest => "team_digest",
         }
     }
 
@@ -131,6 +138,8 @@ struct Item {
     by: Option<String>,
     /// A standing suggestion's exact grant and evidence.
     suggestion: Option<Value>,
+    /// A team digest's day and counts.
+    digest: Option<Value>,
 }
 
 impl Item {
@@ -228,6 +237,7 @@ async fn approvals(
             resolution,
             by: None,
             suggestion: None,
+            digest: None,
         });
     }
     Ok(out)
@@ -284,6 +294,7 @@ async fn questions(
                 resolution,
                 by: None,
                 suggestion: None,
+                digest: None,
             });
         }
     }
@@ -354,6 +365,7 @@ async fn handoffs(
             },
             by: None,
             suggestion: None,
+            digest: None,
         });
     }
     Ok(out)
@@ -423,6 +435,7 @@ async fn failed_runs(
                     resolution,
                     by: None,
                     suggestion: None,
+                    digest: None,
                 }
             },
         )
@@ -482,6 +495,7 @@ async fn grants_ending(
                 },
                 by: None,
                 suggestion: None,
+                digest: None,
             }
         })
         .collect())
@@ -532,6 +546,46 @@ async fn admin_accesses(
                 },
                 by: Some(admin),
                 suggestion: None,
+                digest: None,
+            }
+        })
+        .collect())
+}
+
+/// The daily digests of the teams the caller is on now (ORY-218), whatever their org role: FYI for
+/// a day, then done.
+async fn team_digests(
+    tx: &mut Tx,
+    me: &MemberId,
+    now: OffsetDateTime,
+) -> Result<Vec<Item>, StoreError> {
+    let since = now - DIGEST_NEWS_FOR - DONE_FOR;
+    let digests = team_digest::of_member(tx, me, since, PER_SOURCE).await?;
+    Ok(digests
+        .into_iter()
+        .map(|d| {
+            let expires_at = d.created_at + DIGEST_NEWS_FOR;
+            let ended = expires_at <= now;
+            Item {
+                kind: Kind::TeamDigest,
+                source: d.id.to_string(),
+                tab: if ended { Tab::Done } else { Tab::Fyi },
+                created_at: d.created_at,
+                expires_at: Some(expires_at),
+                agent: None,
+                summary: d.counts.summary(d.day),
+                tool: None,
+                grant: None,
+                link: Some(format!("/teams/{}", d.team)),
+                team: Some(d.team),
+                resolution: if ended {
+                    settled("expired", None, Some(expires_at))
+                } else {
+                    None
+                },
+                by: None,
+                suggestion: None,
+                digest: Some(d.counts.json(d.day)),
             }
         })
         .collect())
@@ -609,6 +663,7 @@ async fn standing_suggestions(
             resolution,
             by: None,
             suggestion: Some(standing::detail(r)?),
+            digest: None,
         });
     }
     Ok(out)
@@ -635,6 +690,7 @@ async fn gather(
     items.extend(grants_ending(tx, admin, now).await?);
     items.extend(standing_suggestions(tx, me, admin, now).await?);
     items.extend(admin_accesses(tx, me, now).await?);
+    items.extend(team_digests(tx, me, now).await?);
     sort(&mut items);
     Ok(items)
 }
@@ -769,6 +825,9 @@ fn view(
     }
     if let Some(b) = &i.by {
         v["by"] = named(b, members);
+    }
+    if let Some(x) = &i.digest {
+        v["digest"] = x.clone();
     }
     v
 }
@@ -955,6 +1014,7 @@ mod tests {
             resolution: None,
             by: None,
             suggestion: None,
+            digest: None,
         }
     }
 
@@ -1034,6 +1094,7 @@ mod tests {
         assert_eq!(c["needs_you_by_type"]["question"], 1);
         assert_eq!(c["needs_you_by_type"]["standing_suggestion"], 0);
         assert_eq!(c["needs_you_by_type"]["admin_access"], 0);
+        assert_eq!(c["needs_you_by_type"]["team_digest"], 0);
         let eng = TeamId::parse("eng").unwrap();
         let c = counts(&items, Some(&eng));
         assert_eq!(c["needs_you"], 1);
