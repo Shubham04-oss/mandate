@@ -396,7 +396,11 @@ async fn team_admin_sees_live_grants_of_their_teams_and_bots_only() {
 
     let (st, v) = call(&app, "GET", "/v1/grants", Some((&t, "bob")), None).await;
     assert_eq!(st, StatusCode::OK, "{v}");
-    assert_eq!(v["items"], json!([bot, team]), "same shape as an org admin's");
+    assert_eq!(
+        v["items"],
+        json!([bot, team]),
+        "same shape as an org admin's"
+    );
     let (st, v) = call(&app, "GET", "/v1/grants", Some((&t, "dee")), None).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(v["items"], json!([ops_bot, ops]));
@@ -456,7 +460,12 @@ async fn team_admin_cannot_create_or_revoke_grants() {
     let g = grant(&app, &t, "agent", "eng-bot", "web.read_page").await;
     // Not for their own bot, not for their own team.
     for b in [
-        body("agent", "eng-bot", "web.submit_form", at(Duration::hours(1))),
+        body(
+            "agent",
+            "eng-bot",
+            "web.submit_form",
+            at(Duration::hours(1)),
+        ),
         body("team", "eng", "web.submit_form", at(Duration::hours(1))),
     ] {
         let (st, v) = call(&app, "POST", "/v1/grants", Some((&t, "bob")), Some(b)).await;
