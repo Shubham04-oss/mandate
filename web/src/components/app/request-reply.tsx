@@ -29,6 +29,8 @@ function useAction(onDone?: (outcome: string) => void) {
 			setError(
 				e instanceof ApiError ? e.message : "Something went wrong. Try again.",
 			);
+			// settled elsewhere (another tab, expiry): reload so stale buttons go away
+			if (e instanceof ApiError && e.status === 409) void router.invalidate();
 		} finally {
 			setBusy(false);
 		}

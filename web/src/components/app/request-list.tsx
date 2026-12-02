@@ -294,6 +294,15 @@ function RequestDetail({
 						it waits for you.
 					</p>
 					<DraftReview request={r} />
+					{r.conversation ? (
+						<Link
+							to="/agent/$conversationId"
+							params={{ conversationId: r.conversation }}
+							className="w-fit text-soft-foreground text-ui underline underline-offset-2 transition-[color] duration-120 ease-finish hover:text-foreground"
+						>
+							Open the drafting chat
+						</Link>
+					) : null}
 				</section>
 			) : r.state === "working" ? (
 				<section className="flex flex-col gap-2 border-border border-t pt-5">
