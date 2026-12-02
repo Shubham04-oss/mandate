@@ -10,13 +10,12 @@ import {
 	type RefreshCtx,
 } from "#/components/app/keep-on-refresh.ts";
 import { ApiError, api } from "#/lib/api/index.ts";
-import { brand } from "#/lib/brand.ts";
-import { botName } from "#/lib/conversation.ts";
+import { botName, chatHead } from "#/lib/conversation.ts";
 
 const appRoute = getRouteApi("/_app");
 
 export const Route = createFileRoute("/_app/agent/$conversationId")({
-	head: () => ({ meta: [{ title: `Your agent · ${brand.name}` }] }),
+	head: chatHead,
 	staticData: { title: "Your agent" },
 	// The session cookie belongs to the API host, so only the browser can load this.
 	ssr: false,
