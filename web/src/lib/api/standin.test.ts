@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Me, PendingItem } from "./index.ts";
+import type { Activity, Me, PendingItem } from "./index.ts";
 import { standIn } from "./standin.ts";
 
 // The stand-ins keep their session in the tab's sessionStorage; tests run without a browser.
@@ -307,5 +307,20 @@ describe("stand-in directory", () => {
 			"/v1/directory/resolve?mention=member%3Amem_gone&kind=member",
 		);
 		expect(await gone.json()).toEqual({ status: "none" });
+	});
+});
+
+describe("stand-in activity", () => {
+	it("scopes a team's feed to its bots, as the core does", async () => {
+		await standIn("POST", "/v1/auth/password", {
+			email: "ada@northstar.io",
+			password: "anything",
+		});
+		const res = await standIn("GET", "/v1/activity?team=team_platform");
+		const { items } = (await res.json()) as { items: Activity[] };
+		expect(items.length).toBeGreaterThan(0);
+		expect(new Set(items.map((a) => a.agent.owner?.id))).toEqual(
+			new Set(["team_platform"]),
+		);
 	});
 });

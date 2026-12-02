@@ -428,8 +428,8 @@ describe("a team's space", () => {
 		expect(host.textContent).toContain("Paused");
 		expect(host.textContent).toContain("Runs alone 1");
 		expect(host.textContent).toContain("Asks first 1");
-		// only rows from the team's bot and its member Bob
-		expect(host.querySelectorAll("section:last-of-type li")).toHaveLength(2);
+		// every row the core returned: it scopes `?team=` itself, shared chats included
+		expect(host.querySelectorAll("section:last-of-type li")).toHaveLength(3);
 	});
 
 	it("says team admins add bots in the Bots tab when it has none", async () => {

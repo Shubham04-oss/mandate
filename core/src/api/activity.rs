@@ -34,8 +34,10 @@ struct ListQuery {
 }
 
 // The conversation a row's call was made in: its own (ORY-219), else its approval's or its
-// scheduled run's. As text, since `approvals.conversation` is.
-const CONVERSATION: &str = "coalesce(u.conversation::text, a.conversation, sr.conversation::text)";
+// scheduled run's. As a uuid, so it is matched on indexes; `approvals.conversation` is text, and
+// one from before conversations holds an opaque reference, which names no chat.
+const CONVERSATION: &str = "coalesce(u.conversation, case when pg_input_is_valid(a.conversation, 'uuid') \
+     then a.conversation::uuid end, sr.conversation)";
 
 fn item(r: &PgRow) -> Result<Value, sqlx::Error> {
     let agent: String = r.try_get("agent")?;
@@ -102,9 +104,8 @@ async fn list(
     }
     let link = if team.is_some() { READER } else { PARTICIPANT };
     // Decisions and grant changes are audited too; the feed shows only what agents did.
-    // ponytail: `approvals.conversation` is text, so the conversation is matched as text (no index
-    // on it, nor on `audit.conversation`); fine for one page of 50, revisit if a tenant's
-    // conversations or audit grow large.
+    // ponytail: `?team=` ORs its bots with chats shared into it (older rows by approval or run), so
+    // no index drives it: a quiet team's page still walks the tenant's audit newest first.
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "select u.id, u.at, u.agent, u.member, u.tool, u.decision, u.reason, u.approval_id, u.approved_by, \
          m.name as m_name, m.email as m_email, ab.name as ab_name, ab.email as ab_email, {AGENT_COLS}, \
@@ -113,7 +114,7 @@ async fn list(
            when a.expires_at <= now() then 'expired' else 'pending' end end as outcome, \
          case when sr.trigger is not null then 'trigger' when sr.schedule is not null then 'schedule' end as started_by, \
          (select c.id::text from conversations c where c.tenant_id = u.tenant_id \
-           and c.id::text = {CONVERSATION} and {link}) as conversation \
+           and c.id = {CONVERSATION} and {link}) as conversation \
          from audit u \
          left join schedule_runs sr on sr.tenant_id = u.tenant_id and sr.id = u.run \
          left join agents g on g.tenant_id = u.tenant_id and g.id = u.agent {AGENT_JOINS} \
@@ -127,7 +128,7 @@ async fn list(
              where tm.tenant_id = u.tenant_id and tm.team_id = g.owner_team and tm.member_id = $2)) \
            else (g.owner_team = $4 or exists (select 1 from conversation_shares cs \
              where cs.tenant_id = u.tenant_id and cs.team = $4 \
-             and cs.conversation::text = {CONVERSATION})) end) \
+             and cs.conversation = {CONVERSATION})) end) \
          and ($1::bigint is null or u.id < $1) \
          order by u.id desc limit {}",
         PAGE + 1
