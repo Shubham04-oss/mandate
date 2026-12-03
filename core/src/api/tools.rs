@@ -525,12 +525,12 @@ async fn set_access(
     let c = composio(&s)?;
     let app = parse_app(&app)?;
     let actions = c.actions(&app).await.map_err(upstream)?;
-    let mut list: Vec<String> = actions
+    // Sorted by id, with what each was when ticked, as `set_allowed` records it (ORY-228).
+    let (list, reads): (Vec<String>, Vec<bool>) = actions
         .values()
         .filter(|a| body.access.ticks(a.column))
-        .map(|a| a.id.as_str().to_owned())
-        .collect();
-    list.sort();
+        .map(|a| (a.id.as_str().to_owned(), a.column == Column::Read))
+        .unzip();
     let mut tx = s.store.begin(&session.tenant).await?;
     admin(&mut tx, &session).await?;
     if access::app_mode(&mut tx, &app).await?.is_none() {
@@ -553,12 +553,14 @@ async fn set_access(
     .await
     .map_err(store)?;
     sqlx::query(
-        "insert into tool_app_allowed (tenant_id, app, tool, allowed_by) \
-         select current_setting('mandate.tenant'), $1, t, $2 from unnest($3::text[]) as t",
+        "insert into tool_app_allowed (tenant_id, app, tool, allowed_by, read) \
+         select current_setting('mandate.tenant'), $1, t, $2, r \
+         from unnest($3::text[], $4::bool[]) as x(t, r)",
     )
     .bind(app.as_str())
     .bind(session.member.as_str())
     .bind(&list)
+    .bind(&reads)
     .execute(&mut *tx)
     .await
     .map_err(store)?;

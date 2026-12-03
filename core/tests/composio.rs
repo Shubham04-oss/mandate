@@ -662,6 +662,15 @@ async fn a_preset_ticks_the_actions_it_covers_and_never_a_destructive_one() {
     let (st, v) = put("ann", "read_write").await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(v["allowed"], json!([FETCH, SEND]));
+    // Each tick records what it was when ticked, so only the read counts for a read-only routine.
+    let reads: Vec<(String, bool)> = sqlx::query_as(
+        "select tool, read from tool_app_allowed where tenant_id = $1 order by tool",
+    )
+    .bind(t.as_str())
+    .fetch_all(&admin_pool().await)
+    .await
+    .unwrap();
+    assert_eq!(reads, vec![(FETCH.into(), true), (SEND.into(), false)]);
     let (_, v) = api_support::call(w, "GET", "/v1/tools/apps/gmail", Some((t, "bob")), None).await;
     assert_eq!(v["access"], "read_write");
     assert_eq!(v["allowed"], json!([FETCH, SEND]));
