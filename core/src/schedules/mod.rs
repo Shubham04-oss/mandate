@@ -513,7 +513,7 @@ pub async fn finish_run(tx: &mut Tx, conv: Uuid) -> Result<bool, StoreError> {
     }
 }
 
-/// Ends `run` unless a turn of it is still going or a helper of it still works (ORY-229); with
+/// Ends `run` unless a turn of its own (not a member replying in its thread) is still going or a helper of it still works (ORY-229); with
 /// `wakes`, also not while a helper that ended still has its wake to deliver, so a helper that
 /// finishes mid-turn reaches the run. True when it ended.
 // ponytail: a turn eve never settles holds the run until its two-hour deadline, which bounds its authority anyway.
@@ -524,7 +524,7 @@ pub async fn close_run(tx: &mut Tx, run: Uuid, wakes: bool) -> Result<bool, Stor
          and r.finished_at is null \
          and not exists (select 1 from conversation_turns t \
            where t.tenant_id = r.tenant_id and t.conversation = r.conversation \
-           and t.settled_at is null) \
+           and t.principal_kind = 'agent' and t.settled_at is null) \
          and not exists (select 1 from helpers h join pending_items p \
            on p.tenant_id = h.tenant_id and p.id = h.id \
            where h.tenant_id = r.tenant_id and h.parent_run = r.id \
