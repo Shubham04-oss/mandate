@@ -4,7 +4,7 @@
 
 import type { InstrumentationEvent } from "eve/instrumentation";
 import { defineInstrumentation, disableInstrumentation } from "eve/instrumentation";
-import { activeTraceId } from "./model.ts";
+import { activeTraceId, type FirstToken } from "./model.ts";
 
 export interface PosthogConfig {
   apiKey: string;
@@ -286,6 +286,26 @@ export function callerOf(sessionId: string): CallerIds | undefined {
   return callers().get(sessionId);
 }
 
+const FIRST_TOKENS = Symbol.for("mandate.posthog.first-tokens");
+
+function firstTokens(): Map<string, FirstToken> {
+  const g = globalThis as { [FIRST_TOKENS]?: Map<string, FirstToken> };
+  g[FIRST_TOKENS] ??= new Map();
+  return g[FIRST_TOKENS];
+}
+
+/** A session's model call started answering; its `model.call.settled` reports it (ORY-166). */
+export function rememberFirstToken(sessionId: string, t: FirstToken): void {
+  if (ID.test(sessionId)) remember(firstTokens(), sessionId, t);
+}
+
+/** The session's last call start, once: a session's model calls run one at a time. */
+export function takeFirstToken(sessionId: string): FirstToken | undefined {
+  const t = firstTokens().get(sessionId);
+  firstTokens().delete(sessionId);
+  return t;
+}
+
 /** What `model.call.started` leaves for its `model.call.settled`. */
 export interface CallStart {
   at: number;
@@ -311,6 +331,7 @@ export function generationEvent(
   caller: CallerIds | undefined,
   now: number,
   traceId?: string,
+  first?: FirstToken,
 ): PosthogEvent {
   const sessionId = ID.test(settled.scope.sessionId) ? settled.scope.sessionId : undefined;
   const e = base("$ai_generation", caller?.member ?? SERVICE);
@@ -327,6 +348,10 @@ export function generationEvent(
     p.$ai_latency = Math.max(0, now - start.at) / 1000;
   }
   p.$ai_is_error = settled.outcome === "failed";
+  if (first !== undefined && Number.isFinite(first.ms) && first.ms >= 0) {
+    p.$ai_time_to_first_token = first.ms / 1000;
+    p.fallback = first.fallback;
+  }
   if (settled.outcome === "completed") {
     const u = settled.usage;
     const tokens = {
@@ -375,7 +400,8 @@ export function posthog(env: NodeJS.ProcessEnv, options: SinkOptions = {}) {
         const caller = callerOf(event.scope.sessionId);
         // Settled inside the model call's span (the start fires outside it): the trace the
         // gateway's `cf-aig-metadata` and the `chat` span carry.
-        sink.capture(generationEvent(event, start, caller, Date.now(), activeTraceId()));
+        const first = takeFirstToken(event.scope.sessionId);
+        sink.capture(generationEvent(event, start, caller, Date.now(), activeTraceId(), first));
       },
     },
     flush: () => sink.flush(),

@@ -3,14 +3,8 @@ import { defineDynamic } from "eve/models";
 import { coreKey } from "#lib/assertion.ts";
 import { identityOf } from "#lib/caller.ts";
 import { sessionApproval } from "#lib/connection.ts";
-import { gatewayModel, testModel, withMetadata } from "#lib/model.ts";
-import { rememberCaller } from "#lib/posthog.ts";
-
-function env(name: string): string {
-  const v = process.env[name];
-  if (!v) throw new Error(`${name} is not set`);
-  return v;
-}
+import { testModel, tierModel, withMetadata } from "#lib/model.ts";
+import { rememberCaller, rememberFirstToken } from "#lib/posthog.ts";
 
 export default defineAgent({
   // Model ids and the gateway come from the environment: nothing here names a provider or model.
@@ -21,13 +15,11 @@ export default defineAgent({
     // Model-call events carry only the session id; this is where its caller's ids are known.
     rememberCaller(session.id, caller ?? {});
     return {
+      // ponytail: every session runs the default tier until the core signs a tier (ORY-235).
       model:
         testModel(process.env) ??
-        gatewayModel(
-          env("MANDATE_AI_GATEWAY_URL"),
-          env("MANDATE_AI_GATEWAY_KEY"),
-          env("MANDATE_MODEL_DEFAULT"),
-          withMetadata(fetch, ids),
+        tierModel(process.env, "default", withMetadata(fetch, ids), (t) =>
+          rememberFirstToken(session.id, t),
         ),
       modelContextWindowTokens: Number(process.env.MANDATE_MODEL_CONTEXT_TOKENS ?? 128000),
     };

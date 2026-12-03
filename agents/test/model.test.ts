@@ -1,13 +1,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { context, trace } from "@opentelemetry/api";
-import { generateText, jsonSchema, streamText, tool } from "ai";
+import { APICallError, generateText, jsonSchema, streamText, tool } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
 import {
   activeTraceId,
   aigMetadata,
+  FIRST_TOKEN_MS,
+  type FirstToken,
+  firstTokenMs,
   gatewayModel,
   testModel,
+  tierModel,
+  tierModels,
+  withFirstToken,
   withMetadata,
+  worthFallback,
 } from "../agent/lib/model.ts";
 import { StackContextManager } from "./stack-context.ts";
 
@@ -226,4 +235,237 @@ test("with the test key, turns go straight to api.anthropic.com with that key", 
     if (before === undefined) delete process.env.ANTHROPIC_BASE_URL;
     else process.env.ANTHROPIC_BASE_URL = before;
   }
+});
+
+test("a tier's model and fallback come from env; an unset fast tier is the default", () => {
+  const env = { MANDATE_MODEL_DEFAULT: "dynamic/main", MANDATE_MODEL_FALLBACK: "" };
+  assert.deepEqual(tierModels(env, "default"), { model: "dynamic/main", fallback: undefined });
+  assert.deepEqual(tierModels(env, "fast"), { model: "dynamic/main", fallback: undefined });
+  const both = { ...env, MANDATE_MODEL_FAST: "v/fast", MANDATE_MODEL_FAST_FALLBACK: "v/fast-2" };
+  assert.deepEqual(tierModels(both, "fast"), { model: "v/fast", fallback: "v/fast-2" });
+  assert.deepEqual(tierModels({ ...both, MANDATE_MODEL_FALLBACK: "v/b" }, "default"), {
+    model: "dynamic/main",
+    fallback: "v/b",
+  });
+});
+
+test("the first-token deadline is 1 to 60 s, else the default", () => {
+  assert.equal(firstTokenMs({}), FIRST_TOKEN_MS);
+  assert.equal(firstTokenMs({ MANDATE_MODEL_FIRST_TOKEN_MS: "5000" }), 5000);
+  for (const bad of ["999", "60001", "abc", "2.5", ""]) {
+    assert.equal(firstTokenMs({ MANDATE_MODEL_FIRST_TOKEN_MS: bad }), FIRST_TOKEN_MS, bad);
+  }
+});
+
+type Part = LanguageModelV4StreamPart;
+
+const ANSWER: Part[] = [
+  { type: "stream-start", warnings: [] },
+  { type: "text-start", id: "t" },
+  { type: "text-delta", id: "t", delta: "hi" },
+  { type: "text-end", id: "t" },
+  {
+    type: "finish",
+    finishReason: { unified: "stop", raw: "stop" },
+    usage: {
+      inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+      outputTokens: { total: 1, text: 1, reasoning: 0 },
+    },
+  },
+];
+
+function answering(name: string, parts: Part[] = ANSWER) {
+  const calls: (AbortSignal | undefined)[] = [];
+  const model = new MockLanguageModelV4({
+    modelId: name,
+    doStream: async (o) => {
+      calls.push(o.abortSignal);
+      return {
+        stream: new ReadableStream<Part>({
+          start(c) {
+            for (const p of parts) c.enqueue(p);
+            c.close();
+          },
+        }),
+      };
+    },
+  });
+  return { model, calls };
+}
+
+/** Opens its stream, then says nothing until aborted. */
+function stalling() {
+  const calls: (AbortSignal | undefined)[] = [];
+  const model = new MockLanguageModelV4({
+    modelId: "slow",
+    doStream: async (o) => {
+      calls.push(o.abortSignal);
+      return {
+        stream: new ReadableStream<Part>({
+          start: (c) => c.enqueue({ type: "stream-start", warnings: [] }),
+        }),
+      };
+    },
+  });
+  return { model, calls };
+}
+
+async function textOf(model: Parameters<typeof streamText>[0]["model"], abortSignal?: AbortSignal) {
+  const r = streamText({ model, prompt: "hello", abortSignal });
+  return await r.text;
+}
+
+test("a primary that answers in time serves the call, timed, and the fallback is never called", async () => {
+  const primary = answering("main");
+  const fallback = answering("backup");
+  const seen: FirstToken[] = [];
+  const model = withFirstToken(primary.model, fallback.model, 1_000, (t) => seen.push(t));
+  assert.equal(await textOf(model), "hi");
+  assert.equal(fallback.calls.length, 0);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]?.fallback, false);
+  assert.ok((seen[0]?.ms ?? -1) >= 0);
+});
+
+test("a primary silent past the deadline is cancelled and the fallback answers", async () => {
+  const primary = stalling();
+  const fallback = answering("backup");
+  const seen: FirstToken[] = [];
+  const model = withFirstToken(primary.model, fallback.model, 50, (t) => seen.push(t));
+  assert.equal(await textOf(model), "hi");
+  assert.equal(primary.calls[0]?.aborted, true);
+  assert.equal(fallback.calls.length, 1);
+  assert.equal(seen[0]?.fallback, true);
+});
+
+test("a primary that fails to start, or starts with an error, goes to the fallback", async () => {
+  const fallback = answering("backup");
+  const throwing = new MockLanguageModelV4({
+    doStream: async () => {
+      throw new Error("502");
+    },
+  });
+  assert.equal(await textOf(withFirstToken(throwing, fallback.model, 1_000)), "hi");
+  const erroring = answering("main", [
+    { type: "stream-start", warnings: [] },
+    { type: "error", error: "overloaded" },
+  ]);
+  assert.equal(await textOf(withFirstToken(erroring.model, fallback.model, 1_000)), "hi");
+  assert.equal(fallback.calls.length, 2);
+});
+
+test("without a fallback the primary is only timed: no deadline, its errors pass through", async () => {
+  const seen: FirstToken[] = [];
+  const primary = answering("main");
+  assert.equal(
+    await textOf(withFirstToken(primary.model, undefined, 1, (t) => seen.push(t))),
+    "hi",
+  );
+  assert.equal(seen[0]?.fallback, false);
+  const throwing = new MockLanguageModelV4({
+    doStream: async () => {
+      throw new Error("502");
+    },
+  });
+  const r = streamText({ model: withFirstToken(throwing, undefined, 1), prompt: "x" });
+  await assert.rejects(Promise.resolve(r.text));
+});
+
+test("a call the turn already cancelled never reaches the fallback", async () => {
+  const primary = stalling();
+  const fallback = answering("backup");
+  const ctrl = new AbortController();
+  const model = withFirstToken(primary.model, fallback.model, 5_000);
+  const pending = textOf(model, ctrl.signal);
+  setTimeout(() => ctrl.abort(), 20);
+  await assert.rejects(pending);
+  assert.equal(fallback.calls.length, 0);
+});
+
+test("tierModel sends the tier's model, then its fallback, to the gateway", async () => {
+  const models: string[] = [];
+  const fetchFn = (async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    models.push(body.model);
+    if (body.model === "v/fast") return new Response("busy", { status: 503 });
+    return sse(chunk({ role: "assistant", content: "ok" }), chunk({}, "stop"));
+  }) as typeof fetch;
+  const env = {
+    MANDATE_AI_GATEWAY_URL: URL,
+    MANDATE_AI_GATEWAY_KEY: "k",
+    MANDATE_MODEL_DEFAULT: "dynamic/main",
+    MANDATE_MODEL_FAST: "v/fast",
+    MANDATE_MODEL_FAST_FALLBACK: "v/fast-2",
+  };
+  const r = streamText({ model: tierModel(env, "fast", fetchFn), prompt: "x", maxRetries: 0 });
+  assert.equal(await r.text, "ok");
+  assert.deepEqual(models, ["v/fast", "v/fast-2"]);
+});
+
+const apiError = (statusCode: number) =>
+  new APICallError({ message: "m", url: "u", requestBodyValues: {}, statusCode });
+
+test("only a timeout, dropped connection, 408, 429 or 5xx is worth the fallback", () => {
+  for (const code of [408, 429, 500, 503])
+    assert.equal(worthFallback(apiError(code)), true, `${code}`);
+  for (const code of [400, 401, 403, 413])
+    assert.equal(worthFallback(apiError(code)), false, `${code}`);
+  assert.equal(worthFallback(new TypeError("fetch failed")), true);
+});
+
+test("a request the primary refused goes back to eve as it is, not to the fallback", async () => {
+  const fallback = answering("backup");
+  const refusing = new MockLanguageModelV4({
+    doStream: async () => {
+      throw apiError(400);
+    },
+  });
+  const r = streamText({ model: withFirstToken(refusing, fallback.model, 1_000), prompt: "x" });
+  await assert.rejects(Promise.resolve(r.text));
+  assert.equal(fallback.calls.length, 0);
+});
+
+test("a call that starts with an error is not timed", async () => {
+  const seen: FirstToken[] = [];
+  const erroring = answering("main", [
+    { type: "stream-start", warnings: [] },
+    { type: "error", error: "overloaded" },
+  ]);
+  const r = streamText({
+    model: withFirstToken(erroring.model, undefined, 1_000, (t) => seen.push(t)),
+    prompt: "x",
+    onError: () => {},
+  });
+  await Promise.resolve(r.text).catch(() => {});
+  assert.equal(seen.length, 0);
+});
+
+test("a generated (unstreamed) call falls back too, as chat titles make", async () => {
+  const models: string[] = [];
+  const fetchFn = (async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    models.push(body.model);
+    if (body.model === "v/fast") return new Response("busy", { status: 503 });
+    return Response.json({
+      id: "c1",
+      object: "chat.completion",
+      created: 0,
+      model: body.model,
+      choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+    });
+  }) as typeof fetch;
+  const env = {
+    MANDATE_AI_GATEWAY_URL: URL,
+    MANDATE_AI_GATEWAY_KEY: "k",
+    MANDATE_MODEL_DEFAULT: "dynamic/main",
+    MANDATE_MODEL_FAST: "v/fast",
+    MANDATE_MODEL_FAST_FALLBACK: "v/fast-2",
+  };
+  const r = await generateText({
+    model: tierModel(env, "fast", fetchFn),
+    prompt: "x",
+    maxRetries: 0,
+  });
+  assert.equal(r.text, "ok");
+  assert.deepEqual(models, ["v/fast", "v/fast-2"]);
 });

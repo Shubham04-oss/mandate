@@ -60,6 +60,9 @@ cloudflare_zone_id = "..."
 cloudflare_account_id = "..."             # the account that owns the zone (dashboard, zone overview)
 ai_gateway_url     = "https://gateway.ai.cloudflare.com/v1/<account_id>/<gateway_id>/compat"
 model_default      = "dynamic/mandate-default" # a gateway dynamic route, or provider/model
+# Optional (ORY-166, ORY-235): a model eve calls directly when the default says nothing within
+# first_token_ms (8000 when unset), and a fast tier for small jobs such as chat titles.
+# model_tiers = { fallback = "provider/model", fast = "provider/model", first_token_ms = 8000 }
 read_hosts         = ""                   # MANDATE_READ_HOSTS: a data-egress allowlist, see docs/security.md
 ```
 
