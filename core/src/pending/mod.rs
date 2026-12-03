@@ -234,6 +234,63 @@ pub async fn create_handoff(
     events::publish(tx, event).await
 }
 
+/// A helper agent's task (ORY-229): the item, its `helpers` row and `tool_task.created.v1`, in the
+/// caller's transaction. The helper's id is also its run id.
+pub async fn create_helper(tx: &mut Tx, n: &New<'_>, h: &NewHelper<'_>) -> Result<(), StoreError> {
+    create(tx, n).await?;
+    sqlx::query(
+        "insert into helpers (tenant_id, id, parent_run, conversation, title, task, run_mode) \
+         values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5, $6)",
+    )
+    .bind(n.id)
+    .bind(h.parent_run)
+    .bind(h.conversation)
+    .bind(h.title)
+    .bind(h.task)
+    .bind(h.run_mode.as_str())
+    .execute(&mut **tx)
+    .await?;
+    let event = Event::ToolTaskCreated {
+        task: n.id,
+        kind: TaskKind::Helper,
+        agent: n.agent.clone(),
+    };
+    events::publish(tx, event).await
+}
+
+/// The helper's own fields, beside its item.
+pub struct NewHelper<'a> {
+    pub parent_run: Option<Uuid>,
+    pub conversation: Uuid,
+    pub title: &'a str,
+    pub task: &'a str,
+    pub run_mode: crate::policy::RunMode,
+}
+
+/// Ends helper `id` with `outcome` and its `result` (the last guarded message, if any): the item,
+/// the helper's authority (`finished_at`) and `tool_task.completed.v1` in one transaction. False
+/// when it had already ended.
+pub async fn end_helper(
+    tx: &mut Tx,
+    id: Uuid,
+    outcome: TaskOutcome,
+    result: Option<&str>,
+) -> Result<bool, StoreError> {
+    if !transition(tx, id, outcome_state(outcome)).await? {
+        return Ok(false);
+    }
+    sqlx::query(
+        "update helpers set finished_at = coalesce(finished_at, now()), result = coalesce($2, result) \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+    )
+    .bind(id)
+    .bind(result)
+    .execute(&mut **tx)
+    .await?;
+    events::publish(tx, Event::ToolTaskCompleted { task: id, outcome }).await?;
+    Ok(true)
+}
+
 fn outcome_state(o: TaskOutcome) -> State {
     match o {
         TaskOutcome::Done => State::Done,

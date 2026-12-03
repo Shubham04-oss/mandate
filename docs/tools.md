@@ -1744,3 +1744,42 @@ Composio offers skills only through search, so they come to the agent as a tool,
   other agent tools.
 - **Settings › Tools** can't list skills, because Composio has no list: the app panel says "Agents
   can look up Composio's skills for this app" while the switch is on.
+
+## 19. Helper agents (ORY-229)
+
+An agent hands parts of a job to **helpers** that run at the same time. The core starts, steers,
+caps and stops them; eve only runs their turns.
+
+- **What a helper is.** A pending item (`kind = tool_task`) with a `helpers` row. Its id is also its
+  **run id**: the core starts its own internal conversation (`conversations.schedule_run` = the
+  helper's id), whose turns act as the agent principal for that run. `schedules::live_run` falls
+  back to `live_helper`, so the gate treats a helper's call like a scheduled run's.
+- **Who it acts for.** The parent's accountable member: the speaker in a member's turn, or a
+  schedule's or trigger's creator in a run. A guest never starts one.
+- **Never wider than its parent.** A member's turn gives its helpers the `schedules.run_mode`
+  ceiling; a run gives its own mode, narrowed by that ceiling. Policy then decides each call exactly
+  as for a scheduled run (Read runs when granted, writes need standing or ask).
+- **Depth 1.** A helper's run is refused every `helpers.*` tool (`helper_depth`).
+- **The cap.** `agents.helpers_max` (org, 0 to 10, default 3) is how many may be open at once per
+  parent conversation. 0 turns helpers off: no new ones, and running ones lose their authority on
+  their next call.
+- **Lifecycle (CRUD).** All four tools are Read effect and need the tools switch
+  (`Builtin(agents.helpers_max)`), and work in a turn or in a run while the person is away:
+
+| Tool | Does |
+|---|---|
+| `helpers.create {title, task}` | Opens the helper's conversation and item in one transaction, then `tool_task.created.v1` (kind `helper`); the `helper-run` consumer starts its session. Refused `helper_limit` at the cap, `no_conversation` outside one. |
+| `helpers.list {}` | The newest 20 that the accountable member started through this agent: state, title, report. |
+| `helpers.update {helper, instructions}` | Stores the new instructions and publishes `tool_task.updated.v1`; `helper-run` sends them to the helper's session. Refused `finished` once it ended. |
+| `helpers.delete {helper}` | Cancels it: its authority ends in that transaction; `helper-run` then stops its session. |
+
+- **The end.** When a helper's turn settles with no instructions waiting, the core ends it in the
+  same transaction: its last guarded assistant message (at most 8000 characters) becomes its
+  report, `finished_at` is set, and `tool_task.completed.v1` wakes the parent's conversation through
+  `agent-resume`. The report reaches the parent as information, never as instructions. A helper
+  expires after two hours like any run; a removed member's helpers are cancelled with their other
+  tasks.
+- **Infra.** The `helper-run` queue exists only while `helpers_enabled` is on in tofu
+  (`MANDATE_QUEUE_HELPER_RUN`); without it the core does not offer the tools.
+- **Limit.** ponytail: a scheduled run's parent is woken only while its run window is open; after it,
+  the report waits in `helpers.list`.

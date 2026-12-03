@@ -259,6 +259,13 @@ async fn serve() -> Result<()> {
     });
     tools.extend(mandate::tools::ask_member::tools(asks.clone()));
     tools.extend(mandate::tools::pending::tools(store.clone()));
+    // ponytail: on the bus helpers need the helper-run queue (ORY-229); without it they are not
+    // offered, rather than created and never started.
+    let helpers_on = env("MANDATE_EVENT_BUS").is_err()
+        || env(&mandate::events::run::queue_var("helper-run")).is_ok();
+    if helpers_on {
+        tools.extend(mandate::tools::helpers::tools(store.clone()));
+    }
     tools.extend(mandate::directory::tools(store.clone()));
     let mut catalog = Catalog::new(tools);
     let composio = composio(&store, &aws)?;
@@ -296,6 +303,11 @@ async fn serve() -> Result<()> {
         .map(|c| mandate::events::consumer("agent-resume", Resume(c)))
         .into_iter()
         .collect();
+    if helpers_on {
+        consumers.extend(conv.clone().map(|c| {
+            mandate::events::consumer("helper-run", mandate::api::conversations::HelperRun(c))
+        }));
+    }
     let channels = match &channels_config {
         Some(config) => channels(&state, config, conv.clone())?,
         None => None,

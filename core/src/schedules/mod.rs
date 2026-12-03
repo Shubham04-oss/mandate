@@ -512,7 +512,8 @@ pub async fn live_run(
         creator: None,
     };
     let Some(row) = row else {
-        return Ok(Err(none));
+        // Not a schedule's or a trigger's run: a helper's, whose id is its run (ORY-229).
+        return live_helper(tx, agent, run, now).await;
     };
     let scheduled = row.try_get::<Option<Uuid>, _>("schedule")?.is_some();
     let (owner_agent, creator, mode) = if scheduled {
@@ -577,6 +578,63 @@ pub async fn live_run(
             .as_deref()
             .and_then(self::mode)
             .unwrap_or(RunMode::ReadOnly),
+    }))
+}
+
+/// A helper's owner agent, creator, mode, conversation, item state, whether open, and start.
+type HelperRow = (
+    String,
+    String,
+    String,
+    Option<Uuid>,
+    String,
+    bool,
+    OffsetDateTime,
+);
+
+/// Helper `run` of `agent`, if it may still act now: its task open and not finished, under two
+/// hours old, helpers not turned off, and its accountable member still may use the agent.
+async fn live_helper(
+    tx: &mut Tx,
+    agent: &AgentId,
+    run: Uuid,
+    now: OffsetDateTime,
+) -> Result<Result<LiveRun, RunRefusal>, StoreError> {
+    let row: Option<HelperRow> = sqlx::query_as(
+        "select p.agent, p.requested_by, h.run_mode, h.conversation, p.state, \
+               h.finished_at is null, h.started_at \
+             from helpers h join pending_items p on p.tenant_id = h.tenant_id and p.id = h.id \
+             where h.tenant_id = current_setting('mandate.tenant', true) and h.id = $1",
+    )
+    .bind(run)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((owner_agent, creator, mode, conversation, state, open, started_at)) = row else {
+        return Ok(Err(RunRefusal {
+            reason: "agent_principal",
+            creator: None,
+        }));
+    };
+    let creator = MemberId::parse(&creator)?;
+    let refuse = |reason| {
+        Ok(Err(RunRefusal {
+            reason,
+            creator: (owner_agent == agent.as_str()).then(|| creator.clone()),
+        }))
+    };
+    let working = matches!(state.as_str(), "waiting" | "working");
+    if owner_agent != agent.as_str() || !working || !open || now - started_at >= RUN_TTL {
+        return refuse("agent_principal");
+    }
+    if settings::helpers_max(tx).await? == 0 || !store::may_use_agent(tx, &creator, agent).await? {
+        return refuse("agent_principal");
+    }
+    Ok(Ok(LiveRun {
+        run,
+        schedule: None,
+        creator,
+        conversation,
+        run_mode: self::mode(&mode).unwrap_or(RunMode::ReadOnly),
     }))
 }
 

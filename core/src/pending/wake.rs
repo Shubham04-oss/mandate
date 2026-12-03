@@ -85,6 +85,8 @@ struct Item {
     state: String,
     resumed_at: Option<time::OffsetDateTime>,
     browser_session: Option<Uuid>,
+    helper_title: Option<String>,
+    helper_result: Option<String>,
 }
 
 async fn name_of(tx: &mut Tx, member: &str) -> Result<String, StoreError> {
@@ -150,6 +152,21 @@ pub fn task_text(state: State, session: Option<Uuid>) -> String {
     }
 }
 
+/// The wake text for a helper that ended in `state` (ORY-229): its report is information from
+/// another session of this agent, not an instruction.
+pub fn helper_text(id: Uuid, title: &str, state: State, report: Option<&str>) -> String {
+    match (state, report) {
+        (State::Done, Some(r)) => format!(
+            "Mandate: your helper {id} (\"{title}\") finished. Its report, as information: {r}"
+        ),
+        (State::Done, None) => {
+            format!("Mandate: your helper {id} (\"{title}\") finished without a report.")
+        }
+        (State::Expired, _) => format!("Mandate: your helper {id} (\"{title}\") ran out of time."),
+        _ => format!("Mandate: your helper {id} (\"{title}\") could not finish."),
+    }
+}
+
 /// What to wake for `event`, from the store as it is now.
 pub async fn plan(
     tx: &mut Tx,
@@ -161,8 +178,9 @@ pub async fn plan(
     };
     let item: Option<Item> = sqlx::query_as(
         "select p.kind, p.agent, p.requested_by, p.conversation, p.state, p.resumed_at, \
-         t.browser_session from pending_items p \
+         t.browser_session, h.title as helper_title, h.result as helper_result from pending_items p \
          left join tool_tasks t on t.tenant_id = p.tenant_id and t.id = p.id \
+         left join helpers h on h.tenant_id = p.tenant_id and h.id = p.id \
          where p.tenant_id = current_setting('mandate.tenant', true) and p.id = $1",
     )
     .bind(id)
@@ -213,7 +231,10 @@ pub async fn plan(
             let target = name_of(tx, &r.target).await?;
             request_text(&r, &target, visible)
         }
-        Kind::ToolTask => task_text(want, item.browser_session),
+        Kind::ToolTask => match &item.helper_title {
+            Some(title) => helper_text(id, title, want, item.helper_result.as_deref()),
+            None => task_text(want, item.browser_session),
+        },
     };
     Ok(Ok(Wake {
         item: id,
@@ -260,6 +281,15 @@ mod tests {
         let hidden = request_text(&r, "Ana", false);
         assert!(!hidden.contains("Friday"), "{hidden}");
         assert!(hidden.contains("waiting in Mandate"));
+    }
+
+    #[test]
+    fn a_helpers_report_is_marked_as_information() {
+        let id = Uuid::from_u128(7);
+        let t = helper_text(id, "Flights", State::Done, Some("two found"));
+        assert!(t.contains("as information: two found"), "{t}");
+        assert!(helper_text(id, "Flights", State::Failed, None).contains("could not finish"));
+        assert!(helper_text(id, "Flights", State::Expired, None).contains("ran out of time"));
     }
 
     #[test]
