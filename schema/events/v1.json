@@ -2889,18 +2889,10 @@
     },
     "TaskKind": {
       "description": "What a tool task waits for.",
-      "oneOf": [
-        {
-          "type": "string",
-          "enum": [
-            "browser_handoff"
-          ]
-        },
-        {
-          "description": "A helper agent's work (ORY-229).",
-          "type": "string",
-          "const": "helper"
-        }
+      "type": "string",
+      "enum": [
+        "browser_handoff",
+        "helper"
       ]
     },
     "TaskOutcome": {

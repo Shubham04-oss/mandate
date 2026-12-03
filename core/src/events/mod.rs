@@ -430,7 +430,7 @@ pub enum Audience {
 #[serde(rename_all = "snake_case")]
 pub enum TaskKind {
     BrowserHandoff,
-    /// A helper agent's work (ORY-229).
+    // A helper agent's work (ORY-229).
     Helper,
 }
 
