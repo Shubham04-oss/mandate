@@ -2096,8 +2096,11 @@ run "the_code_sandbox_has_no_network_and_no_credentials_and_only_the_core_reache
     error_message = "eve gets no code env and no AWS role: it runs code only through the core's code.run"
   }
   assert {
-    condition     = length(aws_bedrockagentcore_memory.main) == 0 && length(aws_iam_role_policy.core_web_search) == 0 && length(aws_scheduler_schedule_group.main) == 0
-    error_message = "the code sandbox turns on nothing else"
+    condition = length(aws_bedrockagentcore_memory.main) == 0 && length(aws_iam_role_policy.core_web_search) == 0 && length(aws_scheduler_schedule_group.main) == 0 && !anytrue([
+      for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment :
+      can(regex("^MANDATE_(MEMORY_|WEB_SEARCH_|SCHEDULE_|COMPOSIO_|QUEUE_(MEMORY_PURGE|SCHEDULE_SYNC|SCHEDULE_RUN|TRIGGER_RUN)$)", e.name))
+    ])
+    error_message = "the code sandbox turns on nothing else: no other tool's resources, permission or env"
   }
 }
 

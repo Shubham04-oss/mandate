@@ -243,6 +243,8 @@ resource "aws_iam_role_policy" "core_web_search" {
 # code.run (docs/tools.md 19): AgentCore Code Interpreter in ap-south-1, so data stays in India.
 # SANDBOX mode has no internet, and with no execution role code inside holds no AWS credentials:
 # files go in and out only through the core.
+# ponytail: SANDBOX mode was shown to let DNS lookups out (BeyondTrust, 2026-03); Shubham accepted
+# that for v1 (2026-12-03). Its own VPC with a DNS Firewall is the fix if that changes.
 resource "aws_bedrockagentcore_code_interpreter" "main" {
   count       = var.code_enabled ? 1 : 0
   name        = "mandate_code_${var.env}"
