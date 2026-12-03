@@ -1,14 +1,11 @@
-// Builds the agent avatar assets (web/src/assets/agent-avatars): 30 star-and-moon characters, each
-// as three self-contained, animated SVGs (idle, working, sleeping). Run: node scripts/agent-avatars.mjs
+// Builds the agent avatar assets in this folder: 30 star-and-moon characters, each as three
+// self-contained, animated SVGs (idle, working, sleeping). Run: node assets/agent-avatars/build.mjs
 // Each file carries its own CSS, so it animates as an <img> too; inlined, swap the root class.
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const OUT = join(
-	dirname(fileURLToPath(import.meta.url)),
-	"../src/assets/agent-avatars",
-);
+const OUT = dirname(fileURLToPath(import.meta.url));
 
 const STAR =
 	"M0-8L2-2.75L7.61-2.47L3.23 1.05L4.7 6.47L0 3.4L-4.7 6.47L-3.23 1.05L-7.61-2.47L-2-2.75Z";

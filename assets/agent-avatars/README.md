@@ -22,10 +22,11 @@ Each character has a folder with three self-contained, animated SVGs (64 × 64, 
 
 ## Changing them
 
-The files are generated. Edit the drawings in `web/scripts/agent-avatars.mjs`, then run:
+The files are generated. Edit the drawings in `build.mjs` (in this folder), then run from the repo
+root:
 
 ```bash
-node scripts/agent-avatars.mjs
+node assets/agent-avatars/build.mjs
 ```
 
 The script centres every character and scales it to the same visual weight from measured bounds
