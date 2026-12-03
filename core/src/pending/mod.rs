@@ -5,6 +5,7 @@ pub mod notify;
 pub mod requests;
 pub mod sources;
 pub mod sweep;
+pub mod threads;
 pub mod wake;
 
 use crate::events::{self, Actor, Event, TaskKind, TaskOutcome};
@@ -396,7 +397,8 @@ pub async fn cancel_for_member(tx: &mut Tx, member: &MemberId) -> Result<(), Sto
         let outcome = TaskOutcome::Cancelled;
         events::publish(tx, Event::ToolTaskCompleted { task, outcome }).await?;
     }
-    Ok(())
+    // Agent threads asked or answered for them end too (ORY-232).
+    threads::cancel_for_member(tx, member).await
 }
 
 /// Records that the wake was delivered (bookkeeping: no event); false if it already was.

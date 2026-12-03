@@ -80,7 +80,7 @@ fn refused(r: Refusal) -> ApiError {
     }
 }
 
-pub(super) async fn name(
+pub(crate) async fn name(
     tx: &mut Tx,
     table: &'static str,
     id: &str,

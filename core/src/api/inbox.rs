@@ -77,10 +77,12 @@ pub(crate) enum Kind {
     AdminAccess,
     /// What one of the caller's teams' bots did yesterday (ORY-218).
     TeamDigest,
+    /// A reply to another agent held for the caller to review (ORY-232).
+    AgentReply,
 }
 
 impl Kind {
-    const ALL: [Kind; 9] = [
+    const ALL: [Kind; 10] = [
         Kind::Approval,
         Kind::Question,
         Kind::Handoff,
@@ -90,6 +92,7 @@ impl Kind {
         Kind::StandingSuggestion,
         Kind::AdminAccess,
         Kind::TeamDigest,
+        Kind::AgentReply,
     ];
 
     fn as_str(self) -> &'static str {
@@ -103,6 +106,7 @@ impl Kind {
             Kind::StandingSuggestion => "standing_suggestion",
             Kind::AdminAccess => "admin_access",
             Kind::TeamDigest => "team_digest",
+            Kind::AgentReply => "agent_reply",
         }
     }
 
@@ -379,6 +383,90 @@ async fn handoffs(
             } else {
                 settled(state.as_str(), None, settled_at.or(Some(expires_at)))
             },
+            by: None,
+            suggestion: None,
+            digest: None,
+        });
+    }
+    Ok(out)
+}
+
+/// How a reply the caller reviews shows (ORY-232): held in an open thread needs them; anything
+/// else is done.
+fn agent_reply_tab(state: &str, open: bool) -> Tab {
+    if state == "held" && open {
+        Tab::NeedsYou
+    } else {
+        Tab::Done
+    }
+}
+
+/// Agent-thread replies held for the caller to review: their personal agent's, or a bot's of a
+/// team they admin. Never the draft or the question here; those are on `/v1/agent-threads/{id}`.
+async fn agent_replies(
+    tx: &mut Tx,
+    me: &MemberId,
+    now: OffsetDateTime,
+) -> Result<Vec<Item>, StoreError> {
+    type ReplyRow = (
+        Uuid,
+        Uuid,
+        String,
+        OffsetDateTime,
+        Option<OffsetDateTime>,
+        Option<String>,
+        String,
+        bool,
+        OffsetDateTime,
+    );
+    let rows: Vec<ReplyRow> = sqlx::query_as(
+        "select m.id, m.thread, m.state, m.created_at, m.decided_at, m.decided_by, t.target_agent, \
+           t.state = 'open' and t.expires_at > $2, t.expires_at \
+         from agent_messages m join agent_threads t on t.tenant_id = m.tenant_id and t.id = m.thread \
+         where m.tenant_id = current_setting('mandate.tenant', true) and m.side = 'target' \
+         and m.state in ('held', 'released', 'declined', 'dropped') \
+         and ((t.target_team is null and t.target_member = $1) or exists (select 1 from team_members tm \
+           where tm.tenant_id = t.tenant_id and tm.team_id = t.target_team and tm.member_id = $1 \
+           and tm.role = 'admin')) \
+         and (m.state = 'held' or coalesce(m.decided_at, m.created_at) > $2 - $3::interval) \
+         order by m.created_at desc, m.id desc limit $4",
+    )
+    .bind(me.as_str())
+    .bind(now)
+    .bind(pg_interval(DONE_FOR))
+    .bind(PER_SOURCE)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for (id, thread, state, created_at, decided_at, decided_by, agent, open, expires_at) in rows {
+        let tab = agent_reply_tab(&state, open);
+        let how = match state.as_str() {
+            "released" => "released",
+            "declined" => "declined",
+            // Held in a thread that ended, or dropped when it did.
+            _ => "expired",
+        };
+        out.push(Item {
+            kind: Kind::AgentReply,
+            source: id.to_string(),
+            tab,
+            created_at,
+            expires_at: Some(expires_at),
+            agent: Some(agent),
+            team: None,
+            summary: match tab {
+                Tab::NeedsYou => "Your agent drafted a reply to another agent for you to review",
+                _ => "A reply to another agent",
+            }
+            .to_owned(),
+            tool: None,
+            grant: None,
+            link: Some(format!("/agent-threads/{thread}")),
+            resolution: (tab == Tab::Done).then_some(Resolution {
+                how,
+                by: decided_by,
+                at: decided_at,
+            }),
             by: None,
             suggestion: None,
             digest: None,
@@ -707,6 +795,7 @@ async fn gather(
     items.extend(standing_suggestions(tx, me, admin, now).await?);
     items.extend(admin_accesses(tx, me, now).await?);
     items.extend(team_digests(tx, me, now).await?);
+    items.extend(agent_replies(tx, me, now).await?);
     sort(&mut items);
     Ok(items)
 }
@@ -1083,6 +1172,15 @@ mod tests {
                 want,
                 "{state:?} {asked_me} {held} {auto}"
             );
+        }
+    }
+
+    #[test]
+    fn a_held_reply_needs_its_reviewer_only_while_its_thread_is_open() {
+        assert_eq!(agent_reply_tab("held", true), Tab::NeedsYou);
+        assert_eq!(agent_reply_tab("held", false), Tab::Done);
+        for s in ["released", "declined", "dropped"] {
+            assert_eq!(agent_reply_tab(s, true), Tab::Done, "{s}");
         }
     }
 

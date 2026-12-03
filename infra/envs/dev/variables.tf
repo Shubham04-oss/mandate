@@ -211,6 +211,13 @@ variable "helpers_enabled" {
   default = false
 }
 
+# Agent threads (docs/tools.md 20): agents ask each other through the core; the agent-thread queue
+# delivers each message. The org setting tools.agent_threads stays off until an admin turns it on.
+variable "agent_threads_enabled" {
+  type    = bool
+  default = false
+}
+
 variable "memory_enabled" {
   type    = bool
   default = false

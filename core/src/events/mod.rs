@@ -333,6 +333,8 @@ pub enum Setting {
     Code,
     /// `agents.helpers_max`.
     HelpersMax,
+    /// `tools.agent_threads`.
+    AgentThreads,
 }
 
 impl Setting {
@@ -355,6 +357,7 @@ impl Setting {
             Setting::ComposioSkills => "composio_skills",
             Setting::Code => "code",
             Setting::HelpersMax => "helpers_max",
+            Setting::AgentThreads => "agent_threads",
             Setting::ScheduleRunMode => "schedule_run_mode",
         }
     }
@@ -471,6 +474,42 @@ pub enum TaskKind {
     BrowserHandoff,
     // A helper agent's work (ORY-229).
     Helper,
+}
+
+/// Which side of an agent thread a message came from (ORY-232).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadSide {
+    Asker,
+    Target,
+}
+
+impl ThreadSide {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThreadSide::Asker => "asker",
+            ThreadSide::Target => "target",
+        }
+    }
+}
+
+/// How an agent thread ended: a side closed it, it ran out of time, or a removal ended it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadEnd {
+    Closed,
+    Expired,
+    Cancelled,
+}
+
+impl ThreadEnd {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThreadEnd::Closed => "closed",
+            ThreadEnd::Expired => "expired",
+            ThreadEnd::Cancelled => "cancelled",
+        }
+    }
 }
 
 /// How a tool task ended.
@@ -1015,6 +1054,44 @@ pub enum Event {
     /// A helper's parent changed its instructions (ORY-229); the text is in the store, never here.
     #[serde(rename = "tool_task.updated.v1")]
     ToolTaskUpdated { task: Uuid },
+    /// An agent asked another through the core (ORY-232); `hop` 1 when asked from inside a thread.
+    #[serde(rename = "agent_thread.opened.v1")]
+    AgentThreadOpened {
+        thread: Uuid,
+        #[schemars(with = "String")]
+        agent: AgentId,
+        #[schemars(with = "String")]
+        target: AgentId,
+        hop: u8,
+    },
+    /// A message went to the other side; its text stays in the store.
+    #[serde(rename = "agent_message.posted.v1")]
+    AgentMessagePosted {
+        thread: Uuid,
+        message: Uuid,
+        side: ThreadSide,
+    },
+    /// A reply used something private to its owner, so it waits for them.
+    #[serde(rename = "agent_message.held.v1")]
+    AgentMessageHeld { thread: Uuid, message: Uuid },
+    /// The owner sent a held reply as drafted (`send`) or edited (`edit`).
+    #[serde(rename = "agent_message.released.v1")]
+    AgentMessageReleased {
+        thread: Uuid,
+        message: Uuid,
+        #[schemars(with = "String")]
+        by: MemberId,
+        path: AnswerPath,
+    },
+    #[serde(rename = "agent_message.declined.v1")]
+    AgentMessageDeclined {
+        thread: Uuid,
+        message: Uuid,
+        #[schemars(with = "String")]
+        by: MemberId,
+    },
+    #[serde(rename = "agent_thread.closed.v1")]
+    AgentThreadClosed { thread: Uuid, reason: ThreadEnd },
     /// A WorkOS invitation to the organization was sent, for `role` on joining.
     #[serde(rename = "invite.sent.v1")]
     InviteSent {
@@ -1245,6 +1322,12 @@ impl Event {
             Event::ToolTaskCreated { .. } => "tool_task.created.v1",
             Event::ToolTaskCompleted { .. } => "tool_task.completed.v1",
             Event::ToolTaskUpdated { .. } => "tool_task.updated.v1",
+            Event::AgentThreadOpened { .. } => "agent_thread.opened.v1",
+            Event::AgentMessagePosted { .. } => "agent_message.posted.v1",
+            Event::AgentMessageHeld { .. } => "agent_message.held.v1",
+            Event::AgentMessageReleased { .. } => "agent_message.released.v1",
+            Event::AgentMessageDeclined { .. } => "agent_message.declined.v1",
+            Event::AgentThreadClosed { .. } => "agent_thread.closed.v1",
             Event::InviteSent { .. } => "invite.sent.v1",
             Event::InviteResent { .. } => "invite.resent.v1",
             Event::InviteRevoked { .. } => "invite.revoked.v1",
@@ -1663,6 +1746,36 @@ pub(crate) fn samples() -> Vec<Event> {
             kind: TaskKind::Helper,
             agent: AgentId::parse("a1").unwrap(),
         },
+        Event::AgentThreadOpened {
+            thread: u,
+            agent: AgentId::parse("a1").unwrap(),
+            target: AgentId::parse("a2").unwrap(),
+            hop: 1,
+        },
+        Event::AgentMessagePosted {
+            thread: u,
+            message: u,
+            side: ThreadSide::Target,
+        },
+        Event::AgentMessageHeld {
+            thread: u,
+            message: u,
+        },
+        Event::AgentMessageReleased {
+            thread: u,
+            message: u,
+            by: m.clone(),
+            path: AnswerPath::Edit,
+        },
+        Event::AgentMessageDeclined {
+            thread: u,
+            message: u,
+            by: m.clone(),
+        },
+        Event::AgentThreadClosed {
+            thread: u,
+            reason: ThreadEnd::Expired,
+        },
         Event::InviteSent {
             invitation: InvitationId::parse("invitation_01HXYZ").unwrap(),
             role: Role::Admin,
@@ -1761,7 +1874,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 86, "add every new variant to samples()");
+        assert_eq!(all.len(), 92, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1875,6 +1988,10 @@ mod tests {
             "pass",
             // today.prep_linked (ORY-242): the link's id; its note stays on the row.
             "prep",
+            // Agent threads (ORY-232): the thread's and the message's ids and which side spoke.
+            "thread",
+            "message",
+            "side",
         ];
         fn walk(v: &Value) {
             match v {

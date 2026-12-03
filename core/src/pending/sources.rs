@@ -110,6 +110,20 @@ pub async fn record(
     if tool.as_str() == ANSWER_TOOL {
         return Ok(());
     }
+    // An agent thread's answering side (ORY-232): what its reply may have drawn on.
+    if !THREAD_OWN.contains(&tool.as_str()) {
+        sqlx::query(
+            "insert into agent_thread_sources (tenant_id, thread, tool, effect) \
+             select t.tenant_id, t.id, $2, $3 from agent_threads t \
+             where t.tenant_id = current_setting('mandate.tenant', true) \
+             and t.target_conversation = $1",
+        )
+        .bind(conversation)
+        .bind(tool.as_str())
+        .bind(effect.as_str())
+        .execute(&mut **tx)
+        .await?;
+    }
     sqlx::query(
         "insert into member_request_sources (tenant_id, request, tool, effect) \
          select c.tenant_id, c.origin_request, $2, $3 from conversations c \
@@ -122,6 +136,79 @@ pub async fn record(
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+/// An agent thread's own tools (ORY-232): replying and closing are the thread itself, not a
+/// source of what the reply says. Reading other threads is not among them: that is unknown.
+const THREAD_OWN: &[&str] = &["agents.reply", "agents.close"];
+
+/// Whether a thread's reply (or a question its answering side asks on) may go unreviewed: every
+/// source public or org-wide, as for a brokered answer. Anything else, a team bot's memory
+/// included, holds it.
+pub fn thread_safe(sources: &[Source]) -> bool {
+    safe(sources)
+}
+
+/// Every tool and effect the answering side of `thread` ran, then anything its conversation's own
+/// record shows that the gate did not record (a person typing, or a call an older release served).
+pub async fn of_thread(tx: &mut Tx, thread: Uuid) -> Result<Vec<Source>, StoreError> {
+    of_thread_but(tx, thread, &[]).await
+}
+
+/// `of_thread`, leaving out `skip` tools both where the gate recorded them and in the
+/// conversation's own record.
+pub async fn of_thread_but(
+    tx: &mut Tx,
+    thread: Uuid,
+    skip: &[&str],
+) -> Result<Vec<Source>, StoreError> {
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        "select tool, effect, count(*) from agent_thread_sources \
+         where tenant_id = current_setting('mandate.tenant', true) and thread = $1 \
+         group by tool, effect order by min(id)",
+    )
+    .bind(thread)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut known: Vec<&str> = SAFE_NAMES.to_vec();
+    known.extend_from_slice(THREAD_OWN);
+    known.extend_from_slice(skip);
+    let (typed, unrecorded): (i64, i64) = sqlx::query_as(
+        "select \
+           (select count(*) from conversation_events e \
+            where e.tenant_id = t.tenant_id and e.conversation = t.target_conversation \
+            and e.kind = 'message' and e.data->>'role' = 'user'), \
+           (select count(*) from conversation_events e \
+            where e.tenant_id = t.tenant_id and e.conversation = t.target_conversation \
+            and e.kind = 'tool' and not (coalesce(e.data->>'name', '') = any($2))) \
+         from agent_threads t \
+         where t.tenant_id = current_setting('mandate.tenant', true) and t.id = $1",
+    )
+    .bind(thread)
+    .bind(&known)
+    .fetch_optional(&mut **tx)
+    .await?
+    // No such thread: nothing says what it used, so it is not safe.
+    .unwrap_or((0, 1));
+    let mut out: Vec<Source> = rows
+        .into_iter()
+        .filter(|(tool, ..)| !skip.contains(&tool.as_str()))
+        .map(|(tool, effect, calls)| Source {
+            tool,
+            effect,
+            calls,
+        })
+        .collect();
+    for (tool, calls) in [(TYPED, typed), (UNRECORDED, unrecorded)] {
+        if calls > 0 {
+            out.push(Source {
+                tool: tool.to_owned(),
+                effect: "read".to_owned(),
+                calls,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Every tool and effect recorded for `request`, first used first, then any messages a person
@@ -240,5 +327,26 @@ mod tests {
             source("web.search", "read"),
             source("something.new", "read")
         ]));
+    }
+
+    #[test]
+    fn a_thread_reply_is_safe_only_on_public_or_org_wide_sources() {
+        assert!(thread_safe(&[]));
+        assert!(thread_safe(&[
+            source("web.search", "read"),
+            source("directory.resolve", "read")
+        ]));
+        // Memory, a team bot's included, is held.
+        assert!(!thread_safe(&[source("memory.recall", "read")]));
+        for tool in [
+            "composio.gmail.gmail_fetch_emails",
+            "web.session.read",
+            "agents.ask",
+            "agents.thread",
+            TYPED,
+            UNRECORDED,
+        ] {
+            assert!(!thread_safe(&[source(tool, "read")]), "{tool}");
+        }
     }
 }
