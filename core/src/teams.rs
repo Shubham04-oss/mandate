@@ -4,6 +4,7 @@
 use crate::events::{self, Actor, Event, TeamSource};
 use crate::ids::{MemberId, TeamId};
 use crate::store::{self, StoreError, Tx};
+use crate::tools::memory;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -200,10 +201,53 @@ pub async fn update(
     Ok(changed)
 }
 
-/// Deletes a team (see `store::delete_team`); publishes `team.deleted.v1` if it existed.
+/// What the team's admins tell its bots (ORY-211), if anything.
+pub async fn instructions(tx: &mut Tx, team: &TeamId) -> Result<Option<String>, StoreError> {
+    let text: Option<Option<String>> = sqlx::query_scalar(
+        "select instructions from teams where tenant_id = current_setting('mandate.tenant', true) \
+         and id = $1",
+    )
+    .bind(team.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(text.flatten())
+}
+
+/// Sets a locked team's instructions (`None` clears them); publishes `team.updated.v1` if they
+/// changed. True if so.
+pub async fn set_instructions(
+    tx: &mut Tx,
+    team: &TeamId,
+    text: Option<&str>,
+    actor: Actor,
+) -> Result<bool, StoreError> {
+    let changed = sqlx::query(
+        "update teams set instructions = $2 where tenant_id = current_setting('mandate.tenant', true) \
+         and id = $1 and instructions is distinct from $2",
+    )
+    .bind(team.as_str())
+    .bind(text)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected()
+        > 0;
+    if changed {
+        let event = Event::TeamUpdated {
+            team: team.clone(),
+            member: None,
+            actor,
+        };
+        events::publish(tx, event).await?;
+    }
+    Ok(changed)
+}
+
+/// Deletes a team (see `store::delete_team`) and forgets its memory; publishes `team.deleted.v1`
+/// if it existed.
 pub async fn delete(tx: &mut Tx, team: &TeamId, actor: Actor) -> Result<bool, StoreError> {
     let existed = store::delete_team(tx, team).await?;
     if existed {
+        memory::remove_for_team(tx, team, &actor).await?;
         let team = team.clone();
         events::publish(tx, Event::TeamDeleted { team, actor }).await?;
     }

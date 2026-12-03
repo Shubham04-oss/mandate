@@ -1557,6 +1557,47 @@
       ]
     },
     {
+      "description": "An admin added an entry to `team`'s memory on the web (ORY-211), typed or copied `from`\none of their own member records.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "memory.team_added.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "record": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "team": {
+              "type": "string"
+            },
+            "actor": {
+              "$ref": "#/$defs/Actor"
+            },
+            "from": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "record",
+            "team",
+            "actor"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
       "description": "A schedule was created (after its approval, if one was asked).",
       "type": "object",
       "properties": {
@@ -2291,7 +2332,7 @@
       ]
     },
     {
-      "description": "Renamed, or its approvals rule changed; with `member`, that member's team role or approver flag.",
+      "description": "Renamed, or its approvals rule or instructions changed; with `member`, that member's team\nrole or approver flag.",
       "type": "object",
       "properties": {
         "type": {

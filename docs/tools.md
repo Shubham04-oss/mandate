@@ -234,15 +234,16 @@ nothing on its own.
 | --- | --- | --- | --- |
 | `member` | `/mandate/t/<tenant>/m/<member>/` | a turn whose speaker is that member and may use the agent (not a guest), in any place | a turn whose audience is that member alone |
 | `space` (team space) | `/mandate/t/<tenant>/s/<space>/` | a turn in that shared space, when `memory.spaces` is on there | a turn in that same space |
+| `team` (ORY-211) | `/mandate/t/<tenant>/tm/<team>/` | the team's page, by its admins and org admins: typed, or copied from the writer's own `member` record | a turn of the team's bot, on the web or in a DM, whose speaker is on the team; the team's page |
 
 **Audience** of a turn (one function, `memory::audience`, used by recall and by answer delivery in
 5.4): a web conversation or a `direct` space is its member alone (for an `agent` principal run,
 the schedule's creator); a `shared` space is that space.
 
 **Visibility tags.** Each record carries `visibility`, a list of tags fixed by the core at write
-time from the scope and the writing turn's audience: `m:<member>` or `s:<space>`. A record is
-recalled only when the current audience satisfies every tag (`m:X` by the audience "X alone", `s:Y`
-by the audience "space Y"). v1 writes one tag; the list exists so a later rule can narrow a record
+time from the scope and the writing turn's audience: `m:<member>`, `s:<space>` or `tm:<team>`. A
+record is recalled only when the current audience satisfies every tag (`m:X` by the audience "X
+alone", `s:Y` by the audience "space Y", `tm:Z` by the audience "team Z"). v1 writes one tag; the list exists so a later rule can narrow a record
 by its source (for example `src:<grant>` for something read under a member's own grant) without a
 migration. Tags are also written as record `metadata` and used as a `metadataFilters`
 defence in depth; the core's index is the authority.
@@ -281,6 +282,26 @@ records removed at or before the event, so what a reactivated member saves since
 
 Memory never holds credentials (the output guard blocks them), and is never used for
 instructions, policy, schedules or grants: it reaches eve only as a tool result.
+
+**Team memory (ORY-211).** A team's bots use the team's memory; a person's agent keeps its own,
+and the two stay apart (owner's decision, 2026-12-02):
+
+- When the turn's audience is one member (a web chat or a DM) and the agent is a team bot, recall
+  reads the team's namespace with the audience "team", and only if the speaker may use the bot
+  (else `guest`). The result also carries `instructions`, what the team's admins set for its bots,
+  when there are any. A member's own records are never read for a team bot, and a personal agent
+  never reads a team's.
+- In a shared space a team bot recalls the space's memory as any agent does, and nothing of its
+  team's: people off the team may read the channel (decision 2).
+- A team bot never writes or forgets member memory (`team_memory`), nor team memory: the team's
+  admins and org admins add and forget entries on the team's page. Space memory is unchanged.
+- Adding is screened like a save, fail closed, and deduped per team; 2,000 live entries per team,
+  within the writer's 60 saves an hour. "Save to team" copies one of the caller's own live `member`
+  records (read back from their namespace and screened again, for its wider audience) and leaves
+  it in place. Each add, copy, forget and instructions change writes an audit row in its
+  transaction (`agent` holds the team id, text by hash only).
+- Deleting a team forgets its entries in the delete's transaction, each with `memory.removed.v1`,
+  so `memory-purge` deletes them from AgentCore.
 
 ### 3.4 Web search
 
@@ -978,6 +999,11 @@ Errors use `{ "error": { "code", "message" } }`; messages never echo input. Web 
 | `GET /v1/memory?scope=member` | member (own) | — | `{ "memories": [{ "id", "text", "saved_at", "agent" }] }` | 401 | T1 |
 | `GET /v1/memory?scope=space&space=<id>` | org admin | — | same | 403 | T1 |
 | `DELETE /v1/memory/{id}` | the writer (member scope); org admin (space) | — | 204, `memory.removed.v1` | 404 | T1 |
+| `GET /v1/org/teams/{id}/memory` | the team's members; org admins | — | `{ "memories": [{ "id", "text", "saved_at" }] }`, newest 100 | 403; 404 | ORY-211 |
+| `POST /v1/org/teams/{id}/memory` | the team's admins; org admins | `{ "text" }` or `{ "from": <own member record> }` | 201 `{ "id", "duplicate": false }`, `memory.team_added.v1`; 200 with `duplicate: true` | 400; 403; 404 (team, or `from` not the caller's live record); 409 full; 422 `screened_out` | ORY-211 |
+| `DELETE /v1/org/teams/{id}/memory/{entry}` | the team's admins; org admins | — | 204, `memory.removed.v1` | 403; 404 | ORY-211 |
+| `GET /v1/org/teams/{id}/instructions` | the team's members; org admins | — | `{ "text" }` (`""` when none) | 403; 404 | ORY-211 |
+| `PUT /v1/org/teams/{id}/instructions` | the team's admins; org admins | `{ "text" }` (at most 4,000 characters; empty clears) | `{ "text" }`; `team.updated.v1` if changed | 400; 403; 404 | ORY-211 |
 | `GET /v1/browser/sessions/{id}` | opener; decider of a pending approval naming it | — | `{ "state", "host", "expires_at" }` | 404 | T1 |
 | `POST /v1/browser/sessions/{id}/live` | same | `{}` | `{ "url", "expires_at" }` (300 s, `no-store`) | 404; 409 closed | T1 |
 | `POST /v1/browser/sessions/{id}/takeover` | opener | `{}` | 204 | 404; 409 | T1 |

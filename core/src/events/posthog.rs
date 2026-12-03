@@ -475,6 +475,19 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             props.insert("record_id".into(), id(record));
             ("memory_removed", actor_member(actor, &mut props))
         }
+        Event::MemoryTeamAdded {
+            record,
+            team,
+            actor,
+            from,
+        } => {
+            props.insert("record_id".into(), id(record));
+            props.insert("team_id".into(), team.as_str().into());
+            if let Some(from) = from {
+                props.insert("from_record_id".into(), id(from));
+            }
+            ("memory_team_added", actor_member(actor, &mut props))
+        }
         Event::ScheduleCreated {
             schedule,
             agent,
@@ -1127,11 +1140,23 @@ pub(crate) mod tests {
 
         let removed = Event::MemoryRemoved {
             record: Uuid::nil(),
-            actor: Actor::Member(m),
+            actor: Actor::Member(m.clone()),
         };
         let c = capture(&env(&removed), &removed);
         assert_eq!(c["distinct_id"], "m1");
         assert_eq!(c["properties"]["actor_kind"], "member");
+
+        let added = Event::MemoryTeamAdded {
+            record: Uuid::nil(),
+            team: crate::ids::TeamId::parse("eng").unwrap(),
+            actor: Actor::Member(m),
+            from: Some(Uuid::nil()),
+        };
+        let c = capture(&env(&added), &added);
+        assert_eq!(c["event"], "memory_team_added");
+        assert_eq!(c["distinct_id"], "m1");
+        assert_eq!(c["properties"]["team_id"], "eng");
+        assert_eq!(c["properties"]["from_record_id"], Uuid::nil().to_string());
     }
 
     #[test]

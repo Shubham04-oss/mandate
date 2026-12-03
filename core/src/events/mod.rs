@@ -833,6 +833,17 @@ pub enum Event {
     /// A memory record was forgotten; recall stopped at commit, `memory-purge` deletes it.
     #[serde(rename = "memory.removed.v1")]
     MemoryRemoved { record: Uuid, actor: Actor },
+    /// An admin added an entry to `team`'s memory on the web (ORY-211), typed or copied `from`
+    /// one of their own member records.
+    #[serde(rename = "memory.team_added.v1")]
+    MemoryTeamAdded {
+        record: Uuid,
+        #[schemars(with = "String")]
+        team: TeamId,
+        actor: Actor,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<Uuid>,
+    },
     /// A schedule was created (after its approval, if one was asked).
     #[serde(rename = "schedule.created.v1")]
     ScheduleCreated {
@@ -985,7 +996,8 @@ pub enum Event {
         source: TeamSource,
         actor: Actor,
     },
-    /// Renamed, or its approvals rule changed; with `member`, that member's team role or approver flag.
+    /// Renamed, or its approvals rule or instructions changed; with `member`, that member's team
+    /// role or approver flag.
     #[serde(rename = "team.updated.v1")]
     TeamUpdated {
         #[schemars(with = "String")]
@@ -1118,6 +1130,7 @@ impl Event {
             Event::DocumentRecorded { .. } => "document.recorded.v1",
             Event::MemoryWritten { .. } => "memory.written.v1",
             Event::MemoryRemoved { .. } => "memory.removed.v1",
+            Event::MemoryTeamAdded { .. } => "memory.team_added.v1",
             Event::ScheduleCreated { .. } => "schedule.created.v1",
             Event::ScheduleUpdated { .. } => "schedule.updated.v1",
             Event::ScheduleRemoved { .. } => "schedule.removed.v1",
@@ -1449,6 +1462,12 @@ pub(crate) fn samples() -> Vec<Event> {
             record: u,
             actor: Actor::Member(m.clone()),
         },
+        Event::MemoryTeamAdded {
+            record: u,
+            team: TeamId::parse("t1").unwrap(),
+            actor: Actor::Member(m.clone()),
+            from: Some(u),
+        },
         Event::ScheduleCreated {
             schedule: u,
             agent: AgentId::parse("a1").unwrap(),
@@ -1604,7 +1623,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 75, "add every new variant to samples()");
+        assert_eq!(all.len(), 76, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");

@@ -95,7 +95,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `agent.updated.v1` | `agent`, `change` (`renamed`, `described`, `resumed`), `actor` | `api::team_agents` (one per change), with its audit row; never the name or description | `posthog` maps it; not routed to it until ORY-190 |
 | `agent.disabled.v1` | `agent`, `reason` (`paused`, `removed`), `actor` | `api::team_agents` (pause; remove, with its grants and unspent approvals), with its audit row | `posthog` maps it; not routed to it until ORY-190 |
 | `team.created.v1` | `team`, `source`, `actor` | `teams` (`api::teams` create; the directory sync, on a new group) | `posthog` |
-| `team.updated.v1` | `team`, `actor`, + optional `member` | `teams`: renamed or approvals rule changed; with `member`, that member's team role or approver flag | `posthog` |
+| `team.updated.v1` | `team`, `actor`, + optional `member` | `teams`: renamed or approvals rule changed; `api::team_memory`: instructions changed; with `member`, that member's team role or approver flag | `posthog` |
 | `team.deleted.v1` | `team`, `actor` | `teams` (`api::teams` delete; the directory sync, on a deleted group) | `posthog` |
 | `team.member_added.v1` | `team`, `member`, `actor` | `teams` (`api::teams`; the directory sync) | `posthog` |
 | `team.member_removed.v1` | `team`, `member`, `actor` | `teams` (`api::teams`; the directory sync) | `posthog` |
@@ -109,7 +109,8 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `message.withheld.v1` | `agent`, `kind`, `reason`, + optional `member`, `conversation` | `channels::proxy`; `api::conversations` (relay) | `posthog` |
 | `document.recorded.v1` | `document`, `agent`, `member`, `conversation` | `documents` (a page `web.read_page` or `web.session.read` returned) | `posthog` |
 | `memory.written.v1` | `record`, `scope`, `agent`, + optional `member`, `space` | `tools::memory` (save) | `posthog` |
-| `memory.removed.v1` | `record`, `actor` | `tools::memory` (forget), `api::memory` (delete) | `memory-purge`, `posthog` |
+| `memory.removed.v1` | `record`, `actor` | `tools::memory` (forget), `api::memory` (delete), `api::team_memory` (forget), `teams::delete` (its team's entries) | `memory-purge`, `posthog` |
+| `memory.team_added.v1` | `record`, `team`, `actor`, + optional `from` | `api::team_memory` (add, save to team) | `posthog` |
 | `schedule.created.v1` | `schedule`, `agent`, `by`, `run_mode`, `target` | `tools::schedule` (create) | `schedule-sync`, `posthog` |
 | `schedule.updated.v1` | `schedule`, `by`, + optional `state`, `run_mode` | `api::schedules` (patch) | `schedule-sync`, `posthog` |
 | `schedule.removed.v1` | `schedule`, `actor` | `tools::schedule` (cancel), `api::schedules` (delete), directory sync (creator removed) | `schedule-sync`, `posthog` |

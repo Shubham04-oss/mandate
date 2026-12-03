@@ -49,6 +49,8 @@ async fn list(
     let ns = match &audience {
         Audience::Member(m) => Namespace::member(&session.tenant, m),
         Audience::Space(s) => Namespace::space(&session.tenant, s),
+        // A team's entries are listed on its own page (`api::team_memory`).
+        Audience::Team(t) => Namespace::team(&session.tenant, t),
     };
     // The newest live records by the index, newest first.
     let (kept, _) = memory

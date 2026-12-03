@@ -134,6 +134,30 @@
   transaction, so a demoted or removed team admin, like anyone who admins no team, gets 403.
   Creating and revoking grants stay with org owners and admins (403 for anyone else).
 
+## Team memory (ORY-211)
+
+- **Kept apart from members' memory.** A team's entries live in their own namespace
+  (`/mandate/t/<tenant>/tm/<team>/`) with the tag `tm:<team>`, built from validated ids only. A
+  team bot's recall in a web chat or a DM reads its team's entries and instructions, never the
+  speaker's own memory, and only when the speaker may use the bot; a personal agent never reads a
+  team's. A team bot never writes or forgets member memory.
+- **Not in shared channels.** In a shared space a team bot gets the space's memory, as any agent
+  does, and neither its team's entries nor its instructions, since people off the team may read
+  the channel (decision 2).
+- **Who** is read from the database in the request's transaction: the team's members and org
+  admins read the entries and instructions; the team's admins and org admins add, forget and set
+  them. Anyone else gets 403; another org's team, or an entry that is not this team's live one,
+  reads as not found.
+- **Written by people, screened.** Entries are added on the team's page, typed or copied ("save
+  to team") from one of the caller's own live member records, which stays where it was. Both pass
+  the injection screen and the output guard, fail closed, like every memory write. Instructions
+  are the admins' own words for their bots, like a bot's description: at most 4,000 characters,
+  no control or invisible characters but line breaks and tabs, not screened.
+- **Audited, ids on the bus.** Each add, copy, forget and instructions change writes an audit row
+  in its transaction (text by hash only) and publishes `memory.team_added.v1`,
+  `memory.removed.v1` or `team.updated.v1`, ids only. Deleting a team forgets its entries in the
+  same transaction, so a team made later with the same id never sees them.
+
 ## Standing-grant suggestions (ORY-210)
 
 - **Suggesting grants nothing.** "Always allow" on an approval
