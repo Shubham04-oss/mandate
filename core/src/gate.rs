@@ -293,12 +293,13 @@ async fn subject(
     Ok(Ok(Subject { parents, guest }))
 }
 
-/// A Composio action tagged read is a `Read` once a person made it standing (ticked, or a standing
-/// grant), so a read-only schedule may run it; the tag alone never decides (tools.md 18.2).
-fn settled(effect: Effect, rule: &GrantRule, g: &GrantState) -> Effect {
+/// A Composio action is a `Read` only while it is tagged read now, standing, and was ticked by a
+/// person while tagged read; so a read-only schedule may run it, and neither the tag alone nor a
+/// later re-tag decides (tools.md 18.2).
+fn settled(effect: Effect, rule: &GrantRule, g: &GrantState, ticked_read: bool) -> Effect {
     match rule {
         GrantRule::Composio { read: true, .. }
-            if effect == Effect::Write && g.granted && g.standing =>
+            if effect == Effect::Write && g.granted && g.standing && ticked_read =>
         {
             Effect::Read
         }
@@ -349,7 +350,9 @@ async fn decide(
         }
     };
     let g = grant_state(tx, &who.agent, &s.parents, tool, rule, now, memo).await?;
-    let effect = settled(effect, rule, &g);
+    let ticked_read = matches!(rule, GrantRule::Composio { .. })
+        && memo.as_ref().is_some_and(|a| a.ticked_as_read(tool));
+    let effect = settled(effect, rule, &g, ticked_read);
     let input = input(s.parents.clone(), effect, g.granted, g.standing, s.guest);
     let d = policy.decide(&input);
     let reason = match (d, scheduled, g.granted) {
@@ -712,37 +715,44 @@ mod tests {
         );
     }
     #[test]
-    fn a_composio_read_is_a_read_only_once_a_person_made_it_standing() {
+    fn a_composio_read_is_a_read_only_once_a_person_ticked_it_as_one() {
         let app = composio::App::parse("gmail").unwrap();
         let rule = |read| GrantRule::Composio {
             app: app.clone(),
             read,
         };
-        let g = |granted, standing| GrantState { granted, standing };
+        let s = |effect, rule: &GrantRule, granted, standing, ticked| {
+            settled(effect, rule, &GrantState { granted, standing }, ticked)
+        };
         assert_eq!(
-            settled(Effect::Write, &rule(true), &g(true, true)),
+            s(Effect::Write, &rule(true), true, true, true),
             Effect::Read
         );
         // The tag alone, a grant without standing, or a standing write never makes a read.
         assert_eq!(
-            settled(Effect::Write, &rule(true), &g(true, false)),
+            s(Effect::Write, &rule(true), true, false, true),
             Effect::Write
         );
         assert_eq!(
-            settled(Effect::Write, &rule(true), &g(false, true)),
+            s(Effect::Write, &rule(true), false, true, true),
             Effect::Write
         );
         assert_eq!(
-            settled(Effect::Write, &rule(false), &g(true, true)),
+            s(Effect::Write, &rule(false), true, true, true),
+            Effect::Write
+        );
+        // Standing without a read tick (a standing grant, or ticked while not tagged read).
+        assert_eq!(
+            s(Effect::Write, &rule(true), true, true, false),
             Effect::Write
         );
         // Never loosens a delete, and other rules keep their effect.
         assert_eq!(
-            settled(Effect::Delete, &rule(true), &g(true, true)),
+            s(Effect::Delete, &rule(true), true, true, true),
             Effect::Delete
         );
         assert_eq!(
-            settled(Effect::Write, &GrantRule::Own, &g(true, true)),
+            s(Effect::Write, &GrantRule::Own, true, true, true),
             Effect::Write
         );
     }

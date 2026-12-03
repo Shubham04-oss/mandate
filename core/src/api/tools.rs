@@ -477,13 +477,20 @@ async fn set_allowed(
     .await
     .map_err(store)?;
     let list: Vec<String> = tools.iter().map(|t| (*t).to_owned()).collect();
+    // What each action was when ticked, so a later re-tag never makes it a read (ORY-228).
+    let reads: Vec<bool> = tools
+        .iter()
+        .map(|t| actions.get(*t).is_some_and(|a| a.column == Column::Read))
+        .collect();
     sqlx::query(
-        "insert into tool_app_allowed (tenant_id, app, tool, allowed_by) \
-         select current_setting('mandate.tenant'), $1, t, $2 from unnest($3::text[]) as t",
+        "insert into tool_app_allowed (tenant_id, app, tool, allowed_by, read) \
+         select current_setting('mandate.tenant'), $1, t, $2, r \
+         from unnest($3::text[], $4::bool[]) as x(t, r)",
     )
     .bind(app.as_str())
     .bind(session.member.as_str())
     .bind(&list)
+    .bind(&reads)
     .execute(&mut *tx)
     .await
     .map_err(store)?;

@@ -337,11 +337,13 @@ async fn a_read_only_run_reads_a_ticked_composio_read_and_nothing_else() {
         "composio.gmail.send_email",
         "composio.gmail.list_labels",
     );
-    for ticked in [fetch, send] {
+    // fetch ticked as a read; send ticked as a write; labels ticked before it was tagged read.
+    for (ticked, read) in [(fetch, "true"), (send, "false"), (labels, "false")] {
         admin(
-            "insert into tool_app_allowed (tenant_id, app, tool, allowed_by) values ($1, 'gmail', $2, 'ann')",
+            "insert into tool_app_allowed (tenant_id, app, tool, allowed_by, read) \
+             values ($1, 'gmail', $2, 'ann', $3::bool)",
             &t,
-            &[ticked],
+            &[ticked, read],
         )
         .await;
     }
@@ -372,9 +374,11 @@ async fn a_read_only_run_reads_a_ticked_composio_read_and_nothing_else() {
     let mode_refused = Outcome::Refuse { reason: "run_mode" };
     // Tagged read and ticked: a read, so a read-only run may run it.
     assert_eq!(go(w.clone(), fetch, true).await, Outcome::Run);
-    // Ticked but a write, or tagged read but not ticked: still refused.
+    // Ticked as a write: refused. Tagged read now but ticked while it was not: still refused.
     assert_eq!(go(w.clone(), send, false).await, mode_refused);
     assert_eq!(go(w.clone(), labels, true).await, mode_refused);
+    // Ticked as a read but no longer tagged read: refused, nobody decided it again.
+    assert_eq!(go(w.clone(), fetch, false).await, mode_refused);
     // The audit and the event carry the effect the gate decided on.
     let ran: Vec<(String,)> = query(
         &s,
@@ -384,9 +388,10 @@ async fn a_read_only_run_reads_a_ticked_composio_read_and_nothing_else() {
     )
     .await;
     assert_eq!(ran, vec![("read".to_owned(),)]);
-    // In ann's own turn a tagged read she never ticked still asks: the tag alone decides nothing.
+    // In ann's own turn a tagged read nobody ticked still asks: the tag alone decides nothing.
     let ann = member_who(&t, "ann", "ann-op", None);
-    assert!(matches!(go(ann, labels, true).await, Outcome::Ask { .. }));
+    let unticked = "composio.gmail.get_profile";
+    assert!(matches!(go(ann, unticked, true).await, Outcome::Ask { .. }));
 }
 
 #[tokio::test]
