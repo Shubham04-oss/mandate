@@ -85,7 +85,7 @@ export function TriggersSection({
 		connected && allowed.length > 0 && (mode === "member" || admin);
 
 	return (
-		<div className="border-border border-t px-4 py-4">
+		<div className="border-border border-t-[0.5px] px-5 py-4">
 			<div className="flex flex-wrap items-start justify-between gap-2">
 				<div className="flex flex-col gap-0.5">
 					<b className="font-semibold text-ui">Triggers</b>
@@ -109,7 +109,7 @@ export function TriggersSection({
 			) : null}
 
 			{admin && types ? (
-				<div className="mt-3 flex flex-col gap-1 rounded-[14px] p-3 shadow-[inset_0_0_0_1px_var(--border-quiet)]">
+				<div className="mt-3 flex flex-col gap-1 rounded-[14px] p-3 shadow-hair">
 					<span className="mb-1 font-semibold text-ui">
 						Allowed for {mode === "member" ? "members" : "admins"}
 					</span>
@@ -169,7 +169,7 @@ export function TriggersSection({
 					{triggers.map((t) => (
 						<li
 							key={t.id}
-							className="flex flex-wrap items-center gap-3 rounded-[14px] px-3.5 py-3 shadow-[inset_0_0_0_1px_var(--border-quiet)]"
+							className="flex flex-wrap items-center gap-3 rounded-[14px] px-3.5 py-3 shadow-hair"
 						>
 							<StatusMark
 								mark={t.state === "active" ? "done" : "idle"}
@@ -275,7 +275,7 @@ function AddTrigger({
 	return (
 		<form
 			onSubmit={submit}
-			className="mt-3 flex flex-col gap-3 rounded-[14px] p-3 shadow-[inset_0_0_0_1.5px_var(--text)]"
+			className="mt-3 flex flex-col gap-3 rounded-[14px] p-3 shadow-ring-on"
 		>
 			<RadioGroup
 				aria-label="Trigger"
@@ -337,7 +337,7 @@ function AddTrigger({
 						aria-labelledby="trigger-agent"
 						value={agent}
 						onValueChange={(v) => setAgent(String(v))}
-						className="max-h-40 gap-0.5 overflow-y-auto rounded-[12px] p-1 shadow-[inset_0_0_0_1px_var(--border-quiet)]"
+						className="max-h-40 gap-0.5 overflow-y-auto rounded-[12px] p-1 shadow-hair"
 					>
 						{agents.map((a) => (
 							// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control

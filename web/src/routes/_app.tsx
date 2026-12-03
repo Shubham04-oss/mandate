@@ -12,7 +12,15 @@ import {
 } from "#/components/settings/settings-dialog.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
-import { type Agent, ApiError, api } from "#/lib/api/index.ts";
+import {
+	type Agent,
+	ApiError,
+	api,
+	type Conversation,
+	type Dm,
+	type InboxItem,
+	type Room,
+} from "#/lib/api/index.ts";
 import { type PanelSearch, readPanelSearch } from "#/lib/panels.ts";
 import { handoffs } from "#/lib/pending.ts";
 import { waitsOnMe } from "#/lib/requests.ts";
@@ -31,7 +39,18 @@ export const Route = createFileRoute("/_app")({
 	}),
 	// A lost session goes to /sign-in from the API module itself (src/lib/api/index.ts).
 	loader: keepOnFailedRefresh(async () => {
-		const [me, pending, inbox, asking, handedOver, agents] = await Promise.all([
+		const [
+			me,
+			pending,
+			inbox,
+			asking,
+			handedOver,
+			agents,
+			chats,
+			needs,
+			rooms,
+			dms,
+		] = await Promise.all([
 			api.me(),
 			api.approvals.list("pending"),
 			// the inbox's badges, for the rail, Home and Needs you; without them no count shows
@@ -52,6 +71,25 @@ export const Route = createFileRoute("/_app")({
 				(r) => r.items,
 				(): Agent[] => [],
 			),
+			// the sidebar's pinned chats, and whether the viewer's agent is working; none on a failure
+			api.conversations.list().then(
+				(r) => r.items,
+				(): Conversation[] => [],
+			),
+			// what needs the viewer, for the gold on their teams in the sidebar
+			api.inbox.list({ tab: "needs_you" }).then(
+				(r) => r.items,
+				(): InboxItem[] => [],
+			),
+			// the Team view's rooms and DMs; null while the core doesn't serve them (ORY-236)
+			api.rooms.list().then(
+				(r) => r.items,
+				(): Room[] | null => null,
+			),
+			api.dms.list().then(
+				(r) => r.items,
+				(): Dm[] | null => null,
+			),
 		]);
 		return {
 			me,
@@ -60,6 +98,10 @@ export const Route = createFileRoute("/_app")({
 			asking,
 			handoffs: handedOver,
 			agents,
+			chats,
+			needs,
+			rooms,
+			dms,
 		};
 	}),
 	errorComponent: AppUnavailable,
@@ -78,13 +120,15 @@ function AppLoading() {
 			aria-label="Loading"
 			className="flex min-h-dvh bg-background text-foreground"
 		>
-			<div className="hidden w-60 shrink-0 flex-col gap-3 border-r p-4 md:flex">
-				<Skeleton className="h-7 w-32" />
+			<div className="surface-sidebar hidden w-[296px] shrink-0 flex-col items-center gap-6 px-3.5 pt-4 split:flex">
+				<Skeleton className="h-7 w-full" />
+				<Skeleton className="h-12 w-full rounded-full" />
+				<Skeleton className="size-[104px] rounded-full" />
+				<Skeleton className="h-5 w-24" />
 				<Skeleton className="h-5 w-full" />
 				<Skeleton className="h-5 w-4/5" />
-				<Skeleton className="h-5 w-3/5" />
 			</div>
-			<div className="flex flex-1 flex-col gap-4 p-6">
+			<div className="surface-main flex flex-1 flex-col gap-4 p-6">
 				<Skeleton className="h-7 w-48" />
 				<Skeleton className="h-24 w-full max-w-2xl" />
 				<Skeleton className="h-24 w-full max-w-2xl" />

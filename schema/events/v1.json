@@ -2882,12 +2882,13 @@
       ]
     },
     "AgentChange": {
-      "description": "What a team or org admin changed about a team bot (ORY-193); never the text itself.",
+      "description": "What changed about an agent: a team bot's name, description or pause (ORY-193), or any agent's\ncharacter (ORY-234); never the text itself.",
       "type": "string",
       "enum": [
         "renamed",
         "described",
-        "resumed"
+        "resumed",
+        "avatar"
       ]
     },
     "AgentOff": {

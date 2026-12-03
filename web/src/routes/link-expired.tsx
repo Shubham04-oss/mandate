@@ -3,6 +3,7 @@ import {
 	Aside,
 	AuthLayout,
 	AuthStatus,
+	authButton,
 	Lead,
 	TextLink,
 	Title,
@@ -31,7 +32,13 @@ function LinkExpired() {
 						A fresh link replaces the old one. It takes a few seconds.
 					</AlertDescription>
 				</Alert>
-				<Link to="/forgot-password" className={buttonVariants({ size: "lg" })}>
+				<Link
+					to="/forgot-password"
+					className={buttonVariants({
+						size: "lg",
+						className: authButton.primary,
+					})}
+				>
 					Get a new link
 				</Link>
 				<Aside>

@@ -38,8 +38,10 @@ import { Route as AppAgentsIndexRouteImport } from './routes/_app/agents/index'
 import { Route as AppAgentsAgentIdRouteImport } from './routes/_app/agents/$agentId'
 import { Route as AppApprovalsApprovalIdRouteImport } from './routes/_app/approvals_.$approvalId'
 import { Route as AppBrowserSessionIdRouteImport } from './routes/_app/browser/$sessionId'
+import { Route as AppDmsDmIdRouteImport } from './routes/_app/dms/$dmId'
 import { Route as AppRequestsIndexRouteImport } from './routes/_app/requests/index'
 import { Route as AppRequestsRequestIdRouteImport } from './routes/_app/requests/$requestId'
+import { Route as AppRoomsRoomIdRouteImport } from './routes/_app/rooms/$roomId'
 import { Route as AppSettingsChannelsRouteImport } from './routes/_app/settings/channels'
 import { Route as AppTeamsIndexRouteImport } from './routes/_app/teams/index'
 import { Route as AppTeamsTeamIdRouteImport } from './routes/_app/teams/$teamId'
@@ -188,6 +190,11 @@ const AppBrowserSessionIdRoute = AppBrowserSessionIdRouteImport.update({
   path: '/browser/$sessionId',
   getParentRoute: () => AppRoute,
 } as any)
+const AppDmsDmIdRoute = AppDmsDmIdRouteImport.update({
+  id: '/dms/$dmId',
+  path: '/dms/$dmId',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppRequestsIndexRoute = AppRequestsIndexRouteImport.update({
   id: '/requests/',
   path: '/requests/',
@@ -196,6 +203,11 @@ const AppRequestsIndexRoute = AppRequestsIndexRouteImport.update({
 const AppRequestsRequestIdRoute = AppRequestsRequestIdRouteImport.update({
   id: '/requests/$requestId',
   path: '/requests/$requestId',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppRoomsRoomIdRoute = AppRoomsRoomIdRouteImport.update({
+  id: '/rooms/$roomId',
+  path: '/rooms/$roomId',
   getParentRoute: () => AppRoute,
 } as any)
 const AppSettingsChannelsRoute = AppSettingsChannelsRouteImport.update({
@@ -241,7 +253,9 @@ export interface FileRoutesByFullPath {
   '/agents/$agentId': typeof AppAgentsAgentIdRoute
   '/approvals/$approvalId': typeof AppApprovalsApprovalIdRoute
   '/browser/$sessionId': typeof AppBrowserSessionIdRoute
+  '/dms/$dmId': typeof AppDmsDmIdRoute
   '/requests/$requestId': typeof AppRequestsRequestIdRoute
+  '/rooms/$roomId': typeof AppRoomsRoomIdRoute
   '/settings/channels': typeof AppSettingsChannelsRoute
   '/teams/$teamId': typeof AppTeamsTeamIdRoute
   '/agent/': typeof AppAgentIndexRoute
@@ -276,7 +290,9 @@ export interface FileRoutesByTo {
   '/agents/$agentId': typeof AppAgentsAgentIdRoute
   '/approvals/$approvalId': typeof AppApprovalsApprovalIdRoute
   '/browser/$sessionId': typeof AppBrowserSessionIdRoute
+  '/dms/$dmId': typeof AppDmsDmIdRoute
   '/requests/$requestId': typeof AppRequestsRequestIdRoute
+  '/rooms/$roomId': typeof AppRoomsRoomIdRoute
   '/settings/channels': typeof AppSettingsChannelsRoute
   '/teams/$teamId': typeof AppTeamsTeamIdRoute
   '/agent': typeof AppAgentIndexRoute
@@ -313,7 +329,9 @@ export interface FileRoutesById {
   '/_app/agents/$agentId': typeof AppAgentsAgentIdRoute
   '/_app/approvals_/$approvalId': typeof AppApprovalsApprovalIdRoute
   '/_app/browser/$sessionId': typeof AppBrowserSessionIdRoute
+  '/_app/dms/$dmId': typeof AppDmsDmIdRoute
   '/_app/requests/$requestId': typeof AppRequestsRequestIdRoute
+  '/_app/rooms/$roomId': typeof AppRoomsRoomIdRoute
   '/_app/settings/channels': typeof AppSettingsChannelsRoute
   '/_app/teams/$teamId': typeof AppTeamsTeamIdRoute
   '/_app/agent/': typeof AppAgentIndexRoute
@@ -350,7 +368,9 @@ export interface FileRouteTypes {
     | '/agents/$agentId'
     | '/approvals/$approvalId'
     | '/browser/$sessionId'
+    | '/dms/$dmId'
     | '/requests/$requestId'
+    | '/rooms/$roomId'
     | '/settings/channels'
     | '/teams/$teamId'
     | '/agent/'
@@ -385,7 +405,9 @@ export interface FileRouteTypes {
     | '/agents/$agentId'
     | '/approvals/$approvalId'
     | '/browser/$sessionId'
+    | '/dms/$dmId'
     | '/requests/$requestId'
+    | '/rooms/$roomId'
     | '/settings/channels'
     | '/teams/$teamId'
     | '/agent'
@@ -421,7 +443,9 @@ export interface FileRouteTypes {
     | '/_app/agents/$agentId'
     | '/_app/approvals_/$approvalId'
     | '/_app/browser/$sessionId'
+    | '/_app/dms/$dmId'
     | '/_app/requests/$requestId'
+    | '/_app/rooms/$roomId'
     | '/_app/settings/channels'
     | '/_app/teams/$teamId'
     | '/_app/agent/'
@@ -655,6 +679,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppBrowserSessionIdRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/dms/$dmId': {
+      id: '/_app/dms/$dmId'
+      path: '/dms/$dmId'
+      fullPath: '/dms/$dmId'
+      preLoaderRoute: typeof AppDmsDmIdRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/requests/': {
       id: '/_app/requests/'
       path: '/requests'
@@ -667,6 +698,13 @@ declare module '@tanstack/react-router' {
       path: '/requests/$requestId'
       fullPath: '/requests/$requestId'
       preLoaderRoute: typeof AppRequestsRequestIdRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/rooms/$roomId': {
+      id: '/_app/rooms/$roomId'
+      path: '/rooms/$roomId'
+      fullPath: '/rooms/$roomId'
+      preLoaderRoute: typeof AppRoomsRoomIdRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/settings/channels': {
@@ -704,7 +742,9 @@ interface AppRouteChildren {
   AppAgentsAgentIdRoute: typeof AppAgentsAgentIdRoute
   AppApprovalsApprovalIdRoute: typeof AppApprovalsApprovalIdRoute
   AppBrowserSessionIdRoute: typeof AppBrowserSessionIdRoute
+  AppDmsDmIdRoute: typeof AppDmsDmIdRoute
   AppRequestsRequestIdRoute: typeof AppRequestsRequestIdRoute
+  AppRoomsRoomIdRoute: typeof AppRoomsRoomIdRoute
   AppSettingsChannelsRoute: typeof AppSettingsChannelsRoute
   AppTeamsTeamIdRoute: typeof AppTeamsTeamIdRoute
   AppAgentIndexRoute: typeof AppAgentIndexRoute
@@ -724,7 +764,9 @@ const AppRouteChildren: AppRouteChildren = {
   AppAgentsAgentIdRoute: AppAgentsAgentIdRoute,
   AppApprovalsApprovalIdRoute: AppApprovalsApprovalIdRoute,
   AppBrowserSessionIdRoute: AppBrowserSessionIdRoute,
+  AppDmsDmIdRoute: AppDmsDmIdRoute,
   AppRequestsRequestIdRoute: AppRequestsRequestIdRoute,
+  AppRoomsRoomIdRoute: AppRoomsRoomIdRoute,
   AppSettingsChannelsRoute: AppSettingsChannelsRoute,
   AppTeamsTeamIdRoute: AppTeamsTeamIdRoute,
   AppAgentIndexRoute: AppAgentIndexRoute,

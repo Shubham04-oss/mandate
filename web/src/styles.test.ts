@@ -9,3 +9,24 @@ describe("the eyebrow over Settings pages and on Home cards", () => {
 		expect(css).not.toMatch(/\.eyebrow::before/);
 	});
 });
+
+describe("the shell's glass (ORY-234)", () => {
+	it("blurs what's behind, and turns solid when the device asks for less transparency", () => {
+		const glass = css.match(/@utility glass \{[\s\S]*?\n\}/)?.[0] ?? "";
+		expect(glass).toMatch(/backdrop-filter: blur\(24px\) saturate\(140%\)/);
+		expect(glass).toMatch(
+			/prefers-reduced-transparency: reduce\)[\s\S]*backdrop-filter: none[\s\S]*var\(--glass-solid\)/,
+		);
+	});
+
+	it("has its own values in both themes", () => {
+		const light = css.match(/\.light \{[\s\S]*?\n\}/)?.[0] ?? "";
+		for (const token of [
+			"--glass-bg",
+			"--sidebar-bg",
+			"--main-bg",
+			"--hairline",
+		])
+			expect(light).toContain(`${token}:`);
+	});
+});

@@ -17,7 +17,6 @@
  * then waits for approval; one with "fail" in it fails as the core does when the agent can't start.
  */
 
-// Imported, not in public/, so they ship only with the stand-ins, which only dev loads.
 import adaAvatar from "#/dev/avatars/ada.svg?url";
 import memberAvatar from "#/dev/avatars/member.svg?url";
 import priyaAvatar from "#/dev/avatars/priya.svg?url";
@@ -35,6 +34,7 @@ import type {
 	ConversationEvent,
 	DirectoryKind,
 	DirectoryNode,
+	Dm,
 	DocumentFull,
 	Grant,
 	InboxCount,
@@ -46,24 +46,33 @@ import type {
 	Member,
 	MemberRequest,
 	Memory,
+	Message,
+	MessageAsk,
+	MessageAuthor,
+	MessageWork,
 	Method,
 	Org,
 	PendingItem,
 	Person,
 	Role,
+	Room,
 	Schedule,
 	Setting,
 	SignInOutcome,
 	Team,
 	TeamDetail,
 	TeamMember,
+	TeamRef,
 	TeamRole,
 	ToolAction,
 	ToolApp,
 	ToolAppAccess,
 	ToolAppMode,
+	ToolStatus,
 	ToolTrigger,
 } from "#/lib/api/index.ts";
+// Imported, not in public/, so they ship only with the stand-ins, which only dev loads.
+import { AVATARS, type AvatarId } from "#/lib/avatars";
 import type { EventSourceLike } from "#/lib/conversation-stream.ts";
 
 const json = (status: number, body?: unknown) =>
@@ -117,7 +126,12 @@ const kenji = person(
 	"kenji@northstar.io",
 	memberAvatar,
 );
-const people = [ada, priya, rohan, raya, kenji];
+// Dev sample data for the team pages (the canvas boards' Growth team): no pictures, so initials.
+const kabir = person("mem_kabir", "Kabir Rao", "kabir@northstar.io");
+const ash = person("mem_ash", "Ash Kapoor", "ash@northstar.io");
+const meera = person("mem_meera", "Meera Iyer", "meera@northstar.io");
+const nikhil = person("mem_nikhil", "Nikhil Bose", "nikhil@northstar.io");
+const people = [ada, priya, rohan, raya, kenji, kabir, ash, meera, nikhil];
 
 const northstar: Org = {
 	id: "org_northstar",
@@ -142,7 +156,25 @@ const orgs: Org[] = [
 type StandInTeam = Pick<Team, "id" | "name" | "source" | "approvals"> & {
 	people: Map<string, { role: TeamRole; approver: boolean }>;
 };
+const growthRef: TeamRef = { id: "team_growth", name: "Growth" };
+const financeRef: TeamRef = { id: "team_finance", name: "Finance" };
+const platformRef: TeamRef = { id: "team_platform", name: "Platform" };
+const member = { role: "member", approver: false } as const;
 const teamRows: StandInTeam[] = [
+	// Growth (dev sample): Priya runs it; Ada and Priya approve its bots' requests.
+	{
+		...growthRef,
+		source: "manual",
+		approvals: "approvers",
+		people: new Map([
+			[priya.id, { role: "admin", approver: true }],
+			[ada.id, { role: "member", approver: true }],
+			[kabir.id, { ...member }],
+			[ash.id, { ...member }],
+			[meera.id, { ...member }],
+			[nikhil.id, { ...member }],
+		]),
+	},
 	{
 		id: "team_platform",
 		name: "Platform",
@@ -169,7 +201,12 @@ const teamRows: StandInTeam[] = [
 		name: "Finance",
 		source: "manual",
 		approvals: "any_member",
-		people: new Map([[ada.id, { role: "member", approver: false }]]),
+		people: new Map([
+			[kabir.id, { role: "admin", approver: true }],
+			[ada.id, { ...member }],
+			[priya.id, { ...member }],
+			[ash.id, { ...member }],
+		]),
 	},
 ];
 const teamOf = (t: StandInTeam): Team => {
@@ -212,6 +249,10 @@ const joined: Record<string, string | null> = {
 	[rohan.id]: "2026-06-18T09:00:00Z",
 	[raya.id]: "2026-09-01T09:00:00Z",
 	[kenji.id]: null,
+	[kabir.id]: "2026-04-14T09:00:00Z",
+	[ash.id]: "2026-05-04T09:00:00Z",
+	[meera.id]: "2026-10-12T09:00:00Z",
+	[nikhil.id]: "2026-08-03T09:00:00Z",
 };
 const members = (): Member[] =>
 	people
@@ -244,34 +285,112 @@ const invites: Invite[] = [
 ];
 const resends = new Map<string, number>();
 
-const yourAgent: Agent = {
-	id: "agt_ada",
-	name: "Atlas",
-	kind: "personal",
-	owner: ada,
-	enabled: true,
-};
-const supportBot: Agent = {
-	id: "agt_support",
-	name: "Support bot",
+const personal = (
+	id: string,
+	name: string,
+	owner: Person,
+	avatar: AvatarId,
+): Agent => ({ id, name, kind: "personal", owner, enabled: true, avatar });
+const yourAgent = personal("agt_ada", "Atlas", ada, "planet-pal");
+// Each teammate's own agent (dev sample data); Kenji hasn't signed in, so he has none yet.
+const tally = personal("agt_tally", "Tally", kabir, "moon-mech");
+const quill = personal("agt_quill", "Quill", priya, "moon-moth");
+const forge = personal("agt_forge", "Forge", ash, "rocket");
+const echo = personal("agt_echo", "Echo", meera, "nebula-ghost");
+const orbit = personal("agt_orbit", "Orbit", nikhil, "ufo-pal");
+const pilot = personal("agt_pilot", "Pilot", rohan, "star-kid");
+const juno = personal("agt_juno", "Juno", raya, "moon-fox");
+const teammateAgents = [tally, quill, forge, echo, orbit, pilot, juno];
+
+const bot = (
+	id: string,
+	name: string,
+	team: TeamRef,
+	description: string | null,
+	avatar: AvatarId | null = null,
+	state: "on" | "paused" | "off" = "on",
+): Agent => ({
+	id,
+	name,
 	kind: "team",
-	owner: { id: "team_support", name: "Support" },
-	enabled: true,
-};
-const opsBot: Agent = {
-	id: "agt_ops",
-	name: "Ops bot",
-	kind: "team",
-	owner: { id: "team_platform", name: "Platform" },
-	enabled: true,
-};
-const salesBot: Agent = {
-	id: "agt_sales",
-	name: "Sales bot",
-	kind: "team",
-	owner: { id: "team_finance", name: "Finance" },
-	enabled: true,
-};
+	owner: team,
+	enabled: state === "on",
+	paused: state === "paused",
+	description,
+	avatar,
+});
+const supportBot = bot(
+	"agt_support",
+	"Support bot",
+	{ id: "team_support", name: "Support" },
+	null,
+);
+const opsBot = bot(
+	"agt_ops",
+	"Ops bot",
+	platformRef,
+	"Watches the dashboards and posts incidents in #incidents.",
+);
+const salesBot = bot(
+	"agt_sales",
+	"Sales bot",
+	financeRef,
+	"Keeps the pipeline and the revenue sheet in step.",
+);
+// Growth's bots (dev sample data): what each does and when; triage was turned off outside the team.
+const standupBot = bot(
+	"agt_standup",
+	"Standup",
+	growthRef,
+	"Collects everyone's updates and posts one summary. Weekdays at 9:30.",
+	"comet-kid",
+);
+const releaseBot = bot(
+	"agt_release",
+	"Release notes",
+	growthRef,
+	"Writes the notes when a pull request merges. On every merge.",
+	"satellite",
+);
+const triageBot = bot(
+	"agt_triage",
+	"Support triage",
+	growthRef,
+	"Sorts new tickets and pings the owner. As tickets arrive.",
+	"star-octopus",
+	"off",
+);
+const scribeBot = bot(
+	"agt_scribe",
+	"Huddle scribe",
+	growthRef,
+	"Joins huddles and posts the notes. In every huddle.",
+	"night-lantern",
+);
+// Finance's own scribe, paused by its team until board prep starts again
+const financeScribe = bot(
+	"agt_scribe_finance",
+	"Huddle scribe",
+	financeRef,
+	"Joins the board prep huddles and files the notes in Drive.",
+	"night-lantern",
+	"paused",
+);
+// Team bots, kept for this page load (ORY-193): admins add, rename, pause and remove them.
+const teamBotRows: Agent[] = [
+	supportBot,
+	opsBot,
+	salesBot,
+	standupBot,
+	releaseBot,
+	triageBot,
+	scribeBot,
+	financeScribe,
+];
+/** Every agent in the org: Ada's, her teammates' and the teams' bots. */
+const allAgents = (): Agent[] => [yourAgent, ...teammateAgents, ...teamBotRows];
+const inTeam = (team: string | undefined, who: string) =>
+	teamRows.find((t) => t.id === team)?.people.has(who) ?? false;
 
 const me = (org: Org = northstar): Me => ({
 	person: ada,
@@ -280,10 +399,9 @@ const me = (org: Org = northstar): Me => ({
 	mfa_enabled: true,
 	is_admin: !isMember(),
 	role: isMember() ? "member" : "owner",
-	teams: [
-		{ id: "team_platform", name: "Platform" },
-		{ id: "team_finance", name: "Finance" },
-	],
+	teams: teamRows
+		.filter((t) => t.people.has(ada.id))
+		.map((t) => ({ id: t.id, name: t.name })),
 });
 
 /** Today at hh:mm local time, as RFC 3339. */
@@ -428,16 +546,39 @@ const handoffs = [
 	},
 ];
 
-const named = (p: Person) => ({ id: p.id, name: p.name });
+const named = (p: { id: string; name: string }) => ({ id: p.id, name: p.name });
 
 /** Questions from teammates' agents to Ada, and the one her agent asked (ask_member). */
 const requests: MemberRequest[] = [
+	// Growth and Finance (dev sample data): Kabir's Tally needs the Q3 actuals; Standup wants Ada's update
+	{
+		id: "req_actuals",
+		state: "waiting",
+		from: named(kabir),
+		to: named(ada),
+		agent: named(tally),
+		question:
+			"Do you have the Q3 actuals? The board deck needs them by Friday. If you share the revenue sheet read only, I'll copy the totals in myself.",
+		created_at: today(9, 59),
+		expires_at: inMinutes(60 * 30),
+	},
+	{
+		id: "req_standup",
+		state: "waiting",
+		from: named(priya),
+		to: named(ada),
+		agent: named(standupBot),
+		question:
+			"What are you on today? I post Growth's standup summary at 9:30 and yours is the last one missing.",
+		created_at: today(9, 20),
+		expires_at: inMinutes(60 * 6),
+	},
 	{
 		id: "req_deck",
 		state: "waiting",
 		from: named(priya),
 		to: named(ada),
-		agent: { id: "agt_priya", name: "Priya's agent" },
+		agent: named(quill),
 		question:
 			"Is the Q4 pricing deck final? A customer is asking for the enterprise tier numbers and I don't want to send an old version.",
 		created_at: minutesAgo(12),
@@ -458,7 +599,7 @@ const requests: MemberRequest[] = [
 		state: "working",
 		from: named(priya),
 		to: named(ada),
-		agent: { id: "agt_priya", name: "Priya's agent" },
+		agent: named(quill),
 		question: "What did Northwind agree to on the renewal?",
 		created_at: minutesAgo(40),
 		expires_at: inMinutes(60 * 22),
@@ -482,7 +623,7 @@ const requests: MemberRequest[] = [
 		state: "answered",
 		from: named(raya),
 		to: named(ada),
-		agent: { id: "agt_raya", name: "Raya's agent" },
+		agent: named(juno),
 		question: "Can you make the offsite planning call on Thursday at 4?",
 		created_at: minutesAgo(60 * 26),
 		expires_at: inMinutes(-60),
@@ -502,9 +643,75 @@ const requests: MemberRequest[] = [
 		created_at: minutesAgo(30),
 		expires_at: inMinutes(60 * 23),
 	},
+	// asked in the seeded chat cnv_ask_team, which began 25 minutes ago; both answered
+	{
+		id: "req_ask_kabir",
+		state: "answered",
+		from: named(ada),
+		to: named(kabir),
+		agent: named(yourAgent),
+		question: "Is the Q3 pricing page ready to go live?",
+		created_at: minutesAgo(24),
+		expires_at: inMinutes(60 * 23),
+		answer: {
+			text: "Yes, it's final. The enterprise tier went in this morning.",
+			audience: "asker",
+			by: kabir.id,
+		},
+	},
+	{
+		id: "req_ask_priya",
+		state: "answered",
+		from: named(ada),
+		to: named(priya),
+		agent: named(yourAgent),
+		question: "Is the launch post final, and when does it go out?",
+		created_at: minutesAgo(24),
+		expires_at: inMinutes(60 * 23),
+		answer: {
+			text: "Final. It goes out Thursday at 10, right after the release.",
+			audience: "asker",
+			by: priya.id,
+		},
+	},
 ];
 
 const approvals: Approval[] = [
+	// Growth (dev sample data): Release notes wants to post the v1.4 notes once Ash's checks passed
+	{
+		id: "apv_notes",
+		agent: releaseBot,
+		tool: "composio.slack.send_message",
+		args: {
+			channel: "#launch",
+			text: "v1.4 is out: faster sign-in, team rooms, and a fix for the gateway timeout.",
+		},
+		effect: "write",
+		requested_by: ash,
+		requested_at: minutesAgo(4),
+		expires_at: inMinutes(56),
+		state: "pending",
+		decided_by: null,
+		decided_at: null,
+		can_decide: true,
+		conversation: null,
+	},
+	// Finance: share the Q3 revenue sheet read only, so Tally can pull the totals
+	{
+		id: "apv_share",
+		agent: salesBot,
+		tool: "composio.googledrive.share_file",
+		args: { file: "Q3 revenue", with: "Tally", role: "reader" },
+		effect: "write",
+		requested_by: kabir,
+		requested_at: minutesAgo(18),
+		expires_at: inMinutes(42),
+		state: "pending",
+		decided_by: null,
+		decided_at: null,
+		can_decide: true,
+		conversation: null,
+	},
 	{
 		id: "apv_act",
 		agent: yourAgent,
@@ -569,6 +776,38 @@ const approvals: Approval[] = [
 		state: "pending",
 		decided_by: null,
 		decided_at: null,
+		can_decide: true,
+		conversation: null,
+	},
+	// Growth: Forge asks in #launch to ship v1.4 to staging once Ash's checks passed (ORY-237 sample)
+	{
+		id: "apv_ship",
+		agent: forge,
+		tool: "composio.github.create_release",
+		args: { repo: "northstar/app", tag: "v1.4.0", environment: "staging" },
+		effect: "write",
+		requested_by: ash,
+		requested_at: today(11, 2),
+		expires_at: inMinutes(60 * 3),
+		state: "pending",
+		decided_by: null,
+		decided_at: null,
+		can_decide: true,
+		conversation: null,
+	},
+	// Growth: Orbit's ask in #general to move the pipeline review, approved by Ada this morning
+	{
+		id: "apv_calendar",
+		agent: orbit,
+		tool: "composio.googlecalendar.update_event",
+		args: { event: "Pipeline review", to: "Thursday, same time", guests: 6 },
+		effect: "write",
+		requested_by: nikhil,
+		requested_at: today(9, 12),
+		expires_at: today(10, 12),
+		state: "approved",
+		decided_by: ada,
+		decided_at: today(9, 13),
 		can_decide: true,
 		conversation: null,
 	},
@@ -703,7 +942,19 @@ const inboxItems = (): InboxItem[] => {
 			grant: "grt_gmail",
 			link: "/?settings=tools",
 		}),
-	].sort((a, b) => b.created_at.localeCompare(a.created_at));
+	]
+		.map(withAgentTeam)
+		.sort((a, b) => b.created_at.localeCompare(a.created_at));
+};
+/** As the core fills them: a personal agent's owner, and a team bot's team. */
+const withAgentTeam = (i: InboxItem): InboxItem => {
+	const a = allAgents().find((x) => x.id === i.agent?.id);
+	const ref = a?.owner ? { id: a.owner.id, name: a.owner.name } : null;
+	return {
+		...i,
+		owner: i.owner ?? (a?.kind === "personal" ? ref : null),
+		team: i.team ?? (a?.kind === "team" ? ref : null),
+	};
 };
 
 const inboxTabs: InboxTab[] = ["needs_you", "fyi", "done"];
@@ -727,6 +978,120 @@ const daysAgo = (days: number, hh: number, mm: number) => {
 // Newest first, as the core sends them. An approved action is its ask and then its run, which the
 // feed folds into one row; the sample chat below claims the `apv_feed_read` pair.
 const activity: Activity[] = [
+	// A day of Growth and Finance (dev sample data): their bots and the teammates' own agents.
+	{
+		id: "act_g1",
+		at: minutesAgo(4),
+		agent: releaseBot,
+		member: ash,
+		tool: "composio.slack.send_message",
+		decision: "ask",
+		approval_id: "apv_notes",
+		outcome: "pending",
+	},
+	{
+		id: "act_g2",
+		at: minutesAgo(6),
+		agent: releaseBot,
+		member: ash,
+		tool: "composio.github.list_pull_requests",
+		decision: "run",
+		started_by: "trigger",
+	},
+	{
+		id: "act_g3",
+		at: minutesAgo(18),
+		agent: salesBot,
+		member: kabir,
+		tool: "composio.googledrive.share_file",
+		decision: "ask",
+		approval_id: "apv_share",
+		outcome: "pending",
+	},
+	{
+		id: "act_g4",
+		at: today(11, 2),
+		agent: forge,
+		member: ash,
+		tool: "composio.github.get_pull_request",
+		decision: "run",
+	},
+	{
+		id: "act_g5",
+		at: today(10, 48),
+		agent: echo,
+		member: meera,
+		tool: "composio.googledrive.create_file",
+		decision: "run",
+	},
+	{
+		id: "act_g6",
+		at: today(10, 30),
+		agent: orbit,
+		member: nikhil,
+		tool: "composio.notion.update_page",
+		decision: "run",
+	},
+	{
+		id: "act_g7",
+		at: today(10, 5),
+		agent: quill,
+		member: priya,
+		tool: "composio.notion.create_page",
+		decision: "run",
+	},
+	{
+		id: "act_g8",
+		at: today(9, 58),
+		agent: tally,
+		member: kabir,
+		tool: "composio.googledrive.download_file",
+		decision: "refuse",
+		reason: "The Q3 revenue sheet isn't shared with this agent",
+	},
+	{
+		id: "act_g9",
+		at: today(9, 30),
+		agent: standupBot,
+		member: priya,
+		tool: "composio.slack.send_message",
+		decision: "run",
+		started_by: "schedule",
+	},
+	{
+		id: "act_g10",
+		at: today(9, 1),
+		agent: standupBot,
+		member: priya,
+		tool: "composio.slack.fetch_conversation_history",
+		decision: "run",
+		started_by: "schedule",
+	},
+	{
+		id: "act_g11",
+		at: daysAgo(1, 15, 40),
+		agent: scribeBot,
+		member: priya,
+		tool: "composio.googledrive.create_file",
+		decision: "run",
+	},
+	{
+		id: "act_g12",
+		at: daysAgo(1, 11, 20),
+		agent: triageBot,
+		member: priya,
+		tool: "composio.linear.create_issue",
+		decision: "run",
+		started_by: "trigger",
+	},
+	{
+		id: "act_g13",
+		at: daysAgo(2, 16, 0),
+		agent: financeScribe,
+		member: kabir,
+		tool: "composio.googledrive.create_file",
+		decision: "run",
+	},
 	{
 		id: "act_15",
 		at: minutesAgo(12),
@@ -983,16 +1348,32 @@ function push(id: string, body: EventBody) {
 /** Pages the stand-in agent read, by id, as the core keeps them (core/src/documents.rs). */
 const documents = new Map<string, DocumentFull>();
 
-/** The refund page the stand-in agent reads, kept for the chat and shown as a card after its step. */
-function readRefundPage(conversation: string) {
+/** A page the stand-in agent read, kept for the chat and shown as a card after its step. */
+function readDocument(
+	conversation: string,
+	page: Pick<DocumentFull, "title" | "url" | "text"> & { id?: string },
+) {
 	const doc: DocumentFull = {
-		id: `doc_${Math.random().toString(36).slice(2, 10)}`,
+		id: page.id ?? `doc_${Math.random().toString(36).slice(2, 10)}`,
 		conversation,
+		title: page.title,
+		url: page.url,
+		source: "web",
+		call: `call_${(page.id ?? Math.random().toString(36)).slice(-6)}`,
+		created_at: new Date().toISOString(),
+		text: page.text,
+	};
+	documents.set(doc.id, doc);
+	const { text: _text, conversation: _c, created_at: _at, ...card } = doc;
+	push(conversation, { kind: "document", document: card });
+}
+
+/** The refund page the stand-in agent reads; `id` keeps a seeded chat's copy at one address. */
+function readRefundPage(conversation: string, id?: string) {
+	readDocument(conversation, {
+		id,
 		title: "Refund policy · Acme Help Center",
 		url: "https://help.acme.com/refunds",
-		source: "web",
-		call: `call_${Math.random().toString(36).slice(2, 8)}`,
-		created_at: new Date().toISOString(),
 		text: [
 			"Refund policy",
 			"",
@@ -1014,10 +1395,7 @@ function readRefundPage(conversation: string) {
 			"",
 			"Plans bought before 1 November follow the old 14-day rule.",
 		].join("\n"),
-	};
-	documents.set(doc.id, doc);
-	const { text: _text, conversation: _c, created_at: _at, ...card } = doc;
-	push(conversation, { kind: "document", document: card });
+	});
 }
 
 const setState = (id: string, state: Conversation["state"]) => {
@@ -1037,9 +1415,11 @@ function newConversation(
 	state: Conversation["state"],
 	from: Pick<Conversation, "channel" | "continued_from"> & {
 		title?: string;
+		/** A seeded chat's own id, so its address survives a reload; new ones get a random one. */
+		id?: string;
 	} = { channel: "web", continued_from: null },
 ): string {
-	const id = `cnv_${Math.random().toString(36).slice(2, 10)}`;
+	const id = from.id ?? `cnv_${Math.random().toString(36).slice(2, 10)}`;
 	const at = new Date().toISOString();
 	conversations.set(id, {
 		conversation: {
@@ -1227,7 +1607,11 @@ function resume(approval: Approval) {
 
 // An earlier conversation, so the list has something in it.
 {
-	const id = newConversation("Summarise the new refund policy page", "idle");
+	const id = newConversation("Summarise the new refund policy page", "idle", {
+		id: "cnv_refunds",
+		channel: "web",
+		continued_from: null,
+	});
 	// the browser ask belongs to this chat, so its Tools rail has a browser to open
 	const act = approvals.find((a) => a.id === "apv_act");
 	if (act) act.conversation = id;
@@ -1236,7 +1620,7 @@ function resume(approval: Approval) {
 		if (a.approval_id === "apv_feed_read") a.conversation = id;
 	push(id, { kind: "tool", name: "web.read_page", status: "requested" });
 	push(id, { kind: "tool", name: "web.read_page", status: "completed" });
-	readRefundPage(id);
+	readRefundPage(id, "doc_refunds");
 	// a second call in the same run, which takes the first one's line in the chat
 	push(id, { kind: "tool", name: "web.search", status: "requested" });
 	push(id, { kind: "tool", name: "web.search", status: "completed" });
@@ -1281,6 +1665,7 @@ function resume(approval: Approval) {
 // One from Slack, which the web can't reply to, and one that ended: both offer Continue here.
 {
 	const id = newConversation("Where are we on the Q3 launch?", "idle", {
+		id: "cnv_q3_launch",
 		channel: "slack",
 		continued_from: null,
 	});
@@ -1297,7 +1682,11 @@ function resume(approval: Approval) {
 	}
 }
 {
-	const id = newConversation("Draft the onboarding checklist", "idle");
+	const id = newConversation("Draft the onboarding checklist", "idle", {
+		id: "cnv_onboarding",
+		channel: "web",
+		continued_from: null,
+	});
 	push(id, {
 		kind: "message",
 		role: "assistant",
@@ -1311,6 +1700,310 @@ function resume(approval: Approval) {
 		c.conversation.updated_at = minutesAgo(26 * 60 - 5);
 	}
 }
+
+// ── Seeded chats (dev sample data) ──────────────────────────────────────────────────────────────
+// Each has its own id, so its address survives a reload. Together they show everything the chat
+// and the tools panel can: a browser, sources, documents, code, connected apps, teammates, an ask
+// for an OK, a failed step, a turn under way, a team bot and a scheduled run.
+
+/** One tool call as the core streams it: asked for, then where it got to. */
+const call = (
+	name: string,
+	status: ToolStatus = "completed",
+	session?: string,
+): EventBody[] => {
+	const on = session ? { session } : {};
+	const asked: EventBody = { kind: "tool", name, status: "requested", ...on };
+	return status === "requested"
+		? [asked]
+		: [asked, { kind: "tool", name, status, ...on }];
+};
+const says = (text: string): EventBody => ({
+	kind: "message",
+	role: "assistant",
+	text,
+});
+const finished: EventBody = { kind: "done" };
+
+type Seed = {
+	id: string;
+	/** The first message: what the person asked, or the schedule's prompt. */
+	ask: string;
+	title?: string;
+	state: Conversation["state"];
+	/** Minutes ago it started, and last moved. */
+	ago: [number, number];
+	/** Your own agent unless a team's bot. */
+	agent?: Agent;
+	started_by?: Conversation["started_by"];
+	/** What followed, in order; a function for a step that needs the chat's id (a page it read). */
+	events: (EventBody | ((id: string) => void))[];
+};
+
+function seed(s: Seed) {
+	const id = newConversation(s.ask, s.state, {
+		id: s.id,
+		title: s.title,
+		channel: "web",
+		continued_from: null,
+	});
+	for (const e of s.events) {
+		if (typeof e === "function") e(id);
+		else push(id, e);
+	}
+	const c = conversations.get(id);
+	if (!c) return;
+	const agent = s.agent ?? yourAgent;
+	c.conversation.agent = { id: agent.id, name: agent.name };
+	if (s.started_by) c.conversation.started_by = s.started_by;
+	c.conversation.created_at = minutesAgo(s.ago[0]);
+	c.conversation.updated_at = minutesAgo(s.ago[1]);
+}
+
+// Research: web search, a browser it read in (left open), two documents, sources and code.
+browsers.set("brs_vat", {
+	state: "open",
+	host: "taxation-customs.ec.europa.eu",
+	expires_at: inMinutes(18),
+});
+seed({
+	id: "cnv_vat_research",
+	ask: "Research how EU VAT applies to our SaaS invoices",
+	state: "idle",
+	ago: [240, 232],
+	events: [
+		...call("memory.recall"),
+		...call("web.search"),
+		...call("web.search"),
+		...call("web.session.open", "completed", "brs_vat"),
+		...call("web.session.read", "completed", "brs_vat"),
+		...call("web.read_page"),
+		(id) =>
+			readDocument(id, {
+				id: "doc_vat_notes",
+				title: "Explanatory notes on the VAT e-commerce rules (PDF)",
+				url: "https://taxation-customs.ec.europa.eu/document/vat-ecommerce-explanatory-notes.pdf",
+				text: [
+					"Explanatory notes on the VAT e-commerce rules",
+					"",
+					"1. Scope",
+					"These notes cover electronically supplied services, including software as a service, supplied to customers in the EU.",
+					"",
+					"2. Place of supply",
+					"For a business customer (B2B), the place of supply is where the customer is established. The customer accounts for the VAT under the reverse charge.",
+					"For a consumer (B2C), the place of supply is where the consumer lives. The supplier charges VAT at that country's rate.",
+					"",
+					"3. The One Stop Shop",
+					"A supplier may register in one Member State and declare the VAT due on B2C supplies to all other Member States in one quarterly return.",
+					"",
+					"4. Evidence of the customer's location",
+					"Two pieces of non-contradictory evidence are needed, such as the billing address and the IP address.",
+				].join("\n"),
+			}),
+		...call("web.read_page"),
+		(id) =>
+			readDocument(id, {
+				id: "doc_vat_oss",
+				title: "One Stop Shop · European Commission",
+				url: "https://vat-one-stop-shop.ec.europa.eu/index_en",
+				text: [
+					"One Stop Shop",
+					"",
+					"The One Stop Shop (OSS) lets businesses declare and pay the VAT due on cross-border sales to consumers in one place.",
+					"",
+					"Who can use it",
+					"Businesses established in the EU, and businesses outside the EU that supply services to EU consumers.",
+					"",
+					"Returns",
+					"Quarterly, by the end of the month after each quarter.",
+				].join("\n"),
+			}),
+		says(
+			[
+				"Short version: we charge VAT at the **customer's** rate when we sell to EU consumers, and none when we sell to EU businesses with a valid VAT number (the reverse charge).",
+				"## What applies to us",
+				"- **Businesses (B2B):** no VAT on the invoice, a VAT number on file, and the line *Reverse charge: VAT to be accounted for by the recipient*. Check each number in [VIES](https://ec.europa.eu/taxation_customs/vies/).\n- **Consumers (B2C):** VAT at the rate of the country they live in, from the first euro, declared every quarter through the [One Stop Shop](https://vat-one-stop-shop.ec.europa.eu/index_en).\n- **Evidence:** two pieces that agree on where the customer is, such as the billing address and the card's country.",
+				"| Customer | VAT on the invoice | Declared |\n| --- | --- | --- |\n| EU business, valid number | None (reverse charge) | Their return |\n| EU consumer | Their country's rate | OSS, quarterly |\n| Outside the EU | None | Not in the EU |",
+				"Sources: the Commission's [VAT e-commerce page](https://taxation-customs.ec.europa.eu/vat-e-commerce_en), [Stripe's EU guide](https://docs.stripe.com/tax/supported-countries/european-union) and [Your Europe](https://europa.eu/youreurope/business/taxation/vat/cross-border-vat/index_en.htm).",
+				"The rule as our billing code could apply it:",
+				'```ts vat.ts\n/** The VAT line on an EU invoice: the reverse charge for businesses, the customer\'s rate for consumers. */\nexport function vatFor(\n\tcustomer: { country: string; vatId: string | null },\n\trates: Record<string, number>,\n) {\n\tif (customer.vatId)\n\t\treturn { rate: 0, note: "Reverse charge: VAT to be accounted for by the recipient" };\n\treturn { rate: rates[customer.country] ?? 0, note: null };\n}\n```',
+			].join("\n\n"),
+		),
+		finished,
+	],
+});
+
+// Connected apps: what it did in Gmail, Drive, Slack, Linear and GitHub.
+seed({
+	id: "cnv_week_catchup",
+	ask: "Catch me up on this week across mail, Drive, Slack, Linear and GitHub",
+	title: "Catch me up on this week",
+	state: "idle",
+	ago: [60 * 20, 60 * 20 - 6],
+	events: [
+		...call("composio.gmail.fetch_emails"),
+		...call("composio.gmail.get_thread"),
+		...call("composio.googledrive.find_file"),
+		...call("composio.slack.list_channels"),
+		...call("composio.slack.fetch_conversation_history"),
+		...call("composio.slack.fetch_conversation_history"),
+		...call("composio.linear.list_issues"),
+		...call("composio.github.list_pull_requests"),
+		...call("composio.github.get_pull_request"),
+		says(
+			[
+				"Here's your week, numbers first:",
+				"- **Mail:** 14 new threads, 2 waiting on you: Northwind's renewal terms and Acme's invoice question.\n- **Drive:** the board deck changed 6 times; Kabir edited the revenue slides last.\n- **Slack:** #launch settled the v1.4 date (Thursday); #incidents had one gateway alert, fixed in 18 minutes.\n- **Linear:** 9 issues closed in the v1 launch project, 3 still open, 1 of them yours.\n- **GitHub:** 7 pull requests merged; #412 (team rooms) is waiting on your review.",
+				"Want me to draft replies to the two threads?",
+			].join("\n\n"),
+		),
+		finished,
+	],
+});
+
+// Teammates: it asked Kabir and Priya (requests req_ask_kabir and req_ask_priya), who answered.
+seed({
+	id: "cnv_ask_team",
+	ask: "Check with Kabir and Priya whether the pricing page and the launch post are ready",
+	title: "Are the pricing page and launch post ready?",
+	state: "idle",
+	ago: [25, 19],
+	events: [
+		...call("directory.resolve"),
+		...call("directory.resolve"),
+		...call("ask_member"),
+		...call("ask_member"),
+		...call("pending.get"),
+		says(
+			"Both are ready:\n\n- **Kabir:** the pricing page is final; the enterprise tier went in this morning.\n- **Priya:** the launch post is final and goes out Thursday at 10, right after the release.",
+		),
+		finished,
+	],
+});
+
+// Waiting for your OK: the upgrade form, held on approval apv_cnv_upgrade (in /v1/approvals).
+{
+	const approval: Approval = {
+		id: "apv_cnv_upgrade",
+		agent: yourAgent,
+		tool: "web.submit_form",
+		args: {
+			url: "https://help.acme.com/upgrade",
+			company: "Northstar",
+			plan: "Team, billed yearly",
+			seats: 25,
+		},
+		effect: "external",
+		requested_by: ada,
+		requested_at: minutesAgo(7),
+		expires_at: inMinutes(53),
+		state: "pending",
+		conversation: "cnv_upgrade",
+		decided_by: null,
+		decided_at: null,
+		can_decide: true,
+	};
+	approvals.unshift(approval);
+	seed({
+		id: "cnv_upgrade",
+		ask: "Fill in Acme's upgrade form for 25 Team seats",
+		state: "waiting",
+		ago: [8, 7],
+		events: [
+			...call("web.search"),
+			...call("web.read_page"),
+			says(
+				"The Team plan is $12 per seat a month, billed yearly, so 25 seats come to $3,600 a year.\n\nI've filled in the upgrade form. Sending it changes Northstar's plan, so it needs your OK.",
+			),
+			...call("web.submit_form", "requested"),
+			{ kind: "approval_wait", approval },
+		],
+	});
+}
+
+// A failed step: the supplier portal stopped answering, and the turn ended with an error.
+browsers.set("brs_invoice", {
+	state: "closed",
+	host: "suppliers.northwind.com",
+	expires_at: minutesAgo(60 * 5),
+});
+seed({
+	id: "cnv_invoice_failed",
+	ask: "Download last month's invoice from the Northwind supplier portal",
+	state: "idle",
+	ago: [60 * 6, 60 * 6 - 3],
+	events: [
+		...call("web.session.open", "completed", "brs_invoice"),
+		...call("web.session.read", "completed", "brs_invoice"),
+		...call("web.session.act", "failed", "brs_invoice"),
+		{
+			kind: "error",
+			code: "tool_failed",
+			message:
+				"The supplier portal stopped answering on the invoices page, so I stopped before downloading anything.",
+		},
+	],
+});
+
+// Working: steps under way, so the chat's head reads Working (and #board-deck shows its card).
+seed({
+	id: "cnv_board_deck",
+	ask: "Fill in the product and hiring slides of the board deck",
+	state: "working",
+	ago: [4, 0],
+	events: [
+		...call("memory.recall"),
+		...call("composio.googledrive.find_file"),
+		...call("composio.googledrive.download_file"),
+		says(
+			"The product slide is in: 3 launches this quarter and 41% more weekly users. Now on hiring, from Priya's plan.",
+		),
+		...call("composio.googledrive.download_file", "running"),
+		...call("web.search", "requested"),
+	],
+});
+
+// A team bot's chat: Release notes drafting from GitHub and Linear.
+seed({
+	id: "cnv_release_notes",
+	ask: "Draft the v1.4 release notes from the merged pull requests",
+	state: "idle",
+	ago: [200, 196],
+	agent: releaseBot,
+	events: [
+		...call("composio.github.list_pull_requests"),
+		...call("composio.github.get_pull_request"),
+		...call("composio.github.get_pull_request"),
+		...call("composio.github.get_pull_request"),
+		...call("composio.linear.list_issues"),
+		says(
+			[
+				"## v1.4",
+				"- **Faster sign-in:** the code arrives in one email, and links work across devices ([#398](https://github.com/northstar/app/pull/398)).\n- **Team rooms:** a room per team, with the team's agents in it ([#412](https://github.com/northstar/app/pull/412)).\n- **Fixed:** the gateway no longer times out after a deploy ([#405](https://github.com/northstar/app/pull/405)).",
+				"I'll post these in #launch once someone approves.",
+			].join("\n\n"),
+		),
+		finished,
+	],
+});
+
+// Started by a schedule: the morning support digest (sch_digest), read in the support desk's browser.
+seed({
+	id: "cnv_support_digest",
+	ask: "Sum up new tickets on help.acme.com since yesterday.",
+	title: "Morning support digest",
+	state: "idle",
+	ago: [60 * 5, 60 * 5 - 2],
+	started_by: "schedule",
+	events: [
+		...call("web.session.open", "completed", "brs_desk"),
+		...call("web.session.read", "completed", "brs_desk"),
+		says(
+			"6 new tickets since yesterday, none urgent:\n\n- 3 about refunds under the new 30-day rule\n- 2 sign-in emails that went to spam\n- 1 feature request for CSV export\n\nThe queue is at https://help.acme.com/tickets.",
+		),
+		finished,
+	],
+});
 
 /**
  * Stands in for the browser's EventSource on a conversation: replays the log from the start, as
@@ -1398,6 +2091,97 @@ const grants: Grant[] = [
 		granted_by: ada,
 		reason: null,
 	},
+	// Growth and Finance (dev sample data): what their bots and agents may do
+	{
+		id: "grt_growth_slack",
+		principal: { kind: "team", id: "team_growth" },
+		tool: "composio.slack",
+		standing: false,
+		expires_at: daysFromNow(60),
+		state: "active",
+		granted_by: ada,
+		reason: "Team updates in #launch",
+	},
+	{
+		id: "grt_standup_post",
+		principal: { kind: "agent", id: "agt_standup" },
+		tool: "composio.slack.send_message",
+		standing: true,
+		expires_at: daysFromNow(30),
+		state: "active",
+		granted_by: priya,
+		reason: "Posts the morning summary",
+	},
+	{
+		id: "grt_release_prs",
+		principal: { kind: "agent", id: "agt_release" },
+		tool: "composio.github.list_pull_requests",
+		standing: true,
+		expires_at: daysFromNow(45),
+		state: "active",
+		granted_by: priya,
+		reason: null,
+	},
+	{
+		id: "grt_release_post",
+		principal: { kind: "agent", id: "agt_release" },
+		tool: "composio.slack.send_message",
+		standing: false,
+		expires_at: daysFromNow(45),
+		state: "active",
+		granted_by: priya,
+		reason: "Release notes, reviewed before they go out",
+	},
+	{
+		id: "grt_triage_issues",
+		principal: { kind: "agent", id: "agt_triage" },
+		tool: "composio.linear.create_issue",
+		standing: true,
+		expires_at: daysFromNow(-5),
+		state: "expired",
+		granted_by: priya,
+		reason: null,
+	},
+	{
+		id: "grt_scribe_notes",
+		principal: { kind: "agent", id: "agt_scribe" },
+		tool: "composio.googledrive.create_file",
+		standing: true,
+		expires_at: daysFromNow(20),
+		state: "active",
+		granted_by: priya,
+		reason: "Huddle notes",
+	},
+	{
+		id: "grt_tally_drive",
+		principal: { kind: "agent", id: "agt_tally" },
+		tool: "composio.googledrive.find_file",
+		standing: false,
+		expires_at: daysFromNow(7),
+		state: "active",
+		granted_by: ada,
+		reason: "Q3 actuals for the board deck",
+	},
+	{
+		id: "grt_finance_drive",
+		principal: { kind: "team", id: "team_finance" },
+		tool: "composio.googledrive",
+		standing: false,
+		expires_at: daysFromNow(30),
+		state: "active",
+		granted_by: ada,
+		reason: "Board deck folder",
+	},
+	{
+		id: "grt_sales_share",
+		principal: { kind: "agent", id: "agt_sales" },
+		tool: "composio.googledrive.share_file",
+		standing: false,
+		expires_at: daysFromNow(14),
+		state: "active",
+		granted_by: kabir,
+		reason: null,
+	},
 ];
 // The core's grantable tools, as in grants.ts's catalog ("Use a browser" is the five session tools).
 const catalog = [
@@ -1412,8 +2196,7 @@ const catalog = [
 const principalExists = (kind: unknown, id: unknown) =>
 	(kind === "member" && people.some((p) => p.id === id)) ||
 	(kind === "team" && teamRows.some((t) => t.id === id)) ||
-	(kind === "agent" &&
-		[yourAgent, supportBot, opsBot, salesBot].some((a) => a.id === id));
+	(kind === "agent" && allAgents().some((a) => a.id === id));
 // The directory (core/src/directory): people, teams and enabled agents, with names, roles, teams and
 // owners only, never an email.
 const directoryNodes = (): DirectoryNode[] => [
@@ -1431,7 +2214,7 @@ const directoryNodes = (): DirectoryNode[] => [
 	...teamRows.map(
 		(t): DirectoryNode => ({ kind: "team", id: t.id, name: t.name }),
 	),
-	...[yourAgent, supportBot, opsBot, salesBot]
+	...allAgents()
 		.filter((a) => a.enabled)
 		.map(
 			(a): DirectoryNode => ({
@@ -1503,7 +2286,8 @@ const appCatalogue: StandInApp[] = [
 	actions: Number(actions),
 	connectable: true,
 }));
-const gmailActions: [string, ToolAction["column"]][] = [
+type ActionRow = [string, ToolAction["column"]];
+const gmailActions: ActionRow[] = [
 	["fetch_emails", "read"],
 	["get_thread", "read"],
 	["list_labels", "read"],
@@ -1520,16 +2304,54 @@ const gmailActions: [string, ToolAction["column"]][] = [
 ];
 const words = (s: string) =>
 	s.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase());
+// The actions the team sample's grants and activity name; other apps get a generic five.
+const appActions: Record<string, ActionRow[]> = {
+	gmail: gmailActions,
+	slack: [
+		["list_channels", "read"],
+		["fetch_conversation_history", "read"],
+		["send_message", "write"],
+		["add_reaction", "write"],
+		["delete_message", "destructive"],
+	],
+	github: [
+		["list_pull_requests", "read"],
+		["get_pull_request", "read"],
+		["create_issue", "write"],
+		["create_release", "write"],
+		["delete_branch", "destructive"],
+	],
+	linear: [
+		["list_issues", "read"],
+		["get_issue", "read"],
+		["create_issue", "write"],
+		["update_issue", "write"],
+		["delete_issue", "destructive"],
+	],
+	googledrive: [
+		["find_file", "read"],
+		["download_file", "read"],
+		["create_file", "write"],
+		["share_file", "write"],
+		["delete_file", "destructive"],
+	],
+	notion: [
+		["search", "read"],
+		["get_page", "read"],
+		["create_page", "write"],
+		["update_page", "write"],
+		["archive_page", "destructive"],
+	],
+};
 const actionsOf = (slug: string): ToolAction[] =>
-	(slug === "gmail"
-		? gmailActions
-		: ([
-				["list_items", "read"],
-				["get_item", "read"],
-				["create_item", "write"],
-				["update_item", "write"],
-				["delete_item", "destructive"],
-			] as [string, ToolAction["column"]][])
+	(
+		appActions[slug] ?? [
+			["list_items", "read"],
+			["get_item", "read"],
+			["create_item", "write"],
+			["update_item", "write"],
+			["delete_item", "destructive"],
+		]
 	).map(([a, column]) => ({
 		id: `composio.${slug}.${a}`,
 		name: words(a),
@@ -1549,6 +2371,10 @@ const appModes = new Map<string, ToolAppMode>([
 	["gmail", "member"],
 	["googlecalendar", "member"],
 	["github", "org"],
+	["slack", "org"],
+	["linear", "org"],
+	["notion", "org"],
+	["googledrive", "member"],
 ]);
 // Gmail's ticks are hand-picked, so it shows as Custom; the others ask.
 const appAccess = new Map<string, ToolAppAccess>([
@@ -1587,6 +2413,34 @@ const appConnections: StandInConnection[] = [
 		owner: null,
 		active: true,
 		since: daysFromNow(-40),
+	},
+	{
+		id: "con_slack_org",
+		app: "slack",
+		owner: null,
+		active: true,
+		since: daysFromNow(-60),
+	},
+	{
+		id: "con_linear_org",
+		app: "linear",
+		owner: null,
+		active: true,
+		since: daysFromNow(-35),
+	},
+	{
+		id: "con_notion_org",
+		app: "notion",
+		owner: null,
+		active: true,
+		since: daysFromNow(-12),
+	},
+	{
+		id: "con_drive_ada",
+		app: "googledrive",
+		owner: "mem_ada",
+		active: true,
+		since: daysFromNow(-25),
 	},
 ];
 // The stand-in viewer is always Ada; signing in "as a member" only takes away admin.
@@ -2473,9 +3327,8 @@ const routes: [Method, RegExp, Handler][] = [
 			if (!signedIn()) return signedOut();
 			// `?team=`: the team's bots only, as the core scopes it (no shared chats here).
 			const team = new URLSearchParams(m[1] ?? "").get("team");
-			const items = team
-				? activity.filter((a) => a.agent.owner?.id === team)
-				: activity;
+			const all = [...activity].sort((a, b) => b.at.localeCompare(a.at));
+			const items = team ? all.filter((a) => a.agent.owner?.id === team) : all;
 			return json(200, { items, next: null });
 		},
 	],
@@ -2487,9 +3340,16 @@ const routes: [Method, RegExp, Handler][] = [
 			const query = directoryQuery(m[1], "q");
 			if (!query)
 				return fail(400, "invalid_input", "Please check what you entered.");
+			// ponytail: an agents-only search also matches a personal agent's owner, so the sidebar's
+			// teammate lookup (`teammateAgent`) finds Tally from "Kabir Rao"; the core matches names only.
+			const byOwner = (n: DirectoryNode) =>
+				query.kind === "agent" &&
+				n.agent_kind === "personal" &&
+				n.owner !== undefined &&
+				directoryMatch(n.owner.name, query.q);
 			const items = directoryNodes()
 				.filter((n) => !query.kind || n.kind === query.kind)
-				.filter((n) => directoryMatch(n.name, query.q))
+				.filter((n) => directoryMatch(n.name, query.q) || byOwner(n))
 				.slice(0, 20);
 			return json(200, { items });
 		},
@@ -2525,10 +3385,15 @@ const routes: [Method, RegExp, Handler][] = [
 	[
 		"GET",
 		/^\/v1\/agents$/,
-		// as the core: Ada's own agent and the bots of her teams (Platform, Finance), not Support's
+		// as the core: Ada's own agent and the bots of her teams, off ones too, not Support's
 		() =>
 			signedIn()
-				? json(200, { items: [yourAgent, opsBot, salesBot] })
+				? json(200, {
+						items: [
+							yourAgent,
+							...teamBotRows.filter((b) => inTeam(b.owner?.id, ada.id)),
+						],
+					})
 				: signedOut(),
 	],
 	[
@@ -2536,19 +3401,33 @@ const routes: [Method, RegExp, Handler][] = [
 		/^\/v1\/agents\/([^/]+)$/,
 		(m, b) => {
 			if (!signedIn()) return signedOut();
-			const a = [yourAgent, supportBot, opsBot, salesBot].find(
+			const a = [yourAgent, ...teamBotRows].find(
 				(x) => x.id === decodeURIComponent(m[1]),
 			);
 			if (!a) return fail(404, "not_found", "Not found.");
 			// as the core does: the owner renames their own; owners and admins rename any
 			if (a !== yourAgent && isMember()) return forbidden();
+			const bad = () =>
+				fail(400, "invalid_input", "Please check what you entered.");
+			if (b.name === undefined && b.avatar === undefined) return bad();
+			if (b.avatar !== undefined) {
+				if (
+					typeof b.avatar !== "string" ||
+					!(AVATARS as readonly string[]).includes(b.avatar)
+				)
+					return bad();
+				if (b.name === undefined) {
+					a.avatar = b.avatar;
+					return json(200, a);
+				}
+			}
 			const name =
 				typeof b.name === "string"
 					? b.name.split(/\s+/).filter(Boolean).join(" ")
 					: "";
-			if (!name || [...name].length > 40)
-				return fail(400, "invalid_input", "Please check what you entered.");
+			if (!name || [...name].length > 40) return bad();
 			a.name = name;
+			if (typeof b.avatar === "string") a.avatar = b.avatar;
 			return json(200, a);
 		},
 	],
@@ -3274,9 +4153,8 @@ export async function standIn(
 	return fail(404, "not_found", "Not found.");
 }
 
-// ── Team bots (ORY-193), kept for this page load ────────────────────────────────────────────────
+// ── Team bots (ORY-193) ─────────────────────────────────────────────────────────────────────────
 
-const teamBotRows: Agent[] = [supportBot, opsBot, salesBot];
 const botsOf = (team: string) =>
 	teamBotRows.filter((b) => b.owner?.id === team);
 
@@ -3296,3 +4174,514 @@ function usableBot(id: string): Agent | Response {
 	if (!bot.enabled) return fail(403, "agent_paused", "This agent is paused.");
 	return bot;
 }
+
+// ── Rooms and direct messages (ORY-236), kept for this page load ───────────────────────────────
+
+type StandInThread = { messages: Message[]; read: number };
+const said = (
+	author: { id: string; name: string },
+	kind: MessageAuthor["kind"],
+	text: string,
+	at: string,
+): Omit<Message, "id"> => ({
+	author: { kind, id: author.id, name: author.name },
+	text,
+	created_at: at,
+});
+// a thread with its messages numbered, and the first `unread` from the end not read yet
+const thread = (
+	key: string,
+	lines: Omit<Message, "id">[],
+	unread = 0,
+): StandInThread => ({
+	messages: lines.map((m, i) => ({ ...m, id: `msg_${key}_${i + 1}` })),
+	read: lines.length - unread,
+});
+type StandInRoom = Omit<Room, "unread" | "last_message_at"> & StandInThread;
+// A person's line, and an agent's or bot's, for the sample threads below.
+const by = (p: Person, text: string, at: string) => said(p, "member", text, at);
+/** An agent's line; `more` adds the fields proposed for ORY-237: its chat, its work and its ask. */
+const bySelf = (
+	a: Agent,
+	text: string,
+	at: string,
+	more: Pick<Message, "conversation" | "work" | "ask"> = {},
+) => ({ ...said(a, "agent", text, at), ...more });
+const work = (
+	title: string,
+	done: number,
+	total: number,
+	now: string | null = null,
+): { work: MessageWork } => ({ work: { title, done, total, now } });
+const asks = (
+	approval: string,
+	title: string,
+	detail: string | null,
+	answered: MessageAsk["answered"] = null,
+): { ask: MessageAsk } => ({ ask: { approval, title, detail, answered } });
+// Dev sample data: a day in each room of Growth, Platform and Finance, plus one org-wide room.
+const roomRows: StandInRoom[] = [
+	{
+		id: "room_launch",
+		name: "launch",
+		team: growthRef,
+		created_at: "2026-11-02T09:00:00Z",
+		...thread(
+			"launch",
+			[
+				bySelf(
+					standupBot,
+					"Morning, Growth. Ash is on release checks, Priya is finishing the launch post, Kabir is on pricing.",
+					today(9, 30),
+				),
+				by(
+					priya,
+					"Launch post is in Drive. @Echo can you make the hero image match the ring cards?",
+					today(10, 12),
+				),
+				bySelf(
+					echo,
+					"On it. Three options by noon, in the same dark style.",
+					today(10, 13),
+				),
+				by(
+					ash,
+					"Kicking off the checks for v1.4 now. @Forge run the full suite.",
+					today(10, 41),
+				),
+				bySelf(
+					forge,
+					"Running the release checks.",
+					today(10, 41),
+					work("v1.4 release checks", 3, 5, "Live tests against staging"),
+				),
+				bySelf(
+					forge,
+					"Everything passed except a flaky gateway test, which passed on retry.",
+					today(11, 2),
+					asks(
+						"apv_ship",
+						"Ship v1.4 to staging?",
+						"All 5 checks passed. It tags v1.4.0 and deploys it to staging.",
+					),
+				),
+				bySelf(
+					releaseBot,
+					"The v1.4 notes are drafted. I'll post them here once someone approves.",
+					today(11, 6),
+				),
+			],
+			3,
+		),
+	},
+	{
+		id: "room_general",
+		name: "general",
+		team: growthRef,
+		created_at: "2026-10-01T09:00:00Z",
+		...thread("general", [
+			by(
+				kabir,
+				"Reminder: the office is closed on Friday.",
+				minutesAgo(60 * 26),
+			),
+			by(ada, "Thanks, Kabir.", minutesAgo(60 * 25)),
+			by(nikhil, "Pipeline review moved to Thursday, same time.", today(9, 12)),
+			bySelf(
+				orbit,
+				"Moved it on everyone's calendar and updated the pipeline page in Notion.",
+				today(9, 13),
+				asks(
+					"apv_calendar",
+					"Move the pipeline review to Thursday?",
+					"It moves the invite for 6 people.",
+					"approved",
+				),
+			),
+		]),
+	},
+	{
+		id: "room_design",
+		name: "design-review",
+		team: growthRef,
+		created_at: "2026-10-20T09:00:00Z",
+		...thread(
+			"design",
+			[
+				by(
+					meera,
+					"Three hero options for the launch are in Drive.",
+					today(10, 48),
+				),
+				bySelf(
+					echo,
+					"All three use the ring cards' dark style; option 2 keeps the product shot.",
+					today(10, 48),
+				),
+				by(priya, "Option 2 for me.", today(10, 55)),
+			],
+			1,
+		),
+	},
+	{
+		id: "room_incidents",
+		name: "incidents",
+		team: platformRef,
+		created_at: "2026-09-15T09:00:00Z",
+		...thread(
+			"incidents",
+			[
+				bySelf(
+					opsBot,
+					"Gateway p95 went over 400ms at 8:24. Looking into it.",
+					today(8, 30),
+				),
+				by(
+					rohan,
+					"Seen it. It's the cache warmup after the deploy.",
+					today(8, 41),
+				),
+				bySelf(
+					pilot,
+					"Warming the cache one region at a time now. p95 is back under 200ms.",
+					today(8, 42),
+					work("Cache warmup", 4, 4),
+				),
+				by(kenji, "Thanks, both.", today(9, 5)),
+			],
+			1,
+		),
+	},
+	{
+		id: "room_q4",
+		name: "q4-close",
+		team: financeRef,
+		created_at: "2026-11-15T09:00:00Z",
+		...thread(
+			"q4",
+			[
+				bySelf(salesBot, "Q4 pipeline is up 12% on last week.", today(9, 5)),
+				by(ada, "Good. Can we have the actuals by Friday?", today(9, 40)),
+				bySelf(
+					salesBot,
+					"Pulling them from the revenue sheet now.",
+					today(9, 41),
+				),
+				by(
+					kabir,
+					"The revenue sheet isn't shared with Tally yet, so the totals are on hold.",
+					today(9, 58),
+				),
+				bySelf(
+					tally,
+					"I asked Ada for read-only access. I'll fill the totals in as soon as it's shared.",
+					today(9, 59),
+				),
+			],
+			2,
+		),
+	},
+	{
+		id: "room_board",
+		name: "board-deck",
+		team: financeRef,
+		created_at: "2026-11-18T09:00:00Z",
+		...thread("board", [
+			by(kabir, "Board deck draft is in Drive: 12 slides.", today(9, 40)),
+			bySelf(
+				yourAgent,
+				"I'm on the product and hiring slides. Revenue waits on the Q3 actuals.",
+				today(9, 45),
+				{
+					conversation: "cnv_board_deck",
+					...work(
+						"Product and hiring slides",
+						2,
+						4,
+						"Hiring slide, from Priya's plan",
+					),
+				},
+			),
+			by(
+				priya,
+				"Hiring plan numbers are in; Quill put them on slide 9.",
+				today(10, 20),
+			),
+		]),
+	},
+	{
+		id: "room_support",
+		name: "escalations",
+		team: { id: "team_support", name: "Support" },
+		created_at: "2026-11-18T09:00:00Z",
+		...thread("support", []),
+	},
+	{
+		id: "room_announcements",
+		name: "announcements",
+		team: null,
+		created_at: "2026-03-02T09:00:00Z",
+		...thread("announcements", [
+			by(
+				priya,
+				"Welcome Meera, who joins Growth to lead design for the launch.",
+				daysAgo(2, 10, 0),
+			),
+			by(meera, "Thanks all, happy to be here.", daysAgo(2, 10, 14)),
+		]),
+	},
+];
+type StandInDm = { id: string; with: Person } & StandInThread;
+const dmRows: StandInDm[] = [
+	{
+		id: "dm_kabir",
+		with: kabir,
+		...thread(
+			"kabir",
+			[
+				by(
+					kabir,
+					"Hey, do you have the Q3 actuals? Board deck needs them by Friday.",
+					today(9, 58),
+				),
+				bySelf(
+					tally,
+					"I can pull them myself if you share the revenue sheet.",
+					today(9, 59),
+					asks(
+						"apv_share",
+						"Share the Q3 revenue sheet?",
+						"Read only, with Tally, so it can copy the totals into the board deck.",
+					),
+				),
+			],
+			2,
+		),
+	},
+	{
+		id: "dm_priya",
+		with: priya,
+		...thread("priya", [
+			by(
+				priya,
+				"Could you look over the hiring plan before Thursday?",
+				minutesAgo(60 * 22),
+			),
+			by(ada, "Yes, first thing tomorrow.", minutesAgo(60 * 21)),
+		]),
+	},
+	{
+		id: "dm_ash",
+		with: ash,
+		...thread("ash", [
+			by(
+				ash,
+				"Checks are running on v1.4. I'll ping you when it's ready to ship.",
+				today(10, 43),
+			),
+		]),
+	},
+	{
+		id: "dm_meera",
+		with: meera,
+		...thread("meera", [
+			by(ada, "Love the ring cards.", minutesAgo(60 * 28)),
+			by(meera, "Thank you! Hero images next.", minutesAgo(60 * 27)),
+		]),
+	},
+	{
+		id: "dm_rohan",
+		with: rohan,
+		...thread(
+			"rohan",
+			[
+				by(
+					rohan,
+					"Gateway is fine again. Pilot warmed the cache one region at a time.",
+					today(8, 45),
+				),
+			],
+			1,
+		),
+	},
+	{
+		id: "dm_kenji",
+		with: kenji,
+		...thread("kenji", [
+			said(ada, "member", "Welcome to Platform, Kenji.", minutesAgo(60 * 50)),
+			said(kenji, "member", "Thanks! Glad to be here.", minutesAgo(60 * 49)),
+		]),
+	},
+];
+
+const lastAt = (t: StandInThread) => t.messages.at(-1)?.created_at ?? null;
+const unreadOf = (t: StandInThread) => t.messages.length - t.read;
+// Ada sees the rooms of her teams and the org-wide ones, as the core does
+const roomVisible = (r: StandInRoom) =>
+	r.team === null ||
+	(teamRows.find((t) => t.id === r.team?.id)?.people.has(ada.id) ?? false);
+const roomView = (r: StandInRoom): Room => {
+	const { messages: _, read: __, ...room } = r;
+	return { ...room, unread: unreadOf(r), last_message_at: lastAt(r) };
+};
+const dmView = (d: StandInDm): Dm => ({
+	id: d.id,
+	with: { id: d.with.id, name: d.with.name, email: d.with.email ?? undefined },
+	unread: unreadOf(d),
+	last_message_at: lastAt(d),
+});
+const findRoom = (raw: string) =>
+	roomRows.find((r) => r.id === decodeURIComponent(raw) && roomVisible(r));
+const findDm = (raw: string) =>
+	dmRows.find((d) => d.id === decodeURIComponent(raw));
+
+/** The newest `limit` messages before the cursor (an index), oldest first, as the core pages. */
+function messagePage(t: StandInThread, raw: string | undefined): Response {
+	const q = new URLSearchParams(raw ?? "");
+	const limit = Math.min(Math.max(Number(q.get("limit") ?? 50) || 50, 1), 100);
+	const end = q.has("cursor") ? Number(q.get("cursor")) : t.messages.length;
+	if (!Number.isInteger(end) || end < 0 || end > t.messages.length)
+		return fail(400, "invalid_input", "Please check what you entered.");
+	const start = Math.max(0, end - limit);
+	return json(200, {
+		items: t.messages.slice(start, end),
+		next_cursor: start > 0 ? String(start) : null,
+	});
+}
+
+/** Ada's message, or the core's refusal of an empty or over-long one. */
+function post(t: StandInThread, key: string, raw: unknown): Response {
+	const text = typeof raw === "string" ? raw.trim() : "";
+	if (!text || [...text].length > 4000)
+		return fail(400, "invalid_input", "Write a message first.");
+	const m: Message = {
+		id: `msg_${key}_${t.messages.length + 1}`,
+		author: { kind: "member", id: ada.id, name: ada.name },
+		text,
+		created_at: new Date().toISOString(),
+	};
+	t.messages.push(m);
+	// your own message leaves the thread read
+	t.read = t.messages.length;
+	return json(201, m);
+}
+
+const notFound = () => fail(404, "not_found", "Not found.");
+
+routes.push(
+	[
+		"GET",
+		/^\/v1\/rooms$/,
+		() =>
+			signedIn()
+				? json(200, { items: roomRows.filter(roomVisible).map(roomView) })
+				: signedOut(),
+	],
+	[
+		"POST",
+		/^\/v1\/rooms$/,
+		(_, b) => {
+			if (!signedIn()) return signedOut();
+			const name = botText(b.name, 80);
+			if (!name) return fail(400, "invalid_input", "Name the room.");
+			const team =
+				b.team === undefined
+					? null
+					: teamRows.find((t) => t.id === b.team && t.people.has(ada.id));
+			if (team === undefined) return forbidden();
+			const room: StandInRoom = {
+				id: `room_${roomRows.length + 1}`,
+				name,
+				team: team ? { id: team.id, name: team.name } : null,
+				created_at: new Date().toISOString(),
+				messages: [],
+				read: 0,
+			};
+			roomRows.push(room);
+			return json(201, roomView(room));
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/rooms\/([^/?]+)\/messages(?:\?(.*))?$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const room = findRoom(m[1]);
+			return room ? messagePage(room, m[2]) : notFound();
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/rooms\/([^/?]+)\/messages$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			const room = findRoom(m[1]);
+			return room ? post(room, room.id, b.text) : notFound();
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/rooms\/([^/?]+)\/read$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const room = findRoom(m[1]);
+			if (!room) return notFound();
+			room.read = room.messages.length;
+			return json(204);
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/dms$/,
+		() => (signedIn() ? json(200, { items: dmRows.map(dmView) }) : signedOut()),
+	],
+	[
+		"POST",
+		/^\/v1\/dms$/,
+		(_, b) => {
+			if (!signedIn()) return signedOut();
+			const known = dmRows.find((d) => d.with.id === b.member);
+			if (known) return json(200, dmView(known));
+			const mate = members().find((p) => p.id === b.member);
+			if (!mate || mate.id === ada.id)
+				return fail(400, "invalid_input", "Pick a teammate.");
+			const dm: StandInDm = {
+				id: `dm_${mate.id.replace(/^mem_/, "")}`,
+				with: mate,
+				messages: [],
+				read: 0,
+			};
+			dmRows.push(dm);
+			return json(201, dmView(dm));
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/dms\/([^/?]+)\/messages(?:\?(.*))?$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const dm = findDm(m[1]);
+			return dm ? messagePage(dm, m[2]) : notFound();
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/dms\/([^/?]+)\/messages$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			const dm = findDm(m[1]);
+			return dm ? post(dm, dm.id, b.text) : notFound();
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/dms\/([^/?]+)\/read$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const dm = findDm(m[1]);
+			if (!dm) return notFound();
+			dm.read = dm.messages.length;
+			return json(204);
+		},
+	],
+);

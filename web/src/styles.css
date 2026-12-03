@@ -18,24 +18,44 @@
 
 	/* surfaces */
 	/* the darkest under everything (sidebars, header, composer, tables, code), the page a step up */
-	--base: #0a0a0a;
-	--canvas: #101010;
-	--raised: #242424;
+	/* the artboards' black (ORY-234): the page is pure black, a section a hair above it */
+	--base: #000;
+	--canvas: #000;
+	--raised: #0a0a0c;
 	/* menus, popovers, hover cards, tooltips, toasts and dialogs: a step above raised */
-	--overlay: #2a2a2a;
-	--hover: #1d1d1d;
-	--selected: #262626;
-	--active: #303030;
+	--overlay: #111113;
+	--hover: #0f0f11;
+	--selected: #141416;
+	--active: #1a1a1d;
 
 	/* lines */
-	--border-quiet: #353535;
-	--border-strong: #555555;
-	--field: #3a3a3a;
+	--border-quiet: #2e2e32;
+	--border-strong: #4e4e54;
+	--field: #36363b;
 
-	/* text */
-	--text: #f2f2f2;
-	--text-soft: #c4c4c4;
-	--text-muted: #8c8c8c;
+	/* text, five steps (ORY-234): strong, soft, dim (links and rows), muted, faint (counts) */
+	--text: #ededed;
+	--text-soft: #c7c7cc;
+	--text-dim: #a1a1a6;
+	--text-muted: #8a8a8f;
+	--text-faint: #6e6e73;
+
+	/*
+	 * The app shell (ORY-234): the sidebar and the main area each fall from a lit top to black;
+	 * glass is a translucent, blurred surface for pills and the composer; hairlines fade at both ends.
+	 */
+	--sidebar-bg: linear-gradient(180deg, #1c1c1f 0%, #0e0e10 30%, #050506 62%, #000 100%);
+	--sidebar-glow: radial-gradient(50% 50% at 50% 50%, #ffffff12 0%, #ffffff06 40%, #ffffff00 72%);
+	--sidebar-edge: #ffffff14;
+	/* the main area is black; in dark it carries the artboards' faint starfield at the top */
+	--main-bg: #000;
+	--glass-bg: #1c1c1fb8;
+	--glass-solid: #1a1a1d;
+	--glass-edge: #ffffff12;
+	--glass-shade: #000000cc;
+	--glass-on: #ffffff14;
+	--hairline: #ffffff29;
+	--branch: #ffffff26;
 
 	/* states on raised and overlay surfaces: translucent, so they lighten whatever they sit on */
 	--state-hover: rgb(255 255 255 / 0.04);
@@ -120,6 +140,10 @@
 	 * black shadow, so the layered shadows below are transparent here.
 	 */
 	--hair: rgb(255 255 255 / 0.08);
+	--character-shade: rgb(0 0 0 / 0.55);
+	--hair-strong: rgb(255 255 255 / 0.16);
+	--hair-field: rgb(255 255 255 / 0.12);
+	--ring-soft: rgb(255 255 255 / 0.12);
 	--edge-out: #00000033;
 	--press-1: rgb(0 0 0 / 0.08);
 	--press-2: rgb(0 0 0 / 0.06);
@@ -150,7 +174,21 @@
 
 	--text: #111111;
 	--text-soft: #57534e;
+	--text-dim: #635e59;
 	--text-muted: #6f6a66;
+	--text-faint: #8a847f;
+
+	--sidebar-bg: linear-gradient(180deg, #ffffff 0%, #f7f7f6 30%, #f2f1f0 100%);
+	--sidebar-glow: none;
+	--sidebar-edge: rgb(26 20 15 / 0.08);
+	--main-bg: linear-gradient(180deg, #fafaf9 0%, #f7f7f6 100%);
+	--glass-bg: rgb(255 255 255 / 0.72);
+	--glass-solid: #ffffff;
+	--glass-edge: rgb(26 20 15 / 0.08);
+	--glass-shade: rgb(26 20 15 / 0.12);
+	--glass-on: rgb(26 20 15 / 0.06);
+	--hairline: rgb(26 20 15 / 0.14);
+	--branch: rgb(26 20 15 / 0.14);
 
 	--state-hover: rgb(26 20 15 / 0.04);
 	--state-selected: rgb(26 20 15 / 0.06);
@@ -209,6 +247,10 @@
 
 	/* moonlight: a warm-ink hairline, no dark ring, and the faint layered shadows of soft light */
 	--hair: rgb(26 20 15 / 0.08);
+	--character-shade: rgb(26 20 15 / 0.18);
+	--hair-strong: rgb(26 20 15 / 0.16);
+	--hair-field: rgb(26 20 15 / 0.14);
+	--ring-soft: rgb(26 20 15 / 0.1);
 	--edge-out: transparent;
 	--press-1: rgb(26 20 15 / 0.08);
 	--press-2: rgb(26 20 15 / 0.06);
@@ -238,7 +280,8 @@
 	--accent: var(--selected);
 	--accent-foreground: var(--text);
 	--destructive: var(--danger);
-	--border: var(--border-quiet);
+	/* dividers and borders: the quiet translucent hair, never a solid grey line on dark */
+	--border: var(--hair);
 	--input: var(--border-quiet);
 	--ring: var(--text-muted);
 }
@@ -279,6 +322,10 @@
 	--color-field: var(--field);
 	--color-border-strong: var(--border-strong);
 	--color-soft-foreground: var(--text-soft);
+	--color-dim-foreground: var(--text-dim);
+	--color-faint-foreground: var(--text-faint);
+	--color-glass-on: var(--glass-on);
+	--color-branch: var(--branch);
 
 	/* colour roles: solid, its hover, the ink on it, text on surfaces, soft fill */
 	--color-sea-solid: var(--sea-solid);
@@ -371,32 +418,42 @@
 	--radius-window: 24px;
 
 	/*
-	 * Depth, after Finish: a half-pixel hairline inside, a dark ring outside on night, and faint
-	 * layered shadows (Notion's card, a resting button's five steps); long shadows are for overlays.
+	 * Depth (2026-12-03 pass): flat things (cards, rows, tiles, chips, tabs, sections) take one crisp
+	 * half-pixel hairline and no shadow. Only what floats (menus, popovers, dialogs, toasts, the glass
+	 * composer) takes a shadow, and then one soft layer, never a stack of rim, lift and glow.
 	 */
-	--shadow-ring: inset 0 0 0 0.5px var(--hair), 0 0 0 1px var(--edge-out);
-	--shadow-raised: inset 0 0 0 0.5px var(--hair), 0 0 0 1px var(--edge-out), 0 0.5px 1px var(--press-2), 0 1px 2px var(--press-3);
-	--shadow-press: inset 0 0 0 0.5px var(--hair), 0 0 0 1px var(--edge-out), 0 0.5px 0.5px var(--press-1), 0 1px 1px var(--press-2), 0 2px 2px var(--press-3), 0 4px 4px var(--press-4), 0 8px 8px transparent;
-	--shadow-card: inset 0 0 0 0.5px var(--hair), 0 0 0 1px var(--edge-out), 0 0.7px 1.5px var(--lift-1), 0 3px 9px var(--lift-2);
-	--shadow-card-hover: inset 0 0 0 0.5px var(--border-strong), 0 0 0 1px var(--edge-out), 0 0.7px 1.5px var(--lift-2), 0 6px 16px var(--lift-3);
-	--shadow-tile: inset 0 0 0 0.5px var(--hair), 0 0 0 1px var(--edge-out), 0 2px 6px var(--lift-2);
 	--shadow-hair: inset 0 0 0 0.5px var(--hair);
-	--shadow-ring-strong: inset 0 0 0 0.5px var(--border-strong), 0 0 0 1px var(--edge-out);
+	--shadow-ring: inset 0 0 0 0.5px var(--hair);
+	--shadow-ring-strong: inset 0 0 0 0.5px var(--hair-strong);
+	--shadow-raised: inset 0 0 0 0.5px var(--hair);
+	--shadow-card: inset 0 0 0 0.5px var(--hair);
+	--shadow-card-hover: inset 0 0 0 0.5px var(--hair-strong);
+	--shadow-tile: inset 0 0 0 0.5px var(--hair);
+	/* the one strong action keeps a hairline and a single short press, nothing more */
+	--shadow-press: inset 0 0 0 0.5px var(--hair), 0 1px 2px var(--press-1);
 	--shadow-ring-sea: inset 0 0 0 0.5px var(--sea-hair);
 	--shadow-ring-gold: inset 0 0 0 0.5px var(--gold-hair);
 	--shadow-ring-ok: inset 0 0 0 0.5px var(--ok-hair);
 	--shadow-ring-danger: inset 0 0 0 0.5px var(--danger-hair);
-	--shadow-overlay: inset 0 0 0 0.5px var(--hair), 0 0 0 1px var(--edge-out), 0 1px 1px var(--lift-1), 0 4px 8px -4px var(--lift-2), 0 16px 24px -8px var(--lift-overlay);
-	--shadow-dialog: inset 0 0 0 0.5px var(--hair), 0 0 0 1px var(--edge-out), 0 1px 1px var(--lift-1), 0 4px 8px -4px var(--lift-2), 0 24px 32px -8px var(--lift-overlay);
-	--shadow-composer-focus: inset 0 0 0 0.5px var(--border-strong), 0 0 0 1px var(--edge-out), 0 3px 9px var(--lift-2);
-	--shadow-app-tile: inset 0 0 0 0.5px rgb(26 20 15 / 0.1), inset 0 1px 0 rgb(255 255 255 / 0.9), 0 0 0 1px var(--edge-out), 0 1px 2px var(--press-1);
+	/* a selected tile or choice: a firmer line in the ink colour, still inside, still flat */
+	--shadow-ring-on: inset 0 0 0 1.5px var(--text);
+	/* floating: a hairline and one soft shadow */
+	--shadow-overlay: inset 0 0 0 0.5px var(--hair), 0 12px 32px -12px var(--lift-overlay);
+	--shadow-dialog: inset 0 0 0 0.5px var(--hair), 0 24px 48px -16px var(--lift-overlay);
+	--shadow-composer-focus: inset 0 0 0 0.5px var(--hair-strong), 0 8px 24px -12px var(--glass-shade);
+	/* a window inside the page (a document, a browser view): flat, and a soft lift under it */
+	--shadow-float: inset 0 0 0 0.5px var(--hair), 0 16px 40px -20px var(--lift-overlay);
+	/* an agent character standing on the page: its one soft shadow */
+	--drop-shadow-character: 0 3px 6px var(--character-shade);
+	--shadow-app-tile: inset 0 0 0 0.5px rgb(26 20 15 / 0.1), inset 0 1px 0 rgb(255 255 255 / 0.9);
 
 	/* motion, after Finish: short, on the properties that change, one easing */
 	--ease-finish: cubic-bezier(0.25, 0.46, 0.45, 0.94);
 	--default-transition-duration: 140ms;
 	--default-transition-timing-function: cubic-bezier(0.25, 0.46, 0.45, 0.94);
-	--shadow-field: inset 0 0 0 1px var(--border-quiet);
-	--shadow-field-focus: inset 0 0 0 1.5px var(--text), 0 0 0 4px var(--hover);
+	/* fields: a slightly firmer hairline than a card's, so they still read as something to type in */
+	--shadow-field: inset 0 0 0 0.5px var(--hair-field);
+	--shadow-field-focus: inset 0 0 0 1px var(--text-muted), 0 0 0 3px var(--ring-soft);
 	--shadow-field-invalid: inset 0 0 0 1.5px var(--danger);
 
 	/* below this width the auth scene becomes a band */
@@ -404,62 +461,27 @@
 }
 
 /*
- * The container. A surface sits inside a thin rim that follows its curve: 4px of border clipped
- * outside the background, a hairline inside it and another outside. Give the element a radius 4px
- * larger than the surface should have. On the page the rim is a faint frame; on things that float
- * over the page (menus, dialogs, toasts) it is glass, blurring what's behind.
- *
- * Only the outermost container gets a rim. Inside another rimmed container (a group in Settings,
- * a card in a dialog) the same class draws a plain hairline instead, so rims never stack.
+ * Containers (2026-12-03: the owner retired the glass rims). A flat surface on the page takes at
+ * most one quiet half-pixel hairline, no frame and no shadow: that is .rim (and .rim-lift, kept as
+ * a name for call sites). What floats over the page (menus, popovers, dialogs, toasts) is .rim-glass:
+ * blurred behind, a hairline and one soft shadow. Nested inside another, any of them is a hairline.
  */
 @utility rim {
-	background-clip: padding-box;
-	border: 4px solid var(--rim);
-	box-shadow:
-		inset 0 0 0 0.5px var(--hair),
-		0 -1px 0 0 var(--rim-top),
-		0 0 0 1px var(--rim-ring),
-		0 0 0 2px var(--edge-out);
-
-	/* inside another rim: just the hairline, so edges never stack */
-	:is(.rim, .rim-lift, .rim-glass) & {
-		border: 0;
-		box-shadow: inset 0 0 0 0.5px var(--hair);
-	}
+	box-shadow: inset 0 0 0 0.5px var(--hair);
 }
 
 @utility rim-lift {
-	background-clip: padding-box;
-	border: 4px solid var(--rim);
-	box-shadow:
-		inset 0 0 0 0.5px var(--hair),
-		0 -1px 0 0 var(--rim-top),
-		0 0 0 1px var(--rim-ring),
-		0 0 0 2px var(--edge-out),
-		0 1px 2px var(--lift-2),
-		0 10px 28px var(--lift-3);
-
-	:is(.rim, .rim-lift, .rim-glass) & {
-		border: 0;
-		box-shadow: inset 0 0 0 0.5px var(--hair);
-	}
+	box-shadow: inset 0 0 0 0.5px var(--hair);
 }
 
 @utility rim-glass {
-	background-clip: padding-box;
-	border: 4px solid var(--glass);
 	-webkit-backdrop-filter: saturate(180%) blur(20px);
 	backdrop-filter: saturate(180%) blur(20px);
 	box-shadow:
 		inset 0 0 0 0.5px var(--hair),
-		0 -1px 0 0 var(--glass-top),
-		0 0 0 1px var(--glass-ring),
-		0 1px 1px var(--lift-1),
-		0 4px 8px -4px var(--lift-2),
-		0 16px 24px -8px var(--lift-overlay);
+		0 12px 32px -12px var(--lift-overlay);
 
 	:is(.rim, .rim-lift, .rim-glass) & {
-		border: 0;
 		-webkit-backdrop-filter: none;
 		backdrop-filter: none;
 		box-shadow: inset 0 0 0 0.5px var(--hair);
@@ -471,6 +493,81 @@
 	background-color: color-mix(in srgb, var(--overlay) 72%, transparent);
 	-webkit-backdrop-filter: saturate(180%) blur(20px);
 	backdrop-filter: saturate(180%) blur(20px);
+}
+
+/*
+ * Glass (ORY-234): the Personal/Team switch, the chat's agent pill, the composer and buttons on the
+ * shell. A device that asks for less transparency gets a solid face instead of the blur.
+ */
+@utility glass {
+	background-color: var(--glass-bg);
+	-webkit-backdrop-filter: blur(24px) saturate(140%);
+	backdrop-filter: blur(24px) saturate(140%);
+	box-shadow:
+		inset 0 0 0 0.5px var(--glass-edge),
+		0 8px 24px -12px var(--glass-shade);
+
+	@media (prefers-reduced-transparency: reduce) {
+		-webkit-backdrop-filter: none;
+		backdrop-filter: none;
+		background-color: var(--glass-solid);
+	}
+}
+
+/* The shell's two grounds: the sidebar, and the main area beside it. */
+@utility surface-sidebar {
+	background: var(--sidebar-bg);
+	box-shadow: inset -0.5px 0 0 var(--sidebar-edge);
+}
+
+/* The main area: black with the starfield showing faintly at the top and fading out by 360px, as
+   on the artboards; no glow. Light theme keeps its plain surface. */
+@utility surface-main {
+	background: var(--main-bg);
+	&:where(:not(.light, .light *)) {
+		background:
+			linear-gradient(180deg, rgb(0 0 0 / 0.75) 0, #000 360px),
+			url("./assets/scenes/starfield.webp") center top / max(100%, 1440px) auto no-repeat,
+			#000;
+	}
+}
+
+/*
+ * G2-feel corners for what can't be a pill (multi-line fields, square tiles): a continuous squircle
+ * where the browser draws one, the plain radius elsewhere.
+ */
+@utility g2 {
+	@supports (corner-shape: squircle) {
+		corner-shape: squircle;
+	}
+}
+
+/* A half-pixel line that fades out at both ends, between the sidebar's groups. */
+@utility hairline-fade {
+	height: 0.5px;
+	background: linear-gradient(90deg, transparent, var(--hairline) 30%, var(--hairline) 70%, transparent);
+}
+
+/* An icon that lifts a little and brightens under the pointer (agents, apps, teammates). */
+@utility lift-icon {
+	transition:
+		transform 160ms cubic-bezier(0.25, 0.46, 0.45, 0.94),
+		filter 160ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+
+	&:hover {
+		transform: translateY(-2px);
+		filter: brightness(1.12);
+	}
+
+	/* calm motion: it brightens without travelling */
+	@media (prefers-reduced-motion: reduce) {
+		&:hover {
+			transform: none;
+		}
+	}
+	.reduce-motion &:hover {
+		transform: none;
+	}
 }
 
 @layer base {
@@ -524,46 +621,6 @@
 		animation-iteration-count: 1 !important;
 		transition-duration: 0.01ms !important;
 		scroll-behavior: auto !important;
-	}
-}
-
-/*
- * Your agent at work (components/agent/thinking.tsx). Each doodle sketches itself in, holds, and
- * fades; the words have a light passing over them. Neither keeps an end state, so with calm motion
- * the doodle sits drawn and the words sit plain.
- */
-.doodle {
-	transform-origin: 12px 12px;
-	animation: doodle-life 2500ms ease-in-out; /* a touch longer than DOODLE_MS, so the next one takes over before this one snaps back */
-}
-.doodle > * {
-	stroke-dasharray: 1;
-	animation: doodle-draw 900ms cubic-bezier(0.4, 0, 0.2, 1) backwards;
-}
-.doodle > :nth-child(2) {
-	animation-delay: 250ms;
-}
-.doodle > :nth-child(n + 3) {
-	animation-delay: 450ms;
-}
-@keyframes doodle-draw {
-	from {
-		stroke-dashoffset: 1;
-	}
-}
-@keyframes doodle-life {
-	0% {
-		opacity: 0;
-		transform: scale(0.85) rotate(-12deg);
-	}
-	12%,
-	82% {
-		opacity: 1;
-		transform: none;
-	}
-	100% {
-		opacity: 0;
-		transform: scale(0.9) rotate(8deg);
 	}
 }
 
