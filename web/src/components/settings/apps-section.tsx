@@ -723,6 +723,9 @@ function AccessPicker({
 }) {
 	const access = detail.access ?? "ask";
 	const [custom, setCustom] = useState(access === "custom");
+	// The single actions follow what the core holds: open while custom, folded once a preset
+	// took, and still open when a preset failed.
+	useEffect(() => setCustom(access === "custom"), [access]);
 	const [pending, setPending] = useState<Preset | null>(null);
 	const name = detail.app.name;
 	const chosen = presets.find(([v]) => v === access);
@@ -742,38 +745,32 @@ function AccessPicker({
 				{access === "custom" ? <Chip tone="on">Custom</Chip> : null}
 			</div>
 			{admin ? (
-				<RadioGroup
+				// Buttons, not radios: a radio saves on each arrow key, and each save replaces ticks.
+				<fieldset
 					aria-label="What agents can do on their own"
-					value={access === "custom" ? "" : access}
-					onValueChange={(v) => {
-						const next = String(v) as Preset;
-						if (next === access) return;
-						// Choosing a preset replaces hand-picked ticks, so that asks first.
-						if (access === "custom") setPending(next);
-						else onChoose(next);
-					}}
-					className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3"
+					className="m-0 mt-3 grid min-w-0 grid-cols-1 gap-2 border-0 p-0 sm:grid-cols-3"
 				>
 					{presets.map(([value, title, about]) => (
-						// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
-						<label
+						<button
 							key={value}
-							className="flex cursor-pointer items-start gap-2.5 rounded-row p-3 shadow-ring transition-[box-shadow] duration-140 ease-finish has-data-checked:shadow-[inset_0_0_0_1.5px_var(--text)]"
+							type="button"
+							aria-pressed={access === value}
+							aria-disabled={busy || undefined}
+							onClick={() => {
+								if (busy || value === access) return;
+								// Choosing a preset replaces hand-picked ticks, so that asks first.
+								if (access === "custom") setPending(value);
+								else onChoose(value);
+							}}
+							className="flex cursor-pointer flex-col items-start gap-0.5 rounded-row border-0 bg-transparent p-3 text-left shadow-ring transition-[box-shadow] duration-140 ease-finish aria-pressed:shadow-[inset_0_0_0_1.5px_var(--text)] aria-disabled:cursor-default"
 						>
-							<RadioGroupItem
-								value={value}
-								disabled={busy}
-								className="mt-0.5"
-							/>
-							<span className="flex flex-col gap-0.5">
-								<span className="font-label text-foreground text-ui">
-									{title}
-								</span>
-								<span className="text-meta text-muted-foreground">{about}</span>
+							<span className="font-label text-foreground text-ui">
+								{title}
 							</span>
-						</label>
+							<span className="text-meta text-muted-foreground">{about}</span>
+						</button>
 					))}
-				</RadioGroup>
+				</fieldset>
 			) : (
 				<p className="m-0 mt-2 text-ui">
 					{chosen ? (
@@ -795,7 +792,7 @@ function AccessPicker({
 					{custom ? "Hide single actions" : "Customize single actions"}
 				</button>
 			) : null}
-			{custom && admin ? (
+			{custom ? (
 				<AllowList detail={detail} admin={admin} busy={busy} onSave={onSave} />
 			) : null}
 			<AlertDialog
@@ -819,10 +816,7 @@ function AccessPicker({
 							onClick={() => {
 								const p = pending;
 								setPending(null);
-								if (p) {
-									setCustom(false);
-									onChoose(p);
-								}
+								if (p) onChoose(p);
 							}}
 						>
 							Replace
@@ -939,7 +933,9 @@ function AllowList({
 						Runs without asking
 					</b>
 					<span className="text-meta text-muted-foreground">
-						Tick single {name} actions. Doing so replaces the preset.
+						{admin
+							? `Tick single ${name} actions. Doing so replaces the preset.`
+							: `The ${name} actions admins picked to run without asking.`}
 					</span>
 				</div>
 				<span className="text-meta text-muted-foreground tabular-nums">

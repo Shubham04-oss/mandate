@@ -202,9 +202,11 @@ describe("an app's access presets", () => {
 		await wait(50);
 	};
 	const preset = (title: string) =>
-		[...host.querySelectorAll("label")].find((l) =>
-			l.textContent?.startsWith(title),
-		);
+		[
+			...host.querySelectorAll<HTMLButtonElement>(
+				"[aria-label='What agents can do on their own'] button",
+			),
+		].find((b) => b.querySelector("span")?.textContent === title);
 
 	it("shows admins three presets, the current one chosen, and saves a pick", async () => {
 		on("read");
@@ -213,15 +215,11 @@ describe("an app's access presets", () => {
 		const group = host.querySelector(
 			"[aria-label='What agents can do on their own']",
 		);
-		expect(group?.querySelectorAll("label")).toHaveLength(3);
-		expect(preset("Read")?.querySelector("[data-checked]")).not.toBeNull();
+		expect(group?.querySelectorAll("button")).toHaveLength(3);
+		expect(preset("Read")?.getAttribute("aria-pressed")).toBe("true");
 		// The single actions stay folded until asked for.
 		expect(host.textContent).not.toContain("Runs without asking");
-		await act(async () =>
-			preset("Read and write")
-				?.querySelector<HTMLElement>("[role=radio]")
-				?.click(),
-		);
+		await act(async () => preset("Read and write")?.click());
 		await wait(50);
 		expect(tools.setAccess).toHaveBeenCalledWith("gmail", "read_write");
 	});
@@ -232,12 +230,48 @@ describe("an app's access presets", () => {
 		expect(host.textContent).toContain("Custom");
 		// Custom opens with the single actions showing.
 		expect(host.textContent).toContain("Runs without asking");
-		await act(async () =>
-			preset("Read")?.querySelector<HTMLElement>("[role=radio]")?.click(),
-		);
+		await act(async () => preset("Read")?.click());
 		await wait(50);
 		expect(tools.setAccess).not.toHaveBeenCalled();
 		expect(document.body.textContent).toContain("Replace your custom choices?");
+		// Replacing saves the preset; the reload then folds the single actions.
+		tools.setAccess.mockResolvedValue({ access: "read", allowed: [] });
+		on("read");
+		const replace = [...document.body.querySelectorAll("button")].find(
+			(b) => b.textContent === "Replace",
+		);
+		await act(async () => replace?.click());
+		await wait(50);
+		expect(tools.setAccess).toHaveBeenCalledWith("gmail", "read");
+		expect(host.textContent).not.toContain("Runs without asking");
+	});
+
+	it("saves a single tick from Customize", async () => {
+		on("read");
+		tools.setAllowed.mockResolvedValue({ allowed: [] });
+		await open(true);
+		const toggle = [...host.querySelectorAll("button")].find(
+			(b) => b.textContent === "Customize single actions",
+		);
+		await act(async () => toggle?.click());
+		const box = [...host.querySelectorAll("label")]
+			.find((l) => l.textContent?.includes("Send email"))
+			?.querySelector("input");
+		await act(async () => box?.click());
+		await wait(50);
+		expect(tools.setAllowed).toHaveBeenCalledWith("gmail", [
+			"composio.gmail.send_email",
+		]);
+	});
+
+	it("shows a member which actions run on their own when custom, without ticks to change", async () => {
+		on("custom");
+		await open(false);
+		expect(host.textContent).toContain("picked one by one");
+		expect(host.textContent).toContain("Runs without asking");
+		expect(
+			host.querySelector<HTMLInputElement>("input[type=checkbox]")?.disabled,
+		).toBe(true);
 	});
 
 	it("tells a member the level in words, with no controls", async () => {
