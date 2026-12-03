@@ -94,6 +94,8 @@ const HANDOFF_UNAVAILABLE: ApiError = ApiError::new(
 );
 const NOT_STARTED: ApiError = ApiError::conflict("This conversation could not start.");
 const WAITING: ApiError = ApiError::conflict("Waiting for an OK first.");
+const HELPER: ApiError =
+    ApiError::conflict("A helper is working here. Talk to the agent that started it.");
 
 /// A session eve says is over: 409. Anything else (a busy turn's 409, a transport error, an eve
 /// fault) may pass: 503.
@@ -869,13 +871,17 @@ async fn apply(
 }
 
 /// A helper's turn settling ends the helper (ORY-229), its authority with it: its last guarded
-/// message is its report. Not while changed instructions wait: the next turn takes them.
+/// message is its report. Not while changed instructions wait: they are handed out again now the
+/// helper is idle, and the turn they start ends it.
 pub async fn helper_settled(tx: &mut Tx, id: Uuid, failed: bool) -> Result<(), StoreError> {
+    // The item's lock orders this against `helpers.update`, which takes it before writing a note.
     let helper: Option<Uuid> = sqlx::query_scalar(
         "select h.id from helpers h join conversations c \
            on c.tenant_id = h.tenant_id and c.schedule_run = h.id and c.id = h.conversation \
+         join pending_items p on p.tenant_id = h.tenant_id and p.id = h.id \
          where h.tenant_id = current_setting('mandate.tenant', true) and c.id = $1 \
-         and h.finished_at is null and h.note is null",
+         and h.finished_at is null and p.state in ('waiting', 'working') and p.expires_at > now() \
+         for update of p",
     )
     .bind(id)
     .fetch_optional(&mut **tx)
@@ -883,6 +889,18 @@ pub async fn helper_settled(tx: &mut Tx, id: Uuid, failed: bool) -> Result<(), S
     let Some(helper) = helper else {
         return Ok(());
     };
+    // Read after the lock, so a note committed while this waited is seen.
+    let waiting: bool = sqlx::query_scalar(
+        "select note is not null from helpers \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+    )
+    .bind(helper)
+    .fetch_one(&mut **tx)
+    .await?;
+    if waiting {
+        events::publish(tx, events::Event::ToolTaskUpdated { task: helper }).await?;
+        return Ok(());
+    }
     let report: Option<String> = sqlx::query_scalar(
         "select data->>'text' from conversation_events \
          where tenant_id = current_setting('mandate.tenant', true) and conversation = $1 \
@@ -1518,8 +1536,11 @@ impl Conversations {
             &self.run_who(tenant, &c, helper, Purpose::Turn),
             &self.app.assertion_signing_key,
         );
-        if let Err(e) = self.eve.send(&token, &c.eve, &text, key).await {
-            return wake_failed(e);
+        match self.eve.send(&token, &c.eve, &text, key).await {
+            Ok(()) => {}
+            // Mid-turn: the note stays, and that turn's settling hands it out again.
+            Err(EveError::Status(409)) => return Ok(()),
+            Err(e) => return wake_failed(e),
         }
         let mut tx = self.app.store.begin(tenant).await?;
         lock(&mut tx, conversation)
@@ -1625,7 +1646,8 @@ impl Conversations {
                     .instrument(span.clone())
                     .await?
             }
-            Some((channel, Some(thread), Some(space))) if channel == "slack" => {
+            // ponytail: a run's helper wakes its run on the web only; a Slack run's waits in helpers.list.
+            Some((channel, Some(thread), Some(space))) if channel == "slack" && w.run.is_none() => {
                 self.wake_slack(tx, &env.tenant, &w, thread, &space, &key)
                     .instrument(span.clone())
                     .await?
@@ -1651,7 +1673,10 @@ impl Conversations {
         let Some(c) = load(&self.app.store, tenant, w.conversation, None).await? else {
             return Ok(false);
         };
-        let who = self.who(tenant, &w.requester, &c.agent, c.at(), Purpose::Turn);
+        let who = match w.run {
+            Some(run) => self.run_who(tenant, &c, run, Purpose::Turn),
+            None => self.who(tenant, &w.requester, &c.agent, c.at(), Purpose::Turn),
+        };
         let token = sign(&who, &self.app.assertion_signing_key);
         if let Err(e) = self.eve.send(&token, &c.eve, &w.text, key).await {
             if matches!(e, EveError::Gone) {
@@ -2582,6 +2607,21 @@ async fn send(
     let text = message(&body.message)?;
     let id = conversation_id(&raw)?;
     let c = mine(&api.store, &session, id, true).await?;
+    // A helper's conversation is its run's alone (ORY-229): a typed turn would end it as the member.
+    if let Some(run) = c.run {
+        let mut tx = api.store.begin(&session.tenant).await?;
+        let helper: bool = sqlx::query_scalar(
+            "select exists (select 1 from helpers \
+             where tenant_id = current_setting('mandate.tenant', true) and id = $1)",
+        )
+        .bind(run)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(StoreError::from)?;
+        if helper {
+            return Err(HELPER);
+        }
+    }
     let key = format!("conversation-send:{}:{}", session.tenant, session.member);
     if let Some(secs) = ratelimit::hit(
         &api.store,

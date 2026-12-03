@@ -65,6 +65,20 @@ async fn parent(
             if !store::may_use_agent(tx, &m, &who.agent).await.map_err(db)? {
                 return Err(ToolError::Refused("guest"));
             }
+            // Depth by conversation too: no turn inside a helper's own conversation starts more.
+            if let Some(conv) = who.conversation {
+                let inside: bool = sqlx::query_scalar(
+                    "select exists (select 1 from helpers \
+                     where tenant_id = current_setting('mandate.tenant', true) and conversation = $1)",
+                )
+                .bind(conv)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(db)?;
+                if inside {
+                    return Err(ToolError::Refused("helper_depth"));
+                }
+            }
             // A member's turn has no mode of its own; its unattended helpers get the ceiling.
             let mode = schedules::effective_mode(tx, &who.agent, RunMode::ReadWrite)
                 .await

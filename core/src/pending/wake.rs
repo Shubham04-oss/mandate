@@ -19,6 +19,8 @@ pub struct Wake {
     pub requester: MemberId,
     pub agent: AgentId,
     pub text: String,
+    /// A helper's parent run (ORY-229): its wake runs as that run, never as the member.
+    pub run: Option<Uuid>,
 }
 
 /// Why nothing is woken; the `pending.wake` span's outcome.
@@ -87,6 +89,7 @@ struct Item {
     browser_session: Option<Uuid>,
     helper_title: Option<String>,
     helper_result: Option<String>,
+    helper_parent_run: Option<Uuid>,
 }
 
 async fn name_of(tx: &mut Tx, member: &str) -> Result<String, StoreError> {
@@ -178,7 +181,8 @@ pub async fn plan(
     };
     let item: Option<Item> = sqlx::query_as(
         "select p.kind, p.agent, p.requested_by, p.conversation, p.state, p.resumed_at, \
-         t.browser_session, h.title as helper_title, h.result as helper_result from pending_items p \
+         t.browser_session, h.title as helper_title, h.result as helper_result, h.parent_run as helper_parent_run \
+         from pending_items p \
          left join tool_tasks t on t.tenant_id = p.tenant_id and t.id = p.id \
          left join helpers h on h.tenant_id = p.tenant_id and h.id = p.id \
          where p.tenant_id = current_setting('mandate.tenant', true) and p.id = $1",
@@ -221,6 +225,17 @@ pub async fn plan(
     {
         return Ok(Err(Skip::Finished));
     }
+    // A run's helper wakes that run only while it may still act, at its own mode.
+    let run = item.helper_parent_run;
+    if let Some(run) = run {
+        let now = time::OffsetDateTime::now_utc();
+        if crate::schedules::live_run(tx, &agent, run, now)
+            .await?
+            .is_err()
+        {
+            return Ok(Err(Skip::Finished));
+        }
+    }
     let text = match kind {
         Kind::MemberRequest => {
             let Some(r) = requests::load(tx, id, false).await? else {
@@ -243,6 +258,7 @@ pub async fn plan(
         requester,
         agent,
         text,
+        run,
     }))
 }
 

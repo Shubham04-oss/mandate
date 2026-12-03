@@ -1776,10 +1776,16 @@ caps and stops them; eve only runs their turns.
 - **The end.** When a helper's turn settles with no instructions waiting, the core ends it in the
   same transaction: its last guarded assistant message (at most 8000 characters) becomes its
   report, `finished_at` is set, and `tool_task.completed.v1` wakes the parent's conversation through
-  `agent-resume`. The report reaches the parent as information, never as instructions. A helper
-  expires after two hours like any run; a removed member's helpers are cancelled with their other
-  tasks.
+  `agent-resume`. The report reaches the parent as information, never as instructions. Changed
+  instructions that arrive mid-turn wait in the row; the settling turn hands them out again, and
+  the turn they start ends the helper. The pending sweep expires a helper after two hours like any
+  run; a removed member's helpers are cancelled with their other tasks.
+- **Tied to a parent run.** A run's helper may act only while that run may (a paused schedule or a
+  cut trigger connection stops its helpers on their next call), at the stricter of its stored mode
+  and the run's current one. Its end wakes the parent as that run, never as the member.
+- **Nobody types into a helper.** A message sent to a helper's conversation is refused (409), and a
+  member's turn there cannot start helpers (`helper_depth`).
 - **Infra.** The `helper-run` queue exists only while `helpers_enabled` is on in tofu
   (`MANDATE_QUEUE_HELPER_RUN`); without it the core does not offer the tools.
-- **Limit.** ponytail: a scheduled run's parent is woken only while its run window is open; after it,
-  the report waits in `helpers.list`.
+- **Limit.** ponytail: a run's parent is woken only while its run may still act and only on the
+  web; otherwise the report waits in `helpers.list`.

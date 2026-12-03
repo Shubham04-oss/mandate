@@ -4,8 +4,10 @@ mod common;
 use common::{admin_pool, app_store};
 use mandate::api::conversations::helper_settled;
 use mandate::assertion::{Assertion, PrincipalKind};
+use mandate::events::{Event, TaskOutcome};
 use mandate::gate::{Outcome, authorize_tool};
 use mandate::ids::{AgentId, MemberId, TenantId, ToolId};
+use mandate::pending::{self, sweep, wake};
 use mandate::policy::{Effect, Policy};
 use mandate::schedules::fire::{Fired, Firing, apply};
 use mandate::store::Store;
@@ -368,7 +370,11 @@ async fn a_scheduled_runs_helper_takes_the_runs_mode_and_its_creator() {
     let Fired::Started(run) = apply(&w.store, &firing, now).await.unwrap() else {
         panic!("not started");
     };
-    let parent = run_who(&t, "ann-op", run, Uuid::new_v4());
+    let (run_conv,): (Option<Uuid>,) = w
+        .rows(&t, "select conversation from schedule_runs")
+        .await
+        .remove(0);
+    let parent = run_who(&t, "ann-op", run, run_conv.expect("the run's conversation"));
     let out = w
         .call(
             "helpers.create",
@@ -404,6 +410,72 @@ async fn a_scheduled_runs_helper_takes_the_runs_mode_and_its_creator() {
     // The parent run lists and manages it.
     let listed = w.call("helpers.list", &parent, json!({})).await.unwrap();
     assert_eq!(listed["helpers"][0]["helper"], id.to_string());
+    // Its end wakes the parent as that run, never as ann.
+    let mut tx = w.store.begin(&t).await.unwrap();
+    pending::end_helper(&mut tx, id, TaskOutcome::Done, Some("done"))
+        .await
+        .unwrap();
+    let done = Event::ToolTaskCompleted {
+        task: id,
+        outcome: TaskOutcome::Done,
+    };
+    let wake = wake::plan(&mut tx, &t, &done).await.unwrap().unwrap();
+    assert_eq!(wake.run, Some(run));
+    tx.rollback().await.unwrap();
+    // Pausing the schedule stops its helpers at once, and its run is no longer woken.
+    sqlx::query("update schedules set state = 'paused' where id = $1")
+        .bind(sched)
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+    assert_eq!(
+        w.gate(&helper, "docs.read", Effect::Read).await,
+        Outcome::Refuse {
+            reason: "schedule_inactive"
+        }
+    );
+    let mut tx = w.store.begin(&t).await.unwrap();
+    pending::end_helper(&mut tx, id, TaskOutcome::Done, None)
+        .await
+        .unwrap();
+    assert!(wake::plan(&mut tx, &t, &done).await.unwrap().is_err());
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_sweep_expires_a_helper_and_nothing_inside_one_starts_more() {
+    let w = World::new().await;
+    let t = tenant();
+    seed(&t).await;
+    let ann = member_who(&t, "ann", "ann-op", Uuid::new_v4());
+    let (id, conv) = w.create(&ann, "One").await;
+    // ann's own turn inside the helper's conversation cannot start a second level.
+    let inside = member_who(&t, "ann", "ann-op", conv);
+    let r = w
+        .call(
+            "helpers.create",
+            &inside,
+            json!({ "title": "x", "task": "x" }),
+        )
+        .await;
+    assert_eq!(refused(r), "helper_depth");
+    let mut tx = w.store.begin(&t).await.unwrap();
+    let later = OffsetDateTime::now_utc() + time::Duration::hours(3);
+    assert_eq!(
+        sweep::expire_helpers(&mut tx, later).await.unwrap(),
+        vec![id]
+    );
+    tx.commit().await.unwrap();
+    let (state,): (String,) = w
+        .rows(&t, "select state from pending_items")
+        .await
+        .remove(0);
+    assert_eq!(state, "expired");
+    assert!(
+        w.outbox(&t)
+            .await
+            .contains(&"tool_task.completed.v1".to_owned())
+    );
 }
 
 #[tokio::test]
@@ -529,6 +601,13 @@ async fn a_settled_turn_ends_the_helper_with_its_last_message() {
         .await
         .unwrap();
     assert_eq!(state, "waiting");
+    // The waiting note is handed out again, now that the helper is idle.
+    let (updated,): (i64,) =
+        sqlx::query_as("select count(*) from outbox where type = 'tool_task.updated.v1'")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(updated, 1);
     sqlx::query("update helpers set note = null where id = $1")
         .bind(id)
         .execute(&mut *tx)
