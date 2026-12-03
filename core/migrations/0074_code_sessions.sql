@@ -38,8 +38,16 @@ create policy tenant_isolation on code_sessions
   with check (tenant_id = current_setting('mandate.tenant', true));
 
 -- A chart a code run saved (docs/tools.md 20): kept for its member like a page, as a PNG.
+-- Widening the source check is safe to roll back: the code before this only writes 'web'.
+-- `not valid`, then validated, so the row scan runs under a lock that lets reads and writes on.
+-- ponytail: the migration is one transaction, so the drop's exclusive lock lasts to commit anyway.
 alter table documents drop constraint documents_source_check;
-alter table documents add constraint documents_source_check check (source in ('web', 'code'));
-alter table documents add column media_type text check (media_type in ('image/png'));
+alter table documents add constraint documents_source_check
+  check (source in ('web', 'code')) not valid;
+alter table documents validate constraint documents_source_check;
+alter table documents add column media_type text;
 alter table documents add column data bytea;
-alter table documents add constraint documents_image check ((media_type is null) = (data is null));
+alter table documents add constraint documents_image
+  check ((media_type is null and data is null) or (media_type = 'image/png' and data is not null))
+  not valid;
+alter table documents validate constraint documents_image;
