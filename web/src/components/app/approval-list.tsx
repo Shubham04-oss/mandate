@@ -230,9 +230,11 @@ function AskRow({
 						? approval.can_decide
 							? "needs-you"
 							: "working"
-						: approval.state === "denied" || approval.state === "expired"
-							? "failed"
-							: "done"
+						: approval.state === "denied"
+							? "denied"
+							: approval.state === "expired"
+								? "stopped"
+								: "done"
 				}
 				size={18}
 				className="flex-none"

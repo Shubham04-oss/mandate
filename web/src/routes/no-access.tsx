@@ -4,6 +4,7 @@ import {
 	Aside,
 	AuthLayout,
 	AuthStatus,
+	authButton,
 	Lead,
 	StatusIcon,
 	TextLink,
@@ -36,7 +37,10 @@ function NoAccess() {
 				<Link
 					to="/sign-in"
 					onClick={clearFlow}
-					className={buttonVariants({ size: "lg" })}
+					className={buttonVariants({
+						size: "lg",
+						className: authButton.primary,
+					})}
 				>
 					Use another account
 				</Link>

@@ -2,7 +2,7 @@
 //! `call` runs; `call` finds the account itself, so the agent never names one.
 use super::{Action, Column, Composio, ComposioError, access, user_id};
 use crate::assertion::Assertion;
-use crate::ids::ToolId;
+use crate::ids::{MemberId, ToolId};
 use crate::policy::Effect;
 use crate::tools::{GrantRule, Tool, ToolError};
 use async_trait::async_trait;
@@ -95,47 +95,59 @@ impl Tool for ComposioTool {
         }
     }
 
-    #[tracing::instrument(name = "composio.execute", skip_all, fields(tool = %self.action.id))]
     async fn call(&self, who: &Assertion, args: Value) -> Result<Value, ToolError> {
-        let backend = |e: crate::store::StoreError| ToolError::Backend(e.to_string());
-        let mut tx = self
-            .composio
-            .store
-            .begin(&who.tenant)
-            .await
-            .map_err(backend)?;
-        let found = access::account_for(&mut tx, &who.agent, &self.action.app)
-            .await
-            .map_err(backend)?;
-        tx.commit()
-            .await
-            .map_err(|e| ToolError::Backend(e.to_string()))?;
-        let Some((account, owner)) = found else {
-            return Err(ToolError::Refused("not_connected"));
-        };
-        let user = user_id(&who.tenant, owner.as_ref());
-        let a = &self.action;
-        let out = self
-            .composio
-            .api
-            .execute(&a.slug, &a.version, &account, &user, args)
-            .await
-            .map_err(|e| match refusal(&e) {
-                Some(r) => ToolError::Refused(r),
-                None => ToolError::Backend(e.to_string()),
-            })?;
-        if out.successful {
-            return Ok(bounded(out.data));
+        match execute(&self.composio, who, &self.action, args, None).await? {
+            Ok(data) => Ok(bounded(data)),
+            // The app's own answer (a message not found, a bad id): the agent may read it.
+            Err(error) => Ok(json!({ "successful": false, "error": error })),
         }
-        // The app's own answer (a message not found, a bad id): the agent may read it.
-        let error: String = out
-            .error
-            .unwrap_or_else(|| "the app refused the call".into())
-            .chars()
-            .take(MAX_ERROR_CHARS)
-            .collect();
-        Ok(json!({ "successful": false, "error": error }))
     }
+}
+
+/// Runs one action the gate has decided, with the account the core finds for the agent; never
+/// one the caller names. With `own`, only that member's own connection is used, never an org's.
+/// `Ok(Err(text))` is the app's own refusal, cut to 500 characters.
+#[tracing::instrument(name = "composio.execute", skip_all, fields(tool = %action.id))]
+pub async fn execute(
+    composio: &Composio,
+    who: &Assertion,
+    action: &Action,
+    args: Value,
+    own: Option<&MemberId>,
+) -> Result<Result<Value, String>, ToolError> {
+    let backend = |e: crate::store::StoreError| ToolError::Backend(e.to_string());
+    let mut tx = composio.store.begin(&who.tenant).await.map_err(backend)?;
+    let found = access::account_for(&mut tx, &who.agent, &action.app)
+        .await
+        .map_err(backend)?;
+    tx.commit()
+        .await
+        .map_err(|e| ToolError::Backend(e.to_string()))?;
+    let Some((account, owner)) = found else {
+        return Err(ToolError::Refused("not_connected"));
+    };
+    if own.is_some() && owner.as_ref() != own {
+        return Err(ToolError::Refused("not_connected"));
+    }
+    let user = user_id(&who.tenant, owner.as_ref());
+    let out = composio
+        .api
+        .execute(&action.slug, &action.version, &account, &user, args)
+        .await
+        .map_err(|e| match refusal(&e) {
+            Some(r) => ToolError::Refused(r),
+            None => ToolError::Backend(e.to_string()),
+        })?;
+    if out.successful {
+        return Ok(Ok(out.data));
+    }
+    let error: String = out
+        .error
+        .unwrap_or_else(|| "the app refused the call".into())
+        .chars()
+        .take(MAX_ERROR_CHARS)
+        .collect();
+    Ok(Err(error))
 }
 
 #[cfg(test)]

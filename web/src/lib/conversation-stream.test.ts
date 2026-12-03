@@ -457,3 +457,32 @@ describe("parseEvent", () => {
 		expect(parseEvent("message", 7, "not json")).toBeNull();
 	});
 });
+
+describe("a tool event from the core", () => {
+	it("keeps the browser session a step drove, and nothing that isn't one", () => {
+		expect(
+			parseEvent(
+				"tool",
+				4,
+				JSON.stringify({
+					name: "web.session.open",
+					status: "completed",
+					session: "brs_1",
+				}),
+			),
+		).toEqual({
+			id: 4,
+			kind: "tool",
+			name: "web.session.open",
+			status: "completed",
+			session: "brs_1",
+		});
+		expect(
+			parseEvent(
+				"tool",
+				5,
+				JSON.stringify({ name: "web.search", status: "running", session: 7 }),
+			),
+		).toEqual({ id: 5, kind: "tool", name: "web.search", status: "running" });
+	});
+});

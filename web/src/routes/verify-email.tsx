@@ -1,13 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { cn } from "cn";
 import { useState } from "react";
 import {
 	Aside,
 	AuthForm,
 	AuthLayout,
+	authButton,
 	FormError,
 	FormNote,
 	Lead,
 	StatusIcon,
+	SubmitButton,
 	TextLink,
 	Title,
 } from "#/components/auth/auth-layout.tsx";
@@ -15,7 +18,7 @@ import { CodeInput } from "#/components/auth/parts.tsx";
 import { StartAgain } from "#/components/auth/start-again.tsx";
 import { field, useSignIn } from "#/components/auth/use-sign-in.ts";
 import { Badge } from "#/components/ui/badge.tsx";
-import { Button, buttonVariants } from "#/components/ui/button.tsx";
+import { buttonVariants } from "#/components/ui/button.tsx";
 import { api } from "#/lib/api/index.ts";
 import { brand } from "#/lib/brand.ts";
 import { readFlow } from "#/lib/sign-in-flow.ts";
@@ -64,7 +67,7 @@ function VerifyEmail() {
 						className={buttonVariants({
 							variant: "secondary",
 							size: "md",
-							className: "flex-1",
+							className: cn("flex-1", authButton.ghost),
 						})}
 					>
 						Open Gmail
@@ -76,7 +79,7 @@ function VerifyEmail() {
 						className={buttonVariants({
 							variant: "secondary",
 							size: "md",
-							className: "flex-1",
+							className: cn("flex-1", authButton.ghost),
 						})}
 					>
 						Open Outlook
@@ -85,9 +88,9 @@ function VerifyEmail() {
 				<FormNote>{resent ? "We sent a new code." : null}</FormNote>
 				<FormError message={error} />
 				<CodeInput id="code" label="Verification code" />
-				<Button type="submit" size="lg" disabled={busy}>
+				<SubmitButton disabled={busy}>
 					{busy ? "Checking…" : "Verify email"}
-				</Button>
+				</SubmitButton>
 				<Aside>
 					No email after a minute?{" "}
 					<button

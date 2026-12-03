@@ -1,10 +1,31 @@
 import { Link, useRouter } from "@tanstack/react-router";
-import { type FormEvent, type ReactNode, useRef, useState } from "react";
+import { cn } from "cn";
+import { type FormEvent, type ReactNode, useState } from "react";
+import { AgentAvatar } from "#/components/agent/agent-avatar.tsx";
 import { RowItem } from "#/components/app/row-item.tsx";
-import { Composer } from "#/components/home/composer.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
+import {
+	gutter,
+	plain,
+	quietLink,
+	smButton,
+	smPrimary,
+} from "#/components/team/look.ts";
 import { MandateLines } from "#/components/team/mandate-lines.tsx";
+import type { AppsData } from "#/components/team/team-apps.tsx";
+import {
+	AddBot,
+	BotRow,
+	ChangeError,
+	useBotChanges,
+} from "#/components/team/team-bots.tsx";
+import {
+	AgentsBlock,
+	Block,
+	TeammatesBlock,
+	TeamTiles,
+} from "#/components/team/team-people.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import {
 	Select,
@@ -21,9 +42,12 @@ import {
 	api,
 	type Grant,
 	type GrantPrincipal,
+	type InboxItem,
 	type Me,
+	type Team,
 	type TeamDetail,
 } from "#/lib/api/index.ts";
+import { avatarFor } from "#/lib/avatars.ts";
 import { errorText } from "#/lib/errors.ts";
 import {
 	allowAll,
@@ -35,19 +59,23 @@ import {
 } from "#/lib/grants.ts";
 import { clock, usePref } from "#/lib/preferences.ts";
 import {
-	askableBots,
+	type AgentCard,
 	botStatus,
 	botStatusLabel,
 	botsError,
+	type FoundAgents,
+	litTab,
 	type MandateItem,
-	mandateCounts,
-	mandateLabel,
-	mandateLines,
 	mandatesFor,
+	needSearch,
+	needWords,
+	otherTeams,
+	rowTabs,
 	type TeamTab,
 	teamFeed,
+	teammates,
+	teamNeeds,
 	teamTabLabel,
-	teamTabs,
 } from "#/lib/team-space.ts";
 
 /** What the team space loads besides the team; each part fails on its own. */
@@ -58,23 +86,35 @@ export type TeamSpaceData = {
 	activity: Activity[] | null;
 	/** Every grant, or why the core didn't list them (a 403 is read-only, not an error). */
 	grants: { items: Grant[] } | { error: unknown };
+	/** The org's teams with their sizes, for the tiles; null when they didn't load. */
+	teams: Team[] | null;
+	/** The agents the viewer may use; their own personal agent is among them. */
+	usable: Agent[];
+	/** The org's apps that are on. */
+	apps: AppsData;
+	/** Each teammate's own agent, as the directory found it; empty when it didn't load. */
+	found: FoundAgents;
+	/** What waits on the viewer across the org (the app frame's inbox); this team's show. */
+	needs: InboxItem[];
 };
 
-export const card =
-	"rim m-0 flex list-none flex-col rounded-window bg-raised p-0";
-export const note =
-	"rim m-0 rounded-window bg-raised px-4 py-3.5 text-muted-foreground text-ui";
-// ponytail: the Overview shows the newest 20 rows of the loaded page; Activity has the rest.
-const FEED_ROWS = 20;
+// ponytail: the Activity tab shows the newest rows of the loaded page only.
+const FEED_ROWS = 50;
+// The Overview's short lists; each tab shows all.
+const OVERVIEW_ROWS = 6;
 
-/** The tabs, as links so the tab is in the address and Back returns to the last one. */
+/** The tabs (`.tabs`), as links so the tab is in the address and Back returns to the last one. */
 export function TeamTabs({ tab }: { tab: TeamTab }) {
+	const lit = litTab(tab);
 	return (
 		<nav
 			aria-label="Team sections"
-			className="inline-flex gap-0.5 self-start rounded-full bg-state-hover p-[3px] shadow-hair"
+			className={cn(
+				"flex gap-1 overflow-x-auto pt-3.5 shadow-[inset_0_-0.5px_0_var(--tp-line)] [scrollbar-width:none]",
+				gutter,
+			)}
 		>
-			{teamTabs.map((t) => (
+			{rowTabs.map((t) => (
 				<Link
 					key={t}
 					to="."
@@ -82,8 +122,13 @@ export function TeamTabs({ tab }: { tab: TeamTab }) {
 						...prev,
 						tab: t === "overview" ? undefined : t,
 					})}
-					aria-current={t === tab ? "page" : undefined}
-					className={`flex h-7 items-center rounded-full px-3 font-label text-ui no-underline transition-[background-color,color,box-shadow] duration-140 ease-finish ${t === tab ? "bg-raised text-foreground shadow-raised" : "text-muted-foreground hover:text-foreground"}`}
+					aria-current={t === lit ? "page" : undefined}
+					className={cn(
+						"relative flex h-10 flex-none items-center px-3 font-medium text-[14px] no-underline outline-none transition-[color] duration-150 focus-visible:text-[var(--tp-tab-on)]",
+						t === lit
+							? "text-[var(--tp-ink)] after:absolute after:inset-x-3 after:bottom-0 after:h-[1.5px] after:rounded-[2px] after:bg-[var(--tp-tab-on)]"
+							: "text-[var(--tp-tab)] hover:text-[var(--tp-tab-on)]",
+					)}
 				>
 					{teamTabLabel[t]}
 				</Link>
@@ -92,120 +137,210 @@ export function TeamTabs({ tab }: { tab: TeamTab }) {
 	);
 }
 
-/** The Overview: the team's bots, its mandates in brief, and what its bots and members did. */
+/**
+ * The Overview, as the "Team workspace" artboard: the teams you're in, then the teammates and their
+ * agents beside the team's bots and what waits on you.
+ */
 export function TeamOverview({
 	team,
 	me,
 	data,
+	agents,
 }: {
 	team: TeamDetail;
 	me: Me;
 	data: TeamSpaceData;
+	agents: AgentCard[];
 }) {
-	const timeFormat = usePref(clock);
-	const bots = "items" in data.bots ? data.bots.items : [];
-	// Only the team's members may ask its bots; the core checks again when the chat starts.
-	const inTeam = team.members.some((m) => m.id === me.person.id);
-	const feed =
-		data.activity === null ? null : teamFeed(data.activity).slice(0, FEED_ROWS);
-	const counts =
-		"items" in data.grants
-			? mandateCounts(data.grants.items, principals(team, bots))
-			: null;
+	const mates = teammates(team, me.person.id, data.usable, data.found);
+	const seeAll = (tab: "members" | "bots") => (
+		<Link
+			to="."
+			search={(prev) => ({ ...prev, tab })}
+			className={cn(quietLink, "mt-3 self-start")}
+		>
+			See all
+		</Link>
+	);
+	const others = otherTeams(me.teams, team.id);
 	return (
 		<>
-			{inTeam ? <TeamComposer bots={bots} /> : null}
-
-			<section aria-labelledby="team-bots-h" className="flex flex-col gap-2.5">
-				<h3 id="team-bots-h" className="m-0 font-label text-ui">
-					Bots
-				</h3>
-				{"error" in data.bots ? (
-					<BotsUnavailable error={data.bots.error} />
-				) : bots.length === 0 ? (
-					<p className={note}>
-						No bots yet. Team admins add them in the Bots tab.
-					</p>
-				) : (
-					<ul className={`${card} overflow-hidden`}>
-						{bots.map((b) => (
-							<li
-								key={b.id}
-								className="border-border border-t first:border-t-0"
-							>
-								<Link
-									to="/agents/$agentId"
-									params={{ agentId: b.id }}
-									className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 no-underline outline-none transition-[background-color] duration-140 ease-finish hover:bg-state-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
-								>
-									<b className="min-w-0 flex-1 font-label text-foreground text-ui [overflow-wrap:anywhere]">
-										{agentName(b)}
-									</b>
-									<BotStatusMark bot={b} />
-								</Link>
-							</li>
-						))}
-					</ul>
-				)}
-			</section>
-
-			<section
-				aria-labelledby="team-mandates-sum-h"
-				className="flex flex-col gap-2.5"
-			>
-				<h3 id="team-mandates-sum-h" className="m-0 font-label text-ui">
-					Mandates
-				</h3>
-				<Link
-					to="."
-					search={(prev) => ({ ...prev, tab: "mandates" as const })}
-					className="rim flex flex-wrap items-center gap-x-4 gap-y-1 rounded-window bg-raised px-4 py-3 text-ui no-underline transition-[background-color] duration-140 ease-finish hover:bg-state-hover"
-				>
-					{counts ? (
-						mandateLines.map((line) => (
-							<span key={line} className="text-soft-foreground">
-								{mandateLabel[line]}{" "}
-								<b className="font-label text-foreground tabular-nums">
-									{counts[line]}
-								</b>
-							</span>
-						))
-					) : (
-						<span className="text-soft-foreground">
-							See what this team's bots may do
-						</span>
-					)}
-					<Icon
-						name="chevron-right"
-						size={14}
-						className="ml-auto text-muted-foreground"
+			<div className="grid grid-cols-1 gap-10 @min-[1000px]:grid-cols-[minmax(0,1fr)_320px] @min-[1000px]:gap-14">
+				<div className="flex min-w-0 flex-col gap-10">
+					<TeammatesBlock
+						list={mates}
+						limit={OVERVIEW_ROWS}
+						more={seeAll("members")}
 					/>
-				</Link>
-			</section>
+					<AgentsBlock cards={agents} />
+				</div>
+				<div className="flex min-w-0 flex-col gap-10">
+					<BotsBlock team={team} data={data} more={seeAll("bots")} />
+					<NeedsBlock items={teamNeeds(data.needs, team.id)} />
+				</div>
+			</div>
 
-			<section
-				aria-labelledby="team-activity-h"
-				className="flex flex-col gap-2.5"
+			{/* below this team's own sections, so the page reads as Growth first, the rest after */}
+			<Block
+				id="team-tiles-h"
+				title="Your other teams"
+				action={
+					others.joinTile ? undefined : (
+						<span className="flex items-center gap-4">
+							{others.more ? (
+								<Link to="/teams" className={quietLink}>
+									All teams
+								</Link>
+							) : null}
+							<Link to="/teams" className={quietLink}>
+								<Icon name="plus" size={14} strokeWidth={2} />
+								Join or create a team
+							</Link>
+						</span>
+					)
+				}
 			>
-				<h3 id="team-activity-h" className="m-0 font-label text-ui">
-					Activity
-				</h3>
-				{feed === null ? (
-					<p role="alert" className={note}>
-						Activity couldn't be loaded. Try again in a moment.
-					</p>
-				) : feed.length === 0 ? (
-					<p className={note}>
-						Nothing yet. What this team's bots and members do shows up here.
-					</p>
-				) : (
-					groupByDay(feed).map((day) => (
-						<div
-							key={day.key}
-							className="rim flex flex-col gap-0.5 rounded-window bg-raised px-1.5 pt-2 pb-1.5"
-						>
-							<div className="flex h-9 items-center px-2.5">
-								<h4 className="eyebrow m-0">{day.label}</h4>
+				<TeamTiles current={team} me={me} teams={data.teams} />
+			</Block>
+		</>
+	);
+}
+
+/** The Overview's Team bots: each with its switch for those who may pause it. */
+function BotsBlock({
+	team,
+	data,
+	more,
+}: {
+	team: TeamDetail;
+	data: TeamSpaceData;
+	more: ReactNode;
+}) {
+	const changes = useBotChanges(team);
+	if ("error" in data.bots) return <BotsUnavailable error={data.bots.error} />;
+	const bots = data.bots.items;
+	return (
+		<Block
+			id="team-bots-h"
+			title="Team bots"
+			count={
+				bots.length
+					? `${bots.filter((b) => b.enabled).length} of ${bots.length} on`
+					: null
+			}
+			action={changes.manage ? <AddBot to="bots" /> : null}
+		>
+			<ChangeError error={changes.error} />
+			{bots.length === 0 ? (
+				<p className={plain}>No bots yet. Team admins add them in Team bots.</p>
+			) : (
+				<ul className="m-0 flex list-none flex-col p-0">
+					{bots.slice(0, OVERVIEW_ROWS).map((b) => (
+						<BotRow
+							key={b.id}
+							bot={b}
+							chat
+							manage={changes.manage}
+							busy={changes.busy === b.id}
+							onToggle={() => changes.toggle(b)}
+						/>
+					))}
+				</ul>
+			)}
+			{bots.length > OVERVIEW_ROWS ? more : null}
+		</Block>
+	);
+}
+
+/**
+ * What in this team waits on the viewer. Each opens in Needs you, where it is decided with what it
+ * would do in full; none is decided from here.
+ */
+function NeedsBlock({ items }: { items: InboxItem[] }) {
+	if (items.length === 0) return null;
+	return (
+		<Block
+			id="team-needs-h"
+			title="Needs you"
+			count={items.length}
+			action={
+				<Link to="/needs-you" className={quietLink}>
+					All
+				</Link>
+			}
+		>
+			<ul className="m-0 flex list-none flex-col gap-5 p-0">
+				{items.map((item) => {
+					const words = needWords(item);
+					return (
+						<li key={item.id} className="flex flex-col gap-3">
+							<span className="flex items-center gap-3">
+								{item.agent ? (
+									<AgentAvatar
+										character={avatarFor({ id: item.agent.id })}
+										size={34}
+									/>
+								) : (
+									<StatusMark mark="needs-you" size={18} />
+								)}
+								<span className="flex min-w-0 flex-1 flex-col">
+									<b className="block font-medium text-[13.5px] text-[var(--tp-gold)] [overflow-wrap:anywhere]">
+										{words.title}
+									</b>
+									{words.line ? (
+										<small className="text-[12.5px] text-[var(--tp-task)]">
+											{words.line}
+										</small>
+									) : null}
+								</span>
+							</span>
+							<span className="flex justify-end gap-1.5">
+								<Link
+									to="/needs-you"
+									search={needSearch(item)}
+									aria-label={`Open ${words.title}`}
+									className={cn("g2", smPrimary)}
+								>
+									Open
+								</Link>
+							</span>
+						</li>
+					);
+				})}
+			</ul>
+		</Block>
+	);
+}
+
+/** The Activity tab: what this team's bots and members did. */
+export function TeamActivity({
+	me,
+	activity,
+}: {
+	me: Me;
+	activity: Activity[] | null;
+}) {
+	const timeFormat = usePref(clock);
+	const feed =
+		activity === null ? null : teamFeed(activity).slice(0, FEED_ROWS);
+	return (
+		<Block id="team-activity-h" title="Activity">
+			{feed === null ? (
+				<p role="alert" className={plain}>
+					Activity couldn't be loaded. Try again in a moment.
+				</p>
+			) : feed.length === 0 ? (
+				<p className={plain}>
+					Nothing yet. What this team's bots and members do shows up here.
+				</p>
+			) : (
+				<div className="-mx-2.5 flex flex-col gap-2">
+					{groupByDay(feed).map((day) => (
+						<div key={day.key} className="flex flex-col gap-0.5">
+							<div className="flex h-8 items-center px-2.5">
+								<h4 className="m-0 font-medium text-[12.5px] text-[var(--tp-th)]">
+									{day.label}
+								</h4>
 							</div>
 							<ul className="m-0 flex list-none flex-col gap-0.5 p-0">
 								{day.entries.map((e) => (
@@ -215,43 +350,10 @@ export function TeamOverview({
 								))}
 							</ul>
 						</div>
-					))
-				)}
-			</section>
-		</>
-	);
-}
-
-/** Ask one of the team's bots that are on (the first by default); a paused bot is never offered. */
-function TeamComposer({ bots }: { bots: Agent[] }) {
-	const askable = askableBots(bots);
-	const [picked, setPicked] = useState<string | null>(null);
-	const input = useRef<HTMLInputElement>(null);
-	const bot = askable.find((b) => b.id === picked) ?? askable[0];
-	if (!bot) return null;
-	return (
-		<div className="flex flex-col gap-2">
-			{askable.length > 1 ? (
-				<Choice
-					label="Bot to ask"
-					value={bot.id}
-					options={askable.map((b) => ({ value: b.id, label: agentName(b) }))}
-					onChange={setPicked}
-				/>
-			) : null}
-			<Composer agent={agentName(bot)} agentId={bot.id} inputRef={input} />
-		</div>
-	);
-}
-
-/** On, paused by its team, or turned off outside it. */
-export function BotStatusMark({ bot }: { bot: Agent }) {
-	const status = botStatus(bot);
-	return (
-		<span className="flex items-center gap-1.5 text-soft-foreground text-ui">
-			<StatusMark mark={status === "active" ? "done" : "idle"} size={14} />
-			{botStatusLabel[status]}
-		</span>
+					))}
+				</div>
+			)}
+		</Block>
 	);
 }
 
@@ -262,15 +364,18 @@ export function BotsUnavailable({ error }: { error: unknown }) {
 	return <LoadFailed error={error} />;
 }
 
-/** Something the viewer may only look at, or not see, and why. */
+/** Something the viewer may only look at, or not see, and why: a plain line, no surface. */
 export function Locked({ children }: { children: ReactNode }) {
 	return (
-		<div className="rim flex items-start gap-3 rounded-window bg-raised px-4 py-3.5">
-			<span className="grid size-5 flex-none place-items-center text-muted-foreground">
-				<Icon name="lock" size={16} strokeWidth={1.8} />
-			</span>
-			<p className="m-0 text-soft-foreground text-ui">{children}</p>
-		</div>
+		<p className="m-0 flex items-start gap-2 text-[13px] text-[var(--tp-acc)]">
+			<Icon
+				name="lock"
+				size={14}
+				strokeWidth={1.8}
+				className="mt-0.5 flex-none text-[var(--tp-cnt)]"
+			/>
+			<span>{children}</span>
+		</p>
 	);
 }
 
@@ -278,23 +383,21 @@ export function Locked({ children }: { children: ReactNode }) {
 function LoadFailed({ error }: { error: unknown }) {
 	const router = useRouter();
 	return (
-		<div className="rim flex flex-wrap items-center gap-3 rounded-window bg-raised px-4 py-3.5">
-			<StatusMark mark="error" size={18} />
-			<p role="alert" className="m-0 flex-1 text-soft-foreground text-ui">
+		<div className="flex flex-wrap items-center gap-3">
+			<StatusMark mark="error" size={16} />
+			<p role="alert" className="m-0 flex-1 text-[13px] text-[var(--tp-acc)]">
 				{errorText(error)}
 			</p>
-			<Button variant="outline" onClick={() => router.invalidate()}>
+			<button
+				type="button"
+				onClick={() => router.invalidate()}
+				className={cn("g2", smButton)}
+			>
 				Try again
-			</Button>
+			</button>
 		</div>
 	);
 }
-
-/** The team itself, then each of its bots, as grants name them. */
-const principals = (team: TeamDetail, bots: Agent[]): GrantPrincipal[] => [
-	{ kind: "team", id: team.id },
-	...bots.map((b) => ({ kind: "agent" as const, id: b.id })),
-];
 
 /** Why the viewer can only look, or can't see the grants at all. */
 function ReadOnly({ org, hidden }: { org: string; hidden: boolean }) {
@@ -367,32 +470,25 @@ export function TeamMandates({
 		<>
 			{manage ? null : <ReadOnly org={me.org.name} hidden={false} />}
 			{error ? (
-				<p
-					role="alert"
-					className="m-0 rounded-row bg-state-hover px-3 py-2.5 text-meta text-soft-foreground shadow-hair"
-				>
+				<p role="alert" className="m-0 text-[13px] text-[var(--tp-gold)]">
 					{error}
 				</p>
 			) : null}
 			{"error" in data.bots ? (
-				<p role="alert" className={note}>
+				<p role="alert" className={plain}>
 					The team's bots couldn't be loaded, so only the team's own mandates
 					show.
 				</p>
 			) : null}
 			{blocks.map((b) => (
-				<section
+				<Block
 					key={`${b.who.kind}:${b.who.id}`}
-					aria-label={`${b.name} mandates`}
-					className="flex flex-col gap-2.5"
+					id={`mandates-${b.who.kind}-${b.who.id}-h`}
+					title={b.name}
+					count={b.about}
 				>
-					<div className="flex flex-wrap items-baseline gap-x-2">
-						<h3 className="m-0 font-label text-ui [overflow-wrap:anywhere]">
-							{b.name}
-						</h3>
-						<span className="text-meta text-muted-foreground">{b.about}</span>
-					</div>
-					<div className={card}>
+					{/* the lines pad themselves; they sit flush with the block's edge */}
+					<div className="-mx-4 flex flex-col">
 						<MandateLines
 							mandates={mandatesFor(grants, b.who)}
 							onRevoke={manage ? revoke : undefined}
@@ -408,7 +504,7 @@ export function TeamMandates({
 							/>
 						) : null}
 					</div>
-				</section>
+				</Block>
 			))}
 		</>
 	);
@@ -466,7 +562,7 @@ function AllowTool({
 		<form
 			onSubmit={submit}
 			aria-label={`Allow ${name} a tool`}
-			className="flex flex-wrap items-center gap-2 border-border border-t px-4 py-3"
+			className="flex flex-wrap items-center gap-2 px-4 py-3 shadow-[0_-0.5px_0_var(--tp-ring)]"
 		>
 			<Choice label="Tool" value={tool} options={tools} onChange={setTool} />
 			<Choice

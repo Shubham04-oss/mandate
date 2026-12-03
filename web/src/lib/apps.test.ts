@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ToolApp } from "./api/index.ts";
-import { appTiles, curatedApps } from "./apps.ts";
+import { appName, appTiles, curatedApps } from "./apps.ts";
 
 const app = (slug: string, over: Partial<ToolApp> = {}): ToolApp => ({
 	slug,
@@ -83,5 +83,13 @@ describe("the app tiles", () => {
 		expect(tiles[1].about).toBe(
 			curatedApps.find((a) => a.slug === "gmail")?.about,
 		);
+	});
+});
+
+describe("an app's name", () => {
+	it("is ours for an app we curate, and the slug capitalised for the rest", () => {
+		expect(appName("github")).toBe("GitHub");
+		expect(appName("googledrive")).toBe("Google Drive");
+		expect(appName("acmecrm")).toBe("Acmecrm");
 	});
 });
