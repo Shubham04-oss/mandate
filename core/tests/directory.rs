@@ -798,6 +798,50 @@ async fn an_unnamed_agent_is_found_as_atlas() {
     assert_eq!(ids(&v["items"]), ["bo-bot"], "{v}");
 }
 
+/// ORY-241: an agent node carries the character someone picked for it; none until picked.
+#[tokio::test]
+#[ignore]
+async fn an_agent_node_carries_its_avatar() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let app = api_support::app(s.clone());
+    personal_agent(&s, &t, "bo-bot", "bo").await;
+    sqlx::query(
+        "update agents set name = 'Scout', avatar = 'stargazer-penguin' \
+         where tenant_id = $1 and id = 'bo-bot'",
+    )
+    .bind(t.as_str())
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    let (st, v) = web(
+        &app,
+        "GET",
+        "/v1/directory/search?q=scout",
+        Some((&t, "ivy")),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["items"][0]["avatar"], json!("stargazer-penguin"), "{v}");
+    let (_, v) = web(
+        &app,
+        "GET",
+        "/v1/directory/search?q=atlas&kind=agent",
+        Some((&t, "ivy")),
+        None,
+    )
+    .await;
+    assert!(
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|n| n.get("avatar").is_none()),
+        "{v}"
+    );
+}
+
 /// A conversation `member` spoke in, in `space` if given.
 async fn spoke(t: &TenantId, conversation: Uuid, space: Option<&str>, member: &str) {
     let pool = admin_pool().await;

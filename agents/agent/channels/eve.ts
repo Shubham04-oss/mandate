@@ -52,6 +52,16 @@ export function memoryContext(raw: ClientContextValue | undefined): string[] {
   ];
 }
 
+/** Stubs and agent info for `eve eval` only: a deployed eve refuses to start with either (env.ts). */
+export function evalGrants(env: NodeJS.ProcessEnv): {
+  allowToolStubs?: true;
+  allowAgentInfo?: true;
+} {
+  return env.EVE_EVALUATION === "1" && env.MANDATE_EVAL_TOOL_STUBS === "1"
+    ? { allowToolStubs: true, allowAgentInfo: true }
+    : {};
+}
+
 /** A message needs a `turn` token: an `answer` token only answers (answers skip `onMessage`). */
 export function mandateOnMessage(ctx: EveMessageContext) {
   if (ctx.eve.caller?.attributes.purpose !== "turn") throw new UnauthenticatedError();
@@ -63,7 +73,8 @@ export default eveChannel({
     (request: Request) => {
       // A missing or bad key throws, and a throwing walk rejects the request: fail closed.
       const key: KeyObject = coreKey();
-      return mandateRouteAuth(request, key, Math.floor(Date.now() / 1000));
+      const auth = mandateRouteAuth(request, key, Math.floor(Date.now() / 1000));
+      return auth && { ...auth, ...evalGrants(process.env) };
     },
   ],
   onMessage: mandateOnMessage,

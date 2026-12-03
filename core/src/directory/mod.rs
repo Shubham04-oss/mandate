@@ -205,6 +205,9 @@ pub struct Node {
     pub agent_kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner: Option<Owner>,
+    /// The character an agent is drawn as (ORY-234), once someone picked one; display only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
 }
 
 impl Node {
@@ -237,7 +240,8 @@ impl Confidence {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Resolution {
     Resolved {
-        pick: Node,
+        // Boxed: a node is large, and the other variants hold none.
+        pick: Box<Node>,
         confidence: Confidence,
         alternates: Vec<Node>,
     },
@@ -367,6 +371,15 @@ async fn names(
     Ok(rows.into_iter().collect())
 }
 
+/// An agent's id, kind, owning member or team, and picked avatar.
+type AgentFacts = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
 /// The facts callers see for `(id, name)` rows of one kind, in the given order.
 async fn facts(
     tx: &mut Tx,
@@ -382,6 +395,7 @@ async fn facts(
         teams: None,
         agent_kind: None,
         owner: None,
+        avatar: None,
     };
     match kind {
         Kind::Team => Ok(rows.into_iter().map(|(id, name)| node(id, name)).collect()),
@@ -408,14 +422,13 @@ async fn facts(
                 .collect())
         }
         Kind::Agent => {
-            let agents: Vec<(String, String, Option<String>, Option<String>)> =
-                sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                    "select id, kind, owner_member, owner_team from agents \
+            let agents: Vec<AgentFacts> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "select id, kind, owner_member, owner_team, avatar from agents \
                      where tenant_id = {TENANT} and id = any($1)"
-                )))
-                .bind(&ids)
-                .fetch_all(&mut **tx)
-                .await?;
+            )))
+            .bind(&ids)
+            .fetch_all(&mut **tx)
+            .await?;
             let owner_members: Vec<String> = agents.iter().filter_map(|a| a.2.clone()).collect();
             let owner_teams: Vec<String> = agents.iter().filter_map(|a| a.3.clone()).collect();
             let member_names = names(tx, Kind::Member, &owner_members).await?;
@@ -425,7 +438,7 @@ async fn facts(
                 .into_iter()
                 .map(|(id, name)| {
                     let a = by_id.get(id.as_str());
-                    let owner = a.and_then(|(_, _, m, t)| match (m, t) {
+                    let owner = a.and_then(|(_, _, m, t, _)| match (m, t) {
                         (Some(m), _) => Some(Owner {
                             kind: Kind::Member,
                             name: member_names.get(m).cloned().unwrap_or_default(),
@@ -440,6 +453,7 @@ async fn facts(
                     });
                     Node {
                         agent_kind: a.map(|a| a.1.clone()),
+                        avatar: a.and_then(|a| a.4.clone()),
                         owner,
                         ..node(id, name)
                     }
@@ -686,7 +700,7 @@ fn decide(ranked: Vec<Candidate>) -> Resolution {
     // The asker said who they mean: no signal of anyone else's outweighs that.
     if let Some(c) = ranked.iter().find(|c| c.confirmed) {
         return Resolution::Resolved {
-            pick: c.node.clone(),
+            pick: Box::new(c.node.clone()),
             confidence: Confidence::High,
             alternates: others(c),
         };
@@ -699,7 +713,7 @@ fn decide(ranked: Vec<Candidate>) -> Resolution {
             Confidence::Medium
         };
         return Resolution::Resolved {
-            pick: top.node.clone(),
+            pick: Box::new(top.node.clone()),
             confidence,
             alternates: vec![],
         };
@@ -718,7 +732,7 @@ fn decide(ranked: Vec<Candidate>) -> Resolution {
         };
     }
     Resolution::Resolved {
-        pick: top.node.clone(),
+        pick: Box::new(top.node.clone()),
         confidence: Confidence::Medium,
         alternates: others(top),
     }
@@ -740,7 +754,7 @@ pub async fn resolve(
         Some(r) if kind.is_none_or(|k| k == r.kind) => {
             match load_ids(tx, r.kind, &[r.id]).await?.pop() {
                 Some(pick) => Resolution::Resolved {
-                    pick,
+                    pick: Box::new(pick),
                     confidence: Confidence::Exact,
                     alternates: vec![],
                 },
@@ -1099,6 +1113,7 @@ mod tests {
             teams: None,
             agent_kind: None,
             owner: None,
+            avatar: None,
         }
     }
 
@@ -1196,6 +1211,7 @@ mod tests {
                 teams: None,
                 agent_kind: None,
                 owner: None,
+                avatar: None,
             },
             quality: Match::Exact,
             tier,

@@ -505,6 +505,26 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   asked or were asked and every handoff they started, each with its event, at the commit that
   removes them; a late answer, decline or release is refused.
 
+## Code sandbox (ORY-231)
+
+- **The core drives it; eve never does.** `code.run` is the only way in (tools.md 20). The
+  interpreter is in `SANDBOX` network mode with **no execution role**, so code inside holds no AWS
+  credentials. Only the core's task role may start, invoke, read or stop its sessions; eve has no
+  AWS role at all.
+- **Files go in and out only through the core**, as inline text the agent already held and the
+  files it names. Paths are relative and plain (no `/` start, no `..`).
+- **DNS may still get out.** `SANDBOX` mode was shown to let DNS lookups out (BeyondTrust, March
+  2026), so code that prompt injection wrote could leak what the agent put in the sandbox over DNS.
+  Nothing in the sandbox is more than the agent already held, and it holds no credentials. Accepted
+  for v1 by Shubham (2026-12-03); its own VPC with a DNS Firewall is the fix if that changes.
+- **Output is guarded.** stdout, stderr and file text pass `guard::screen` before the agent sees
+  them; a block withholds that piece only. A chart is kept for its member as a PNG (the signature is
+  checked, at most 2 MB) and the web shows it as an image only, never as markup.
+- **Scoped to one conversation and speaker.** A session belongs to one agent, conversation and
+  speaker; another caller never reaches it. It ends after 15 idle minutes, when the conversation
+  finishes, or when its member is removed; AgentCore's one-hour timeout is the backstop.
+- **Off by default** per org (`tools.code`) and per environment (`code_enabled`).
+
 ## Documents (ORY-147)
 
 - **Kept for the reader alone.** A page `web.read_page` or `web.session.read` returns in a member's
@@ -514,7 +534,8 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   while they take part in the conversation, reads it; another participant in a shared thread does not (`GET /v1/documents/{id}`, `GET /v1/conversations/{id}/documents`); anyone else, another
   tenant included, gets 404.
 - **Shown as text, never as a page.** The web shows the text as plain text: no HTML, no Markdown,
-  no images and no fetches, so a page's planted content cannot load anything or carry data off.
+  no images (a chart from `code.run` is the one exception: a checked PNG, shown as an image) and no
+  fetches, so a page's planted content cannot load anything or carry data off.
   Its address opens only if it is `http(s)`, in a new tab, `noopener noreferrer`. The text is
   served `no-store`. Pages are the member's own reads with their access, so they are not passed
   through the output guard; anything that leaves the conversation still is.
@@ -586,6 +607,20 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   `conversation.shared.v1` or `conversation.unshared.v1` (conversation, team and member ids) in its
   transaction, within chats' limit of 60 changes a minute per person.
 
+## Agent live state (ORY-241)
+
+- **State is visible; the work is not.** `GET /v1/agents` and each member's personal agent in
+  `GET /v1/org/teams/{id}` carry `state` (`idle`, `working`, `waiting`, `paused`) to anyone who
+  may see that agent there. The `task` (the busy chat's id and title) is shown only if the caller
+  may already read that chat by `READER`, checked in the request's transaction. Otherwise it is
+  null. So a teammate sees "working" on another person's agent, never what on, until that chat
+  is shared into a team they are in. An admin's per-chat access (ORY-213) does not show it here.
+- **Derived, not trusted.** The state comes from the agent's open chats (`agent_state::BUSY`), and
+  `paused` from the bot's own flag. Nothing a browser or eve sends sets it.
+- **Ids only on the bus.** `agent.state_changed.v1` carries the agent's id and state, never the
+  task or its title. It is published in the transaction that moved the chat, once per change
+  (the state is read after the agent's `agent_states` row is locked). It decides nothing.
+
 ## Team activity (ORY-219)
 
 - **A team's feed** (`GET /v1/activity?team={id}`, owner's decision 2026-12-02) shows calls made
@@ -595,8 +630,9 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   the request's transaction, so an unshare or a removal from the team applies at once.
 - **Where a call was made** is the turn's conversation from the core's own assertion, recorded on
   its audit row by the gate (`audit.conversation`); older rows were filled from their approval's or
-  scheduled run's conversation by migration `0061` (ORY-222). The feed matches a team's chats on
-  that column only. A row links its chat only for someone who may read it (`READER`).
+  scheduled run's conversation by migration `0061` (ORY-222). The feed matches a team's chats, and
+  links a row's chat, on that column only; nothing falls back to the approval's or run's
+  conversation (ORY-223). A row links its chat only for someone who may read it (`READER`).
 
 ## Composio app tools (ORY-102)
 

@@ -695,6 +695,11 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             props.insert("reason".into(), reason.as_str().into());
             ("agent_disabled", actor_member(actor, &mut props))
         }
+        Event::AgentStateChanged { agent, state } => {
+            props.insert("agent_id".into(), agent.as_str().into());
+            props.insert("state".into(), state.as_str().into());
+            ("agent_state_changed", None)
+        }
         Event::TeamCreated {
             team,
             source,
@@ -1068,6 +1073,18 @@ pub(crate) mod tests {
         assert_eq!(c["event"], "agent_disabled");
         assert_eq!(c["properties"]["reason"], "paused");
         assert_eq!(c["properties"]["actor_kind"], "member");
+    }
+
+    #[test]
+    fn agent_state_changes_carry_the_agent_and_state_only() {
+        let changed = Event::AgentStateChanged {
+            agent: crate::ids::AgentId::parse("agent-1").unwrap(),
+            state: crate::events::AgentState::Waiting,
+        };
+        let c = capture(&env(&changed), &changed);
+        assert_eq!(c["event"], "agent_state_changed");
+        assert_eq!(c["properties"]["agent_id"], "agent-1");
+        assert_eq!(c["properties"]["state"], "waiting");
     }
 
     #[test]

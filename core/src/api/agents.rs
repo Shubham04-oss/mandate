@@ -1,12 +1,15 @@
 //! Agents a member may use: their personal operator and their teams' bots. An agent's owner, or
 //! an org owner or admin, renames it (ORY-176) and picks the character it is drawn as (ORY-234).
+//! Each shows its live state and current task (ORY-241).
+use crate::agent_state::BUSY;
+use crate::api::conversations::READER;
 use crate::api::org::{is_admin, person};
 use crate::api::session::Session;
 use crate::api::teams::invisible;
 use crate::api::{ApiError, ApiState, Input, ratelimit};
 use crate::events::{self, Actor, AgentChange, Event};
 use crate::gate::args_hash;
-use crate::ids::{AgentId, ToolId};
+use crate::ids::{AgentId, MemberId, ToolId};
 use crate::store::{self, AuditEntry, StoreError, Tx};
 use axum::Json;
 use axum::extract::{Path, State};
@@ -15,6 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
+use std::collections::HashMap;
 use std::sync::Arc;
 use time::OffsetDateTime;
 
@@ -98,13 +102,82 @@ async fn list(State(s): State<Arc<ApiState>>, session: Session) -> Result<Json<V
     .fetch_all(&mut *tx)
     .await
     .map_err(StoreError::from)?;
-    tx.commit().await.map_err(StoreError::from)?;
-    let items = rows
+    let mut items = rows
         .iter()
         .map(|r| agent_view(r, ""))
         .collect::<Result<Vec<_>, _>>()
         .map_err(StoreError::from)?;
+    let ids: Vec<String> = items
+        .iter()
+        .filter_map(|v| v["id"].as_str().map(str::to_owned))
+        .collect();
+    let mut now = live(&mut tx, &ids, &session.member).await?;
+    tx.commit().await.map_err(StoreError::from)?;
+    for v in &mut items {
+        let (state, task) = v["id"]
+            .as_str()
+            .and_then(|id| now.remove(id))
+            .unwrap_or_else(|| (IDLE.to_owned(), Value::Null));
+        v["state"] = json!(state);
+        v["task"] = task;
+    }
     Ok(Json(json!({ "items": items })))
+}
+
+const IDLE: &str = "idle";
+
+/// An agent's id, whether it is paused, and its busy chat's state, id and title (when readable).
+type LiveRow = (
+    String,
+    bool,
+    Option<String>,
+    Option<uuid::Uuid>,
+    Option<String>,
+);
+
+/// Each agent's live state and current task (ORY-241), as `viewer` sees them. The state is
+/// `paused` for a paused team bot, else `working` or `waiting` from its busiest open chat, else
+/// `idle`. The task is the busiest open chat the viewer may read (`READER`), else null: someone
+/// who may not see the work sees only the state, and a team bot busy with someone else's chat
+/// still shows the viewer's own.
+// ponytail: no run reports step progress (n of m) yet, so a task carries none (ORY-263).
+pub(crate) async fn live(
+    tx: &mut Tx,
+    agents: &[String],
+    viewer: &MemberId,
+) -> Result<HashMap<String, (String, Value)>, StoreError> {
+    // `b` sets the state from all open chats; `r` the task from those the viewer reads. `$2` is
+    // the viewer and `c` the chat, as `READER` expects.
+    let rows: Vec<LiveRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "select a.id, coalesce(g.disabled_reason = 'paused', false), b.state, r.id, r.title \
+             from unnest($1::text[]) a(id) \
+             left join agents g on g.tenant_id = current_setting('mandate.tenant', true) and g.id = a.id \
+             left join lateral (select c.state from conversations c \
+               where c.tenant_id = current_setting('mandate.tenant', true) and c.agent = a.id \
+               and {BUSY}) b on true \
+             left join lateral (select c.id, c.title from conversations c \
+               where c.tenant_id = current_setting('mandate.tenant', true) and c.agent = a.id \
+               and {READER} and {BUSY}) r on true"
+        )))
+        .bind(agents)
+        .bind(viewer.as_str())
+        .fetch_all(&mut **tx)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, paused, state, chat, title)| {
+            let state = match (paused, state) {
+                (true, _) => "paused".to_owned(),
+                (false, Some(s)) => s,
+                (false, None) => IDLE.to_owned(),
+            };
+            let task = match (chat, title) {
+                (Some(c), Some(t)) => json!({ "conversation": c, "title": t }),
+                _ => Value::Null,
+            };
+            (id, (state, task))
+        })
+        .collect())
 }
 
 #[derive(Deserialize)]

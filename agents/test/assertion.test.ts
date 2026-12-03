@@ -23,6 +23,18 @@ test("a core assertion verifies; absent principal and purpose mean member and tu
   });
 });
 
+test("the core's tier for the session parses; a missing or unknown tier is left out", () => {
+  assert.equal(verifyAssertion(token({ ...good, tier: "fast" }), publicKey, 0)?.tier, "fast");
+  assert.equal(verifyAssertion(token({ ...good, tier: "default" }), publicKey, 0)?.tier, "default");
+  // A tier this eve doesn't know is the default tier, not a refused turn (ORY-235).
+  for (const tier of ["turbo", "", 1, null]) {
+    const a = verifyAssertion(token({ ...good, tier }), publicKey, 0);
+    assert.equal(a?.member, "ann");
+    assert.equal(a && "tier" in a, false);
+  }
+  assert.equal(verifyAssertion(token(good), publicKey, 0)?.tier, undefined);
+});
+
 test("the channel fields parse", () => {
   const body = bodyHash("{}");
   const fwd = {
