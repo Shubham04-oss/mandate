@@ -669,7 +669,7 @@ pub enum Event {
         #[schemars(with = "String")]
         actor: MemberId,
     },
-    /// An admin changed an enabled app's mode or allow list.
+    /// An admin changed an enabled app's mode, access preset or allow list.
     #[serde(rename = "tool_app.updated.v1")]
     ToolAppUpdated {
         #[schemars(with = "String")]

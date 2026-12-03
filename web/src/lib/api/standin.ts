@@ -60,6 +60,7 @@ import type {
 	TeamRole,
 	ToolAction,
 	ToolApp,
+	ToolAppAccess,
 	ToolAppMode,
 	ToolTrigger,
 } from "#/lib/api/index.ts";
@@ -1535,10 +1536,25 @@ const actionsOf = (slug: string): ToolAction[] =>
 		description: `${words(a)} in ${slug}.`,
 		column,
 	}));
+/** core::composio::named_destructive, on the action id's last segment. */
+const presetHoldsBack = (id: string) =>
+	(id.split(".").pop() ?? "")
+		.split("_")
+		.some((w) =>
+			["delete", "remove", "trash", "destroy", "purge", "erase"].includes(
+				w.toLowerCase(),
+			),
+		);
 const appModes = new Map<string, ToolAppMode>([
 	["gmail", "member"],
 	["googlecalendar", "member"],
 	["github", "org"],
+]);
+// Gmail's ticks are hand-picked, so it shows as Custom; the others ask.
+const appAccess = new Map<string, ToolAppAccess>([
+	["gmail", "custom"],
+	["googlecalendar", "ask"],
+	["github", "ask"],
 ]);
 const appAllowed = new Map<string, Set<string>>([
 	[
@@ -2902,6 +2918,7 @@ const routes: [Method, RegExp, Handler][] = [
 			return json(200, {
 				app,
 				mode,
+				access: mode ? (appAccess.get(slug) ?? "ask") : null,
 				actions: actionsOf(slug),
 				allowed: [...(appAllowed.get(slug) ?? [])].sort(),
 				connection: own ? { id: own.id, since: own.since } : null,
@@ -2924,6 +2941,7 @@ const routes: [Method, RegExp, Handler][] = [
 					(c) => c.app === slug && (before === "org") === (c.owner === null),
 				))
 					appConnections.splice(appConnections.indexOf(c), 1);
+			if (!before) appAccess.set(slug, "ask");
 			appModes.set(slug, b.mode);
 			return json(200, { app: slug, mode: b.mode });
 		},
@@ -2937,6 +2955,7 @@ const routes: [Method, RegExp, Handler][] = [
 			const slug = decodeURIComponent(m[1]);
 			if (!appModes.delete(slug)) return fail(404, "not_found", "Not found.");
 			appAllowed.delete(slug);
+			appAccess.delete(slug);
 			for (const c of appConnections.filter((c) => c.app === slug))
 				appConnections.splice(appConnections.indexOf(c), 1);
 			return json(204);
@@ -2959,7 +2978,34 @@ const routes: [Method, RegExp, Handler][] = [
 			if (!tools.every((t) => ok.has(t)))
 				return fail(400, "invalid_input", "Please check what you entered.");
 			appAllowed.set(slug, new Set(tools));
-			return json(200, { allowed: [...tools].sort() });
+			appAccess.set(slug, "custom");
+			return json(200, { allowed: [...tools].sort(), access: "custom" });
+		},
+	],
+	[
+		"PUT",
+		/^\/v1\/tools\/apps\/([^/?]+)\/access$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const slug = decodeURIComponent(m[1]);
+			if (!appModes.has(slug)) return fail(404, "not_found", "Not found.");
+			const access = b.access;
+			if (access !== "ask" && access !== "read" && access !== "read_write")
+				return fail(400, "invalid_input", "Please check what you entered.");
+			// As the core: the preset's columns, never a destructive or delete-named action.
+			const ticked = actionsOf(slug)
+				.filter(
+					(a) =>
+						(a.column === "read" && access !== "ask") ||
+						(a.column === "write" && access === "read_write"),
+				)
+				.filter((a) => !presetHoldsBack(a.id))
+				.map((a) => a.id)
+				.sort();
+			appAllowed.set(slug, new Set(ticked));
+			appAccess.set(slug, access);
+			return json(200, { access, allowed: ticked });
 		},
 	],
 	[

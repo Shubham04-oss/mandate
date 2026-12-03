@@ -158,6 +158,14 @@ impl Column {
     }
 }
 
+/// Whether an action's slug names a delete, so a bulk preset never ticks it even untagged
+/// (ORY-233). Only ever stricter than the tags: a match keeps an action asking.
+pub fn named_destructive(slug: &str) -> bool {
+    const WORDS: [&str; 6] = ["DELETE", "REMOVE", "TRASH", "DESTROY", "PURGE", "ERASE"];
+    slug.split('_')
+        .any(|w| WORDS.iter().any(|d| w.eq_ignore_ascii_case(d)))
+}
+
 /// One Composio action as the core serves it.
 #[derive(Debug, Clone)]
 pub struct Action {
@@ -419,6 +427,16 @@ mod tests {
         assert_eq!(Column::Read.effect(), Effect::Write);
         assert_eq!(Column::Write.effect(), Effect::Write);
         assert_eq!(Column::Destructive.effect(), Effect::Delete);
+    }
+
+    #[test]
+    fn a_delete_named_slug_is_held_back_by_whole_word() {
+        assert!(named_destructive("GMAIL_DELETE_MESSAGE"));
+        assert!(named_destructive("GMAIL_MOVE_TO_TRASH"));
+        assert!(named_destructive("SLACK_REMOVE_A_USER"));
+        assert!(!named_destructive("GMAIL_SEND_EMAIL"));
+        // A word inside another word is not a match.
+        assert!(!named_destructive("NOTION_FETCH_DELETED_PAGES"));
     }
 
     #[test]
