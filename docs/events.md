@@ -94,6 +94,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `agent.created.v1` | `agent`, `team`, `actor` | `api::team_agents` (create a team bot, with no grants), with its audit row | `posthog` maps it; not routed to it until ORY-190 |
 | `agent.updated.v1` | `agent`, `change` (`renamed`, `described`, `resumed`, `avatar`), `actor` | `api::team_agents` (one per change), and `api::agents` for `avatar` (ORY-234), each with its audit row; never the name, description or character | `posthog` maps it; not routed to it until ORY-190 |
 | `agent.disabled.v1` | `agent`, `reason` (`paused`, `removed`), `actor` | `api::team_agents` (pause; remove, with its grants and unspent approvals), with its audit row | `posthog` maps it; not routed to it until ORY-190 |
+| `agent.state_changed.v1` | `agent`, `state` (`idle`, `working`, `waiting`) | `agent_state::settle`, in the transaction that moves one of the agent's chats (start, turn, wait, end), once per change; never the task or its title (ORY-241). A team bot's pause is `agent.disabled.v1` | `posthog` maps it; not routed to it until ORY-190 |
 | `team.created.v1` | `team`, `source`, `actor` | `teams` (`api::teams` create; the directory sync, on a new group) | `posthog` |
 | `team.updated.v1` | `team`, `actor`, + optional `member` | `teams`: renamed or approvals rule changed; `api::team_memory`: instructions changed; with `member`, that member's team role or approver flag | `posthog` |
 | `team.deleted.v1` | `team`, `actor` | `teams` (`api::teams` delete; the directory sync, on a deleted group) | `posthog` |
@@ -113,9 +114,15 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `inbox_item.updated.v1` | `item`, `app`, `agent`, `member` | `home_inbox_items` (`inbox.add` filed the same message again) | `posthog` |
 | `inbox_item.done.v1` | `item`, `app`, `member` | `home_inbox_items` (`POST /v1/home/inbox/{id}/done`) | `posthog` |
 | `inbox_item.handed.v1` | `item`, `app`, `agent`, `member`, `conversation` | `home_inbox_items`, `conversations` (`POST /v1/home/inbox/{id}/hand`) | `agent-resume` (starts the chat), `posthog` |
-| `memory.written.v1` | `record`, `scope`, `agent`, + optional `member`, `space` | `tools::memory` (save) | `posthog` |
-| `memory.removed.v1` | `record`, `actor` | `tools::memory` (forget), `api::memory` (delete), `api::team_memory` (forget), `teams::delete` (its team's entries) | `memory-purge`, `posthog` |
+| `memory.written.v1` | `record`, `scope`, `agent`, + optional `member`, `space` | `tools::memory` (save), `tools::learn` (an `add`, `merge` or `supersede`) | `posthog` |
+| `memory.removed.v1` | `record`, `actor` | `tools::memory` (forget), `api::memory` (delete), `api::team_memory` (forget), `teams::delete` (its team's entries), `pending::sweep` (a record a learning pass hid 30 days ago; actor `system`) | `memory-purge`, `posthog` |
 | `memory.team_added.v1` | `record`, `team`, `actor`, + optional `from` | `api::team_memory` (add, save to team) | `posthog` |
+| `memory.learn_requested.v1` | `pass`, `conversation` | `tools::learn` (the sweep, once a web conversation is quiet, ORY-230) | `memory-learn`; `posthog` maps it, not routed to it yet |
+| `memory.learned.v1` | `record`, `pass` | `tools::learn` (an `add`) | `posthog` maps it; not routed to it yet |
+| `memory.merged.v1` | `record`, `from`, `pass` (one per merged record; `from` is hidden, not forgotten) | `tools::learn` (a `merge`) | `posthog` maps it; not routed to it yet |
+| `memory.superseded.v1` | `record`, `from`, `pass` (`from` is hidden, not forgotten) | `tools::learn` (a `supersede`) | `posthog` maps it; not routed to it yet |
+| `memory.retired.v1` | `record`, `pass` (hidden, not forgotten) | `tools::learn` (a `retire`) | `posthog` maps it; not routed to it yet |
+| `memory.restored.v1` | `record`, `actor` | `api::memory` (restore), `tools::memory` (a save of a hidden record's text) | `posthog` maps it; not routed to it yet |
 | `schedule.created.v1` | `schedule`, `agent`, `by`, `run_mode`, `target` | `tools::schedule` (create) | `schedule-sync`, `posthog` |
 | `schedule.updated.v1` | `schedule`, `by`, + optional `state`, `run_mode` | `api::schedules` (patch) | `schedule-sync`, `posthog` |
 | `schedule.removed.v1` | `schedule`, `actor` | `tools::schedule` (cancel), `api::schedules` (delete), directory sync (creator removed) | `schedule-sync`, `posthog` |

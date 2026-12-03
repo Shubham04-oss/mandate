@@ -20,6 +20,7 @@ use mandate::guard::{BedrockGuard, BedrockScreen, Guard, Screen, Unconfigured};
 use mandate::identity::{Workos, sync_directory};
 use mandate::ids::{AgentId, MemberId, SpaceId, TenantId};
 use mandate::mcp::{AppState, router};
+use mandate::model::Gateway;
 use mandate::pending::notify::RequestNotify;
 use mandate::policy::Policy;
 use mandate::schedules::run::Run;
@@ -28,6 +29,8 @@ use mandate::store::Store;
 use mandate::tools::agentcore::AgentCoreBrowser;
 use mandate::tools::ask_member::Asks;
 use mandate::tools::browser::{BrowserBackend, ReadPage, SubmitForm};
+use mandate::tools::code::{AgentCoreCode, CodeBackend, CodeRun};
+use mandate::tools::learn::Learner;
 use mandate::tools::memory::{AgentCoreMemory, Memory, Purge};
 use mandate::tools::search::{AgentCoreSearch, WebSearch};
 use mandate::tools::session::{self, Sessions};
@@ -247,6 +250,14 @@ async fn serve() -> Result<()> {
         tools.extend(mandate::tools::memory::tools(m.clone()));
     }
     tools.extend(web_search(&store, &aws));
+    let code = code_backend(&aws);
+    if let Some(backend) = &code {
+        tools.push(Arc::new(CodeRun::new(
+            store.clone(),
+            backend.clone(),
+            output_guard(&aws),
+        )));
+    }
     let schedules = schedules_config(&aws)?;
     if schedules.is_some() {
         tools.extend(mandate::tools::schedule::tools(store.clone()));
@@ -333,8 +344,25 @@ async fn serve() -> Result<()> {
     consumers.extend(channel_consumers.into_iter().flatten());
     consumers.extend(posthog()?);
     consumers.extend(
-        memory.map(|m| mandate::events::consumer("memory-purge", Purge(m.backend.clone()))),
+        memory
+            .as_ref()
+            .map(|m| mandate::events::consumer("memory-purge", Purge(m.backend.clone()))),
     );
+    // Memory that learns (ORY-230): the sweep, its consumer, and the recall at each web turn.
+    let learning = learner(memory.as_ref(), &state.policy)?;
+    if let Some(l) = &learning {
+        if let Some(c) = &conv {
+            c.recall_with(l.memory.clone());
+        }
+        consumers.push(mandate::events::consumer(
+            "memory-learn",
+            Learner {
+                memory: l.memory.clone(),
+                model: l.model.clone(),
+                policy: l.policy.clone(),
+            },
+        ));
+    }
     let mut fire = None;
     if let Some(sc) = schedules {
         consumers.push(mandate::events::consumer(
@@ -429,10 +457,16 @@ async fn serve() -> Result<()> {
     events.push(mandate::pending::sweep::spawn_sweep(store.clone()));
     events.push(mandate::home_inbox::spawn_sweep(store.clone()));
     events.push(mandate::team_digest::spawn(store.clone()));
+    if learning.is_some() {
+        events.push(mandate::tools::learn::spawn_sweep(store.clone()));
+    }
     events.push(session::spawn_sweep(
         store.clone(),
         sessions.backend.clone(),
     ));
+    if let Some(backend) = code {
+        events.push(mandate::tools::code::spawn_sweep(store.clone(), backend));
+    }
     let mut app = router(state).route("/healthz", axum::routing::get(|| async { "ok" }));
     if let Some(web_api) = web_api {
         app = app.merge(web_api);
@@ -521,6 +555,39 @@ fn memory(store: &Store, aws: &aws_config::SdkConfig) -> Option<Arc<Memory>> {
     }))
 }
 
+/// Memory that learns (ORY-230); off unless memory is on and the AI Gateway, its key and a model
+/// (`MANDATE_MODEL_FAST`, else `MANDATE_MODEL_DEFAULT`) are set, and, on the bus, the
+/// `memory-learn` queue. Off, no pass is requested and nothing is recalled at a turn's start.
+fn learner(memory: Option<&Arc<Memory>>, policy: &Policy) -> Result<Option<Learner>> {
+    let Some(memory) = memory else {
+        return Ok(None);
+    };
+    // An empty value reads as unset, as an unwired tofu variable leaves it.
+    let set = |k: &str| env(k).ok().filter(|v| !v.trim().is_empty());
+    let model = set("MANDATE_MODEL_FAST").or_else(|| set("MANDATE_MODEL_DEFAULT"));
+    let (Some(url), Some(key), Some(model)) = (
+        set("MANDATE_AI_GATEWAY_URL"),
+        set("MANDATE_AI_GATEWAY_KEY"),
+        model,
+    ) else {
+        tracing::info!(
+            "MANDATE_AI_GATEWAY_URL, MANDATE_AI_GATEWAY_KEY or a model id not set: memory learning is off"
+        );
+        return Ok(None);
+    };
+    let queue = mandate::events::run::queue_var("memory-learn");
+    if env("MANDATE_EVENT_BUS").is_ok() && env(&queue).is_err() {
+        tracing::warn!("{queue} not set: memory learning is off");
+        return Ok(None);
+    }
+    let gateway = Gateway::new(&url, key, model).map_err(|e| format!("AI gateway: {e}"))?;
+    Ok(Some(Learner {
+        memory: memory.clone(),
+        model: Arc::new(gateway),
+        policy: Arc::new(policy.clone()),
+    }))
+}
+
 /// Composio app tools (docs/tools.md 18); off unless `MANDATE_COMPOSIO_API_KEY` is set.
 fn composio(
     store: &Store,
@@ -537,6 +604,16 @@ fn composio(
         output_guard(aws),
     );
     Ok(Some(Arc::new(c)))
+}
+
+/// `code.run` on the AgentCore Code Interpreter `MANDATE_CODE_INTERPRETER_ID` (docs/tools.md 20);
+/// off unless it is set.
+fn code_backend(aws: &aws_config::SdkConfig) -> Option<Arc<dyn CodeBackend>> {
+    let Ok(id) = env("MANDATE_CODE_INTERPRETER_ID") else {
+        tracing::info!("MANDATE_CODE_INTERPRETER_ID not set: code.run is off");
+        return None;
+    };
+    Some(Arc::new(AgentCoreCode::new(aws, id)))
 }
 
 /// `web.search` on AgentCore Web Search in its own region; off unless `MANDATE_WEB_SEARCH_REGION`

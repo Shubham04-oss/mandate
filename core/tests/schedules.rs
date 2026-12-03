@@ -1170,7 +1170,11 @@ async fn a_firing_starts_one_run_and_only_for_a_live_occurrence() {
     assert_eq!(fire(firing(&t, sched, 1, at), now).await, Fired::Duplicate);
     assert_eq!(
         outbox(&s, &t).await,
-        vec!["schedule.fired.v1", "conversation.started.v1"]
+        vec![
+            "schedule.fired.v1",
+            "agent.state_changed.v1",
+            "conversation.started.v1"
+        ]
     );
     // The next firing while it is open is an overlap, recorded and published nowhere.
     let next = at + Duration::hours(1);
@@ -1231,7 +1235,11 @@ async fn a_firing_starts_one_run_and_only_for_a_live_occurrence() {
     );
     assert_eq!(
         outbox(&s, &t).await,
-        vec!["schedule.fired.v1", "conversation.started.v1"]
+        vec![
+            "schedule.fired.v1",
+            "agent.state_changed.v1",
+            "conversation.started.v1"
+        ]
     );
 }
 
@@ -1280,6 +1288,7 @@ async fn a_one_time_schedule_is_removed_by_its_firing_and_its_run_goes_on() {
         outbox(&s, &t).await,
         vec![
             "schedule.fired.v1",
+            "agent.state_changed.v1",
             "conversation.started.v1",
             "schedule.removed.v1"
         ]
@@ -1569,7 +1578,11 @@ async fn a_web_run_opens_one_conversation_for_its_creator() {
     );
     assert_eq!(
         outbox(&s, &t).await,
-        vec!["schedule.fired.v1", "conversation.started.v1"]
+        vec![
+            "schedule.fired.v1",
+            "agent.state_changed.v1",
+            "conversation.started.v1"
+        ]
     );
     let mut tx = s.begin(&t).await.unwrap();
     let opened = mandate::api::conversations::Conversations::opened(&mut tx, conv)
@@ -1640,8 +1653,11 @@ async fn a_refused_web_run_fails_its_conversation_too() {
         outbox(&s, &t).await,
         vec![
             "schedule.fired.v1",
+            "agent.state_changed.v1",
             "conversation.started.v1",
-            "conversation.finished.v1"
+            "conversation.finished.v1",
+            // Its agent goes back to idle with it (ORY-241).
+            "agent.state_changed.v1"
         ]
     );
 }

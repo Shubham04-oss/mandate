@@ -152,7 +152,8 @@
   (`/mandate/t/<tenant>/tm/<team>/`) with the tag `tm:<team>`, built from validated ids only. A
   team bot's recall in a web chat or a DM reads its team's entries and instructions, never the
   speaker's own memory, and only when the speaker may use the bot; a personal agent never reads a
-  team's. A team bot never writes or forgets member memory.
+  team's. A team bot never writes or forgets member memory, and its conversations are never
+  learned from (ORY-230).
 - **Not in shared channels.** In a shared space a team bot gets the space's memory, as any agent
   does, and neither its team's entries nor its instructions, since people off the team may read
   the channel (decision 2).
@@ -432,7 +433,18 @@ mediates every call; eve holds no AWS credentials and calls none of these.
 - **Memory writes are screened, fail closed.** Every saved text passes the injection screen (the
   `PROMPT_ATTACK` guardrail, source `INPUT`) and the output guard (credentials, personal data); a
   block, a mask, an error or a timeout writes nothing. Recalled memory reaches eve only as a tool result,
-  marked as information.
+  or as a web turn's context, marked as information.
+- **Learned memory is the core's, checked like a save (ORY-230).** Only the core asks the model
+  what a quiet web conversation changes, with the transcript as untrusted data, through AI Gateway
+  with ids-only metadata and no payload logging. Its answer must be strict JSON operations on
+  records the core offered, at most 2 of them per pass; anything else writes nothing. Every new
+  text is screened like a save, fail closed, and written to the speaker's own namespace only, never
+  a space's or a team's, and never for a team bot or a guest. A pass runs, and a web turn starts
+  with recalled memory, only where the Cedar policy runs `memory.save` (or `memory.recall`) for that
+  agent and member. A handoff's opening note (which can quote a team bot) is never learned from (ponytail: the agent's later replies that restate it still are). The learner never restores a record it or anyone hid, and a hidden record can be restored only within its 30 days.
+  Learned removals hide, never purge: a merged, superseded or retired record leaves recall but stays
+  restorable by its member until 30 days pass or the member forgets it. Each operation writes an
+  audit row and ids-only events. `memory.learning` turns it off per org or per member.
 - **Forgetting asks and is immediate.** `memory.forget` is a Delete, so it always asks, even under a
   standing grant. Recall stops at the commit that publishes `memory.removed.v1`; `memory-purge`
   then deletes the record from AgentCore, and a removed member's records with it.
@@ -493,6 +505,26 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   asked or were asked and every handoff they started, each with its event, at the commit that
   removes them; a late answer, decline or release is refused.
 
+## Code sandbox (ORY-231)
+
+- **The core drives it; eve never does.** `code.run` is the only way in (tools.md 20). The
+  interpreter is in `SANDBOX` network mode with **no execution role**, so code inside holds no AWS
+  credentials. Only the core's task role may start, invoke, read or stop its sessions; eve has no
+  AWS role at all.
+- **Files go in and out only through the core**, as inline text the agent already held and the
+  files it names. Paths are relative and plain (no `/` start, no `..`).
+- **DNS may still get out.** `SANDBOX` mode was shown to let DNS lookups out (BeyondTrust, March
+  2026), so code that prompt injection wrote could leak what the agent put in the sandbox over DNS.
+  Nothing in the sandbox is more than the agent already held, and it holds no credentials. Accepted
+  for v1 by Shubham (2026-12-03); its own VPC with a DNS Firewall is the fix if that changes.
+- **Output is guarded.** stdout, stderr and file text pass `guard::screen` before the agent sees
+  them; a block withholds that piece only. A chart is kept for its member as a PNG (the signature is
+  checked, at most 2 MB) and the web shows it as an image only, never as markup.
+- **Scoped to one conversation and speaker.** A session belongs to one agent, conversation and
+  speaker; another caller never reaches it. It ends after 15 idle minutes, when the conversation
+  finishes, or when its member is removed; AgentCore's one-hour timeout is the backstop.
+- **Off by default** per org (`tools.code`) and per environment (`code_enabled`).
+
 ## Documents (ORY-147)
 
 - **Kept for the reader alone.** A page `web.read_page` or `web.session.read` returns in a member's
@@ -502,7 +534,8 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   while they take part in the conversation, reads it; another participant in a shared thread does not (`GET /v1/documents/{id}`, `GET /v1/conversations/{id}/documents`); anyone else, another
   tenant included, gets 404.
 - **Shown as text, never as a page.** The web shows the text as plain text: no HTML, no Markdown,
-  no images and no fetches, so a page's planted content cannot load anything or carry data off.
+  no images (a chart from `code.run` is the one exception: a checked PNG, shown as an image) and no
+  fetches, so a page's planted content cannot load anything or carry data off.
   Its address opens only if it is `http(s)`, in a new tab, `noopener noreferrer`. The text is
   served `no-store`. Pages are the member's own reads with their access, so they are not passed
   through the output guard; anything that leaves the conversation still is.
@@ -574,8 +607,25 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   `conversation.shared.v1` or `conversation.unshared.v1` (conversation, team and member ids) in its
   transaction, within chats' limit of 60 changes a minute per person.
 
+## Agent live state (ORY-241)
+
+- **State is visible; the work is not.** `GET /v1/agents` and each member's personal agent in
+  `GET /v1/org/teams/{id}` carry `state` (`idle`, `working`, `waiting`, `paused`) to anyone who
+  may see that agent there. The `task` (the busy chat's id and title) is shown only if the caller
+  may already read that chat by `READER`, checked in the request's transaction. Otherwise it is
+  null. So a teammate sees "working" on another person's agent, never what on, until that chat
+  is shared into a team they are in. An admin's per-chat access (ORY-213) does not show it here.
+- **Derived, not trusted.** The state comes from the agent's open chats (`agent_state::BUSY`), and
+  `paused` from the bot's own flag. Nothing a browser or eve sends sets it.
+- **Ids only on the bus.** `agent.state_changed.v1` carries the agent's id and state, never the
+  task or its title. It is published in the transaction that moved the chat, once per change
+  (the state is read after the agent's `agent_states` row is locked). It decides nothing.
+
 ## Team activity (ORY-219)
 
+- **A member's own feed** (`GET /v1/activity`) shows calls by their own agents and their teams'
+  bots, read in the request's transaction, so leaving a team applies at once; never another
+  member's own agent. Org owners and admins see every call.
 - **A team's feed** (`GET /v1/activity?team={id}`, owner's decision 2026-12-02) shows calls made
   by the team's bots and calls made in chats shared into the team, by any agent; nothing else a
   member's own agent did. Its members and org owners and admins read it; anyone else, another
@@ -583,8 +633,9 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   the request's transaction, so an unshare or a removal from the team applies at once.
 - **Where a call was made** is the turn's conversation from the core's own assertion, recorded on
   its audit row by the gate (`audit.conversation`); older rows were filled from their approval's or
-  scheduled run's conversation by migration `0061` (ORY-222). The feed matches a team's chats on
-  that column only. A row links its chat only for someone who may read it (`READER`).
+  scheduled run's conversation by migration `0061` (ORY-222). The feed matches a team's chats, and
+  links a row's chat, on that column only; nothing falls back to the approval's or run's
+  conversation (ORY-223). A row links its chat only for someone who may read it (`READER`).
 
 ## Composio app tools (ORY-102)
 

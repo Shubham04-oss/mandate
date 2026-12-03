@@ -12,6 +12,7 @@
     "dev": "eve dev",
     "start": "eve start",
     "eval": "eve eval",
+    "eval:compare": "node evals/compare.ts",
     "typecheck": "tsc",
     "lint": "biome check .",
     "test": "node --test test/*.test.ts",

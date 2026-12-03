@@ -41,17 +41,19 @@ pub enum Name {
     ToolsWebSearch,
     ToolsMemory,
     MemorySpaces,
+    MemoryLearning,
     ToolsAskMember,
     AskMemberAccept,
     ToolsSchedules,
     SchedulesCreation,
     SchedulesRunMode,
     ToolsComposioSkills,
+    ToolsCode,
     AgentsHelpersMax,
 }
 
 impl Name {
-    pub const ALL: [Name; 18] = [
+    pub const ALL: [Name; 20] = [
         Name::ChannelsEnabled,
         Name::ChannelsAgent,
         Name::ChannelsStreaming,
@@ -63,12 +65,14 @@ impl Name {
         Name::ToolsWebSearch,
         Name::ToolsMemory,
         Name::MemorySpaces,
+        Name::MemoryLearning,
         Name::ToolsAskMember,
         Name::AskMemberAccept,
         Name::ToolsSchedules,
         Name::SchedulesCreation,
         Name::SchedulesRunMode,
         Name::ToolsComposioSkills,
+        Name::ToolsCode,
         Name::AgentsHelpersMax,
     ];
 
@@ -84,9 +88,11 @@ impl Name {
             Name::ApprovalsThreadCards => "approvals.thread_cards",
             Name::ToolsWebSearch => "tools.web_search",
             Name::ToolsComposioSkills => "tools.composio_skills",
+            Name::ToolsCode => "tools.code",
             Name::AgentsHelpersMax => "agents.helpers_max",
             Name::ToolsMemory => "tools.memory",
             Name::MemorySpaces => "memory.spaces",
+            Name::MemoryLearning => "memory.learning",
             Name::ToolsAskMember => "tools.ask_member",
             Name::AskMemberAccept => "ask_member.accept",
             Name::ToolsSchedules => "tools.schedules",
@@ -111,12 +117,14 @@ impl Name {
             | Name::ToolsAskMember
             | Name::ToolsSchedules
             | Name::ToolsComposioSkills
-            | Name::AgentsHelpersMax => &[Scope::Org],
+            | Name::ToolsCode => &[Scope::Org],
+            Name::AgentsHelpersMax => &[Scope::Org],
             Name::ThreadsMultiplayer
             | Name::SpacesGuestToolCalls
             | Name::ApprovalsThreadCards
             | Name::MemorySpaces => &[Scope::Org, Scope::Space],
             Name::SchedulesCreation | Name::SchedulesRunMode => &[Scope::Org, Scope::Agent],
+            Name::MemoryLearning => &[Scope::Org, Scope::Member],
             Name::MemberLinkedIdentities | Name::ApprovalsChannels | Name::AskMemberAccept => {
                 &[Scope::Member]
             }
@@ -142,9 +150,11 @@ impl Name {
             Name::ApprovalsThreadCards => Some(events::Setting::ThreadApprovalCards),
             Name::ToolsWebSearch => Some(events::Setting::WebSearch),
             Name::ToolsComposioSkills => Some(events::Setting::ComposioSkills),
+            Name::ToolsCode => Some(events::Setting::Code),
             Name::AgentsHelpersMax => Some(events::Setting::HelpersMax),
             Name::ToolsMemory => Some(events::Setting::Memory),
             Name::MemorySpaces => Some(events::Setting::SpaceMemory),
+            Name::MemoryLearning => Some(events::Setting::MemoryLearning),
             Name::ToolsAskMember => Some(events::Setting::AskMember),
             Name::AskMemberAccept => Some(events::Setting::AskMemberAccept),
             Name::ToolsSchedules => Some(events::Setting::Schedules),
@@ -211,7 +221,8 @@ pub enum ThreadCards {
     Status,
 }
 
-/// The on/off agent-tools settings: `tools.*`, `memory.spaces`, `ask_member.accept`.
+/// The on/off agent-tools settings: `tools.*`, `memory.spaces`, `memory.learning`,
+/// `ask_member.accept`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Switch {
@@ -245,10 +256,12 @@ impl Name {
             Name::ToolsWebSearch
                 | Name::ToolsMemory
                 | Name::MemorySpaces
+                | Name::MemoryLearning
                 | Name::ToolsAskMember
                 | Name::AskMemberAccept
                 | Name::ToolsSchedules
                 | Name::ToolsComposioSkills
+                | Name::ToolsCode
         )
     }
 
@@ -294,6 +307,8 @@ impl Name {
             Name::ThreadsMultiplayer => serde_json::to_value(Multiplayer::default()),
             Name::SpacesGuestToolCalls => serde_json::to_value(GuestToolCalls::default()),
             Name::ApprovalsThreadCards => serde_json::to_value(ThreadCards::default()),
+            // Off until an org turns it on: a code sandbox costs per session (docs/tools.md 20).
+            Name::ToolsCode => serde_json::to_value(Switch::Off),
             n if n.is_switch() => serde_json::to_value(Switch::default()),
             Name::SchedulesCreation => serde_json::to_value(Creation::default()),
             Name::SchedulesRunMode => serde_json::to_value(RUN_MODE_CEILING),
@@ -316,10 +331,12 @@ impl Name {
             Name::ToolsWebSearch
             | Name::ToolsMemory
             | Name::MemorySpaces
+            | Name::MemoryLearning
             | Name::ToolsAskMember
             | Name::AskMemberAccept
             | Name::ToolsSchedules
-            | Name::ToolsComposioSkills => is::<Switch>(v),
+            | Name::ToolsComposioSkills
+            | Name::ToolsCode => is::<Switch>(v),
             Name::SchedulesCreation => is::<Creation>(v),
             Name::SchedulesRunMode => is::<RunMode>(v),
             Name::AgentsHelpersMax => v.as_u64().is_some_and(|n| n <= u64::from(HELPERS_LIMIT)),
@@ -507,6 +524,20 @@ pub async fn switch(tx: &mut Tx, name: Name, at: &At<'_>) -> Result<Switch, Stor
         return Ok(Switch::Off);
     }
     typed(tx, name, at).await
+}
+
+/// Whether the core learns from `member`'s conversations and recalls at their turns' start
+/// (ORY-230): `tools.memory` and the org's `memory.learning` must be on, and the member's own
+/// `memory.learning` (the org's when unset). The org's off wins over a member's on.
+pub async fn learning(tx: &mut Tx, member: &MemberId) -> Result<bool, StoreError> {
+    let org = At::default();
+    let mine = At {
+        member: Some(member),
+        ..At::default()
+    };
+    Ok(switch(tx, Name::ToolsMemory, &org).await? == Switch::On
+        && switch(tx, Name::MemoryLearning, &org).await? == Switch::On
+        && switch(tx, Name::MemoryLearning, &mine).await? == Switch::On)
 }
 
 /// `agents.helpers_max` for the org: how many helpers may run at once for one conversation.
@@ -833,6 +864,12 @@ mod tests {
         assert!(changeable("agent", "schedules.creation").is_ok());
         assert!(changeable("space", "memory.spaces").is_ok());
         assert!(changeable("member", "ask_member.accept").is_ok());
+        assert!(changeable("org", "memory.learning").is_ok());
+        assert!(changeable("member", "memory.learning").is_ok());
+        assert!(changeable("space", "memory.learning").is_err());
+        assert!(changeable("agent", "memory.learning").is_err());
+        assert!(Name::MemoryLearning.valid(&json!("off")));
+        assert!(!Name::MemoryLearning.valid(&json!(true)));
         for (scope, name) in [
             ("agent", "tools.memory"),
             ("space", "tools.web_search"),
@@ -885,9 +922,11 @@ mod tests {
         assert_eq!(Multiplayer::default(), Multiplayer::Join);
         assert_eq!(GuestToolCalls::default(), GuestToolCalls::Ask);
         assert_eq!(ThreadCards::default(), ThreadCards::Status);
-        // Agent tools: on by default, schedule creation asks, the run-mode ceiling is writes_ask.
+        // Agent tools: on by default but the code sandbox, schedule creation asks, the run-mode
+        // ceiling is writes_ask.
         for n in Name::ALL.into_iter().filter(|n| n.is_switch()) {
-            assert_eq!(n.default_value(None), json!("on"), "{n:?}");
+            let want = if n == Name::ToolsCode { "off" } else { "on" };
+            assert_eq!(n.default_value(None), json!(want), "{n:?}");
         }
         assert_eq!(Name::SchedulesCreation.default_value(None), json!("ask"));
         assert_eq!(

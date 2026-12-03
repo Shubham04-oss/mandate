@@ -230,7 +230,7 @@ async fn conversation(t: &TenantId, member: &str, agent: &str) -> Uuid {
 
 #[tokio::test]
 #[ignore]
-async fn activity_links_the_conversation_its_viewer_can_open() {
+async fn activity_links_the_conversation_recorded_on_the_row_for_its_viewer() {
     let s = app_store().await;
     let t = org(&s).await;
     let app = app(s.clone());
@@ -314,6 +314,22 @@ async fn activity_links_the_conversation_its_viewer_can_open() {
             .collect()
     };
 
+    // These rows predate `audit.conversation`: a row links only the chat recorded on it, never
+    // its approval's or run's (ORY-223).
+    let (st, v) = call(&app, "GET", "/v1/activity", Some((&t, "bob")), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(convs(&v), vec![Value::Null; 4], "{v}");
+    // Once filled as 0061 fills them, each links its approval's or run's chat. Only this tenant:
+    // `backfill()` visits every tenant, which would race the backfill test.
+    admin_exec(
+        "update audit u set conversation = coalesce(a.conversation::uuid, sr.conversation) \
+         from audit o \
+         left join approvals a on a.tenant_id = o.tenant_id and a.id = o.approval_id \
+         left join schedule_runs sr on sr.tenant_id = o.tenant_id and sr.id = o.run \
+         where u.tenant_id = $1 and o.tenant_id = u.tenant_id and o.id = u.id",
+        &[t.as_str()],
+    )
+    .await;
     let (st, v) = call(&app, "GET", "/v1/activity", Some((&t, "bob")), None).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     let (bobs, ran) = (json!(bobs.to_string()), json!(ran.to_string()));
@@ -756,6 +772,64 @@ async fn admin_sees_all_activity() {
     }
 }
 
+#[tokio::test]
+#[ignore]
+async fn own_activity_shows_only_the_viewers_agents_and_teams_bots() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    add_member(&s, &t, "dee", "Dee Ox", false).await;
+    personal_agent(&s, &t, "dee-bot", "dee").await;
+    team_agent(&s, &t, "ops-bot", "ops", &["dee"]).await;
+    let app = app(s.clone());
+    // Bob is busy; Cy's team bot and Dee did little. Rows only: the plan is in ORY-224's PR.
+    audit(&s, &t, "dee-bot", "dee", "run", None).await;
+    audit(&s, &t, "ops-bot", "dee", "ask", None).await;
+    for i in 0..60 {
+        audit(&s, &t, "bob-bot", "bob", "run", None).await;
+        if i % 20 == 0 {
+            audit(&s, &t, "eng-bot", "cy", "refuse", None).await;
+        }
+    }
+    audit(&s, &t, "ann-bot", "ann", "run", None).await;
+    // An agent deleted since: its rows are no member's any more.
+    team_agent(&s, &t, "old-bot", "old", &["cy"]).await;
+    audit(&s, &t, "old-bot", "cy", "run", None).await;
+    admin_exec(
+        "delete from agents where tenant_id = $1 and id = 'old-bot'",
+        &[t.as_str()],
+    )
+    .await;
+    let all = |who: &'static str| {
+        let (app, t) = (&app, &t);
+        async move {
+            let (mut path, mut seen) = ("/v1/activity".to_owned(), Vec::new());
+            loop {
+                let (st, v) = call(app, "GET", &path, Some((t, who)), None).await;
+                assert_eq!(st, StatusCode::OK, "{v}");
+                seen.extend(agents_of(&v));
+                match v["next"].as_str() {
+                    Some(next) => path = format!("/v1/activity?cursor={next}"),
+                    None => return seen,
+                }
+            }
+        }
+    };
+    let count = |seen: &[String], agent: &str| seen.iter().filter(|a| *a == agent).count();
+
+    // Cy: her team's bot only, never her teammate Bob's own agent, Ann's or Dee's.
+    assert_eq!(all("cy").await, ["eng-bot", "eng-bot", "eng-bot"]);
+    // Dee: her own agent and her team's bot, nothing of Bob's, Cy's or Ann's.
+    assert_eq!(all("dee").await, ["ops-bot", "dee-bot"]);
+    // Bob, over two pages: his agent and his team's bot, never Ann's or Dee's.
+    let bob = all("bob").await;
+    assert_eq!(bob.len(), 63);
+    assert_eq!((count(&bob, "bob-bot"), count(&bob, "eng-bot")), (60, 3));
+    // Ann (an org admin): every row, the deleted agent's too.
+    let ann = all("ann").await;
+    assert_eq!(ann.len(), 67);
+    assert_eq!(&ann[..2], ["old-bot", "ann-bot"]);
+}
+
 fn ids(v: &Value) -> Vec<String> {
     v["items"]
         .as_array()
@@ -860,12 +934,12 @@ async fn agents_list_shows_my_operator() {
             {
                 "id": "bob-bot", "name": "Atlas", "kind": "personal", "enabled": true,
                 "owner": { "id": "bob", "name": "Bob Ray", "email": "bob@example.com" },
-                "description": null, "paused": false, "avatar": null
+                "description": null, "paused": false, "avatar": null, "state": "idle", "task": null
             },
             {
                 "id": "eng-bot", "name": "Team bot", "kind": "team", "enabled": true,
                 "owner": { "id": "eng", "name": "eng" },
-                "description": null, "paused": false, "avatar": null
+                "description": null, "paused": false, "avatar": null, "state": "idle", "task": null
             },
         ])
     );

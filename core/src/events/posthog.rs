@@ -539,6 +539,35 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             }
             ("memory_team_added", actor_member(actor, &mut props))
         }
+        Event::MemoryRestored { record, actor } => {
+            props.insert("record_id".into(), id(record));
+            ("memory_restored", actor_member(actor, &mut props))
+        }
+        Event::MemoryLearnRequested { pass, conversation } => {
+            props.insert("pass_id".into(), id(pass));
+            props.insert("conversation_id".into(), id(conversation));
+            ("memory_learn_requested", None)
+        }
+        Event::MemoryLearned { record, pass } | Event::MemoryRetired { record, pass } => {
+            props.insert("record_id".into(), id(record));
+            props.insert("pass_id".into(), id(pass));
+            let name = match event {
+                Event::MemoryLearned { .. } => "memory_learned",
+                _ => "memory_retired",
+            };
+            (name, None)
+        }
+        Event::MemoryMerged { record, from, pass }
+        | Event::MemorySuperseded { record, from, pass } => {
+            props.insert("record_id".into(), id(record));
+            props.insert("from_record_id".into(), id(from));
+            props.insert("pass_id".into(), id(pass));
+            let name = match event {
+                Event::MemoryMerged { .. } => "memory_merged",
+                _ => "memory_superseded",
+            };
+            (name, None)
+        }
         Event::ScheduleCreated {
             schedule,
             agent,
@@ -705,6 +734,11 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             props.insert("agent_id".into(), agent.as_str().into());
             props.insert("reason".into(), reason.as_str().into());
             ("agent_disabled", actor_member(actor, &mut props))
+        }
+        Event::AgentStateChanged { agent, state } => {
+            props.insert("agent_id".into(), agent.as_str().into());
+            props.insert("state".into(), state.as_str().into());
+            ("agent_state_changed", None)
         }
         Event::TeamCreated {
             team,
@@ -1079,6 +1113,18 @@ pub(crate) mod tests {
         assert_eq!(c["event"], "agent_disabled");
         assert_eq!(c["properties"]["reason"], "paused");
         assert_eq!(c["properties"]["actor_kind"], "member");
+    }
+
+    #[test]
+    fn agent_state_changes_carry_the_agent_and_state_only() {
+        let changed = Event::AgentStateChanged {
+            agent: crate::ids::AgentId::parse("agent-1").unwrap(),
+            state: crate::events::AgentState::Waiting,
+        };
+        let c = capture(&env(&changed), &changed);
+        assert_eq!(c["event"], "agent_state_changed");
+        assert_eq!(c["properties"]["agent_id"], "agent-1");
+        assert_eq!(c["properties"]["state"], "waiting");
     }
 
     #[test]

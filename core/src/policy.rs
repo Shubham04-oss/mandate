@@ -88,7 +88,7 @@ pub enum PolicyError {
     File { path: PathBuf, msg: String },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Policy {
     schema: Schema,
     set: PolicySet,

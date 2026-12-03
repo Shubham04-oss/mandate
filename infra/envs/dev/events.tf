@@ -1,6 +1,8 @@
 # The EventBridge enhanced custom bus (spec 6a). Adding a consumer is one entry here: a FIFO
 # subscriber, its SQS FIFO queue and a dead-letter queue.
 locals {
+  # Memory that learns needs memory itself (variables.tf).
+  memory_learning = var.memory_enabled && var.memory_learning_enabled
   # Member requests' answers and a browser handoff's end wake the asking session (docs/tools.md 9).
   member_request_ends = ["member_request.answered.v1", "member_request.declined.v1", "member_request.expired.v1"]
   consumers = merge({
@@ -41,6 +43,8 @@ locals {
     } : {},
     # Deletes forgotten records, and a removed member's, from AgentCore Memory (memory.tf).
     var.memory_enabled ? { "memory-purge" = ["memory.removed.v1", "member.removed.v1"] } : {},
+    # Runs each learning pass the core's sweep requests (ORY-230), only while memory learning is on.
+    local.memory_learning ? { "memory-learn" = ["memory.learn_requested.v1"] } : {},
     # Makes EventBridge Scheduler match the schedules table, and starts each fired run (schedules.tf).
     var.schedules_enabled ? {
       "schedule-sync" = ["schedule.created.v1", "schedule.updated.v1", "schedule.removed.v1"]
@@ -56,8 +60,11 @@ locals {
   # outside services, so ride out about 50 and 20 minutes of outage (60 s visibility each) instead of 5.
   receive_limits = merge(
     { "posthog" = 50, "email" = 20, "approval-notify" = 20, "card-update" = 20, "channel-cleanup" = 20 },
-    { "schedule-sync" = 20, "member-request-notify" = 20, "memory-purge" = 20 },
+    { "schedule-sync" = 20, "member-request-notify" = 20, "memory-purge" = 20, "memory-learn" = 20 },
   )
+  # Seconds a received message stays hidden: past one try's longest run. A learning pass waits up to
+  # 60 s for the model inside its transaction, so its queue gives it three times that.
+  visibility = { "memory-learn" = 180 }
 }
 
 resource "awscc_eventsv2_event_bus" "main" {
@@ -83,7 +90,7 @@ resource "aws_sqs_queue" "consumer" {
   fifo_queue                  = true
   content_based_deduplication = false
   sqs_managed_sse_enabled     = true
-  visibility_timeout_seconds  = 60
+  visibility_timeout_seconds  = lookup(local.visibility, each.key, 60)
   redrive_policy = jsonencode({
     deadLetterTargetArn = aws_sqs_queue.dead_letter[each.key].arn
     maxReceiveCount     = lookup(local.receive_limits, each.key, 5)

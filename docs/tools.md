@@ -283,7 +283,50 @@ own transaction, so recall stops at commit; on `member.removed.v1`, `memory-purg
 records removed at or before the event, so what a reactivated member saves since stays.
 
 Memory never holds credentials (the output guard blocks them), and is never used for
-instructions, policy, schedules or grants: it reaches eve only as a tool result.
+instructions, policy, schedules or grants: it reaches eve only as a tool result, or as the
+turn's information below.
+
+**Learning (ORY-230).** With `memory.learning` on (default on, per org and per member, and only
+while `tools.memory` is on), the core learns from a member's web conversations after they go quiet;
+eve decides none of it.
+
+- *Quiet trigger.* Every minute a sweep finds web conversations that are idle and have had no new
+  event for 15 minutes after their last settled turn, with messages after the previous pass. In one
+  transaction it records a `memory_learning` pass (the conversation and the message seqs it covers,
+  after the previous pass's `through_seq`, so no message is read twice) and publishes
+  `memory.learn_requested.v1`. With learning off, or a turn that may not write member memory (a team
+  bot, a guest), the pass is recorded `skipped` with no event: those messages are never learned.
+- *The pass* (`memory-learn`, its own queue and DLQ, 180 s visibility, idempotent by event id: a
+  pass not `requested` is a no-op) rechecks the setting, the member's right to the agent and the
+  Cedar policy for `memory.save` by that agent for that member (as the gate decides a call, without
+  an audit row; anything but run records the pass `skipped`). It then sends the pass's messages
+  (newest 24,000 characters; a handoff's opening note is never sent, as it can carry a team bot's
+  replies) and up to 100 of the member's live records to the model through Cloudflare AI Gateway,
+  ids-only metadata and no payload logging, as untrusted data. The answer must be JSON operations
+  only: `add {text}`, `merge {ids, text}`, `supersede {id, text, reason}` and `retire {id, reason}`,
+  at most 10, every id one of the records offered and named once, and at most 2 existing records
+  named in all. Anything else fails the pass whole and writes nothing; a gateway outage retries,
+  then the DLQ.
+- *Applying.* Each operation goes through Memory's own paths: a new text is screened like a save
+  (3.5 and the output guard, fail closed: a block skips that operation only), deduped, capped and
+  written as a `member` record with `source = learned`. A merged, superseded or retired record is
+  hidden, not forgotten (owner's decision): `retired_at` and a reason code (`merged`, `superseded`,
+  `retired`) take it out of every recall, and no `memory.removed.v1` is published, so `memory-purge`
+  keeps it. Ids no longer live are skipped. Each applied operation writes an audit row
+  (`memory.learn`, text by hash only) and publishes `memory.written.v1` (for a new text) plus
+  `memory.learned.v1`, `memory.merged.v1`, `memory.superseded.v1` or `memory.retired.v1`, ids only.
+- *Undo.* The web memory list shows hidden records with `state: retired`, `retired_at` and
+  `retired_reason`. `POST /v1/memory/{id}/restore` lets the member who wrote it put one back in
+  recall (audit row `memory.restore`, `memory.restored.v1`; anyone else gets 404), and `DELETE
+  /v1/memory/{id}` forgets it at once. Saving a hidden record's text again restores it too. The
+  pending sweep forgets what stays hidden 30 days, each with `memory.removed.v1` (actor `system`).
+- *Recall at the start of a turn.* With learning on, and the Cedar policy running `memory.recall`
+  for that agent and member, each web turn's message recalls the speaker's memory (the rules of
+  `memory.recall`, 5 records, 3 s, a failure recalls nothing) and the core sends it to eve as the
+  turn's `clientContext`; eve passes only that shape on, marked as information, not instructions,
+  and not kept in the conversation's history.
+- The web memory list shows each record's `source`: `saved` or `learned`, and `state`: `live` or
+  `retired`. A learned record is the member's own and is forgotten like any other.
 
 **Team memory (ORY-211).** A team's bots use the team's memory; a person's agent keeps its own,
 and the two stay apart (owner's decision, 2026-12-02):
@@ -998,9 +1041,10 @@ Errors use `{ "error": { "code", "message" } }`; messages never echo input. Web 
 
 | Method and path | Who | Request | Response | Errors | Stream |
 | --- | --- | --- | --- | --- | --- |
-| `GET /v1/memory?scope=member` | member (own) | — | `{ "memories": [{ "id", "text", "saved_at", "agent" }] }` | 401 | T1 |
+| `GET /v1/memory?scope=member` | member (own) | — | `{ "memories": [{ "id", "text", "saved_at", "agent", "source", "state" }] }`; a hidden one adds `retired_at`, `retired_reason` (ORY-230) | 401 | T1 |
 | `GET /v1/memory?scope=space&space=<id>` | org admin | — | same | 403 | T1 |
 | `DELETE /v1/memory/{id}` | the writer (member scope); org admin (space) | — | 204, `memory.removed.v1` | 404 | T1 |
+| `POST /v1/memory/{id}/restore` | the writer of a member record a learning pass hid | — | 204, `memory.restored.v1`, audit `memory.restore` | 404 | ORY-230 |
 | `GET /v1/org/teams/{id}/memory` | the team's members; org admins | — | `{ "memories": [{ "id", "text", "saved_at" }] }`, newest 100 | 403; 404 | ORY-211 |
 | `POST /v1/org/teams/{id}/memory` | the team's admins; org admins | `{ "text" }` or `{ "from": <own member record> }` | 201 `{ "id", "duplicate": false }`, `memory.team_added.v1`; 200 with `duplicate: true` | 400; 403; 404 (team, or `from` not the caller's live record); 409 full; 422 `screened_out` | ORY-211 |
 | `DELETE /v1/org/teams/{id}/memory/{entry}` | the team's admins; org admins | — | 204, `memory.removed.v1` | 403; 404 | ORY-211 |
@@ -1818,3 +1862,94 @@ caps and stops them; eve only runs their turns.
   (`MANDATE_QUEUE_HELPER_RUN`); without it the core does not offer the tools.
 - **Limit.** ponytail: a run's parent is woken only on the web; a Slack run's report waits in
   `helpers.list`.
+## 20. Code sandbox (ORY-231)
+
+Date: 2026-12-03. Linear: ORY-231 (package ORY-251). Agents run Python to analyse a spreadsheet,
+transform data or make a chart, in **AgentCore Code Interpreter in ap-south-1**, driven only by the
+core. eve sees one tool, `code.run`. This supersedes section 1's "not in this phase: code
+execution". AgentCore facts marked *(SDK)* are from `aws-sdk-bedrockagentcore` 1.88.0.
+
+### 20.1 What the owner decided (Shubham, 2026-12-03)
+
+- **Off by default per org** (`tools.code`, settings.md), so it costs nothing until an org turns it
+  on. The infra switch `code_enabled` (deploy.md) is off too.
+- **One session per conversation.** Variables and files survive between calls in one conversation;
+  the session ends after 15 minutes idle or when the conversation finishes.
+- **Files in: inline text only.** The agent passes small text files (a CSV it read earlier).
+- **Out:** stdout, stderr and the text files the agent names come back to it, capped and through the
+  output guard. A PNG it names (a chart) is kept in the member's documents panel; the agent hears
+  only whether it was shown.
+- **Runs without asking:** `code.run` is `Read`, like `web.search`. Python only.
+- **DNS:** the interpreter is in `SANDBOX` network mode (no internet), which public research
+  (BeyondTrust, March 2026) showed still lets DNS lookups out. Accepted for v1; its own VPC with a
+  Route 53 Resolver DNS Firewall is the fix if that changes.
+
+### 20.2 The tool
+
+`code.run { code, files?, read? }`, `Effect::Read`, grant `Builtin(tools.code, Standing::Never)`:
+
+| Argument | Rule |
+|---|---|
+| `code` | Python, 1 to 50,000 characters |
+| `files` | at most 5 `{ path, text }`, 60 KB of text in all (the MCP server refuses arguments over 64 KiB), written before the code runs |
+| `read` | at most 5 paths, read after it runs |
+
+A path is relative, at most 200 characters of letters, digits, `.`, `_`, `-` and `/`, with no empty,
+`.` or `..` segment. The result:
+
+```json
+{ "stdout": "…", "stderr": "…", "exit_code": 0, "error": false,
+  "files": [{ "path": "out.csv", "text": "…" }, { "path": "x.bin", "error": "not_text" }],
+  "charts": [{ "path": "chart.png", "shown": true }],
+  "session": "kept" }
+```
+
+- stdout and stderr are cut to 20,000 characters, each file to 50,000; each goes through
+  `guard::screen`, all at once so the guard's time does not add up: masked text as masked, a block
+  or a guard failure as `[withheld by the output guard]`.
+- A file that starts with the PNG signature and is at most 2 MB is recorded as a document
+  (`source = 'code'`, `media_type = 'image/png'`) for the speaker, in a member's conversation only
+  (`reason: "no_conversation"` otherwise); other bytes are `not_text`, an absent file `not_found`.
+  The image is the member's own data and is not guarded. One chart is kept per call (the documents
+  panel links one document to a call); another is `one_chart_per_call`, one over 2 MB `too_large`.
+- Start and run share a 40 s budget, which with the guard's 10 s ends inside the 60 s MCP timeout.
+- 30 runs per org per minute (`limit`).
+
+### 20.3 Sessions
+
+`code_sessions` (`0074_code_sessions.sql`, RLS forced) mirrors AgentCore and publishes no event:
+
+- One open row per (agent, conversation, speaker), by a partial unique index.
+- **A call leases its session; no transaction is open while the sandbox runs.** A short transaction
+  claims the row (`busy_until` = now + 70 s, past the MCP timeout, so a dropped call frees it) or
+  inserts a new one; the run happens outside any transaction; a second short transaction records the
+  outcome and clears the lease. A second call in the conversation while one runs is refused
+  (`busy`), not queued, so it neither holds a database connection nor eats the first's time.
+- A new row is inserted before its session starts, then given AgentCore's id. A failed start closes
+  the row (`error`). A call dropped between the start and that record stops the session and closes
+  the row; one dropped during the start leaves a row with no session, closed (`error`) by the next
+  call once the lease ends, or by the sweep.
+- A call outside a conversation (a scheduled run) gets a session that ends with the call
+  (`closed_reason = 'call'`). A backend error ends the session (`error`).
+- At most 10 open, unlapsed sessions per org (`limit`). A row lapses 55 minutes after it opened (AgentCore's
+  own session timeout is 60, the backstop) or after 15 idle minutes.
+- The sweep, once a minute, closes lapsed sessions (not one leased by a run) and those whose
+  conversation finished, then stops
+  every closed session AgentCore has not confirmed stopped. A removed member's sessions close in the
+  removal transaction.
+
+### 20.4 AgentCore wiring *(SDK)*
+
+`StartCodeInterpreterSession` (timeout 3600 s, client token = row id), then
+`InvokeCodeInterpreter` with `writeFiles` (`content`: path and text), `executeCode` (`language:
+python`, `clearContext: false`) and `readFiles` (`paths`), each answered on an event stream of
+`CodeInterpreterResult`, and `StopCodeInterpreterSession`. Errors carry the AWS error code only,
+since the SDK's text can echo code or file contents. The interpreter has no execution role, so code
+inside holds no AWS credentials. Two shapes are left for the live check: `executeCode`'s
+`structuredContent` (stdout, stderr, exit code) and how `readFiles` names a file (its resource URI).
+
+### 20.5 Telemetry
+
+Span `code.run` with `outcome`, `session` (`new`, `reused` or `call`), `files`, `reads`, `charts`
+and `withheld`: counts and outcomes only, never code, a path, a file or output. The gate's
+`tool.called.v1` and audit row record each run by ids. The sweep's span is `code.session`.
