@@ -34,8 +34,9 @@ struct ListQuery {
 }
 
 // The conversation a row's call was made in: its own (ORY-219), else its approval's or its
-// scheduled run's. As a uuid, so it is matched on indexes; `approvals.conversation` is text, and
-// one from before conversations holds an opaque reference, which names no chat.
+// scheduled run's. As a uuid; `approvals.conversation` is text, and one from before conversations
+// holds an opaque reference, which names no chat. 0061 filled older rows' own from the same, so
+// the fallback goes once that has run everywhere (ORY-223).
 const CONVERSATION: &str = "coalesce(u.conversation, case when pg_input_is_valid(a.conversation, 'uuid') \
      then a.conversation::uuid end, sr.conversation)";
 
@@ -85,28 +86,36 @@ async fn list(
     let team = q.team.as_deref().map(team_id).transpose()?;
     let mut tx = s.store.begin(&session.tenant).await?;
     let admin = is_admin(&mut tx, &session).await?;
-    if let Some(team) = &team {
-        // Another org's team, a missing one and one the viewer may not see all read the same.
-        let exists: bool = sqlx::query_scalar(
-            "select exists (select 1 from teams \
-             where tenant_id = current_setting('mandate.tenant', true) and id = $1)",
-        )
-        .bind(team.as_str())
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(StoreError::from)?;
-        let member = teams::role_in(&mut tx, team, &session.member)
-            .await?
-            .is_some();
-        if !exists || !(member || admin) {
-            return Err(ApiError::not_found());
+    // The team's bots and the chats shared into it, read in this transaction.
+    let (bots, shared): (Vec<String>, Vec<Uuid>) = match &team {
+        None => Default::default(),
+        Some(team) => {
+            // Another org's team, a missing one and one the viewer may not see all read the same.
+            let (exists, bots, shared): (bool, Vec<String>, Vec<Uuid>) = sqlx::query_as(
+                "select exists (select 1 from teams \
+                 where tenant_id = current_setting('mandate.tenant', true) and id = $1), \
+                 array(select id from agents \
+                 where tenant_id = current_setting('mandate.tenant', true) and owner_team = $1), \
+                 array(select conversation from conversation_shares \
+                 where tenant_id = current_setting('mandate.tenant', true) and team = $1)",
+            )
+            .bind(team.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(StoreError::from)?;
+            let member = teams::role_in(&mut tx, team, &session.member)
+                .await?
+                .is_some();
+            if !exists || !(member || admin) {
+                return Err(ApiError::not_found());
+            }
+            (bots, shared)
         }
-    }
+    };
     let link = if team.is_some() { READER } else { PARTICIPANT };
     // Decisions and grant changes are audited too; the feed shows only what agents did.
-    // ponytail: `?team=` ORs its bots with chats shared into it (older rows by approval or run), so
-    // no index drives it: a quiet team's page still walks the tenant's audit newest first. A leg on
-    // `audit_conversation` alone doesn't help while the bot and older-row legs have none (ORY-222).
+    // `?team=` matches by `audit_agent` and `audit_conversation` (rows from before ORY-219 were
+    // filled by 0061), so a quiet team's page reads only its own rows (ORY-222).
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "select u.id, u.at, u.agent, u.member, u.tool, u.decision, u.reason, u.approval_id, u.approved_by, \
          m.name as m_name, m.email as m_email, ab.name as ab_name, ab.email as ab_email, {AGENT_COLS}, \
@@ -127,9 +136,7 @@ async fn list(
          and (case when $4::text is null then ($3 or g.owner_member = $2 \
            or exists (select 1 from team_members tm \
              where tm.tenant_id = u.tenant_id and tm.team_id = g.owner_team and tm.member_id = $2)) \
-           else (g.owner_team = $4 or exists (select 1 from conversation_shares cs \
-             where cs.tenant_id = u.tenant_id and cs.team = $4 \
-             and cs.conversation = {CONVERSATION})) end) \
+           else (u.agent = any($5) or u.conversation = any($6)) end) \
          and ($1::bigint is null or u.id < $1) \
          order by u.id desc limit {}",
         PAGE + 1
@@ -139,6 +146,11 @@ async fn list(
     .bind(session.member.as_str())
     .bind(admin)
     .bind(team.as_ref().map(|t| t.as_str()))
+    .bind(&bots)
+    .bind(&shared)
+    // Planned with the team's own values: a generic plan can't tell a quiet team from a busy one,
+    // and walks the tenant's audit newest first.
+    .persistent(team.is_none())
     .fetch_all(&mut *tx)
     .await
     .map_err(StoreError::from)?;

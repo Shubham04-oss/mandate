@@ -258,6 +258,12 @@ second one waiting for sqlx's lock deadlocks the build, and Postgres cancels one
 a deploy fails with the migrate task still running (past 40 minutes), it is left running: wait
 until `aws ecs describe-tasks` shows it `STOPPED` before deploying again.
 
+**Backfilling a busy table** is one `do` block in a `-- no-transaction` migration that commits
+after each batch of ids, so no lock or snapshot is held for long (ORY-222, `0061`). It must be the
+file's only statement: in a string of several, Postgres refuses the commits. Forced RLS binds the
+migration role, so each batch names its tenant (`set_config('mandate.tenant', …, true)`), and it
+fills only rows still empty, so a failed migrate is simply run again.
+
 ## 10. The web app
 
 The `dev` environment in `web/wrangler.jsonc` serves the app on `app.oryxa.in`. From the repository
