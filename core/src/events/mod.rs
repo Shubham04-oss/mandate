@@ -327,6 +327,8 @@ pub enum Setting {
     ScheduleRunMode,
     /// `tools.composio_skills`.
     ComposioSkills,
+    /// `tools.code`.
+    Code,
     /// `agents.helpers_max`.
     HelpersMax,
 }
@@ -348,6 +350,7 @@ impl Setting {
             Setting::Schedules => "schedules",
             Setting::ScheduleCreation => "schedule_creation",
             Setting::ComposioSkills => "composio_skills",
+            Setting::Code => "code",
             Setting::HelpersMax => "helpers_max",
             Setting::ScheduleRunMode => "schedule_run_mode",
         }

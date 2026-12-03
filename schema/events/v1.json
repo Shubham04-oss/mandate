@@ -2889,6 +2889,11 @@
           "const": "composio_skills"
         },
         {
+          "description": "`tools.code`.",
+          "type": "string",
+          "const": "code"
+        },
+        {
           "description": "`agents.helpers_max`.",
           "type": "string",
           "const": "helpers_max"
