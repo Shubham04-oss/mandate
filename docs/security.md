@@ -597,8 +597,9 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   the request's transaction, so an unshare or a removal from the team applies at once.
 - **Where a call was made** is the turn's conversation from the core's own assertion, recorded on
   its audit row by the gate (`audit.conversation`); older rows were filled from their approval's or
-  scheduled run's conversation by migration `0061` (ORY-222). The feed matches a team's chats on
-  that column only. A row links its chat only for someone who may read it (`READER`).
+  scheduled run's conversation by migration `0061` (ORY-222). The feed matches a team's chats, and
+  links a row's chat, on that column only; nothing falls back to the approval's or run's
+  conversation (ORY-223). A row links its chat only for someone who may read it (`READER`).
 
 ## Composio app tools (ORY-102)
 
