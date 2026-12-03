@@ -497,21 +497,42 @@ pub async fn live_run(
     }
 }
 
-/// Ends the run whose conversation `conv` is, when its turn settles; not while it still has
-/// helpers working, whose end wakes it (ORY-229). True when it ended.
+/// Ends the run whose conversation `conv` is, once its turn settles (`close_run`).
 pub async fn finish_run(tx: &mut Tx, conv: Uuid) -> Result<bool, StoreError> {
-    let n = sqlx::query(
-        "update schedule_runs set finished_at = now() \
-         where tenant_id = current_setting('mandate.tenant', true) and finished_at is null \
-         and id = (select schedule_run from conversations \
-           where tenant_id = current_setting('mandate.tenant', true) and id = $1) \
-         and not exists (select 1 from helpers h join pending_items p \
-           on p.tenant_id = h.tenant_id and p.id = h.id \
-           where h.tenant_id = current_setting('mandate.tenant', true) \
-           and h.parent_run = schedule_runs.id and p.state in ('waiting', 'working') \
-           and p.expires_at > now())",
+    let run: Option<Uuid> = sqlx::query_scalar(
+        "select schedule_run from conversations \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1",
     )
     .bind(conv)
+    .fetch_optional(&mut **tx)
+    .await?
+    .flatten();
+    match run {
+        Some(run) => close_run(tx, run, true).await,
+        None => Ok(false),
+    }
+}
+
+/// Ends `run` unless a turn of it is still going or a helper of it still works (ORY-229); with
+/// `wakes`, also not while a helper that ended still has its wake to deliver, so a helper that
+/// finishes mid-turn reaches the run. True when it ended.
+// ponytail: a turn eve never settles holds the run until its two-hour deadline, which bounds its authority anyway.
+pub async fn close_run(tx: &mut Tx, run: Uuid, wakes: bool) -> Result<bool, StoreError> {
+    let n = sqlx::query(
+        "update schedule_runs r set finished_at = now() \
+         where r.tenant_id = current_setting('mandate.tenant', true) and r.id = $1 \
+         and r.finished_at is null \
+         and not exists (select 1 from conversation_turns t \
+           where t.tenant_id = r.tenant_id and t.conversation = r.conversation \
+           and t.settled_at is null) \
+         and not exists (select 1 from helpers h join pending_items p \
+           on p.tenant_id = h.tenant_id and p.id = h.id \
+           where h.tenant_id = r.tenant_id and h.parent_run = r.id \
+           and ((p.state in ('waiting', 'working') and p.expires_at > now()) \
+             or ($2 and p.state in ('done', 'failed', 'expired') and p.resumed_at is null)))",
+    )
+    .bind(run)
+    .bind(wakes)
     .execute(&mut **tx)
     .await?
     .rows_affected();

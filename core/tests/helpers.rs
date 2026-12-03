@@ -427,7 +427,8 @@ async fn a_scheduled_runs_helper_takes_the_runs_mode_and_its_creator() {
     let (expires, started): (OffsetDateTime, OffsetDateTime) = w
         .rows(
             &t,
-            "select p.expires_at, r.started_at from pending_items p, schedule_runs r",
+            "select p.expires_at, r.started_at from helpers h \
+             join pending_items p on p.id = h.id join schedule_runs r on r.id = h.parent_run",
         )
         .await
         .remove(0);
@@ -447,6 +448,16 @@ async fn a_scheduled_runs_helper_takes_the_runs_mode_and_its_creator() {
         .await
         .unwrap();
     assert!(wake::plan(&mut tx, &t, &done).await.unwrap().is_ok());
+    // Ended but not yet woken (it finished mid-turn): the run still waits for that wake.
+    assert!(!schedules::finish_run(&mut tx, rc).await.unwrap());
+    // A wake that will never land releases it; a delivered one lets the next settle end it.
+    assert!(schedules::close_run(&mut tx, run, false).await.unwrap());
+    tx.rollback().await.unwrap();
+    let mut tx = w.store.begin(&t).await.unwrap();
+    pending::end_helper(&mut tx, id, TaskOutcome::Done, Some("done"))
+        .await
+        .unwrap();
+    pending::mark_resumed(&mut tx, id).await.unwrap();
     assert!(schedules::finish_run(&mut tx, rc).await.unwrap());
     tx.rollback().await.unwrap();
     // Pausing the schedule stops its helpers at once, and its run is no longer woken.

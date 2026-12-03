@@ -1128,6 +1128,25 @@ async fn state_in(tx: &mut Tx, id: Uuid) -> Result<Option<String>, sqlx::Error> 
     .await
 }
 
+/// A helper's wake that will never reach its parent run no longer holds that run open.
+async fn release_run(tx: &mut Tx, event: &events::Event) -> Result<(), StoreError> {
+    let events::Event::ToolTaskCompleted { task, .. } = event else {
+        return Ok(());
+    };
+    let run: Option<Uuid> = sqlx::query_scalar(
+        "select parent_run from helpers \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+    )
+    .bind(task)
+    .fetch_optional(&mut **tx)
+    .await?
+    .flatten();
+    if let Some(run) = run {
+        crate::schedules::close_run(tx, run, false).await?;
+    }
+    Ok(())
+}
+
 /// Marks the conversation finished; `conversation.finished.v1` is published only the first time.
 async fn finish(tx: &mut Tx, id: Uuid) -> Result<(), StoreError> {
     let first: Option<Uuid> = sqlx::query_scalar(
@@ -1140,6 +1159,7 @@ async fn finish(tx: &mut Tx, id: Uuid) -> Result<(), StoreError> {
     .await?;
     if first.is_some() {
         pending::cancel_helpers(tx, Some(id), None).await?;
+        crate::schedules::finish_run(tx, id).await?;
         events::publish(tx, events::Event::ConversationFinished { conversation: id }).await?;
     }
     Ok(())
@@ -1628,6 +1648,7 @@ impl Conversations {
             Ok(w) => w,
             Err(skip) => {
                 span.record("outcome", skip.as_str());
+                release_run(tx, event).await?;
                 return Ok(());
             }
         };
@@ -1658,6 +1679,8 @@ impl Conversations {
         };
         if delivered {
             pending::mark_resumed(tx, w.item).await?;
+        } else {
+            release_run(tx, event).await?;
         }
         span.record("outcome", if delivered { "woken" } else { "skipped" });
         Ok(())
@@ -2670,6 +2693,8 @@ async fn cancel(
     // Stopping the agent stops the helpers it started here too (ORY-229), idle or not.
     let mut tx = s.app.store.begin(&session.tenant).await?;
     pending::cancel_helpers(&mut tx, Some(id), None).await?;
+    // A run held open only for those helpers ends with them, once no turn of it is going.
+    crate::schedules::finish_run(&mut tx, id).await?;
     tx.commit().await?;
     // Nothing is running: cancelling must not restart the relay or mark the conversation working.
     if !matches!(

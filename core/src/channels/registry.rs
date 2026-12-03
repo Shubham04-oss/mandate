@@ -188,6 +188,9 @@ async fn finish(tx: &mut Tx, id: Uuid) -> Result<(), Refusal> {
     .fetch_optional(&mut **tx)
     .await?;
     if first.is_some() {
+        // Its helpers end with it, and a run held open for them with them (ORY-229).
+        crate::pending::cancel_helpers(tx, Some(id), None).await?;
+        crate::schedules::finish_run(tx, id).await?;
         events::publish(tx, Event::ConversationFinished { conversation: id }).await?;
     }
     Ok(())
