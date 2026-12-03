@@ -1,3 +1,5 @@
+import { Radio } from "@base-ui/react/radio";
+import { RadioGroup } from "@base-ui/react/radio-group";
 import { getRouteApi } from "@tanstack/react-router";
 import {
 	type FormEvent,
@@ -7,12 +9,14 @@ import {
 	useState,
 } from "react";
 import { toast } from "sonner";
+import { AgentAvatar, avatarName } from "#/components/agent/agent-avatar.tsx";
 import { BusyButton, FormField, InlineError } from "#/components/app/form.tsx";
 import {
 	SettingRow,
 	SettingsCard,
 	SettingsGroup,
 	SettingsHeader,
+	Toggle,
 } from "#/components/settings/parts.tsx";
 import { useSettings } from "#/components/settings/use-settings.ts";
 import {
@@ -26,7 +30,6 @@ import {
 	AlertDialogTitle,
 } from "#/components/ui/alert-dialog.tsx";
 import { Input } from "#/components/ui/input.tsx";
-import { Switch } from "#/components/ui/switch.tsx";
 import { MAX_AGENT_NAME, ownAgent, renameError } from "#/lib/agent-name.ts";
 import {
 	type Agent,
@@ -35,14 +38,9 @@ import {
 	type Memory,
 	type Schedule,
 } from "#/lib/api/index.ts";
-import { errorText } from "#/lib/errors.ts";
-import {
-	activityOpen,
-	clock,
-	formatWhen,
-	usePref,
-	writePref,
-} from "#/lib/preferences.ts";
+import { AVATARS, type AvatarId, avatarFor } from "#/lib/avatars.ts";
+import { errorText, waitFor } from "#/lib/errors.ts";
+import { clock, formatWhen, usePref } from "#/lib/preferences.ts";
 import { runModeLabel, whenText } from "#/lib/schedules.ts";
 
 const appRoute = getRouteApi("/_app");
@@ -51,7 +49,7 @@ const appRoute = getRouteApi("/_app");
 export function AgentSection() {
 	const { me } = appRoute.useLoaderData();
 	return (
-		<div className="flex flex-col gap-8">
+		<div className="flex flex-col gap-6">
 			<SettingsHeader eyebrow="You" title="Your agent">
 				What your agent keeps about you and does on its own.{" "}
 				{me.is_admin
@@ -60,14 +58,16 @@ export function AgentSection() {
 			</SettingsHeader>
 			<AgentName viewer={me.person.id} />
 			<AskMe />
-			<ActivityRow />
 			<Remembers />
 			<Schedules viewer={me.person.id} />
 		</div>
 	);
 }
 
-/** Your agent's name: "Atlas" until you give it one; the core decides who may change it. */
+/**
+ * Your agent's name, "Atlas" until you give it one, and the character it's drawn as; the core
+ * decides who may change either.
+ */
 export function AgentName({ viewer }: { viewer: string }) {
 	// undefined while loading, null when there's no agent of yours to name
 	const [agent, setAgent] = useState<Agent | null | undefined>(undefined);
@@ -103,51 +103,152 @@ export function AgentName({ viewer }: { viewer: string }) {
 		}
 	};
 	return (
-		<SettingsGroup id="name-h" title="Name">
+		<>
+			<SettingsGroup id="name-h" title="Name">
+				<SettingsCard>
+					{agent === undefined ? (
+						<Quiet>Loading…</Quiet>
+					) : agent === null ? (
+						<Quiet>Your agent couldn't be loaded.</Quiet>
+					) : (
+						<li className="px-5 py-3.5">
+							<form onSubmit={save} className="flex flex-col gap-2">
+								<FormField
+									id="agent-name"
+									label="Name"
+									hint="What you and your teammates call your agent."
+									error={error}
+								>
+									{(control) => (
+										<div className="flex gap-2">
+											<Input
+												{...control}
+												value={name}
+												maxLength={MAX_AGENT_NAME}
+												autoComplete="off"
+												onChange={(e) => {
+													setName(e.target.value);
+													setSaved("");
+												}}
+												className="h-10"
+											/>
+											<BusyButton
+												type="submit"
+												busy={busy}
+												saving="Saving…"
+												className="h-10"
+											>
+												Save
+											</BusyButton>
+										</div>
+									)}
+								</FormField>
+								<output className="text-meta text-muted-foreground">
+									{saved}
+								</output>
+							</form>
+						</li>
+					)}
+				</SettingsCard>
+			</SettingsGroup>
+			{agent ? <AgentCharacter agent={agent} onSaved={setAgent} /> : null}
+		</>
+	);
+}
+
+/** Why an agent's character wasn't changed. */
+function avatarError(e: unknown): string {
+	if (!(e instanceof ApiError)) return errorText(e);
+	if (e.code === "invalid_input") return "Pick one of the characters shown.";
+	if (e.status === 403)
+		return "Only its owner, or an org owner or admin, can change this agent's character.";
+	if (e.status === 404) return "This agent no longer exists.";
+	if (e.status === 429)
+		return `Too many changes. Try again ${waitFor(e.retryAfter)}.`;
+	return errorText(e);
+}
+
+/** The character your agent is drawn as: one of 30, a default until you pick. */
+export function AgentCharacter({
+	agent,
+	onSaved,
+}: {
+	agent: Agent;
+	onSaved: (agent: Agent) => void;
+}) {
+	const [pick, setPick] = useState<AvatarId>(() => avatarFor(agent));
+	const [error, setError] = useState<string | null>(null);
+	const [saved, setSaved] = useState("");
+	const [busy, setBusy] = useState(false);
+	const save = async (e: FormEvent) => {
+		e.preventDefault();
+		if (busy) return;
+		setSaved("");
+		setBusy(true);
+		setError(null);
+		try {
+			const updated = await api.agent.setAvatar(agent.id, pick);
+			onSaved(updated);
+			setSaved(`Saved. ${updated.name} is drawn as ${avatarName(pick)}.`);
+		} catch (err) {
+			setError(avatarError(err));
+		} finally {
+			setBusy(false);
+		}
+	};
+	return (
+		<SettingsGroup id="character-h" title="Character">
 			<SettingsCard>
-				{agent === undefined ? (
-					<Quiet>Loading…</Quiet>
-				) : agent === null ? (
-					<Quiet>Your agent couldn't be loaded.</Quiet>
-				) : (
-					<li className="px-4 py-3.5">
-						<form onSubmit={save} className="flex flex-col gap-2">
-							<FormField
-								id="agent-name"
-								label="Name"
-								hint="What you and your teammates call your agent."
-								error={error}
-							>
-								{(control) => (
-									<div className="flex gap-2">
-										<Input
-											{...control}
-											value={name}
-											maxLength={MAX_AGENT_NAME}
-											autoComplete="off"
-											onChange={(e) => {
-												setName(e.target.value);
-												setSaved("");
-											}}
-											className="h-10"
-										/>
-										<BusyButton
-											type="submit"
-											busy={busy}
-											saving="Saving…"
-											className="h-10"
+				<li className="px-5 py-3.5">
+					<form onSubmit={save} className="flex flex-col gap-3">
+						<FormField
+							id="agent-character"
+							label="How your agent looks"
+							hint="It floats when idle, gets busy while it works and sleeps while paused."
+							error={error}
+							group
+						>
+							{(control) => (
+								<RadioGroup
+									{...control}
+									value={pick}
+									onValueChange={(value) => {
+										const next = AVATARS.find((a) => a === value);
+										if (!next) return;
+										setPick(next);
+										setSaved("");
+									}}
+									className="grid grid-cols-[repeat(auto-fill,minmax(52px,1fr))] gap-1.5"
+								>
+									{AVATARS.map((id) => (
+										<Radio.Root
+											key={id}
+											value={id}
+											aria-label={avatarName(id)}
+											title={avatarName(id)}
+											className="grid aspect-square place-items-center rounded-card outline-none transition-[box-shadow,background-color] duration-140 ease-finish g2 hover:bg-state-hover focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-glass-on data-checked:shadow-[inset_0_0_0_0.5px_var(--hair-strong)]"
 										>
-											Save
-										</BusyButton>
-									</div>
-								)}
-							</FormField>
+											<AgentAvatar character={id} size={40} />
+										</Radio.Root>
+									))}
+								</RadioGroup>
+							)}
+						</FormField>
+						<div className="flex items-center gap-3">
+							<BusyButton
+								type="submit"
+								busy={busy}
+								saving="Saving…"
+								className="h-10"
+							>
+								Save
+							</BusyButton>
 							<output className="text-meta text-muted-foreground">
 								{saved}
 							</output>
-						</form>
-					</li>
-				)}
+						</div>
+					</form>
+				</li>
 			</SettingsCard>
 		</SettingsGroup>
 	);
@@ -163,7 +264,7 @@ function AskMe() {
 					title="Teammates can ask me"
 					description="Their agents may send you questions, which wait in Requests until you answer, decline or hand them to your agent."
 					control={
-						<Switch
+						<Toggle
 							aria-label="Teammates can ask me"
 							checked={on}
 							disabled={values === null}
@@ -173,28 +274,6 @@ function AskMe() {
 						/>
 					}
 					note={error ?? undefined}
-				/>
-			</SettingsCard>
-		</SettingsGroup>
-	);
-}
-
-/** Keeps the right sidebar's Activity list open in every chat, or tucked away until asked for. */
-function ActivityRow() {
-	const open = usePref(activityOpen);
-	return (
-		<SettingsGroup id="activity-h" title="In a chat">
-			<SettingsCard>
-				<SettingRow
-					title="Show the chat's activity in the right sidebar"
-					description="What your agent did, the pages it cited and the apps it used, as a timeline under Tools. Off, it stays tucked behind Activity until you open it."
-					control={
-						<Switch
-							aria-label="Show the chat's activity in the right sidebar"
-							checked={open}
-							onCheckedChange={(next) => writePref(activityOpen, next)}
-						/>
-					}
 				/>
 			</SettingsCard>
 		</SettingsGroup>
@@ -486,6 +565,6 @@ export function Schedules({ viewer }: { viewer: string }) {
 
 function Quiet({ children }: { children: React.ReactNode }) {
 	return (
-		<li className="px-4 py-3.5 text-muted-foreground text-ui">{children}</li>
+		<li className="px-5 py-3.5 text-muted-foreground text-ui">{children}</li>
 	);
 }

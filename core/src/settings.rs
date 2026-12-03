@@ -47,10 +47,11 @@ pub enum Name {
     SchedulesCreation,
     SchedulesRunMode,
     ToolsComposioSkills,
+    AgentsHelpersMax,
 }
 
 impl Name {
-    pub const ALL: [Name; 17] = [
+    pub const ALL: [Name; 18] = [
         Name::ChannelsEnabled,
         Name::ChannelsAgent,
         Name::ChannelsStreaming,
@@ -68,6 +69,7 @@ impl Name {
         Name::SchedulesCreation,
         Name::SchedulesRunMode,
         Name::ToolsComposioSkills,
+        Name::AgentsHelpersMax,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -82,6 +84,7 @@ impl Name {
             Name::ApprovalsThreadCards => "approvals.thread_cards",
             Name::ToolsWebSearch => "tools.web_search",
             Name::ToolsComposioSkills => "tools.composio_skills",
+            Name::AgentsHelpersMax => "agents.helpers_max",
             Name::ToolsMemory => "tools.memory",
             Name::MemorySpaces => "memory.spaces",
             Name::ToolsAskMember => "tools.ask_member",
@@ -107,7 +110,8 @@ impl Name {
             | Name::ToolsMemory
             | Name::ToolsAskMember
             | Name::ToolsSchedules
-            | Name::ToolsComposioSkills => &[Scope::Org],
+            | Name::ToolsComposioSkills
+            | Name::AgentsHelpersMax => &[Scope::Org],
             Name::ThreadsMultiplayer
             | Name::SpacesGuestToolCalls
             | Name::ApprovalsThreadCards
@@ -138,6 +142,7 @@ impl Name {
             Name::ApprovalsThreadCards => Some(events::Setting::ThreadApprovalCards),
             Name::ToolsWebSearch => Some(events::Setting::WebSearch),
             Name::ToolsComposioSkills => Some(events::Setting::ComposioSkills),
+            Name::AgentsHelpersMax => Some(events::Setting::HelpersMax),
             Name::ToolsMemory => Some(events::Setting::Memory),
             Name::MemorySpaces => Some(events::Setting::SpaceMemory),
             Name::ToolsAskMember => Some(events::Setting::AskMember),
@@ -224,6 +229,11 @@ pub enum Creation {
     Run,
 }
 
+/// `agents.helpers_max`'s default: low, because every helper is a model session of its own.
+pub const HELPERS_DEFAULT: u8 = 3;
+/// The most `agents.helpers_max` may be set to, at once for one conversation (ORY-229).
+pub const HELPERS_LIMIT: u8 = 10;
+
 /// `schedules.run_mode`'s default ceiling at org scope (docs/settings.md).
 pub const RUN_MODE_CEILING: RunMode = RunMode::WritesAsk;
 
@@ -287,6 +297,7 @@ impl Name {
             n if n.is_switch() => serde_json::to_value(Switch::default()),
             Name::SchedulesCreation => serde_json::to_value(Creation::default()),
             Name::SchedulesRunMode => serde_json::to_value(RUN_MODE_CEILING),
+            Name::AgentsHelpersMax => serde_json::to_value(HELPERS_DEFAULT),
             _ => Ok(Value::Null),
         };
         v.unwrap_or(Value::Null)
@@ -311,6 +322,7 @@ impl Name {
             | Name::ToolsComposioSkills => is::<Switch>(v),
             Name::SchedulesCreation => is::<Creation>(v),
             Name::SchedulesRunMode => is::<RunMode>(v),
+            Name::AgentsHelpersMax => v.as_u64().is_some_and(|n| n <= u64::from(HELPERS_LIMIT)),
             Name::ApprovalsChannels => serde_json::from_value::<Vec<ApprovalChannel>>(v.clone())
                 .is_ok_and(|l| {
                     let mut seen = HashSet::new();
@@ -482,11 +494,29 @@ pub async fn streaming(tx: &mut Tx, kind: ChannelKind) -> Result<Streaming, Stor
 /// An on/off agent-tools setting where it is enforced (`tools.*` for the org, `memory.spaces`
 /// in a space, `ask_member.accept` for a member); a stored value that does not parse is the default.
 pub async fn switch(tx: &mut Tx, name: Name, at: &At<'_>) -> Result<Switch, StoreError> {
+    // Helpers have no switch of their own: a cap of 0 turns them off.
+    if name == Name::AgentsHelpersMax {
+        return Ok(if helpers_max(tx).await? > 0 {
+            Switch::On
+        } else {
+            Switch::Off
+        });
+    }
     if !name.is_switch() {
         // ponytail: a programming error, answered fail-closed rather than with a panic.
         return Ok(Switch::Off);
     }
     typed(tx, name, at).await
+}
+
+/// `agents.helpers_max` for the org: how many helpers may run at once for one conversation.
+pub async fn helpers_max(tx: &mut Tx) -> Result<u8, StoreError> {
+    let (v, _) = effective(tx, Name::AgentsHelpersMax, &At::default()).await?;
+    // A stored value out of range cannot pass `valid`; the default if it ever did.
+    Ok(v.as_u64()
+        .and_then(|n| u8::try_from(n).ok())
+        .filter(|n| *n <= HELPERS_LIMIT)
+        .unwrap_or(HELPERS_DEFAULT))
 }
 
 /// `schedules.creation` for an agent (the org's when unset): whether `schedule.create` is standing.

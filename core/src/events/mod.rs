@@ -224,13 +224,16 @@ impl TeamSource {
     }
 }
 
-/// What a team or org admin changed about a team bot (ORY-193); never the text itself.
+/// What changed about an agent: a team bot's name, description or pause (ORY-193), or any agent's
+/// character (ORY-234); never the text itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentChange {
     Renamed,
     Described,
     Resumed,
+    // The character it is drawn as (ORY-234); which one never leaves.
+    Avatar,
 }
 
 impl AgentChange {
@@ -239,6 +242,7 @@ impl AgentChange {
             AgentChange::Renamed => "renamed",
             AgentChange::Described => "described",
             AgentChange::Resumed => "resumed",
+            AgentChange::Avatar => "avatar",
         }
     }
 }
@@ -256,6 +260,35 @@ impl AgentOff {
         match self {
             AgentOff::Paused => "paused",
             AgentOff::Removed => "removed",
+        }
+    }
+}
+
+/// What an agent is doing now (ORY-241), from its open chats; pause is the agent's own flag
+/// (`agent.disabled.v1`), never this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    Idle,
+    Working,
+    Waiting,
+}
+
+impl AgentState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentState::Idle => "idle",
+            AgentState::Working => "working",
+            AgentState::Waiting => "waiting",
+        }
+    }
+
+    /// The stored form; anything else is idle.
+    pub fn from_stored(s: &str) -> Self {
+        match s {
+            "working" => AgentState::Working,
+            "waiting" => AgentState::Waiting,
+            _ => AgentState::Idle,
         }
     }
 }
@@ -294,6 +327,8 @@ pub enum Setting {
     ScheduleRunMode,
     /// `tools.composio_skills`.
     ComposioSkills,
+    /// `agents.helpers_max`.
+    HelpersMax,
 }
 
 impl Setting {
@@ -313,6 +348,7 @@ impl Setting {
             Setting::Schedules => "schedules",
             Setting::ScheduleCreation => "schedule_creation",
             Setting::ComposioSkills => "composio_skills",
+            Setting::HelpersMax => "helpers_max",
             Setting::ScheduleRunMode => "schedule_run_mode",
         }
     }
@@ -427,6 +463,8 @@ pub enum Audience {
 #[serde(rename_all = "snake_case")]
 pub enum TaskKind {
     BrowserHandoff,
+    // A helper agent's work (ORY-229).
+    Helper,
 }
 
 /// How a tool task ended.
@@ -816,6 +854,16 @@ pub enum Event {
         member: MemberId,
         conversation: Uuid,
     },
+    /// An agent linked a chat to one of a member's meetings on their Home timeline (ORY-242).
+    #[serde(rename = "today.prep_linked.v1")]
+    TodayPrepLinked {
+        prep: Uuid,
+        #[schemars(with = "String")]
+        agent: AgentId,
+        #[schemars(with = "String")]
+        member: MemberId,
+        conversation: Uuid,
+    },
     /// The core wrote a screened memory record; `member` or `space` is whose it is.
     #[serde(rename = "memory.written.v1")]
     MemoryWritten {
@@ -929,6 +977,9 @@ pub enum Event {
     },
     #[serde(rename = "tool_task.completed.v1")]
     ToolTaskCompleted { task: Uuid, outcome: TaskOutcome },
+    /// A helper's parent changed its instructions (ORY-229); the text is in the store, never here.
+    #[serde(rename = "tool_task.updated.v1")]
+    ToolTaskUpdated { task: Uuid },
     /// A WorkOS invitation to the organization was sent, for `role` on joining.
     #[serde(rename = "invite.sent.v1")]
     InviteSent {
@@ -988,6 +1039,13 @@ pub enum Event {
         agent: AgentId,
         reason: AgentOff,
         actor: Actor,
+    },
+    /// The agent started working, began waiting on someone, or went idle (ORY-241); never the task.
+    #[serde(rename = "agent.state_changed.v1")]
+    AgentStateChanged {
+        #[schemars(with = "String")]
+        agent: AgentId,
+        state: AgentState,
     },
     #[serde(rename = "team.created.v1")]
     TeamCreated {
@@ -1128,6 +1186,7 @@ impl Event {
             Event::EmailBounced { .. } => "email.bounced.v1",
             Event::EmailComplained { .. } => "email.complained.v1",
             Event::DocumentRecorded { .. } => "document.recorded.v1",
+            Event::TodayPrepLinked { .. } => "today.prep_linked.v1",
             Event::MemoryWritten { .. } => "memory.written.v1",
             Event::MemoryRemoved { .. } => "memory.removed.v1",
             Event::MemoryTeamAdded { .. } => "memory.team_added.v1",
@@ -1144,6 +1203,7 @@ impl Event {
             Event::MemberRequestCancelled { .. } => "member_request.cancelled.v1",
             Event::ToolTaskCreated { .. } => "tool_task.created.v1",
             Event::ToolTaskCompleted { .. } => "tool_task.completed.v1",
+            Event::ToolTaskUpdated { .. } => "tool_task.updated.v1",
             Event::InviteSent { .. } => "invite.sent.v1",
             Event::InviteResent { .. } => "invite.resent.v1",
             Event::InviteRevoked { .. } => "invite.revoked.v1",
@@ -1152,6 +1212,7 @@ impl Event {
             Event::AgentCreated { .. } => "agent.created.v1",
             Event::AgentUpdated { .. } => "agent.updated.v1",
             Event::AgentDisabled { .. } => "agent.disabled.v1",
+            Event::AgentStateChanged { .. } => "agent.state_changed.v1",
             Event::TeamCreated { .. } => "team.created.v1",
             Event::TeamUpdated { .. } => "team.updated.v1",
             Event::TeamDeleted { .. } => "team.deleted.v1",
@@ -1451,6 +1512,12 @@ pub(crate) fn samples() -> Vec<Event> {
             member: m.clone(),
             conversation: u,
         },
+        Event::TodayPrepLinked {
+            prep: u,
+            agent: AgentId::parse("a1").unwrap(),
+            member: m.clone(),
+            conversation: u,
+        },
         Event::MemoryWritten {
             record: u,
             scope: MemoryScope::Member,
@@ -1529,6 +1596,12 @@ pub(crate) fn samples() -> Vec<Event> {
             task: u,
             outcome: TaskOutcome::Expired,
         },
+        Event::ToolTaskUpdated { task: u },
+        Event::ToolTaskCreated {
+            task: u,
+            kind: TaskKind::Helper,
+            agent: AgentId::parse("a1").unwrap(),
+        },
         Event::InviteSent {
             invitation: InvitationId::parse("invitation_01HXYZ").unwrap(),
             role: Role::Admin,
@@ -1565,6 +1638,10 @@ pub(crate) fn samples() -> Vec<Event> {
             agent: AgentId::parse("a1").unwrap(),
             reason: AgentOff::Removed,
             actor: Actor::Member(m.clone()),
+        },
+        Event::AgentStateChanged {
+            agent: AgentId::parse("a1").unwrap(),
+            state: AgentState::Working,
         },
         Event::TeamCreated {
             team: TeamId::parse("eng").unwrap(),
@@ -1623,7 +1700,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 76, "add every new variant to samples()");
+        assert_eq!(all.len(), 80, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1733,6 +1810,8 @@ mod tests {
             "suggestion",
             // team.digest_ready (ORY-218): the digest's id; its counts stay on the row.
             "digest",
+            // today.prep_linked (ORY-242): the link's id; its note stays on the row.
+            "prep",
         ];
         fn walk(v: &Value) {
             match v {

@@ -112,13 +112,15 @@ locals {
     MANDATE_WHATSAPP_FROM          = var.whatsapp_from
     MANDATE_EVE_TWILIO_WEBHOOK_URL = local.eve_twilio_webhook_url
   } : {}
-  # The core's agent tools (docs/tools.md 10): memory, web search and schedules, each with its switch.
+  # The core's agent tools (docs/tools.md 10): memory, web search, code and schedules, each with its switch.
   # eve gets nothing new: it calls these only through the core's MCP tools.
   core_tools_environment = merge(var.memory_enabled ? {
     MANDATE_MEMORY_ID          = aws_bedrockagentcore_memory.main[0].id
     MANDATE_QUEUE_MEMORY_PURGE = aws_sqs_queue.consumer["memory-purge"].url
     } : {}, var.web_search_enabled ? {
     MANDATE_WEB_SEARCH_REGION = local.web_search_region
+    } : {}, var.code_enabled ? {
+    MANDATE_CODE_INTERPRETER_ID = aws_bedrockagentcore_code_interpreter.main[0].code_interpreter_id
     } : {}, var.schedules_enabled ? {
     MANDATE_SCHEDULE_GROUP      = aws_scheduler_schedule_group.main[0].name
     MANDATE_SCHEDULE_TARGET_ARN = aws_sqs_queue.schedule_fire[0].arn
@@ -131,6 +133,8 @@ locals {
     # Composio's webhook for triggers; the core finds or creates the subscription for it (tools.md 18.8).
     MANDATE_COMPOSIO_WEBHOOK_URL = "https://${local.api_host}/v1/hooks/composio"
     MANDATE_QUEUE_TRIGGER_RUN    = aws_sqs_queue.consumer["trigger-run"].url
+    } : {}, var.helpers_enabled ? {
+    MANDATE_QUEUE_HELPER_RUN = aws_sqs_queue.consumer["helper-run"].url
   } : {})
   core_environment = merge({
     RDS_CA_PEM         = local.rds_ca_pem

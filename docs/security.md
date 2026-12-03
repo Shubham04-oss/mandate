@@ -106,6 +106,10 @@
   another's. An agent nobody named shows as "Atlas", never its id.
 - Each rename writes an audit row (the name by hash only) and publishes `agent.renamed.v1` (ids
   only) in its transaction; each person makes at most 20 renames a minute.
+- **The character an agent is drawn as** (ORY-234) is picked through the same `PATCH`, by the same
+  people, and is display only: one of the 30 fixed ids in `assets/agent-avatars`, anything else is
+  `invalid_input`. Each pick writes an audit row (`agent.avatar`, value by hash) and publishes
+  `agent.updated.v1` with `change: avatar`, sharing the rename rate limit.
 - A person's name follows WorkOS at each sign-in, so the web shows it rather than their email; a
   name the directory gave them stays the directory's.
 
@@ -127,12 +131,20 @@
   control or invisible characters. Each change writes an audit row (text by hash only) and publishes
   `agent.created.v1`, `agent.updated.v1` or `agent.disabled.v1` (ids and enums) in its transaction,
   within teams' limit of 60 changes a minute per person.
-- **Team admins see their bots' tools, read-only (ORY-201).** A team grant reaches the team's bots
-  at the gate, so `GET /v1/grants` gives a team admin (not an org admin) the live grants to the
-  teams they admin and to those teams' bots, in the same shape org admins get; members', personal
-  agents' and other teams' grants are left out. Who admins which team is read in the request's
-  transaction, so a demoted or removed team admin, like anyone who admins no team, gets 403.
-  Creating and revoking grants stay with org owners and admins (403 for anyone else).
+- **Team admins manage their bots' tools (ORY-201, ORY-200; decided by Shubham 2026-12-03).** A
+  team grant reaches the team's bots at the gate, so `/v1/grants` lets a team admin (not an org
+  admin) manage grants to the teams they admin and to those teams' bots. Listing gives them those
+  live grants, paused bots' included, in the same shape org admins get. They create grants for
+  those principals under the same rules (90 days at most, standing allowed, never to a paused bot;
+  External and Delete still always ask), recorded as theirs. A member, a personal agent (their
+  own included) or another team is 403. Their team-admin row is locked until the grant commits,
+  so a team delete, demotion or removal under way waits, then takes the grant with it. They
+  revoke any grant to those principals, a paused bot's or an org admin's included, since revoking
+  only narrows; any other grant reads as not found. **No Composio tool:** a team bot
+  reaches only an org-mode app's shared account, which is the org's to grant, and an app moved to
+  org mode keeps its grants, so a team admin's Composio grant is 403 whatever the mode. Who
+  admins which team is read in the request's transaction, so a demoted or removed team admin, like
+  anyone who admins no team, gets 403.
 
 ## Team memory (ORY-211)
 
@@ -170,10 +182,10 @@
   The evidence (approved N of M asks by that agent for that tool in the last 14 days) is counted by
   the core when suggested. At most one suggestion per principal and tool is open; a repeat returns it.
 - **Only org owners and admins settle one** (`/v1/standing-suggestions/{id}/confirm`, `/decline`),
-  read in the request's transaction, as for every grant change; team admins can't, since they don't
-  create grants. Confirming makes the grant through the same path as `POST /v1/grants` (its checks,
-  audit row and `grant.created.v1`) in the same transaction; a live grant for the agent and tool, a
-  disabled agent or a tool no longer served is 409, and nothing changes. The row is locked, so two
+  read in the request's transaction; team admins can't (ORY-200 gave them `/v1/grants` only).
+  Confirming makes the grant through the same path as `POST /v1/grants` (its checks, audit row
+  and `grant.created.v1`) in the same transaction; a live grant for the agent and tool, a disabled
+  agent or a tool no longer served is 409, and nothing changes. The row is locked, so two
   admins settling at once make at most one grant.
 - **Seen by** org admins (to decide, then as done) and the suggester (the outcome, under FYI) in
   `/v1/inbox`; another org's suggestion reads as not found. Each step writes an audit row linked to
@@ -562,6 +574,20 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   `conversation.shared.v1` or `conversation.unshared.v1` (conversation, team and member ids) in its
   transaction, within chats' limit of 60 changes a minute per person.
 
+## Agent live state (ORY-241)
+
+- **State is visible; the work is not.** `GET /v1/agents` and each member's personal agent in
+  `GET /v1/org/teams/{id}` carry `state` (`idle`, `working`, `waiting`, `paused`) to anyone who
+  may see that agent there. The `task` (the busy chat's id and title) is shown only if the caller
+  may already read that chat by `READER`, checked in the request's transaction. Otherwise it is
+  null. So a teammate sees "working" on another person's agent, never what on, until that chat
+  is shared into a team they are in. An admin's per-chat access (ORY-213) does not show it here.
+- **Derived, not trusted.** The state comes from the agent's open chats (`agent_state::BUSY`), and
+  `paused` from the bot's own flag. Nothing a browser or eve sends sets it.
+- **Ids only on the bus.** `agent.state_changed.v1` carries the agent's id and state, never the
+  task or its title. It is published in the transaction that moved the chat, once per change
+  (the state is read after the agent's `agent_states` row is locked). It decides nothing.
+
 ## Team activity (ORY-219)
 
 - **A team's feed** (`GET /v1/activity?team={id}`, owner's decision 2026-12-02) shows calls made
@@ -571,8 +597,9 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   the request's transaction, so an unshare or a removal from the team applies at once.
 - **Where a call was made** is the turn's conversation from the core's own assertion, recorded on
   its audit row by the gate (`audit.conversation`); older rows were filled from their approval's or
-  scheduled run's conversation by migration `0061` (ORY-222). The feed matches a team's chats on
-  that column only. A row links its chat only for someone who may read it (`READER`).
+  scheduled run's conversation by migration `0061` (ORY-222). The feed matches a team's chats, and
+  links a row's chat, on that column only; nothing falls back to the approval's or run's
+  conversation (ORY-223). A row links its chat only for someone who may read it (`READER`).
 
 ## Composio app tools (ORY-102)
 
@@ -717,6 +744,34 @@ who a name means, never access: every call it leads to still goes through the ga
   stored id the core refuses is skipped (logged), not the whole tenant. A day is built five
   minutes after it ends, so most of its last rows have committed: a row carries its
   transaction's start time, so one still open then is missed.
+
+## Home's Today (ORY-242)
+
+- **The person's own calendar, read live.** `GET /v1/today` reads the signed-in person's Google
+  Calendar through Composio as their own personal agent, with only their own connection: an org
+  calendar connection is never used, and a member with no connection, or no enabled personal
+  agent, gets `not_connected`. Only Composio's list read runs, and only while Composio tags it
+  read.
+- **Through the gate, never asking** (owner's decision, 2026-12-03). The read is decided by the
+  gate like any call, and audited; it runs only if the person's grants already let it run unasked
+  (ticked or granted standing). Where the gate would ask, Today answers `needs_access`, writes a
+  `would_ask` refusal and opens no approval (`gate::authorize_unasked`), so opening Home never
+  sends anyone a card.
+- **Title and time only.** The core keeps each event's id, title, start and end; attendees,
+  descriptions, locations and links are never read out of the result. Titles pass the output
+  guard: a mask keeps only the masked copy, and a block or a guard error withholds the title
+  (`withheld`). Nothing of the calendar is stored: a guarded day is kept in the core's memory for
+  five minutes (one entry per person, for one zone and date), then read again, so a revoked grant
+  or connection can still show for up to five minutes. A `needs_access` answer is kept for one
+  minute, so a Home left open doesn't audit a refusal on every load.
+- **Prep links are the speaker's own** (`today.prepare`). An agent links the chat it is in to one
+  of the speaker's meetings with a note of at most 140 characters that passes the output guard (a
+  block links nothing, a mask stores the masked copy). Only in a web chat or a DM, never a shared
+  space; a scheduled run can't link one. A link shows only on that person's Home, holds the
+  calendar's event id and the chat's id, expires two days after its meeting's day starts (UTC), and goes with
+  the member's row at removal. At most 200 live links per person. Each link publishes
+  `today.prep_linked.v1` (ids only) in its transaction; titles and notes never reach an event, a
+  span or a log.
 
 ## What a compromise of each part can do
 

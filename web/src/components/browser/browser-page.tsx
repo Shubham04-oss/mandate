@@ -1,5 +1,5 @@
 import { getRouteApi, Link, useRouter } from "@tanstack/react-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { Button } from "#/components/ui/button.tsx";
@@ -8,20 +8,12 @@ import { useOwnAgentName } from "#/lib/agent-name.ts";
 import { ApiError, api, type BrowserSession } from "#/lib/api/index.ts";
 import { timeLeft } from "#/lib/approvals.ts";
 import { LiveView } from "./live-view.tsx";
+import { useLiveView } from "./use-live-view.ts";
 
 /** How often the page checks whether the agent closed the browser or handed it over. */
 const REFRESH_MS = 10_000;
 
 const appRoute = getRouteApi("/_app");
-
-/**
- * How long to wait before reconnecting after `failures` drops in a row, or null to stop and let the
- * person try again: each attempt mints a new live view address, so a stream that can't connect
- * mustn't loop.
- */
-export function retryDelay(failures: number): number | null {
-	return failures >= 1 && failures <= 3 ? 1000 * 2 ** (failures - 1) : null;
-}
 
 /** Who's at the wheel, as the page's one line; `agent` is the viewer's agent's name. */
 export function browserLine(
@@ -62,55 +54,15 @@ export function BrowserPage({
 		() => (onChange ? onChange() : void router.invalidate()),
 		[onChange, router],
 	);
-	const [url, setUrl] = useState<string | null>(null);
-	const [problem, setProblem] = useState<string | null>(null);
+	const ended = session.state === "closed";
+	const { url, problem, stalled, dropped, lost, live, tryAgain } = useLiveView(
+		id,
+		ended,
+		refresh,
+	);
 	// what Take over or Give back answered, apart from why the live view is missing
 	const [refused, setRefused] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
-	const ended = session.state === "closed";
-
-	// A live view address lasts 5 minutes and is used once to connect; a drop asks for a new one.
-	const connect = useCallback(async () => {
-		setUrl(null);
-		try {
-			const live = await api.browser.live(id);
-			setUrl(live.url);
-			setProblem(null);
-		} catch (e) {
-			setProblem(
-				e instanceof ApiError
-					? e.message
-					: "The live view couldn't start. Try again in a moment.",
-			);
-			refresh();
-		}
-	}, [id, refresh]);
-
-	useEffect(() => {
-		if (!ended) void connect();
-	}, [ended, connect]);
-
-	// a drop reconnects after a growing pause, and stops after a few so a broken stream can't loop
-	const failures = useRef(0);
-	const [stalled, setStalled] = useState(false);
-	const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-	useEffect(() => () => clearTimeout(retry.current), []);
-	const lost = useCallback(() => {
-		failures.current += 1;
-		const wait = retryDelay(failures.current);
-		setUrl(null);
-		if (wait === null) {
-			setStalled(true);
-			return;
-		}
-		retry.current = setTimeout(() => void connect(), wait);
-	}, [connect]);
-	const tryAgain = () => {
-		failures.current = 0;
-		setStalled(false);
-		setProblem(null);
-		void connect();
-	};
 
 	// the agent may close the browser or hand it over while the page is open
 	useEffect(() => {
@@ -191,13 +143,7 @@ export function BrowserPage({
 					the chat it came from.
 				</p>
 			) : url ? (
-				<LiveView
-					url={url}
-					onLost={lost}
-					onLive={() => {
-						failures.current = 0;
-					}}
-				/>
+				<LiveView url={url} onLost={lost} onLive={live} />
 			) : (
 				<div
 					role={stalled || problem ? "alert" : undefined}
@@ -209,7 +155,7 @@ export function BrowserPage({
 							? "The live view keeps dropping. Your agent carries on; try again in a moment."
 							: (problem ?? (
 									<Shimmer>
-										{failures.current
+										{dropped
 											? "The live view dropped. Reconnecting…"
 											: "Getting the live view…"}
 									</Shimmer>

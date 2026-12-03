@@ -1,5 +1,4 @@
 import { getRouteApi, Link } from "@tanstack/react-router";
-import { ChevronDownIcon } from "lucide-react";
 import {
 	type FormEvent,
 	type ReactNode,
@@ -12,7 +11,11 @@ import { DirectoryPicker } from "#/components/app/directory-picker.tsx";
 import { BusyButton, FormField } from "#/components/app/form.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
-import { SettingsHeader } from "#/components/settings/parts.tsx";
+import {
+	groupHeading,
+	SettingsHeader,
+	Toggle,
+} from "#/components/settings/parts.tsx";
 import {
 	AlertDialog,
 	AlertDialogAction,
@@ -46,7 +49,6 @@ import {
 import { Input } from "#/components/ui/input.tsx";
 import { RadioGroup, RadioGroupItem } from "#/components/ui/radio-group.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
-import { Switch } from "#/components/ui/switch.tsx";
 import {
 	api,
 	type DirectoryNode,
@@ -78,9 +80,8 @@ import {
 
 const appRoute = getRouteApi("/_app");
 
-const heading = "m-0 font-semibold text-read outline-none";
 const row =
-	"flex flex-wrap items-center gap-x-3 gap-y-2 border-border border-t px-4 py-3 outline-none first:border-t-0 focus-visible:ring-3 focus-visible:ring-ring/50";
+	"flex flex-wrap items-center gap-x-3 gap-y-2 border-border border-t-[0.5px] px-5 py-3 outline-none first:border-t-0 focus-visible:ring-3 focus-visible:ring-ring/50";
 
 /** Settings › Teams, for the signed-in member. */
 export function TeamsSection() {
@@ -163,7 +164,7 @@ export function Teams({ me }: { me: Me }) {
 			) : (
 				<section aria-labelledby="teams-h" className="flex flex-col gap-2.5">
 					<div className="flex flex-wrap items-center justify-between gap-2">
-						<h3 id="teams-h" tabIndex={-1} className={heading}>
+						<h3 id="teams-h" tabIndex={-1} className={groupHeading}>
 							All teams
 						</h3>
 						{canCreate(viewer) ? (
@@ -173,23 +174,23 @@ export function Teams({ me }: { me: Me }) {
 					{error ? (
 						<Failed error={error} onRetry={load} />
 					) : !teams ? (
-						<Skeleton className="h-36 rounded-window" aria-busy="true" />
+						<Skeleton className="h-36 rounded-card" aria-busy="true" />
 					) : teams.length === 0 ? (
-						<p className="rim m-0 rounded-window bg-raised px-4 py-3.5 text-muted-foreground text-ui">
+						<p className="rim m-0 rounded-card px-5 py-3.5 text-muted-foreground text-ui">
 							No teams yet.
 						</p>
 					) : (
-						<ul className="rim m-0 flex list-none flex-col overflow-hidden rounded-window bg-raised p-0">
+						<ul className="rim m-0 flex list-none flex-col overflow-hidden rounded-card p-0">
 							{teams.map((t) => (
 								<li
 									key={t.id}
-									className="border-border border-t first:border-t-0"
+									className="border-border border-t-[0.5px] first:border-t-0"
 								>
 									<button
 										id={`team-${t.id}`}
 										type="button"
 										onClick={() => setOpen(t.id)}
-										className="flex w-full cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 border-0 bg-transparent px-4 py-3 text-left outline-none transition-[background-color] duration-140 ease-finish hover:bg-state-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
+										className="flex w-full cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 border-0 bg-transparent px-5 py-3 text-left outline-none transition-[background-color] duration-140 ease-finish hover:bg-state-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
 									>
 										<span className="flex min-w-0 flex-1 basis-[200px] flex-col gap-0.5">
 											<span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -249,7 +250,7 @@ export function DirectoryBadge() {
 
 function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
 	return (
-		<div className="rim flex flex-wrap items-center gap-3 rounded-window bg-raised px-5 py-4">
+		<div className="rim flex flex-wrap items-center gap-3 rounded-card px-5 py-4">
 			<StatusMark mark="error" size={18} />
 			<p role="alert" className="m-0 flex-1 text-soft-foreground text-ui">
 				{errorText(error)}
@@ -352,7 +353,7 @@ function TeamPage({
 		return (
 			<div className="flex flex-col gap-3">
 				{back}
-				<Skeleton className="h-48 rounded-window" aria-busy="true" />
+				<Skeleton className="h-48 rounded-card" aria-busy="true" />
 			</div>
 		);
 
@@ -369,7 +370,7 @@ function TeamPage({
 						id="team-h"
 						ref={title}
 						tabIndex={-1}
-						className={`${heading} [overflow-wrap:anywhere]`}
+						className="m-0 font-medium text-foreground text-title outline-none [overflow-wrap:anywhere]"
 					>
 						{team.name}
 					</h3>
@@ -414,7 +415,7 @@ function TeamPage({
 						value={team.approvals}
 						onValueChange={(v) => void setRule(v as TeamApprovals)}
 						disabled={rulesBusy}
-						className="rim gap-0.5 rounded-window bg-raised p-1"
+						className="rim gap-0.5 rounded-card p-1"
 					>
 						{(
 							[
@@ -477,11 +478,11 @@ function TeamPage({
 					) : null}
 				</div>
 				{team.members.length === 0 ? (
-					<p className="rim m-0 rounded-window bg-raised px-4 py-3.5 text-muted-foreground text-ui">
+					<p className="rim m-0 rounded-card px-5 py-3.5 text-muted-foreground text-ui">
 						No one is in this team yet.
 					</p>
 				) : (
-					<ul className="rim m-0 flex list-none flex-col rounded-window bg-raised p-0">
+					<ul className="rim m-0 flex list-none flex-col rounded-card p-0">
 						{team.members.map((m) => (
 							<TeamMemberRow
 								key={m.id}
@@ -679,7 +680,7 @@ function TeamMemberRow({
 								}
 							>
 								{teamRoleLabel[member.role]}
-								<ChevronDownIcon aria-hidden="true" />
+								<Icon name="chevron-down" aria-hidden="true" />
 							</DropdownMenuTrigger>
 							<DropdownMenuContent align="end" className="w-64">
 								<DropdownMenuGroup>
@@ -725,7 +726,7 @@ function TeamMemberRow({
 						</DropdownMenu>
 						{/* biome-ignore lint/a11y/noLabelWithoutControl: the switch inside is the control */}
 						<label className="flex cursor-pointer items-center gap-2 text-soft-foreground text-ui">
-							<Switch
+							<Toggle
 								ref={approverSwitch}
 								aria-label={`Approver: ${member.name}`}
 								checked={member.approver}

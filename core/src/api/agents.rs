@@ -1,12 +1,15 @@
 //! Agents a member may use: their personal operator and their teams' bots. An agent's owner, or
-//! an org owner or admin, renames it (ORY-176).
+//! an org owner or admin, renames it (ORY-176) and picks the character it is drawn as (ORY-234).
+//! Each shows its live state and current task (ORY-241).
+use crate::agent_state::BUSY;
+use crate::api::conversations::READER;
 use crate::api::org::{is_admin, person};
 use crate::api::session::Session;
 use crate::api::teams::invisible;
 use crate::api::{ApiError, ApiState, Input, ratelimit};
-use crate::events::{self, Actor, Event};
+use crate::events::{self, Actor, AgentChange, Event};
 use crate::gate::args_hash;
-use crate::ids::{AgentId, ToolId};
+use crate::ids::{AgentId, MemberId, ToolId};
 use crate::store::{self, AuditEntry, StoreError, Tx};
 use axum::Json;
 use axum::extract::{Path, State};
@@ -15,6 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
+use std::collections::HashMap;
 use std::sync::Arc;
 use time::OffsetDateTime;
 
@@ -22,7 +26,7 @@ use time::OffsetDateTime;
 pub(crate) const AGENT_COLS: &str = "g.id as g_id, g.name as g_name, g.kind as g_kind, \
      g.owner_member as g_om, om.name as g_om_name, om.email as g_om_email, \
      g.owner_team as g_ot, ot.name as g_ot_name, g.disabled as g_disabled, \
-     g.description as g_description, g.disabled_reason as g_reason";
+     g.description as g_description, g.disabled_reason as g_reason, g.avatar as g_avatar";
 pub(crate) const AGENT_JOINS: &str = "left join members om on om.tenant_id = g.tenant_id and om.id = g.owner_member \
      left join teams ot on ot.tenant_id = g.tenant_id and ot.id = g.owner_team";
 
@@ -33,13 +37,46 @@ pub(crate) const DEFAULT_NAME: &str = "Atlas";
 pub(crate) const PLACEHOLDER_NAME: &str = "Personal agent";
 /// An agent name's longest, in characters.
 const MAX_NAME_CHARS: usize = 40;
-/// Renames per caller per minute.
+/// Renames and avatar picks per caller per minute.
 const RENAMES_PER_MINUTE: i32 = 20;
+/// The characters an agent may be drawn as: the folders of `assets/agent-avatars` (mandate#179).
+const AVATARS: [&str; 30] = [
+    "sleepy-moon",
+    "star-kid",
+    "moon-mech",
+    "planet-pal",
+    "astro-kitty",
+    "comet-kid",
+    "lunar-owl",
+    "star-jelly",
+    "moon-bunny",
+    "night-lantern",
+    "nebula-ghost",
+    "star-whale",
+    "rocket",
+    "moon-fox",
+    "cosmic-bee",
+    "moon-frog",
+    "ufo-pal",
+    "stargazer-penguin",
+    "cloud-moon",
+    "astro-duck",
+    "meteor-rock",
+    "star-dino",
+    "eclipse",
+    "star-sprout",
+    "comet-snail",
+    "satellite",
+    "moon-mochi",
+    "night-bear",
+    "star-octopus",
+    "moon-moth",
+];
 
 pub fn routes() -> axum::Router<Arc<ApiState>> {
     axum::Router::new()
         .route("/v1/agents", get(list))
-        .route("/v1/agents/{id}", patch(rename))
+        .route("/v1/agents/{id}", patch(update))
 }
 
 /// The name to show for a stored one: `DEFAULT_NAME` until someone names the agent, never its id.
@@ -65,19 +102,98 @@ async fn list(State(s): State<Arc<ApiState>>, session: Session) -> Result<Json<V
     .fetch_all(&mut *tx)
     .await
     .map_err(StoreError::from)?;
-    tx.commit().await.map_err(StoreError::from)?;
-    let items = rows
+    let mut items = rows
         .iter()
         .map(|r| agent_view(r, ""))
         .collect::<Result<Vec<_>, _>>()
         .map_err(StoreError::from)?;
+    let ids: Vec<String> = items
+        .iter()
+        .filter_map(|v| v["id"].as_str().map(str::to_owned))
+        .collect();
+    let mut now = live(&mut tx, &ids, &session.member).await?;
+    tx.commit().await.map_err(StoreError::from)?;
+    for v in &mut items {
+        let (state, task) = v["id"]
+            .as_str()
+            .and_then(|id| now.remove(id))
+            .unwrap_or_else(|| (IDLE.to_owned(), Value::Null));
+        v["state"] = json!(state);
+        v["task"] = task;
+    }
     Ok(Json(json!({ "items": items })))
+}
+
+const IDLE: &str = "idle";
+
+/// An agent's id, whether it is paused, and its busy chat's state, id and title (when readable).
+type LiveRow = (
+    String,
+    bool,
+    Option<String>,
+    Option<uuid::Uuid>,
+    Option<String>,
+);
+
+/// Each agent's live state and current task (ORY-241), as `viewer` sees them. The state is
+/// `paused` for a paused team bot, else `working` or `waiting` from its busiest open chat, else
+/// `idle`. The task is the busiest open chat the viewer may read (`READER`), else null: someone
+/// who may not see the work sees only the state, and a team bot busy with someone else's chat
+/// still shows the viewer's own.
+// ponytail: no run reports step progress (n of m) yet, so a task carries none (ORY-263).
+pub(crate) async fn live(
+    tx: &mut Tx,
+    agents: &[String],
+    viewer: &MemberId,
+) -> Result<HashMap<String, (String, Value)>, StoreError> {
+    // `b` sets the state from all open chats; `r` the task from those the viewer reads. `$2` is
+    // the viewer and `c` the chat, as `READER` expects.
+    let rows: Vec<LiveRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "select a.id, coalesce(g.disabled_reason = 'paused', false), b.state, r.id, r.title \
+             from unnest($1::text[]) a(id) \
+             left join agents g on g.tenant_id = current_setting('mandate.tenant', true) and g.id = a.id \
+             left join lateral (select c.state from conversations c \
+               where c.tenant_id = current_setting('mandate.tenant', true) and c.agent = a.id \
+               and {BUSY}) b on true \
+             left join lateral (select c.id, c.title from conversations c \
+               where c.tenant_id = current_setting('mandate.tenant', true) and c.agent = a.id \
+               and {READER} and {BUSY}) r on true"
+        )))
+        .bind(agents)
+        .bind(viewer.as_str())
+        .fetch_all(&mut **tx)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, paused, state, chat, title)| {
+            let state = match (paused, state) {
+                (true, _) => "paused".to_owned(),
+                (false, Some(s)) => s,
+                (false, None) => IDLE.to_owned(),
+            };
+            let task = match (chat, title) {
+                (Some(c), Some(t)) => json!({ "conversation": c, "title": t }),
+                _ => Value::Null,
+            };
+            (id, (state, task))
+        })
+        .collect())
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Rename {
-    name: String,
+struct Update {
+    name: Option<String>,
+    avatar: Option<String>,
+}
+
+/// One of `AVATARS`, else `invalid_input`.
+fn avatar(raw: &str) -> Result<&'static str, ApiError> {
+    AVATARS
+        .iter()
+        .find(|a| **a == raw)
+        .copied()
+        .ok_or_else(ApiError::invalid_input)
 }
 
 /// Whitespace collapsed; 1 to 40 characters with no control or invisible format characters, else
@@ -91,19 +207,23 @@ pub(crate) fn agent_name(raw: &str) -> Result<String, ApiError> {
     Ok(name)
 }
 
-/// `PATCH /v1/agents/{id}`: 200 with the agent. The owner renames their personal agent; org owners
-/// and admins rename any agent; anyone else gets 403. Another org's agent, or a
-/// removed team bot, is not found.
-#[tracing::instrument(name = "agents.rename", skip_all, fields(member = %session.member, agent = tracing::field::Empty))]
-async fn rename(
+/// `PATCH /v1/agents/{id}`: `name`, `avatar` or both; 200 with the agent. The owner changes their
+/// personal agent; org owners and admins change any agent; anyone else gets 403. Another org's
+/// agent, or a removed team bot, is not found.
+#[tracing::instrument(name = "agents.update", skip_all, fields(member = %session.member, agent = tracing::field::Empty))]
+async fn update(
     State(s): State<Arc<ApiState>>,
     session: Session,
     Path(id): Path<String>,
-    Input(body): Input<Rename>,
+    Input(body): Input<Update>,
 ) -> Result<Json<Value>, ApiError> {
     let id = AgentId::parse(&id).map_err(|_| ApiError::not_found())?;
     tracing::Span::current().record("agent", id.as_str());
-    let name = agent_name(&body.name)?;
+    if body.name.is_none() && body.avatar.is_none() {
+        return Err(ApiError::invalid_input());
+    }
+    let name = body.name.as_deref().map(agent_name).transpose()?;
+    let avatar = body.avatar.as_deref().map(avatar).transpose()?;
     let key = format!("agent-rename:{}:{}", session.tenant, session.member);
     if let Some(secs) = ratelimit::hit(
         &s.store,
@@ -133,25 +253,67 @@ async fn rename(
     if owner.as_deref() != Some(session.member.as_str()) && !is_admin(&mut tx, &session).await? {
         return Err(ApiError::forbidden());
     }
-    let changed = sqlx::query(
-        "update agents set name = $2 where tenant_id = current_setting('mandate.tenant', true) \
-         and id = $1 and name is distinct from $2",
-    )
-    .bind(id.as_str())
-    .bind(&name)
-    .execute(&mut *tx)
-    .await
-    .map_err(StoreError::from)?
-    .rows_affected()
-        > 0;
-    if changed {
-        audit(&mut tx, &id, &session, &name).await?;
-        let actor = Actor::Member(session.member.clone());
-        let event = Event::AgentRenamed {
-            agent: id.clone(),
-            actor,
-        };
-        events::publish(&mut tx, event).await?;
+    if let Some(name) = &name {
+        let changed = sqlx::query(
+            "update agents set name = $2 where tenant_id = current_setting('mandate.tenant', true) \
+             and id = $1 and name is distinct from $2",
+        )
+        .bind(id.as_str())
+        .bind(name)
+        .execute(&mut *tx)
+        .await
+        .map_err(StoreError::from)?
+        .rows_affected()
+            > 0;
+        if changed {
+            let args = json!({ "name": name });
+            audit(
+                &mut tx,
+                &id,
+                &session,
+                "agent.rename",
+                "agent_renamed",
+                &args,
+            )
+            .await?;
+            let actor = Actor::Member(session.member.clone());
+            let event = Event::AgentRenamed {
+                agent: id.clone(),
+                actor,
+            };
+            events::publish(&mut tx, event).await?;
+        }
+    }
+    if let Some(avatar) = avatar {
+        let changed = sqlx::query(
+            "update agents set avatar = $2 where tenant_id = current_setting('mandate.tenant', true) \
+             and id = $1 and avatar is distinct from $2",
+        )
+        .bind(id.as_str())
+        .bind(avatar)
+        .execute(&mut *tx)
+        .await
+        .map_err(StoreError::from)?
+        .rows_affected()
+            > 0;
+        if changed {
+            let args = json!({ "avatar": avatar });
+            audit(
+                &mut tx,
+                &id,
+                &session,
+                "agent.avatar",
+                "agent_avatar_set",
+                &args,
+            )
+            .await?;
+            let event = Event::AgentUpdated {
+                agent: id.clone(),
+                change: AgentChange::Avatar,
+                actor: Actor::Member(session.member.clone()),
+            };
+            events::publish(&mut tx, event).await?;
+        }
     }
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "select {AGENT_COLS} from agents g {AGENT_JOINS} \
@@ -166,20 +328,22 @@ async fn rename(
     Ok(Json(v))
 }
 
-/// The rename's audit row, in its transaction; the name only by hash, as the guard keeps text.
+/// A change's audit row, in its transaction; its value only by hash, as the guard keeps text.
 async fn audit(
     tx: &mut Tx,
     agent: &AgentId,
     session: &Session,
-    name: &str,
+    tool: &str,
+    decision: &str,
+    args: &Value,
 ) -> Result<(), StoreError> {
     let entry = AuditEntry {
         agent: agent.clone(),
         member: session.member.clone(),
-        tool: ToolId::parse("agent.rename")?,
-        args_hash: args_hash(&json!({ "name": name })),
+        tool: ToolId::parse(tool)?,
+        args_hash: args_hash(args),
         // Not a call's decision, so Activity's feed leaves it out.
-        decision: "agent_renamed".into(),
+        decision: decision.into(),
         reason: None,
         approval_id: None,
         approved_by: None,
@@ -193,7 +357,7 @@ pub(crate) fn agent_view(r: &PgRow, id: &str) -> Result<Value, sqlx::Error> {
     let Some(gid) = r.try_get::<Option<String>, _>("g_id")? else {
         return Ok(json!({
             "id": id, "name": id, "kind": null, "owner": null, "enabled": false,
-            "description": null, "paused": false,
+            "description": null, "paused": false, "avatar": null,
         }));
     };
     let owner = match r.try_get::<Option<String>, _>("g_om")? {
@@ -214,12 +378,14 @@ pub(crate) fn agent_view(r: &PgRow, id: &str) -> Result<Value, sqlx::Error> {
         "enabled": !r.try_get::<bool, _>("g_disabled")?,
         "description": r.try_get::<Option<String>, _>("g_description")?,
         "paused": r.try_get::<Option<String>, _>("g_reason")?.as_deref() == Some("paused"),
+        // Null until someone picks one; the web then draws a default from the id.
+        "avatar": r.try_get::<Option<String>, _>("g_avatar")?,
     }))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{agent_name, display_name};
+    use super::{AVATARS, agent_name, avatar, display_name};
 
     #[test]
     fn an_unnamed_agent_is_atlas_never_its_id() {
@@ -242,6 +408,17 @@ mod tests {
             "zero\u{200b}width".into(),
         ] {
             assert!(agent_name(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_avatar_is_one_of_the_characters() {
+        assert_eq!(avatar("lunar-owl").unwrap(), "lunar-owl");
+        for good in AVATARS {
+            assert!(avatar(good).is_ok(), "{good}");
+        }
+        for bad in ["", "Lunar-Owl", "lunar-owl ", "../idle", "owl"] {
+            assert!(avatar(bad).is_err(), "{bad:?}");
         }
     }
 }

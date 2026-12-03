@@ -7,14 +7,12 @@ import {
 	FormError,
 	FormNote,
 	Lead,
-	SceneCard,
+	SubmitButton,
 	TextLink,
 	Title,
 } from "#/components/auth/auth-layout.tsx";
 import { GoogleButton, PasswordInput } from "#/components/auth/parts.tsx";
 import { field, useSignIn } from "#/components/auth/use-sign-in.ts";
-import { AgentMark } from "#/components/icons/agent-mark.tsx";
-import { Button } from "#/components/ui/button.tsx";
 import { Field, FieldLabel, FieldSeparator } from "#/components/ui/field.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { api } from "#/lib/api/index.ts";
@@ -40,8 +38,11 @@ function SignIn() {
 	const [email, setEmail] = useState("");
 
 	const emailMeACode = () => {
-		if (!email.trim())
+		if (!email.trim()) {
+			// where the person has to type next
+			document.getElementById("email")?.focus();
 			return setError("Enter your email first, then we'll send a code to it.");
+		}
 		act(
 			() => api.auth.codeStart(email.trim()),
 			() => {
@@ -57,16 +58,7 @@ function SignIn() {
 	};
 
 	return (
-		<AuthLayout
-			scenes="sign-in"
-			sceneCard={
-				<SceneCard
-					mark={<AgentMark size={30} />}
-					title="Your agent"
-					line="Asks you before it changes anything"
-				/>
-			}
-		>
+		<AuthLayout scenes="sign-in">
 			<AuthForm
 				label="Sign in"
 				onSubmit={(data) => {
@@ -78,7 +70,7 @@ function SignIn() {
 				}}
 			>
 				<Title>Welcome back</Title>
-				<Lead>Sign in to continue.</Lead>
+				<Lead>Sign in to pick up where your agents left off.</Lead>
 				{/* The contract has no Google sign-in endpoint yet; see the note for the lead. */}
 				<GoogleButton disabled title="Not available yet">
 					Continue with Google
@@ -117,9 +109,9 @@ function SignIn() {
 						placeholder="Your password"
 					/>
 				</Field>
-				<Button type="submit" size="lg" disabled={busy}>
+				<SubmitButton disabled={busy}>
 					{busy ? "Signing in…" : "Sign in"}
-				</Button>
+				</SubmitButton>
 				<Aside>
 					<button
 						type="button"

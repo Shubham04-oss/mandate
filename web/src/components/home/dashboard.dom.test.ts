@@ -1,0 +1,359 @@
+// @vitest-environment happy-dom
+import { act, createElement, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+	Activity,
+	Agent,
+	Approval,
+	Conversation,
+	InboxItem,
+	Me,
+	MemberRequest,
+} from "#/lib/api/index.ts";
+
+const mocks = vi.hoisted(() => ({ start: vi.fn() }));
+
+vi.mock("#/components/agent/use-start-conversation.ts", () => ({
+	useStartConversation: () => mocks.start,
+}));
+// the reply component has its own tests: here only that it's the one shown, for which question
+vi.mock("#/components/app/request-reply.tsx", () => ({
+	ChatAskReply: ({ request }: { request: MemberRequest }) =>
+		createElement("div", { "data-reply": request.id }),
+}));
+// A link as the router would write its address, so the test reads where each one goes.
+vi.mock("@tanstack/react-router", async (real) => ({
+	...(await real<object>()),
+	Link: ({
+		to,
+		params = {},
+		search,
+		children,
+		...rest
+	}: {
+		to: string;
+		params?: Record<string, string>;
+		search?: unknown;
+		children: ReactNode;
+	}) =>
+		createElement(
+			"a",
+			{
+				...rest,
+				href: Object.entries(params).reduce(
+					(path, [k, v]) => path.replace(`$${k}`, v),
+					to,
+				),
+				"data-search": search ? JSON.stringify(search) : undefined,
+			},
+			children,
+		),
+}));
+
+const { Dashboard } = await import("./dashboard.tsx");
+type Data = Parameters<typeof Dashboard>[0];
+
+(
+	globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+const ada = { id: "mem_ada", name: "Ada Lovelace", email: null };
+const me: Me = {
+	person: ada,
+	org: { id: "org_1", name: "Acme", summary: null },
+	orgs: [],
+	mfa_enabled: false,
+	is_admin: false,
+	role: "member",
+	teams: [],
+};
+const atlas: Agent = {
+	id: "agt_atlas",
+	name: "Atlas",
+	kind: "personal",
+	owner: ada,
+	enabled: true,
+};
+const scout: Agent = {
+	id: "agt_scout",
+	name: "Scout",
+	kind: "team",
+	owner: { id: "team_ops", name: "Ops" },
+	enabled: true,
+};
+const chat: Conversation = {
+	id: "cnv_1",
+	title: "Acme invoice",
+	state: "working",
+	channel: "web",
+	continued_from: null,
+	agent: { id: atlas.id, name: "Atlas" },
+	pinned: false,
+	archived: false,
+	created_at: "2026-12-03T09:00:00",
+	updated_at: "2026-12-03T09:30:00",
+};
+const approval: Approval = {
+	id: "apv_1",
+	agent: atlas,
+	tool: "web.submit_form",
+	args: { url: "https://help.acme.com/x" },
+	effect: "write",
+	requested_by: ada,
+	requested_at: "2026-12-03T09:00:00Z",
+	expires_at: "2026-12-03T10:00:00Z",
+	state: "pending",
+	decided_by: null,
+	decided_at: null,
+	can_decide: true,
+	conversation: null,
+};
+const question: MemberRequest = {
+	id: "req_1",
+	state: "waiting",
+	from: { id: "mem_kabir", name: "Kabir" },
+	to: { id: ada.id, name: "Ada" },
+	agent: { id: "agt_tally", name: "Tally" },
+	question: "Should the follow-up mention the late fee?",
+	created_at: "2026-12-03T09:00:00Z",
+	expires_at: "2026-12-04T09:00:00Z",
+};
+const inbox = (id: string, over: Partial<InboxItem> = {}): InboxItem => ({
+	id,
+	type: "approval",
+	tab: "needs_you",
+	created_at: "2026-12-03T09:00:00Z",
+	expires_at: null,
+	agent: { id: atlas.id, name: "Atlas" },
+	owner: null,
+	team: null,
+	summary: "Submit a form",
+	tool: "web.submit_form",
+	grant: null,
+	link: null,
+	resolution: null,
+	...over,
+});
+const asked = inbox("question:req_1", {
+	type: "question",
+	agent: { id: "agt_tally", name: "Tally" },
+	owner: { id: "mem_kabir", name: "Kabir" },
+	summary: "A question",
+});
+const ran: Activity = {
+	id: "act_1",
+	at: "2026-12-03T17:00:00",
+	agent: atlas,
+	member: ada,
+	tool: "web.read_page",
+	decision: "run",
+};
+
+const data = (over: Partial<Data> = {}): Data => ({
+	me,
+	agents: [scout, atlas],
+	pending: [approval],
+	chats: [chat],
+	needs: [inbox("approval:apv_1"), asked],
+	needsCount: 2,
+	asking: [question],
+	activity: [ran],
+	since: "2026-12-03T12:00:00",
+	picked: "",
+	now: new Date("2026-12-03T19:00:00"),
+	...over,
+});
+
+let host: HTMLElement;
+let root: Root;
+beforeEach(() => {
+	host = document.createElement("div");
+	document.body.append(host);
+	root = createRoot(host);
+	mocks.start.mockReset().mockResolvedValue(true);
+});
+afterEach(() => {
+	act(() => root.unmount());
+	host.remove();
+});
+
+const render = (d: Data) => act(() => root.render(createElement(Dashboard, d)));
+const text = () => host.textContent ?? "";
+const section = (label: string) =>
+	host.querySelector(`section[aria-label="${label}"]`) as HTMLElement;
+const click = (el: Element | null | undefined) =>
+	act(() => {
+		(el as HTMLElement).click();
+	});
+const button = (label: string, within: ParentNode = host) =>
+	[...within.querySelectorAll("button")].find(
+		(b) => b.textContent?.trim() === label,
+	);
+
+describe("Home's header", () => {
+	it("greets the viewer and says what was handled and what needs them", () => {
+		render(data());
+		expect(text()).toContain("Thursday, 3 December");
+		expect(host.querySelector("h1")?.textContent).toBe("Good evening, Ada");
+		expect(text()).toContain("Your agents handled 1 thing today. 2 need you.");
+	});
+
+	it("leaves out a count that didn't load", () => {
+		render(data({ activity: null, needsCount: null }));
+		expect(text()).not.toContain("Your agents handled");
+		expect(text()).not.toContain("need you.");
+	});
+});
+
+describe("Your agents", () => {
+	it("shows the viewer's own agent first, each opening its chat", () => {
+		// a waiting approval would read as Idle, as in the sidebar
+		render(data({ pending: [] }));
+		const tiles = [
+			...section("Your agents").querySelectorAll("a[aria-label^='Chat']"),
+		];
+		expect(tiles.map((t) => t.getAttribute("aria-label"))).toEqual([
+			"Chat with Atlas, Working",
+			"Chat with Scout, Idle",
+		]);
+		// Atlas's newest chat, and a new chat with Scout
+		expect(tiles[0].getAttribute("href")).toBe("/agent/cnv_1");
+		expect(tiles[1].getAttribute("href")).toBe("/agent");
+		expect(tiles[1].getAttribute("data-search")).toBe(
+			JSON.stringify({ with: scout.id }),
+		);
+		expect(text()).toContain("2 · 1 working");
+		expect(text()).not.toContain("New agent");
+	});
+
+	it("manages them in Settings → Your agent", () => {
+		render(data());
+		const manage = [...section("Your agents").querySelectorAll("a")].find(
+			(a) => a.textContent === "Manage",
+		);
+		expect(manage?.getAttribute("data-search")).toBe(
+			JSON.stringify({ settings: "agent" }),
+		);
+	});
+});
+
+describe("the ask box", () => {
+	const type = (value: string) => {
+		const input = host.querySelector("form input") as HTMLInputElement;
+		act(() => {
+			const set = Object.getOwnPropertyDescriptor(
+				HTMLInputElement.prototype,
+				"value",
+			)?.set;
+			set?.call(input, value);
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+	};
+	const send = () =>
+		act(async () => {
+			(host.querySelector("form") as HTMLFormElement).requestSubmit();
+		});
+
+	it("asks your own agent as itself", async () => {
+		render(data());
+		expect(host.querySelector("form input")?.getAttribute("placeholder")).toBe(
+			"Ask Atlas, or @ another agent",
+		);
+		type("Chase Acme");
+		await send();
+		expect(mocks.start).toHaveBeenCalledWith("Chase Acme", undefined);
+	});
+
+	it("asks the agent the pill moved to", async () => {
+		render(data());
+		click(host.querySelector("button[aria-label^='Asking Atlas']"));
+		expect(host.querySelector("form input")?.getAttribute("placeholder")).toBe(
+			"Ask Scout, or @ another agent",
+		);
+		type("Check the queue");
+		await send();
+		expect(mocks.start).toHaveBeenCalledWith("Check the queue", scout.id);
+	});
+});
+
+describe("Needs you", () => {
+	const card = () =>
+		section("Needs you").querySelector("[data-item]") as HTMLElement;
+
+	it("opens an approval on Needs you, with no decision here", () => {
+		render(data());
+		expect(card().dataset.item).toBe("approval:apv_1");
+		expect(card().textContent).toContain("Submit a form on help.acme.com");
+		const open = [...card().querySelectorAll("a")].find(
+			(a) => a.textContent === "Open",
+		);
+		expect(open?.getAttribute("href")).toBe("/needs-you");
+		expect(open?.getAttribute("data-search")).toBe(
+			JSON.stringify({ type: "approvals", open: "apv_1" }),
+		);
+		expect(button("Approve", card())).toBeUndefined();
+		expect(button("Deny", card())).toBeUndefined();
+		expect(card().querySelector("[data-reply]")).toBeNull();
+	});
+
+	it("moves on with Ask me later, and answers a question inline", () => {
+		render(data());
+		click(button("Ask me later", card()));
+		expect(card().dataset.item).toBe("question:req_1");
+		expect(card().textContent).toContain(question.question);
+		expect(
+			card().querySelector("[data-reply]")?.getAttribute("data-reply"),
+		).toBe("req_1");
+		// back round to the first
+		click(button("Ask me later", card()));
+		expect(card().dataset.item).toBe("approval:apv_1");
+	});
+
+	it("queues the others, and a queued one becomes the card", () => {
+		render(data());
+		const queued = section("Needs you").querySelectorAll("ul button");
+		expect(queued).toHaveLength(1);
+		expect(queued[0].textContent).toContain(question.question);
+		click(queued[0]);
+		expect(card().dataset.item).toBe("question:req_1");
+	});
+
+	it("says you're all caught up when nothing waits", () => {
+		render(data({ needs: [], needsCount: 0 }));
+		expect(card()).toBeNull();
+		expect(section("Needs you").textContent).toContain("You're all caught up");
+		expect(text()).toContain("Nothing needs you.");
+	});
+});
+
+describe("the feed", () => {
+	it("shows what happened while you were away, then your chats", () => {
+		render(data());
+		const feed = section("Feed");
+		expect(
+			feed.querySelector("[role=tab][aria-selected=true]")?.textContent,
+		).toBe("While you were away1");
+		expect(feed.querySelector("[role=tabpanel]")?.textContent).toContain(
+			"Atlas read a page",
+		);
+		click(button("Chats", feed));
+		const link = feed.querySelector("[role=tabpanel] a");
+		expect(link?.getAttribute("href")).toBe("/agent/cnv_1");
+		expect(link?.textContent).toContain("Acme invoice");
+		expect(link?.textContent).toContain("Atlas · Working");
+	});
+
+	it("has a quiet line for each empty tab", () => {
+		render(data({ chats: [], activity: [] }));
+		const feed = section("Feed");
+		expect(feed.textContent).toContain("Nothing new since you were last here.");
+		click(button("Chats", feed));
+		expect(feed.textContent).toContain("No chats yet.");
+	});
+
+	it("says when activity didn't load", () => {
+		render(data({ activity: null }));
+		expect(section("Feed").textContent).toContain("Activity couldn't load.");
+	});
+});

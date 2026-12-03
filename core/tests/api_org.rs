@@ -230,7 +230,7 @@ async fn conversation(t: &TenantId, member: &str, agent: &str) -> Uuid {
 
 #[tokio::test]
 #[ignore]
-async fn activity_links_the_conversation_its_viewer_can_open() {
+async fn activity_links_the_conversation_recorded_on_the_row_for_its_viewer() {
     let s = app_store().await;
     let t = org(&s).await;
     let app = app(s.clone());
@@ -314,6 +314,22 @@ async fn activity_links_the_conversation_its_viewer_can_open() {
             .collect()
     };
 
+    // These rows predate `audit.conversation`: a row links only the chat recorded on it, never
+    // its approval's or run's (ORY-223).
+    let (st, v) = call(&app, "GET", "/v1/activity", Some((&t, "bob")), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(convs(&v), vec![Value::Null; 4], "{v}");
+    // Once filled as 0061 fills them, each links its approval's or run's chat. Only this tenant:
+    // `backfill()` visits every tenant, which would race the backfill test.
+    admin_exec(
+        "update audit u set conversation = coalesce(a.conversation::uuid, sr.conversation) \
+         from audit o \
+         left join approvals a on a.tenant_id = o.tenant_id and a.id = o.approval_id \
+         left join schedule_runs sr on sr.tenant_id = o.tenant_id and sr.id = o.run \
+         where u.tenant_id = $1 and o.tenant_id = u.tenant_id and o.id = u.id",
+        &[t.as_str()],
+    )
+    .await;
     let (st, v) = call(&app, "GET", "/v1/activity", Some((&t, "bob")), None).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     let (bobs, ran) = (json!(bobs.to_string()), json!(ran.to_string()));
@@ -860,12 +876,12 @@ async fn agents_list_shows_my_operator() {
             {
                 "id": "bob-bot", "name": "Atlas", "kind": "personal", "enabled": true,
                 "owner": { "id": "bob", "name": "Bob Ray", "email": "bob@example.com" },
-                "description": null, "paused": false
+                "description": null, "paused": false, "avatar": null, "state": "idle", "task": null
             },
             {
                 "id": "eng-bot", "name": "Team bot", "kind": "team", "enabled": true,
                 "owner": { "id": "eng", "name": "eng" },
-                "description": null, "paused": false
+                "description": null, "paused": false, "avatar": null, "state": "idle", "task": null
             },
         ])
     );

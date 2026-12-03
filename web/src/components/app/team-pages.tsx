@@ -1,4 +1,5 @@
 import { Link, useRouter } from "@tanstack/react-router";
+import { cn } from "cn";
 import { useState } from "react";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
@@ -6,9 +7,13 @@ import {
 	DirectoryBadge,
 	NameDialog,
 } from "#/components/settings/teams-section.tsx";
+import { gutter, quietLink, teamLook } from "#/components/team/look.ts";
+import { AppsBlock } from "#/components/team/team-apps.tsx";
 import { TeamBots } from "#/components/team/team-bots.tsx";
 import { TeamMembers } from "#/components/team/team-members.tsx";
+import { AgentsBlock, TeamHeader } from "#/components/team/team-people.tsx";
 import {
+	TeamActivity,
 	TeamMandates,
 	TeamOverview,
 	type TeamSpaceData,
@@ -22,7 +27,7 @@ import {
 	type Team,
 	type TeamDetail,
 } from "#/lib/api/index.ts";
-import type { TeamTab } from "#/lib/team-space.ts";
+import { type TeamTab, teamAgents, teammates } from "#/lib/team-space.ts";
 import {
 	approvalsLabel,
 	canCreate,
@@ -37,11 +42,10 @@ import {
 
 const page = "flex flex-1 flex-col items-center px-4 pt-8 pb-12";
 const column = "flex w-full max-w-[640px] flex-col gap-6";
-const card = "rim m-0 flex list-none flex-col rounded-window bg-raised p-0";
+const card =
+	"m-0 flex list-none flex-col rounded-card bg-raised p-0 shadow-hair";
 const empty =
-	"rim m-0 rounded-window bg-raised px-4 py-3.5 text-muted-foreground text-ui";
-const backLink =
-	"tap-target -ml-1 flex items-center gap-1.5 self-start text-muted-foreground text-ui no-underline transition-[color] duration-120 ease-finish hover:text-foreground";
+	"m-0 rounded-card bg-raised px-4 py-3.5 text-muted-foreground text-ui shadow-hair";
 
 /** Every team in the org, each opening its own page. */
 export function TeamsList({
@@ -134,7 +138,10 @@ export function TeamsList({
 	);
 }
 
-/** One team's space: its tabs, each a view of what the core already answers. */
+/**
+ * One team's space, as the "Team workspace" artboard: its header, its tabs, and the tab's view of
+ * what the core already answers. The painted band above it is the main area's own.
+ */
 export function TeamView({
 	team,
 	me,
@@ -146,38 +153,67 @@ export function TeamView({
 	tab: TeamTab;
 	data: TeamSpaceData;
 }) {
+	const bots = "items" in data.bots ? data.bots.items.length : null;
+	const agents = teamAgents(
+		teammates(team, me.person.id, data.usable, data.found),
+		me.person.id,
+		data.usable,
+	);
 	return (
-		<div className={page}>
-			<article aria-labelledby="team-h" className={column}>
-				<Link to="/teams" className={backLink}>
-					<Icon name="arrow-left" size={14} strokeWidth={1.8} />
-					Teams
-				</Link>
-				{/* the name on the left, its size on the right */}
-				<header className="flex flex-wrap items-center gap-x-3 gap-y-1">
-					<h2
-						id="team-h"
-						className="m-0 min-w-0 text-title [overflow-wrap:anywhere]"
-					>
-						{team.name}
-					</h2>
-					{team.source === "directory" ? <DirectoryBadge /> : null}
-					<span className="ml-auto text-meta text-muted-foreground tabular-nums">
-						{memberCount(team.members.length)}
-					</span>
-				</header>
-				<TeamTabs tab={tab} />
+		<article
+			aria-labelledby="team-h"
+			className={cn(
+				"@container relative flex w-full min-w-0 flex-1 flex-col",
+				teamLook,
+			)}
+		>
+			<TeamHeader
+				team={team}
+				me={me}
+				agents={agents.length}
+				bots={bots}
+				badge={team.source === "directory" ? <DirectoryBadge /> : null}
+				className={cn("pt-6 pb-2 @min-[800px]:pt-9", gutter)}
+			/>
+			<TeamTabs tab={tab} />
+			<div
+				className={cn(
+					"flex flex-col gap-10 pt-6 pb-11 @min-[800px]:pt-8",
+					gutter,
+				)}
+			>
 				{tab === "overview" ? (
-					<TeamOverview team={team} me={me} data={data} />
+					<TeamOverview team={team} me={me} data={data} agents={agents} />
+				) : tab === "members" ? (
+					<TeamMembers
+						team={team}
+						me={me}
+						usable={data.usable}
+						found={data.found}
+					/>
+				) : tab === "agents" ? (
+					<AgentsBlock cards={agents} />
 				) : tab === "bots" ? (
 					<TeamBots team={team} data={data} />
-				) : tab === "mandates" ? (
-					<TeamMandates team={team} me={me} data={data} />
+				) : tab === "apps" ? (
+					<AppsBlock apps={data.apps} team={team.name} />
+				) : tab === "activity" ? (
+					<TeamActivity me={me} activity={data.activity} />
 				) : (
-					<TeamMembers team={team} me={me} />
+					<>
+						<Link
+							to="."
+							search={(prev) => ({ ...prev, tab: "bots" as const })}
+							className={cn(quietLink, "self-start")}
+						>
+							<Icon name="arrow-left" size={14} strokeWidth={1.8} />
+							Team bots
+						</Link>
+						<TeamMandates team={team} me={me} data={data} />
+					</>
 				)}
-			</article>
-		</div>
+			</div>
+		</article>
 	);
 }
 

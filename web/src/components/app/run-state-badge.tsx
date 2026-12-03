@@ -9,7 +9,7 @@ export const runMarks: Record<RunState, Mark> = {
 	"waiting-others": "idle",
 	done: "done",
 	failed: "failed",
-	stopped: "idle",
+	stopped: "stopped",
 };
 
 /** A run's state as its mark and word, with the step and time on hover. */

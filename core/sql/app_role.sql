@@ -78,6 +78,8 @@ grant select, insert on conversation_events, conversation_approvals, conversatio
 grant select, insert, delete on conversation_shares to :"role";
 -- An admin's access to a member's chat (ORY-213) is a record: never rewritten or deleted.
 grant select, insert on conversation_admin_access to :"role";
+-- The work state last published per agent (ORY-241): one row per agent, moved as its chats change.
+grant select, insert, update (state, updated_at) on agent_states to :"role";
 -- Team digests (ORY-218): a tenant's day is claimed and its digests written once; never rewritten.
 grant select, insert on team_digests, team_digest_runs to :"role";
 
@@ -128,6 +130,10 @@ grant update (answer, answer_audience, answered_by, answered_via, delegated_conv
 -- path, delegation marks that sources are recorded; the sources of
 -- an answer are appended by the gate and never rewritten.
 grant update (draft, draft_audience, drafted_at, answer_path, sources_tracked) on member_requests to :"role";
+-- Helper agents (ORY-229): created once with their task; a changed instruction waits in note until
+-- the helper's session takes it, and the end records the report once.
+grant select, insert on helpers to :"role";
+grant update (note, result, finished_at) on helpers to :"role";
 grant select, insert on member_request_sources to :"role";
 grant usage on sequence member_request_sources_id_seq to :"role";
 -- Composio app tools (docs/tools.md 18.3): admins enable and disable apps and edit allow lists;
@@ -149,3 +155,7 @@ grant select, insert, delete on tool_app_triggers to :"role";
 grant select, insert, delete on tool_triggers to :"role";
 grant update (state) on tool_triggers to :"role";
 grant select, insert, delete on tool_trigger_routes to :"role";
+-- Home's Today (ORY-242): an agent links a chat to a meeting, a later link replaces its note, and
+-- expired links are deleted. Calendar events themselves are never stored.
+grant select, insert, delete on today_preps to :"role";
+grant update (conversation, note, created_at, expires_at) on today_preps to :"role";

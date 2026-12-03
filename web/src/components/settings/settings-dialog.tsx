@@ -110,27 +110,28 @@ export function SettingsDialog({
 					});
 					return openButton.current ?? true;
 				}}
-				className="h-[min(760px,calc(100dvh-2rem))] w-[min(1080px,calc(100%-2rem))] max-w-none rounded-[28px] max-[720px]:h-dvh max-[720px]:w-full max-[720px]:max-w-full max-[720px]:rounded-none max-[720px]:border-0 max-[720px]:pb-[env(safe-area-inset-bottom)] min-[721px]:flex-row"
+				className="h-[min(720px,calc(100dvh-2rem))] w-[min(1060px,calc(100%-2rem))] max-w-none rounded-window bg-canvas max-[720px]:h-dvh max-[720px]:w-full max-[720px]:max-w-full max-[720px]:rounded-none max-[720px]:border-0 max-[720px]:pb-[env(safe-area-inset-bottom)] min-[721px]:flex-row"
 			>
 				{/* On a phone the sections scroll sideways in a strip that ends short of the close button,
-				    so the button sits on the band's own colour and never covers a section. */}
+				    so the button sits on the band's own colour and never covers a section. The nav is
+				    flat, set off by one hairline (the owner asked for no glow here). */}
 				<nav
 					aria-label="Settings"
-					className="flex flex-none flex-col gap-4 bg-background px-3 pt-5 pb-3 max-[720px]:pt-3 max-[720px]:pr-14 min-[721px]:m-2 min-[721px]:mr-0 min-[721px]:w-56 min-[721px]:rim min-[721px]:rounded-card min-[721px]:px-2"
+					className="flex flex-none flex-col gap-[22px] bg-[color-mix(in_srgb,var(--foreground)_2.5%,transparent)] px-3 pt-[22px] pb-3 max-[720px]:pt-3 max-[720px]:pr-14 max-[720px]:shadow-[inset_0_-0.5px_0_var(--hair)] min-[721px]:w-60 min-[721px]:shadow-[inset_-0.5px_0_0_var(--hair)]"
 				>
 					<div className="px-2.5 max-[720px]:hidden">
-						<DialogTitle className="text-title">Settings</DialogTitle>
+						<DialogTitle className="m-0 text-title">Settings</DialogTitle>
 						<DialogDescription className="text-meta text-muted-foreground">
 							{me.org.name}
 						</DialogDescription>
 					</div>
-					<div className="flex flex-col gap-4 max-[720px]:flex-row max-[720px]:items-center max-[720px]:gap-1 max-[720px]:overflow-x-auto">
+					<div className="flex flex-col gap-[22px] max-[720px]:flex-row max-[720px]:items-center max-[720px]:gap-1 max-[720px]:overflow-x-auto">
 						{settingsGroups(me.org.name).map((group) => (
 							<div
 								key={group.id}
 								className="flex flex-col gap-0.5 max-[720px]:shrink-0 max-[720px]:flex-row"
 							>
-								<span className="px-2.5 pb-1 text-meta text-muted-foreground max-[720px]:hidden">
+								<span className="px-2.5 pb-1.5 font-medium text-meta text-muted-foreground max-[720px]:hidden">
 									{group.title}
 								</span>
 								{group.sections.map((item) => {
@@ -148,12 +149,12 @@ export function SettingsDialog({
 												if (isSettingsSection(item.id)) onSection(item.id);
 											}}
 											className={cn(
-												"tap-target relative flex h-8 shrink-0 items-center gap-2 rounded-item border-0 bg-transparent px-2.5 text-left text-soft-foreground text-ui transition-[background-color,color] duration-120 ease-finish [&_svg]:text-muted-foreground",
+												"tap-target relative flex h-9 shrink-0 items-center gap-3 rounded-[10px] border-0 bg-transparent px-2.5 text-left font-medium text-body text-dim-foreground outline-none transition-[background-color,color,box-shadow] duration-120 ease-finish focus-visible:ring-3 focus-visible:ring-ring/50 max-[720px]:h-8 max-[720px]:gap-2 max-[720px]:text-ui [&_svg]:text-faint-foreground",
 												built
-													? "cursor-pointer hover:bg-hover hover:text-foreground"
+													? "cursor-pointer hover:bg-state-hover hover:text-foreground"
 													: "cursor-not-allowed opacity-55 max-[720px]:hidden",
 												current &&
-													"bg-selected text-foreground hover:bg-selected [&_svg]:text-foreground",
+													"bg-state-selected text-foreground shadow-hair hover:bg-state-selected [&_svg]:text-foreground",
 											)}
 										>
 											<Icon name={item.icon} size={18} strokeWidth={1.8} />
@@ -165,8 +166,8 @@ export function SettingsDialog({
 						))}
 					</div>
 				</nav>
-				<div className="min-h-0 flex-1 overflow-y-auto px-8 pt-8 pb-10 max-[720px]:px-4 max-[720px]:pt-4">
-					<div className="mx-auto max-w-[760px]">{Page ? <Page /> : null}</div>
+				<div className="min-h-0 flex-1 overflow-y-auto px-8 pt-10 pb-14 max-[720px]:px-4 max-[720px]:pt-4">
+					<div className="mx-auto max-w-[640px]">{Page ? <Page /> : null}</div>
 				</div>
 			</DialogContent>
 		</Dialog>
