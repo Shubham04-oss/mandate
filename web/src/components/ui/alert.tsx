@@ -3,17 +3,16 @@ import { cn } from "cn";
 import type * as React from "react";
 
 /**
- * A notice: the same rimmed container as a card. A bare icon or status mark carries the colour,
- * then a title, one line, and at most one action. Status marks keep their own colour.
+ * A notice, as the canvas's card: raised, a hairline. A bare icon or status mark carries the colour,
+ * then a title, one line, and at most one action; an error stays a card, only its mark turns red.
  */
 const alertVariants = cva(
-	"group/alert rim relative grid w-full items-center gap-0.5 rounded-window bg-raised px-4 py-3 text-left text-ui text-soft-foreground has-data-[slot=alert-action]:relative has-data-[slot=alert-action]:pr-32 has-[>svg]:grid-cols-[auto_1fr] has-[>svg]:gap-x-3 *:[svg]:row-span-2 *:[svg:not([class*='size-']):not([data-mark])]:size-[18px]",
+	"group/alert relative grid w-full items-center gap-0.5 rounded-[18px] g2 surface-card px-4 py-3.5 text-left text-ui text-soft-foreground has-data-[slot=alert-action]:relative has-data-[slot=alert-action]:pr-32 has-[>svg]:grid-cols-[auto_1fr] has-[>svg]:gap-x-3 *:[svg]:row-span-2 *:[svg:not([class*='size-']):not([data-mark])]:size-[18px]",
 	{
 		variants: {
 			variant: {
 				default: "*:[svg:not([data-mark])]:text-muted-foreground",
-				destructive:
-					"bg-danger-soft text-danger-text shadow-ring-danger *:[svg:not([data-mark])]:text-danger-text",
+				destructive: "*:[svg:not([data-mark])]:text-danger-text",
 			},
 		},
 		defaultVariants: {

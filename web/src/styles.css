@@ -514,6 +514,20 @@
 	}
 }
 
+/* The canvas's dialog (Cards board): the overlay ground, a hairline and a deep shadow under it. */
+@utility surface-dialog {
+	background: var(--overlay);
+	box-shadow:
+		inset 0 0 0 0.5px var(--hair),
+		0 40px 80px -24px var(--lift-overlay);
+}
+
+/* The canvas's card in a page or a chat (Cards board's panel and empty state): raised, a hairline. */
+@utility surface-card {
+	background: var(--raised);
+	box-shadow: inset 0 0 0 0.5px var(--hair);
+}
+
 /* The shell's two grounds: the sidebar, and the main area beside it. */
 @utility surface-sidebar {
 	background: var(--sidebar-bg);

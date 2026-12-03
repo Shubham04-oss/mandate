@@ -264,7 +264,7 @@ export function ConversationView({
 				<div className="relative flex-none px-4 pt-2 pb-6 sm:px-10">
 					<div className="mx-auto max-w-[680px]">
 						{failed ? (
-							<div className="rim-lift flex flex-wrap items-center gap-3 rounded-window bg-raised py-3 pr-3 pl-[18px]">
+							<div className="flex flex-wrap items-center gap-3 rounded-[22px] g2 surface-card py-3 pr-3 pl-5 [&_[data-slot=button]]:h-[38px] [&_[data-slot=button]]:rounded-[16px]">
 								<span className="flex-1 text-soft-foreground text-ui">
 									This conversation can't take a reply. Start again with the
 									same words as a new one.
