@@ -490,7 +490,7 @@ pub async fn live_run(
     run: Uuid,
     now: OffsetDateTime,
 ) -> Result<Result<LiveRun, RunRefusal>, StoreError> {
-    match source_run(tx, agent, run, now).await? {
+    match source_run(tx, agent, run, now, false).await? {
         Some(live) => Ok(live),
         // Not a schedule's or a trigger's run: a helper's, whose id is its run (ORY-229).
         None => live_helper(tx, agent, run, now).await,
@@ -498,11 +498,14 @@ pub async fn live_run(
 }
 
 /// A schedule's or a trigger's `run`, as `live_run` decides it; None when no such run exists.
+/// `source_only` checks only what the run came from (for its helpers, which outlive its turn):
+/// the schedule or trigger still on, its creator, and its mode, not the run's own end or age.
 async fn source_run(
     tx: &mut Tx,
     agent: &AgentId,
     run: Uuid,
     now: OffsetDateTime,
+    source_only: bool,
 ) -> Result<Option<Result<LiveRun, RunRefusal>>, StoreError> {
     let row = sqlx::query(
         "select r.trigger, r.conversation, r.outcome, r.finished_at is null as open, r.started_at, \
@@ -557,8 +560,8 @@ async fn source_run(
     let started_at: OffsetDateTime = row.try_get("started_at")?;
     let outcome: String = row.try_get("outcome")?;
     let open: bool = row.try_get("open")?;
-    if owner_agent != agent.as_str() || outcome != "started" || !open || now - started_at >= RUN_TTL
-    {
+    let ended = !open || now - started_at >= RUN_TTL;
+    if owner_agent != agent.as_str() || outcome != "started" || (ended && !source_only) {
         return refuse("agent_principal");
     }
     if scheduled {
@@ -646,10 +649,10 @@ async fn live_helper(
         return refuse("agent_principal");
     }
     let mut run_mode = self::mode(&mode).unwrap_or(RunMode::ReadOnly);
-    // A run's helper lives only while that run may act, and never wider than it is now: pausing
-    // the schedule or cutting the trigger's connection stops its helpers too.
+    // A run's helper lives only while what started that run is still on, and never wider than it
+    // is now: pausing the schedule or cutting the trigger's connection stops its helpers too.
     if let Some(parent) = parent {
-        match source_run(tx, agent, parent, now).await? {
+        match source_run(tx, agent, parent, now, true).await? {
             Some(Ok(p)) if p.creator == creator => run_mode = run_mode.min(p.run_mode),
             Some(Err(r)) => return refuse(r.reason),
             _ => return refuse("agent_principal"),

@@ -1784,9 +1784,10 @@ caps and stops them; eve only runs their turns.
   instructions that arrive mid-turn wait in the row; the settling turn hands them out again, and
   the turn they start ends the helper. The pending sweep expires a helper after two hours like any
   run; a removed member's helpers are cancelled with their other tasks.
-- **Tied to a parent run.** A run's helper may act only while that run may (a paused schedule or a
-  cut trigger connection stops its helpers on their next call), at the stricter of its stored mode
-  and the run's current one. Its end wakes the parent as that run, never as the member.
+- **Tied to a parent run.** A run's helper may act only while what started that run is still on (a
+  paused schedule or a cut trigger connection stops its helpers on their next call), at the stricter
+  of its stored mode and the run's current one; it outlives the run's own turn. Its end wakes the
+  parent as that run, never as the member, and only while that run may still act.
 - **Nobody types into a helper.** A message sent to a helper's conversation is refused (409), and a
   member's turn there cannot start helpers (`helper_depth`).
 - **Infra.** The `helper-run` queue exists only while `helpers_enabled` is on in tofu

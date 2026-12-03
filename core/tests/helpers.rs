@@ -422,6 +422,16 @@ async fn a_scheduled_runs_helper_takes_the_runs_mode_and_its_creator() {
     let wake = wake::plan(&mut tx, &t, &done).await.unwrap().unwrap();
     assert_eq!(wake.run, Some(run));
     tx.rollback().await.unwrap();
+    // The parent's turn ending ends its run, not its helpers: they work on, unwoken parent aside.
+    sqlx::query("update schedule_runs set finished_at = now() where id = $1")
+        .bind(run)
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+    assert_eq!(
+        w.gate(&helper, "docs.read", Effect::Read).await,
+        Outcome::Run
+    );
     // Pausing the schedule stops its helpers at once, and its run is no longer woken.
     sqlx::query("update schedules set state = 'paused' where id = $1")
         .bind(sched)
