@@ -216,6 +216,13 @@ variable "memory_enabled" {
   default = false
 }
 
+# Memory that learns (ORY-230; docs/tools.md 3.3), only with memory_enabled: the core's learning
+# sweep, the memory-learn consumer, and the core's copy of eve's AI Gateway key and model ids.
+variable "memory_learning_enabled" {
+  type    = bool
+  default = false
+}
+
 # web.search on AgentCore Web Search, which runs only in us-east-1: query text leaves India.
 variable "web_search_enabled" {
   type    = bool

@@ -15,6 +15,8 @@ locals {
     "posthog-key"       = var.telemetry_enabled ? ["core", "eve"] : []
     "channel-proxy-key" = var.channels_enabled ? ["core", "eve"] : []
     "twilio-resign-key" = local.twilio_enabled ? ["core", "eve"] : []
+    # eve's gateway token, read by the core too while memory learning is on (ORY-230).
+    "eve/ai-gateway-key" = local.memory_learning ? ["core"] : []
   }
   # A task's own secrets that stay unwired until their feature is on, so an empty one never blocks a start.
   secret_switch = {

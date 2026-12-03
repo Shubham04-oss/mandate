@@ -194,7 +194,9 @@ impl EveClient {
         EveSessionId::parse(v["sessionId"].as_str().ok_or(EveError::Malformed)?)
     }
 
-    /// Sends a message; a repeat with the same `key` runs it only once.
+    /// Sends a message; a repeat with the same `key` runs it only once. `context` is the core's
+    /// for this turn only (eve's `clientContext`): the memory recalled at its start (ORY-230),
+    /// which eve hands the model as information.
     #[tracing::instrument(name = "eve.send", skip_all)]
     pub async fn send(
         &self,
@@ -202,15 +204,14 @@ impl EveClient {
         session: &EveSessionId,
         message: &str,
         key: &str,
+        context: Option<&Value>,
     ) -> Result<(), EveError> {
         let path = format!("/eve/v1/session/{session}");
-        self.post(
-            assertion,
-            &path,
-            json!({ "message": message, "idempotencyKey": key }),
-        )
-        .await
-        .map(drop)
+        let mut body = json!({ "message": message, "idempotencyKey": key });
+        if let Some(c) = context {
+            body["clientContext"] = c.clone();
+        }
+        self.post(assertion, &path, body).await.map(drop)
     }
 
     /// Answers an approval eve is waiting on.

@@ -159,6 +159,11 @@ grant select, insert, delete on tool_app_triggers to :"role";
 grant select, insert, delete on tool_triggers to :"role";
 grant update (state) on tool_triggers to :"role";
 grant select, insert, delete on tool_trigger_routes to :"role";
+-- Memory that learns (ORY-230): a pass is requested once and settled once; memory_records.source
+-- is set on insert only.
+grant select, insert on memory_learning to :"role";
+grant update (state, settled_at) on memory_learning to :"role";
+grant update (retired_at, retired_reason) on memory_records to :"role";
 -- Home's Today (ORY-242): an agent links a chat to a meeting, a later link replaces its note, and
 -- expired links are deleted. Calendar events themselves are never stored.
 grant select, insert, delete on today_preps to :"role";

@@ -20,6 +20,7 @@ use mandate::guard::{BedrockGuard, BedrockScreen, Guard, Screen, Unconfigured};
 use mandate::identity::{Workos, sync_directory};
 use mandate::ids::{AgentId, MemberId, SpaceId, TenantId};
 use mandate::mcp::{AppState, router};
+use mandate::model::Gateway;
 use mandate::pending::notify::RequestNotify;
 use mandate::policy::Policy;
 use mandate::schedules::run::Run;
@@ -29,6 +30,7 @@ use mandate::tools::agentcore::AgentCoreBrowser;
 use mandate::tools::ask_member::Asks;
 use mandate::tools::browser::{BrowserBackend, ReadPage, SubmitForm};
 use mandate::tools::code::{AgentCoreCode, CodeBackend, CodeRun};
+use mandate::tools::learn::Learner;
 use mandate::tools::memory::{AgentCoreMemory, Memory, Purge};
 use mandate::tools::search::{AgentCoreSearch, WebSearch};
 use mandate::tools::session::{self, Sessions};
@@ -337,8 +339,25 @@ async fn serve() -> Result<()> {
     consumers.extend(channel_consumers.into_iter().flatten());
     consumers.extend(posthog()?);
     consumers.extend(
-        memory.map(|m| mandate::events::consumer("memory-purge", Purge(m.backend.clone()))),
+        memory
+            .as_ref()
+            .map(|m| mandate::events::consumer("memory-purge", Purge(m.backend.clone()))),
     );
+    // Memory that learns (ORY-230): the sweep, its consumer, and the recall at each web turn.
+    let learning = learner(memory.as_ref(), &state.policy)?;
+    if let Some(l) = &learning {
+        if let Some(c) = &conv {
+            c.recall_with(l.memory.clone());
+        }
+        consumers.push(mandate::events::consumer(
+            "memory-learn",
+            Learner {
+                memory: l.memory.clone(),
+                model: l.model.clone(),
+                policy: l.policy.clone(),
+            },
+        ));
+    }
     let mut fire = None;
     if let Some(sc) = schedules {
         consumers.push(mandate::events::consumer(
@@ -432,6 +451,9 @@ async fn serve() -> Result<()> {
     events.push(mandate::api::approvals::spawn_expiry_sweep(store.clone()));
     events.push(mandate::pending::sweep::spawn_sweep(store.clone()));
     events.push(mandate::team_digest::spawn(store.clone()));
+    if learning.is_some() {
+        events.push(mandate::tools::learn::spawn_sweep(store.clone()));
+    }
     events.push(session::spawn_sweep(
         store.clone(),
         sessions.backend.clone(),
@@ -524,6 +546,39 @@ fn memory(store: &Store, aws: &aws_config::SdkConfig) -> Option<Arc<Memory>> {
         backend: Arc::new(AgentCoreMemory::new(aws, id, strategy)),
         screen,
         guard: output_guard(aws),
+    }))
+}
+
+/// Memory that learns (ORY-230); off unless memory is on and the AI Gateway, its key and a model
+/// (`MANDATE_MODEL_FAST`, else `MANDATE_MODEL_DEFAULT`) are set, and, on the bus, the
+/// `memory-learn` queue. Off, no pass is requested and nothing is recalled at a turn's start.
+fn learner(memory: Option<&Arc<Memory>>, policy: &Policy) -> Result<Option<Learner>> {
+    let Some(memory) = memory else {
+        return Ok(None);
+    };
+    // An empty value reads as unset, as an unwired tofu variable leaves it.
+    let set = |k: &str| env(k).ok().filter(|v| !v.trim().is_empty());
+    let model = set("MANDATE_MODEL_FAST").or_else(|| set("MANDATE_MODEL_DEFAULT"));
+    let (Some(url), Some(key), Some(model)) = (
+        set("MANDATE_AI_GATEWAY_URL"),
+        set("MANDATE_AI_GATEWAY_KEY"),
+        model,
+    ) else {
+        tracing::info!(
+            "MANDATE_AI_GATEWAY_URL, MANDATE_AI_GATEWAY_KEY or a model id not set: memory learning is off"
+        );
+        return Ok(None);
+    };
+    let queue = mandate::events::run::queue_var("memory-learn");
+    if env("MANDATE_EVENT_BUS").is_ok() && env(&queue).is_err() {
+        tracing::warn!("{queue} not set: memory learning is off");
+        return Ok(None);
+    }
+    let gateway = Gateway::new(&url, key, model).map_err(|e| format!("AI gateway: {e}"))?;
+    Ok(Some(Learner {
+        memory: memory.clone(),
+        model: Arc::new(gateway),
+        policy: Arc::new(policy.clone()),
     }))
 }
 

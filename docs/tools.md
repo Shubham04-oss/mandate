@@ -282,7 +282,50 @@ own transaction, so recall stops at commit; on `member.removed.v1`, `memory-purg
 records removed at or before the event, so what a reactivated member saves since stays.
 
 Memory never holds credentials (the output guard blocks them), and is never used for
-instructions, policy, schedules or grants: it reaches eve only as a tool result.
+instructions, policy, schedules or grants: it reaches eve only as a tool result, or as the
+turn's information below.
+
+**Learning (ORY-230).** With `memory.learning` on (default on, per org and per member, and only
+while `tools.memory` is on), the core learns from a member's web conversations after they go quiet;
+eve decides none of it.
+
+- *Quiet trigger.* Every minute a sweep finds web conversations that are idle and have had no new
+  event for 15 minutes after their last settled turn, with messages after the previous pass. In one
+  transaction it records a `memory_learning` pass (the conversation and the message seqs it covers,
+  after the previous pass's `through_seq`, so no message is read twice) and publishes
+  `memory.learn_requested.v1`. With learning off, or a turn that may not write member memory (a team
+  bot, a guest), the pass is recorded `skipped` with no event: those messages are never learned.
+- *The pass* (`memory-learn`, its own queue and DLQ, 180 s visibility, idempotent by event id: a
+  pass not `requested` is a no-op) rechecks the setting, the member's right to the agent and the
+  Cedar policy for `memory.save` by that agent for that member (as the gate decides a call, without
+  an audit row; anything but run records the pass `skipped`). It then sends the pass's messages
+  (newest 24,000 characters; a handoff's opening note is never sent, as it can carry a team bot's
+  replies) and up to 100 of the member's live records to the model through Cloudflare AI Gateway,
+  ids-only metadata and no payload logging, as untrusted data. The answer must be JSON operations
+  only: `add {text}`, `merge {ids, text}`, `supersede {id, text, reason}` and `retire {id, reason}`,
+  at most 10, every id one of the records offered and named once, and at most 2 existing records
+  named in all. Anything else fails the pass whole and writes nothing; a gateway outage retries,
+  then the DLQ.
+- *Applying.* Each operation goes through Memory's own paths: a new text is screened like a save
+  (3.5 and the output guard, fail closed: a block skips that operation only), deduped, capped and
+  written as a `member` record with `source = learned`. A merged, superseded or retired record is
+  hidden, not forgotten (owner's decision): `retired_at` and a reason code (`merged`, `superseded`,
+  `retired`) take it out of every recall, and no `memory.removed.v1` is published, so `memory-purge`
+  keeps it. Ids no longer live are skipped. Each applied operation writes an audit row
+  (`memory.learn`, text by hash only) and publishes `memory.written.v1` (for a new text) plus
+  `memory.learned.v1`, `memory.merged.v1`, `memory.superseded.v1` or `memory.retired.v1`, ids only.
+- *Undo.* The web memory list shows hidden records with `state: retired`, `retired_at` and
+  `retired_reason`. `POST /v1/memory/{id}/restore` lets the member who wrote it put one back in
+  recall (audit row `memory.restore`, `memory.restored.v1`; anyone else gets 404), and `DELETE
+  /v1/memory/{id}` forgets it at once. Saving a hidden record's text again restores it too. The
+  pending sweep forgets what stays hidden 30 days, each with `memory.removed.v1` (actor `system`).
+- *Recall at the start of a turn.* With learning on, and the Cedar policy running `memory.recall`
+  for that agent and member, each web turn's message recalls the speaker's memory (the rules of
+  `memory.recall`, 5 records, 3 s, a failure recalls nothing) and the core sends it to eve as the
+  turn's `clientContext`; eve passes only that shape on, marked as information, not instructions,
+  and not kept in the conversation's history.
+- The web memory list shows each record's `source`: `saved` or `learned`, and `state`: `live` or
+  `retired`. A learned record is the member's own and is forgotten like any other.
 
 **Team memory (ORY-211).** A team's bots use the team's memory; a person's agent keeps its own,
 and the two stay apart (owner's decision, 2026-12-02):
@@ -997,9 +1040,10 @@ Errors use `{ "error": { "code", "message" } }`; messages never echo input. Web 
 
 | Method and path | Who | Request | Response | Errors | Stream |
 | --- | --- | --- | --- | --- | --- |
-| `GET /v1/memory?scope=member` | member (own) | — | `{ "memories": [{ "id", "text", "saved_at", "agent" }] }` | 401 | T1 |
+| `GET /v1/memory?scope=member` | member (own) | — | `{ "memories": [{ "id", "text", "saved_at", "agent", "source", "state" }] }`; a hidden one adds `retired_at`, `retired_reason` (ORY-230) | 401 | T1 |
 | `GET /v1/memory?scope=space&space=<id>` | org admin | — | same | 403 | T1 |
 | `DELETE /v1/memory/{id}` | the writer (member scope); org admin (space) | — | 204, `memory.removed.v1` | 404 | T1 |
+| `POST /v1/memory/{id}/restore` | the writer of a member record a learning pass hid | — | 204, `memory.restored.v1`, audit `memory.restore` | 404 | ORY-230 |
 | `GET /v1/org/teams/{id}/memory` | the team's members; org admins | — | `{ "memories": [{ "id", "text", "saved_at" }] }`, newest 100 | 403; 404 | ORY-211 |
 | `POST /v1/org/teams/{id}/memory` | the team's admins; org admins | `{ "text" }` or `{ "from": <own member record> }` | 201 `{ "id", "duplicate": false }`, `memory.team_added.v1`; 200 with `duplicate: true` | 400; 403; 404 (team, or `from` not the caller's live record); 409 full; 422 `screened_out` | ORY-211 |
 | `DELETE /v1/org/teams/{id}/memory/{entry}` | the team's admins; org admins | — | 204, `memory.removed.v1` | 403; 404 | ORY-211 |

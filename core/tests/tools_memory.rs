@@ -796,6 +796,49 @@ async fn the_web_forgets_for_the_writer_or_an_admin_only() {
     assert_eq!(outbox(&t, "memory.removed.v1").await.len(), 2);
 }
 
+#[tokio::test]
+#[ignore]
+async fn the_web_lists_a_hidden_record_with_why_and_its_writer_restores_it() {
+    let w = world().await;
+    let t = tenant_named("t");
+    seed(&t).await;
+    let out = w
+        .save(&who(&t, "ann", "ann-bot", None), json!({ "text": "a" }))
+        .await
+        .unwrap();
+    let id = out["id"].as_str().unwrap().to_owned();
+    let mut tx = w.store.begin(&t).await.unwrap();
+    assert!(
+        Memory::retire(&mut tx, Uuid::parse_str(&id).unwrap(), "superseded")
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+    let app = app_with_routes(
+        w.store.clone(),
+        mandate::api::memory::routes(w.memory.clone()),
+    );
+    let list = "/v1/memory?scope=member";
+    let (st, v) = call(&app, "GET", list, Some((&t, "ann")), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let m = &v["memories"][0];
+    assert_eq!(
+        (&m["id"], &m["state"], &m["retired_reason"]),
+        (&json!(id), &json!("retired"), &json!("superseded"))
+    );
+    let restore = format!("/v1/memory/{id}/restore");
+    let (st, _) = call(&app, "POST", &restore, Some((&t, "bob")), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = call(&app, "POST", &restore, Some((&t, "ann")), None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (_, v) = call(&app, "GET", list, Some((&t, "ann")), None).await;
+    assert_eq!(v["memories"][0]["state"], "live");
+    // Restored once: a second restore finds no hidden record.
+    let (st, _) = call(&app, "POST", &restore, Some((&t, "ann")), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(outbox(&t, "memory.restored.v1").await.len(), 1);
+}
+
 /// A trigger that makes memory events fail for tenants named `tmemfail-…`.
 async fn failing_publish() {
     sqlx::raw_sql(
