@@ -107,9 +107,7 @@ export function TeamOverview({
 	// Only the team's members may ask its bots; the core checks again when the chat starts.
 	const inTeam = team.members.some((m) => m.id === me.person.id);
 	const feed =
-		data.activity === null
-			? null
-			: teamFeed(data.activity, bots, team.members).slice(0, FEED_ROWS);
+		data.activity === null ? null : teamFeed(data.activity).slice(0, FEED_ROWS);
 	const counts =
 		"items" in data.grants
 			? mandateCounts(data.grants.items, principals(team, bots))

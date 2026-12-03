@@ -37,7 +37,7 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 const MAX_MESSAGE_BYTES: usize = 16 * 1024;
-const PAGE: i64 = 50;
+pub(crate) const PAGE: i64 = 50;
 // A browser stream ends after this long; EventSource reconnects with Last-Event-ID.
 const STREAM_LIFETIME: Duration = Duration::from_secs(5 * 60);
 // Each open stream polls Postgres, so their number is bounded per member and per process.
@@ -966,7 +966,7 @@ async fn guard_audit(
         approval_id: None,
         approved_by: None,
     };
-    store::audit_as(tx, &entry, who.space.as_ref(), who.run).await
+    store::audit_as(tx, &entry, who.space.as_ref(), who.run, who.conversation).await
 }
 
 /// An eve call id, only if it is a well-formed eve id: anything else is never stored or matched.
@@ -1014,6 +1014,7 @@ async fn ask(
         },
         who.space.as_ref(),
         who.run,
+        who.conversation,
     )
     .await?;
     Ok(approval)
@@ -1226,10 +1227,34 @@ fn consumed_text(d: &Value) -> Option<String> {
     Some(text[..end].to_owned())
 }
 
+macro_rules! participant {
+    () => {
+        "(c.member = $2 or exists (select 1 from conversation_turns t \
+         where t.tenant_id = c.tenant_id and t.conversation = c.id and t.member = $2))"
+    };
+}
+
 /// Anyone who took part (a turn) or started it may read a conversation; only the starter writes
 /// to it from the web. `$1` is the conversation, `$2` the member; `c` the conversations row.
-pub(crate) const PARTICIPANT: &str = "(c.member = $2 or exists (select 1 from conversation_turns t \
-     where t.tenant_id = c.tenant_id and t.conversation = c.id and t.member = $2))";
+pub(crate) const PARTICIPANT: &str = participant!();
+
+/// `PARTICIPANT`, or a current member of a team the owner shared it into (ORY-208), read in the
+/// caller's transaction: such a reader opens it and its steps, and writes nothing.
+pub(crate) const READER: &str = concat!(
+    "(",
+    participant!(),
+    " or exists (select 1 from conversation_shares s join team_members tm \
+       on tm.tenant_id = s.tenant_id and tm.team_id = s.team \
+       where s.tenant_id = c.tenant_id and s.conversation = c.id and tm.member_id = $2))"
+);
+
+/// An org owner or admin's unexpired "Access as admin" to the chat (ORY-213), read in the
+/// caller's transaction with their current role, so a demoted or removed admin reads nothing.
+/// Such a reader opens it and its steps, and writes nothing. Same `$1`, `$2` and `c` as above.
+const ADMIN_ACCESS: &str = "exists (select 1 from conversation_admin_access x \
+     join members m on m.tenant_id = x.tenant_id and m.id = x.admin and m.role in ('owner', 'admin') \
+     where x.tenant_id = c.tenant_id and x.conversation = c.id and x.admin = $2 \
+     and x.expires_at > now())";
 
 /// The caller's own conversation with an eve session: one eve never started or one that has
 /// finished is 409, not 404. `writes`: a message, which only a web conversation takes (a cancel
@@ -1264,7 +1289,11 @@ async fn mine(
 }
 
 /// `viewer` is the caller: pin and archive are the owner's own view, so others see neither.
-async fn conversation_json(tx: &mut Tx, id: Uuid, viewer: &MemberId) -> Result<Value, sqlx::Error> {
+pub(crate) async fn conversation_json(
+    tx: &mut Tx,
+    id: Uuid,
+    viewer: &MemberId,
+) -> Result<Value, sqlx::Error> {
     // A wait whose latest ask since the member last wrote expired undecided waits for no one:
     // it reads `expired`. An older turn's ask never counts.
     // ponytail: eve's turn stays paused until the member stops it; a sweep could cancel it.
@@ -1282,6 +1311,9 @@ async fn conversation_json(tx: &mut Tx, id: Uuid, viewer: &MemberId) -> Result<V
              order by e.seq desc limit 1), false) then 'expired' else c.state end, \
            'channel', c.channel, \
            'agent', case when g.id is not null then json_build_object('id', g.id, 'name', g.name) end, \
+           'owner', json_build_object('id', c.member, 'name', o.name, 'email', o.email), \
+           'shared_with', coalesce((select json_agg(s.team order by s.team) from conversation_shares s \
+             where s.tenant_id = c.tenant_id and s.conversation = c.id), '[]'::json), \
            'pinned', c.member = $2 and c.pinned_at is not null, \
            'archived', c.member = $2 and c.archived_at is not null, \
            'continued_from', case when h.id is null then null \
@@ -1294,6 +1326,7 @@ async fn conversation_json(tx: &mut Tx, id: Uuid, viewer: &MemberId) -> Result<V
            on h.tenant_id = c.tenant_id and h.id = c.handoff_from \
          left join schedule_runs r on r.tenant_id = c.tenant_id and r.id = c.schedule_run \
          left join agents g on g.tenant_id = c.tenant_id and g.id = c.agent \
+         left join members o on o.tenant_id = c.tenant_id and o.id = c.member \
          where c.tenant_id = current_setting('mandate.tenant', true) and c.id = $1"
     );
     let mut json: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(q))
@@ -1306,6 +1339,14 @@ async fn conversation_json(tx: &mut Tx, id: Uuid, viewer: &MemberId) -> Result<V
         let stored = agent["name"].as_str().map(str::to_owned);
         agent["name"] = Value::from(crate::api::agents::display_name(stored));
     }
+    // Its owner by the one rule for people; one who left reads as their id.
+    let o = &json["owner"];
+    let owner = crate::api::org::person(
+        o["id"].as_str().unwrap_or_default(),
+        o["name"].as_str().map(str::to_owned),
+        o["email"].as_str().map(str::to_owned),
+    );
+    json["owner"] = owner;
     Ok(json)
 }
 
@@ -1526,7 +1567,7 @@ fn message(raw: &str) -> Result<&str, ApiError> {
     Ok(m)
 }
 
-fn conversation_id(raw: &str) -> Result<Uuid, ApiError> {
+pub(crate) fn conversation_id(raw: &str) -> Result<Uuid, ApiError> {
     Uuid::parse_str(raw).map_err(|_| ApiError::not_found())
 }
 
@@ -2117,7 +2158,7 @@ async fn list(
     Ok(Json(json!({ "items": items, "next": next })))
 }
 
-/// One of the caller's own conversations, in the list's shape; a failed one is shown too.
+/// One conversation the caller may read, in the list's shape; a failed one is shown too.
 async fn get_one(
     State(api): State<Arc<ApiState>>,
     session: Session,
@@ -2125,15 +2166,7 @@ async fn get_one(
 ) -> Result<Json<Value>, ApiError> {
     let id = conversation_id(&raw)?;
     let mut tx = api.store.begin(&session.tenant).await?;
-    let mine: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "select exists (select 1 from conversations c where c.tenant_id = current_setting('mandate.tenant', true) \
-         and c.id = $1 and {PARTICIPANT})"
-    )))
-    .bind(id)
-    .bind(session.member.as_str())
-    .fetch_one(&mut *tx)
-    .await?;
-    if !mine {
+    if !readable(&mut tx, id, &session.member).await? {
         return Err(ApiError::not_found());
     }
     Ok(Json(conversation_json(&mut tx, id, &session.member).await?))
@@ -2151,6 +2184,16 @@ fn chat_title(raw: &str) -> Option<&str> {
     let n = t.chars().count();
     let bad = |c: char| c.is_control() || crate::api::teams::invisible(c);
     (n > 0 && n <= MAX_TITLE_CHARS && !t.chars().any(bad)).then_some(t)
+}
+
+/// One chat change (rename, pin, archive, share, unshare) against the caller's budget.
+pub(crate) async fn change_limited(api: &ApiState, session: &Session) -> Result<(), ApiError> {
+    let key = format!("conversation-change:{}:{}", session.tenant, session.member);
+    let now = OffsetDateTime::now_utc();
+    match ratelimit::hit(&api.store, &key, CHANGES_PER_MINUTE, now).await? {
+        Some(secs) => Err(ApiError::rate_limited(secs)),
+        None => Ok(()),
+    }
 }
 
 #[derive(Deserialize)]
@@ -2178,17 +2221,7 @@ async fn update(
     if title.is_none() && body.pinned.is_none() && body.archived.is_none() {
         return Err(ApiError::invalid_input());
     }
-    let key = format!("conversation-change:{}:{}", session.tenant, session.member);
-    if let Some(secs) = ratelimit::hit(
-        &api.store,
-        &key,
-        CHANGES_PER_MINUTE,
-        OffsetDateTime::now_utc(),
-    )
-    .await?
-    {
-        return Err(ApiError::rate_limited(secs));
-    }
+    change_limited(&api, &session).await?;
     let mut tx = api.store.begin(&session.tenant).await?;
     // Locked, so two changes to one chat never publish crossed events.
     let row: Option<(String, String, bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -2453,16 +2486,9 @@ async fn events(
     headers: HeaderMap,
 ) -> Result<Sse<impl Stream<Item = Result<sse::Event, Infallible>>>, ApiError> {
     let id = conversation_id(&raw)?;
-    // Ownership only: a conversation eve never started still shows its log.
+    // Readers only: a conversation eve never started still shows its log.
     let mut tx = api.store.begin(&session.tenant).await?;
-    let mine: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "select exists (select 1 from conversations c where c.tenant_id = current_setting('mandate.tenant', true) \
-         and c.id = $1 and {PARTICIPANT})"
-    )))
-    .bind(id)
-    .bind(session.member.as_str())
-    .fetch_one(&mut *tx)
-    .await?;
+    let mine = readable(&mut tx, id, &session.member).await?;
     tx.commit().await?;
     if !mine {
         return Err(ApiError::not_found());
@@ -2507,10 +2533,12 @@ async fn events(
                 return None;
             }
             match read_events(&t.api, &t.session, t.id, t.after).await {
-                Ok((rows, _)) if !rows.is_empty() => t.buf.extend(rows),
+                // No longer a reader (unshared, or left the team): the stream ends now.
+                Ok(None) => return None,
+                Ok(Some((rows, _))) if !rows.is_empty() => t.buf.extend(rows),
                 // Read past events this viewer may not see, so the next poll starts after them.
-                Ok((_, Some(last))) => t.after = last,
-                Ok(_) => tokio::time::sleep(t.s.poll).await,
+                Ok(Some((_, Some(last)))) => t.after = last,
+                Ok(Some(_)) => tokio::time::sleep(t.s.poll).await,
                 Err(e) => {
                     tracing::warn!(error = ?e, "reading conversation events failed");
                     return None;
@@ -2522,16 +2550,22 @@ async fn events(
 }
 
 // ponytail: each open stream polls Postgres every `poll`; LISTEN/NOTIFY when that costs too much.
-/// The events after `after` this viewer may read, and the last seq looked at. An `approval_wait`
-/// is rendered for the viewer by the approvals inbox's rule, and left out if they may not see it;
-/// a `document` card goes only to the member whose call read the page.
+type Page = (Vec<(i64, String, Value)>, Option<i64>);
+
+/// The events after `after` this viewer may read, and the last seq looked at; `None` once they
+/// may not read the conversation. An `approval_wait` is rendered for the viewer by the approvals
+/// inbox's rule, and left out if they may not see it; a `document` card goes only to the member
+/// whose call read the page.
 async fn read_events(
     api: &ApiState,
     viewer: &Session,
     id: Uuid,
     after: i64,
-) -> Result<(Vec<(i64, String, Value)>, Option<i64>), ApiError> {
+) -> Result<Option<Page>, ApiError> {
     let mut tx = api.store.begin(&viewer.tenant).await?;
+    if !readable(&mut tx, id, &viewer.member).await? {
+        return Ok(None);
+    }
     let rows: Vec<(i64, String, sqlx::types::Json<Value>)> = sqlx::query_as(
         "select seq, kind, data from conversation_events \
          where tenant_id = current_setting('mandate.tenant', true) and conversation = $1 and seq > $2 \
@@ -2566,7 +2600,19 @@ async fn read_events(
         }
         out.push((seq, kind, data));
     }
-    Ok((out, last))
+    Ok(Some((out, last)))
+}
+
+/// Whether `member` may read the conversation now: `READER`, or under an admin's access.
+async fn readable(tx: &mut Tx, id: Uuid, member: &MemberId) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select exists (select 1 from conversations c where c.tenant_id = current_setting('mandate.tenant', true) \
+         and c.id = $1 and ({READER} or {ADMIN_ACCESS}))"
+    )))
+    .bind(id)
+    .bind(member.as_str())
+    .fetch_one(&mut **tx)
+    .await
 }
 
 /// `/v1/conversations…`, for `api::with_routes`: its session, CSRF, CORS, body and time limits

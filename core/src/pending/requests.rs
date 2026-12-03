@@ -1,11 +1,14 @@
 //! Member requests (docs/tools.md 5.2): what `ask_member`, `member_request.answer`, `pending.*`
 //! and `/v1/requests` share. Text is screened by the caller before any of these run; each
 //! transition is conditional and publishes its event in the caller's transaction.
+use super::sources;
 use super::{Kind, New, State, create, transition};
-use crate::events::{self, Actor, AnswerVia, Audience, Event};
-use crate::ids::{AgentId, MemberId, SpaceId};
-use crate::store::{StoreError, Tx};
+use crate::events::{self, Actor, AnswerPath, AnswerVia, Audience, Event};
+use crate::gate::args_hash;
+use crate::ids::{AgentId, MemberId, SpaceId, ToolId};
+use crate::store::{self, AuditEntry, StoreError, Tx};
 use crate::tools::memory;
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
@@ -37,49 +40,61 @@ pub struct Request {
     pub answer_audience: Option<String>,
     pub answered_by: Option<String>,
     pub delegated_conversation: Option<Uuid>,
+    /// The operator's draft held for the target (ORY-212); only the target ever sees it.
+    pub draft: Option<String>,
+    pub draft_audience: Option<String>,
+    /// `auto`, `send`, `edit` or `self` once answered (none before ORY-212).
+    pub answer_path: Option<String>,
 }
 
-type Row = (
-    Uuid,
-    String,
-    String,
-    Option<Uuid>,
-    Option<String>,
-    String,
-    OffsetDateTime,
-    OffsetDateTime,
-    String,
-    String,
-    i16,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<Uuid>,
-);
+#[derive(sqlx::FromRow)]
+struct Row {
+    id: Uuid,
+    agent: String,
+    requested_by: String,
+    conversation: Option<Uuid>,
+    space: Option<String>,
+    state: String,
+    expires_at: OffsetDateTime,
+    created_at: OffsetDateTime,
+    target: String,
+    question: String,
+    hop: i16,
+    answer: Option<String>,
+    answer_audience: Option<String>,
+    answered_by: Option<String>,
+    delegated_conversation: Option<Uuid>,
+    draft: Option<String>,
+    draft_audience: Option<String>,
+    answer_path: Option<String>,
+}
 
 const SELECT: &str = "select p.id, p.agent, p.requested_by, p.conversation, p.space, p.state, \
     p.expires_at, p.created_at, r.target, r.question, r.hop, r.answer, r.answer_audience, \
-    r.answered_by, r.delegated_conversation \
+    r.answered_by, r.delegated_conversation, r.draft, r.draft_audience, r.answer_path \
     from pending_items p join member_requests r on r.tenant_id = p.tenant_id and r.id = p.id \
     where p.tenant_id = current_setting('mandate.tenant', true)";
 
 fn from_row(r: Row) -> Option<Request> {
     Some(Request {
-        id: r.0,
-        agent: r.1,
-        requested_by: r.2,
-        conversation: r.3,
-        space: r.4,
-        state: State::parse(&r.5)?,
-        expires_at: r.6,
-        created_at: r.7,
-        target: r.8,
-        question: r.9,
-        hop: r.10,
-        answer: r.11,
-        answer_audience: r.12,
-        answered_by: r.13,
-        delegated_conversation: r.14,
+        id: r.id,
+        agent: r.agent,
+        requested_by: r.requested_by,
+        conversation: r.conversation,
+        space: r.space,
+        state: State::parse(&r.state)?,
+        expires_at: r.expires_at,
+        created_at: r.created_at,
+        target: r.target,
+        question: r.question,
+        hop: r.hop,
+        answer: r.answer,
+        answer_audience: r.answer_audience,
+        answered_by: r.answered_by,
+        delegated_conversation: r.delegated_conversation,
+        draft: r.draft,
+        draft_audience: r.draft_audience,
+        answer_path: r.answer_path,
     })
 }
 
@@ -239,11 +254,14 @@ pub async fn create_request(tx: &mut Tx, a: &Ask<'_>) -> Result<(), StoreError> 
     events::publish(tx, event).await
 }
 
-/// Why a transition did not happen: absent to this caller (404), or already settled (409).
+/// Why a transition did not happen: absent to this caller (404), already settled (409), no
+/// held draft to send or edit (409), or a draft already held for the target (refused).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     NotFound,
     Settled(State),
+    NoDraft,
+    Held,
 }
 
 /// The open request `by` may act on as its target, locked.
@@ -265,67 +283,193 @@ async fn as_target(
     Ok(Ok(r))
 }
 
-/// An answer, screened by the caller.
+/// An answer by the target, screened by the caller. `text` is `None` only to send the held draft.
 pub struct Answer<'a> {
     pub by: &'a MemberId,
-    pub text: &'a str,
-    pub audience: Audience,
+    pub text: Option<&'a str>,
+    /// `None` keeps the held draft's audience, else the asker's.
+    pub audience: Option<Audience>,
     pub via: AnswerVia,
+    pub path: AnswerPath,
 }
 
-/// The target answers: the answer, `answered`, and `member_request.answered.v1`.
+fn audience_str(a: Audience) -> &'static str {
+    match a {
+        Audience::Asker => "asker",
+        Audience::Thread => "thread",
+    }
+}
+
+fn parse_audience(s: Option<&str>) -> Option<Audience> {
+    match s? {
+        "asker" => Some(Audience::Asker),
+        "thread" => Some(Audience::Thread),
+        _ => None,
+    }
+}
+
+/// The audit row of how the target settled a request (ORY-212): who, which path, and the text by
+/// hash only. Keyed to the agent that asked, so every answer to its requests is in one place.
+async fn audit(
+    tx: &mut Tx,
+    r: &Request,
+    by: &MemberId,
+    decision: &str,
+    text: Option<&str>,
+) -> Result<(), StoreError> {
+    let entry = AuditEntry {
+        agent: AgentId::parse(&r.agent)?,
+        member: by.clone(),
+        tool: ToolId::parse("member_request.answer")?,
+        args_hash: args_hash(&json!({ "request": r.id, "text": text })),
+        // Not a call's decision, so Activity's feed leaves it out.
+        decision: decision.to_owned(),
+        reason: None,
+        approval_id: None,
+        approved_by: None,
+    };
+    store::audit(tx, &entry).await
+}
+
+/// The target answers: the answer and its path, `answered`, the audit row and
+/// `member_request.answered.v1`. Sending or editing needs a held draft; the operator's automatic
+/// answer needs none to be held.
 pub async fn answer(
     tx: &mut Tx,
     id: Uuid,
     a: &Answer<'_>,
 ) -> Result<Result<(), Refusal>, StoreError> {
-    if let Err(r) = as_target(tx, id, a.by).await? {
-        return Ok(Err(r));
-    }
-    if !transition(tx, id, State::Answered).await? {
+    let r = match as_target(tx, id, a.by).await? {
+        Ok(r) => r,
+        Err(e) => return Ok(Err(e)),
+    };
+    settle(tx, &r, a).await
+}
+
+async fn settle(
+    tx: &mut Tx,
+    r: &Request,
+    a: &Answer<'_>,
+) -> Result<Result<(), Refusal>, StoreError> {
+    let held = r.draft.as_deref();
+    let text = match (a.path, a.text, held) {
+        (AnswerPath::Send, _, Some(draft)) => draft,
+        (AnswerPath::Send | AnswerPath::Edit, _, None) => return Ok(Err(Refusal::NoDraft)),
+        (AnswerPath::Auto, _, Some(_)) => return Ok(Err(Refusal::Held)),
+        (_, Some(text), _) => text,
+        // Only `Send` comes without text; anything else is the caller's mistake, refused.
+        (_, None, _) => return Ok(Err(Refusal::NoDraft)),
+    };
+    // The held draft, sent or edited, keeps the audience it was drafted for; the target's own
+    // words go to the asker unless they say otherwise.
+    let drafted = match a.path {
+        AnswerPath::Send | AnswerPath::Edit => parse_audience(r.draft_audience.as_deref()),
+        _ => None,
+    };
+    let audience = a.audience.or(drafted).unwrap_or(Audience::Asker);
+    if !transition(tx, r.id, State::Answered).await? {
         return Ok(Err(Refusal::Settled(State::Answered)));
     }
-    let audience = match a.audience {
-        Audience::Asker => "asker",
-        Audience::Thread => "thread",
-    };
     let via_str = match a.via {
         AnswerVia::Direct => "direct",
         AnswerVia::Operator => "operator",
     };
     sqlx::query(
         "update member_requests set answer = $2, answer_audience = $3, answered_by = $4, \
-         answered_via = $5 where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+         answered_via = $5, answer_path = $6, draft = null, draft_audience = null \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1",
     )
-    .bind(id)
-    .bind(a.text)
-    .bind(audience)
+    .bind(r.id)
+    .bind(text)
+    .bind(audience_str(audience))
     .bind(a.by.as_str())
     .bind(via_str)
+    .bind(a.path.as_str())
     .execute(&mut **tx)
     .await?;
+    let decision = format!("answer_{}", a.path.as_str());
+    audit(tx, r, a.by, &decision, Some(text)).await?;
     let event = Event::MemberRequestAnswered {
-        request: id,
+        request: r.id,
         by: a.by.clone(),
         via: a.via,
-        audience: a.audience,
+        audience,
+        path: Some(a.path),
     };
     events::publish(tx, event).await?;
     Ok(Ok(()))
 }
 
-/// The target declines: `declined` and `member_request.declined.v1`.
+/// What became of the operator's draft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drafted {
+    /// Nothing private was used: it went to the asker.
+    Sent,
+    /// It used something private (or unknown): held for the target.
+    Held,
+}
+
+/// The target's operator drafts in the request's drafting conversation (the caller checked it and
+/// screened the text). Decided under the request's lock from every source recorded for it: if all
+/// are public or org-shared, the answer goes at once (`auto`); otherwise the draft is held for the
+/// target, audited, with `member_request.held.v1`. A second draft while one is held is refused.
+pub async fn draft(
+    tx: &mut Tx,
+    id: Uuid,
+    by: &MemberId,
+    text: &str,
+    audience: Audience,
+) -> Result<Result<Drafted, Refusal>, StoreError> {
+    let r = match as_target(tx, id, by).await? {
+        Ok(r) => r,
+        Err(e) => return Ok(Err(e)),
+    };
+    if r.draft.is_some() {
+        return Ok(Err(Refusal::Held));
+    }
+    if sources::safe(&sources::of(tx, id).await?) {
+        let a = Answer {
+            by,
+            text: Some(text),
+            audience: Some(audience),
+            via: AnswerVia::Operator,
+            path: AnswerPath::Auto,
+        };
+        return Ok(settle(tx, &r, &a).await?.map(|()| Drafted::Sent));
+    }
+    sqlx::query(
+        "update member_requests set draft = $2, draft_audience = $3, drafted_at = now() \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+    )
+    .bind(id)
+    .bind(text)
+    .bind(audience_str(audience))
+    .execute(&mut **tx)
+    .await?;
+    audit(tx, &r, by, "answer_held", Some(text)).await?;
+    let event = Event::MemberRequestHeld {
+        request: id,
+        by: by.clone(),
+    };
+    events::publish(tx, event).await?;
+    Ok(Ok(Drafted::Held))
+}
+
+/// The target declines: `declined`, the audit row and `member_request.declined.v1`.
 pub async fn decline(
     tx: &mut Tx,
     id: Uuid,
     by: &MemberId,
 ) -> Result<Result<(), Refusal>, StoreError> {
-    if let Err(r) = as_target(tx, id, by).await? {
-        return Ok(Err(r));
-    }
+    let r = match as_target(tx, id, by).await? {
+        Ok(r) => r,
+        Err(e) => return Ok(Err(e)),
+    };
     if !transition(tx, id, State::Declined).await? {
         return Ok(Err(Refusal::Settled(State::Declined)));
     }
+    clear_draft(tx, id).await?;
+    audit(tx, &r, by, "answer_declined", None).await?;
     let event = Event::MemberRequestDeclined {
         request: id,
         by: by.clone(),
@@ -356,10 +500,23 @@ pub async fn delegate(
     Ok(Ok(r))
 }
 
+/// Drops a held draft once the request is settled: it may carry the target's private data.
+/// ponytail: a request that expires keeps its draft until a sweep clears it; only the target sees it.
+async fn clear_draft(tx: &mut Tx, id: Uuid) -> Result<(), StoreError> {
+    sqlx::query(
+        "update member_requests set draft = null, draft_audience = null \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1 and draft is not null",
+    )
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// Names the conversation the core opened for the target's operator to draft in.
 pub async fn set_delegated(tx: &mut Tx, id: Uuid, conversation: Uuid) -> Result<(), StoreError> {
     sqlx::query(
-        "update member_requests set delegated_conversation = $2 \
+        "update member_requests set delegated_conversation = $2, sources_tracked = true \
          where tenant_id = current_setting('mandate.tenant', true) and id = $1",
     )
     .bind(id)
@@ -389,6 +546,7 @@ pub async fn cancel(
     if !state.is_open() || !transition(tx, id, State::Cancelled).await? {
         return Ok(Err(Refusal::Settled(state)));
     }
+    clear_draft(tx, id).await?;
     let actor = Actor::Member(by.clone());
     events::publish(tx, Event::MemberRequestCancelled { request: id, actor }).await?;
     Ok(Ok(true))
@@ -415,6 +573,9 @@ mod tests {
             answer_audience: audience.map(str::to_owned),
             answered_by: Some("ana".into()),
             delegated_conversation: None,
+            draft: None,
+            draft_audience: None,
+            answer_path: None,
         }
     }
 

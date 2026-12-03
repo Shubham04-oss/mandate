@@ -27,7 +27,9 @@ export const Route = createFileRoute("/_app/teams/$teamId")({
 				api.org.team.agents
 					.list(params.teamId)
 					.then((r) => ({ items: r.items }), failed),
-				api.activity().then((r) => r.items, signedOutOr(null)),
+				api.org.team
+					.activity(params.teamId)
+					.then((r) => r.items, signedOutOr(null)),
 				api.grants.list().then((r) => ({ items: r.items }), failed),
 			]);
 			return { team, space: { bots, activity, grants } };

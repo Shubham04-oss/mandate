@@ -5,7 +5,6 @@ import {
 	ApiError,
 	type Grant,
 	type GrantPrincipal,
-	type TeamDetail,
 } from "#/lib/api/index.ts";
 import { errorText, fallback, waitFor } from "#/lib/errors.ts";
 import { principalKey, toolTitle } from "#/lib/grants.ts";
@@ -72,18 +71,8 @@ export function botChangeError(e: unknown): string {
 	return errorText(e);
 }
 
-/** The feed rows (one per ask) where one of this team's bots acted or one of its members asked. */
-export function teamFeed(
-	items: Activity[],
-	bots: Pick<Agent, "id">[],
-	members: Pick<TeamDetail["members"][number], "id">[],
-): FeedEntry[] {
-	const botIds = new Set(bots.map((b) => b.id));
-	const memberIds = new Set(members.map((m) => m.id));
-	return foldActivity(items).filter(
-		(e) => botIds.has(e.main.agent.id) || memberIds.has(e.main.member.id),
-	);
-}
+/** The team's feed rows (one per ask): every row the core returns, as it scopes `?team=` itself. */
+export const teamFeed = (items: Activity[]): FeedEntry[] => foldActivity(items);
 
 /** The three plain lines a principal's grants fall into. */
 export type MandateLine = "alone" | "asks" | "never";

@@ -21,6 +21,9 @@ grant select, update on agents to :"role";
 grant insert (tenant_id, id, kind, owner_team, name, description) on agents to :"role";
 -- Grants: org admins create and revoke them through the core's API (`/v1/grants`); never rewritten.
 grant select, insert, delete on grants to :"role";
+-- Standing-grant suggestions (ORY-210): made, then settled once; never deleted.
+grant select, insert on standing_suggestions to :"role";
+grant update (state, decided_by, decided_at, granted) on standing_suggestions to :"role";
 -- Append-only: the app can never rewrite or erase history.
 grant select, insert on audit to :"role";
 grant usage on sequence audit_id_seq to :"role";
@@ -71,6 +74,12 @@ grant select, insert on conversations to :"role";
 grant update (state, eve_session, eve_cursor, updated_at, finished_at,
   title, title_pending, pinned_at, archived_at) on conversations to :"role";
 grant select, insert on conversation_events, conversation_approvals, conversation_calls to :"role";
+-- A chat's owner shares it into a team and unshares it (ORY-208); a share is never rewritten.
+grant select, insert, delete on conversation_shares to :"role";
+-- An admin's access to a member's chat (ORY-213) is a record: never rewritten or deleted.
+grant select, insert on conversation_admin_access to :"role";
+-- Team digests (ORY-218): a tenant's day is claimed and its digests written once; never rewritten.
+grant select, insert on team_digests, team_digest_runs to :"role";
 
 -- Channels (RLS forced). Installations are created and disabled, never rewritten otherwise.
 grant select, insert on channel_installations to :"role";
@@ -115,6 +124,12 @@ grant select, insert on pending_items, member_requests, tool_tasks to :"role";
 grant update (state, settled_at, resumed_at) on pending_items to :"role";
 grant update (answer, answer_audience, answered_by, answered_via, delegated_conversation)
   on member_requests to :"role";
+-- Brokered answers (ORY-212): a draft is held once and cleared when settled, an answer records its
+-- path, delegation marks that sources are recorded; the sources of
+-- an answer are appended by the gate and never rewritten.
+grant update (draft, draft_audience, drafted_at, answer_path, sources_tracked) on member_requests to :"role";
+grant select, insert on member_request_sources to :"role";
+grant usage on sequence member_request_sources_id_seq to :"role";
 -- Composio app tools (docs/tools.md 18.3): admins enable and disable apps and edit allow lists;
 -- a connection is made pending, activated once, and deleted to end it.
 grant select, insert, update, delete on tool_apps, tool_app_allowed to :"role";

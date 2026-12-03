@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MemberRequest } from "./api/index.ts";
 import {
+	held,
 	nameOf,
 	needsAnswer,
 	ordered,
@@ -62,6 +63,23 @@ describe("requests between teammates", () => {
 	it("names a removed member plainly rather than by an empty name", () => {
 		expect(nameOf({ name: null })).toBe("A teammate");
 		expect(nameOf({ name: "  " }, "your teammate")).toBe("your teammate");
+	});
+});
+
+describe("a draft held for the asked member (ORY-212)", () => {
+	const draft = { text: "Friday.", audience: "asker" as const };
+
+	it("waits on them, gold, and counts as theirs to act on", () => {
+		const r = req({ state: "working", draft });
+		expect(held(r)).toBe(true);
+		expect(requestMark(r, "inbox")).toBe("needs-you");
+		expect(requestStatus(r, "inbox")).toBe("Your agent's draft waits for you");
+		expect(needsAnswer([r, req({ state: "working" }), req()])).toBe(2);
+	});
+
+	it("holds nothing once settled, or while the agent still drafts", () => {
+		expect(held(req({ state: "working" }))).toBe(false);
+		expect(held(req({ state: "answered", draft }))).toBe(false);
 	});
 });
 

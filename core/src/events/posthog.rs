@@ -257,6 +257,35 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             props.insert("change".into(), change.as_str().into());
             ("conversation_changed", by.as_ref().map(|m| m.as_str()))
         }
+        Event::ConversationShared {
+            conversation,
+            team,
+            by,
+        }
+        | Event::ConversationUnshared {
+            conversation,
+            team,
+            by,
+        } => {
+            props.insert("conversation_id".into(), id(conversation));
+            props.insert("team_id".into(), team.as_str().into());
+            let name = match event {
+                Event::ConversationShared { .. } => "conversation_shared",
+                _ => "conversation_unshared",
+            };
+            (name, Some(by.as_str()))
+        }
+        Event::ConversationAdminAccessed {
+            conversation,
+            access,
+            by,
+            owner,
+        } => {
+            props.insert("conversation_id".into(), id(conversation));
+            props.insert("access_id".into(), id(access));
+            props.insert("owner_id".into(), owner.as_str().into());
+            ("conversation_admin_accessed", Some(by.as_str()))
+        }
         Event::GrantCreated { grant } => {
             props.insert("grant_id".into(), id(grant));
             ("grant_created", None)
@@ -264,6 +293,30 @@ fn capture(env: &Envelope, event: &Event) -> Value {
         Event::GrantRevoked { grant } => {
             props.insert("grant_id".into(), id(grant));
             ("grant_revoked", None)
+        }
+        Event::StandingSuggestionCreated {
+            suggestion,
+            approval,
+            agent,
+            by,
+        } => {
+            props.insert("suggestion_id".into(), id(suggestion));
+            props.insert("approval_id".into(), id(approval));
+            props.insert("agent_id".into(), agent.as_str().into());
+            ("standing_suggestion_created", Some(by.as_str()))
+        }
+        Event::StandingSuggestionConfirmed {
+            suggestion,
+            grant,
+            by,
+        } => {
+            props.insert("suggestion_id".into(), id(suggestion));
+            props.insert("grant_id".into(), id(grant));
+            ("standing_suggestion_confirmed", Some(by.as_str()))
+        }
+        Event::StandingSuggestionDeclined { suggestion, by } => {
+            props.insert("suggestion_id".into(), id(suggestion));
+            ("standing_suggestion_declined", Some(by.as_str()))
         }
         Event::ToolAppEnabled { app, mode, actor } => {
             props.insert("app".into(), app.as_str().into());
@@ -503,6 +556,7 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             by,
             via,
             audience,
+            path,
         } => {
             props.insert("request_id".into(), id(request));
             let via = match via {
@@ -515,7 +569,14 @@ fn capture(env: &Envelope, event: &Event) -> Value {
                 Audience::Thread => "thread",
             };
             props.insert("audience".into(), audience.into());
+            if let Some(path) = path {
+                props.insert("answer_path".into(), path.as_str().into());
+            }
             ("member_request_answered", Some(by.as_str()))
+        }
+        Event::MemberRequestHeld { request, by } => {
+            props.insert("request_id".into(), id(request));
+            ("member_request_held", Some(by.as_str()))
         }
         Event::MemberRequestExpired { request } => {
             props.insert("request_id".into(), id(request));
@@ -630,6 +691,11 @@ fn capture(env: &Envelope, event: &Event) -> Value {
                 _ => "team_member_removed",
             };
             (name, actor_member(actor, &mut props))
+        }
+        Event::TeamDigestReady { digest, team } => {
+            props.insert("digest_id".into(), id(digest));
+            props.insert("team_id".into(), team.as_str().into());
+            ("team_digest_ready", None)
         }
     };
     props.insert(
@@ -890,6 +956,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn standing_suggestion_events_are_their_suggesters_and_deciders() {
+        let (m, u) = (crate::ids::MemberId::parse("m1").unwrap(), Uuid::nil());
+        let created = Event::StandingSuggestionCreated {
+            suggestion: u,
+            approval: Uuid::from_u128(2),
+            agent: crate::ids::AgentId::parse("op-1").unwrap(),
+            by: m.clone(),
+        };
+        let c = capture(&env(&created), &created);
+        assert_eq!(c["event"], "standing_suggestion_created");
+        assert_eq!(c["distinct_id"], "m1");
+        assert_eq!(
+            c["properties"]["approval_id"],
+            Uuid::from_u128(2).to_string()
+        );
+        assert_eq!(c["properties"]["agent_id"], "op-1");
+        let confirmed = Event::StandingSuggestionConfirmed {
+            suggestion: u,
+            grant: Uuid::from_u128(3),
+            by: m.clone(),
+        };
+        let c = capture(&env(&confirmed), &confirmed);
+        assert_eq!(c["event"], "standing_suggestion_confirmed");
+        assert_eq!(c["distinct_id"], "m1");
+        assert_eq!(c["properties"]["grant_id"], Uuid::from_u128(3).to_string());
+        let declined = Event::StandingSuggestionDeclined {
+            suggestion: u,
+            by: m,
+        };
+        let c = capture(&env(&declined), &declined);
+        assert_eq!(c["event"], "standing_suggestion_declined");
+        assert_eq!(c["properties"]["suggestion_id"], u.to_string());
+    }
+
+    #[test]
     fn team_bot_events_carry_ids_and_enums_never_text() {
         use crate::events::{AgentChange, AgentOff};
         let m = crate::ids::MemberId::parse("m1").unwrap();
@@ -1012,12 +1113,22 @@ pub(crate) mod tests {
             by: m.clone(),
             via: AnswerVia::Direct,
             audience: Audience::Asker,
+            path: Some(crate::events::AnswerPath::Own),
         };
         let c = capture(&env(&answered), &answered);
         assert_eq!(c["event"], "member_request_answered");
         assert_eq!(c["distinct_id"], "m1");
         assert_eq!(c["properties"]["answered_via"], "direct");
         assert_eq!(c["properties"]["audience"], "asker");
+        assert_eq!(c["properties"]["answer_path"], "self");
+
+        let held = Event::MemberRequestHeld {
+            request: Uuid::nil(),
+            by: m.clone(),
+        };
+        let c = capture(&env(&held), &held);
+        assert_eq!(c["event"], "member_request_held");
+        assert_eq!(c["distinct_id"], "m1");
 
         let fired = Event::ScheduleFired {
             schedule: Uuid::nil(),

@@ -158,6 +158,27 @@
   `memory.removed.v1` or `team.updated.v1`, ids only. Deleting a team forgets its entries in the
   same transaction, so a team made later with the same id never sees them.
 
+## Standing-grant suggestions (ORY-210)
+
+- **Suggesting grants nothing.** "Always allow" on an approval
+  (`POST /v1/approvals/{id}/suggest-standing`) records a suggestion only; no grant exists until an
+  org admin confirms it. Only someone who may decide that approval (the `decider!` rule, read in the
+  request's transaction) can suggest: anyone else gets what deciding would give them (404 if the
+  approval is hidden from them, 403 if it is not theirs to decide, 409 for a disabled agent).
+- **As narrow as the asks it replaces.** The suggested grant is for the approval's agent itself
+  (never its owner or team) and its tool, standing, for 90 days (`MAX_GRANT`) from the confirm.
+  The evidence (approved N of M asks by that agent for that tool in the last 14 days) is counted by
+  the core when suggested. At most one suggestion per principal and tool is open; a repeat returns it.
+- **Only org owners and admins settle one** (`/v1/standing-suggestions/{id}/confirm`, `/decline`),
+  read in the request's transaction, as for every grant change; team admins can't, since they don't
+  create grants. Confirming makes the grant through the same path as `POST /v1/grants` (its checks,
+  audit row and `grant.created.v1`) in the same transaction; a live grant for the agent and tool, a
+  disabled agent or a tool no longer served is 409, and nothing changes. The row is locked, so two
+  admins settling at once make at most one grant.
+- **Seen by** org admins (to decide, then as done) and the suggester (the outcome, under FYI) in
+  `/v1/inbox`; another org's suggestion reads as not found. Each step writes an audit row linked to
+  the approval and publishes `standing_suggestion.*.v1` (ids only) in its transaction.
+
 ## Removal
 
 - A member leaves one way, whatever noticed it (a directory event, a WorkOS membership event in the
@@ -428,11 +449,26 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   title, prompt, timing, mode and conversation.
 - **A member request needs the asked member's consent** (T3, [tools.md](tools.md) 5). `ask_member`
   only records a question; nothing of the asked member's is read or sent until they answer on the
-  web, where they are signed in, or approve the exact text their own operator drafted
-  (`member_request.answer` is External, so it always asks them, and runs only in the conversation
-  the core opened for that request). Another tenant's member, a removed one, oneself, a guest
-  speaker, a scheduled run, a member who turned requests off, a third hop, a repeat and an eleventh
-  ask in an hour are refused before anything is stored.
+  web, where they are signed in, or hand it to their own operator (delegate). Another tenant's
+  member, a removed one, oneself, a guest speaker, a scheduled run, a member who turned requests
+  off, a third hop, a repeat and an eleventh ask in an hour are refused before anything is stored.
+- **Brokered answers go unreviewed only if nothing private was used** (ORY-212). Every tool call
+  the gate runs in a drafting conversation is recorded, by tool and effect only, in the run's own
+  transaction, so nothing runs there unrecorded. `member_request.answer` (runs only in the
+  conversation the core opened for that request, only for the asked member) decides under the
+  request's lock: if every recorded call is a public web read (`web.search`, `web.read_page` on the
+  read allowlist) or an org-wide directory read, the answer goes to the asker at once (`auto`).
+  Anything else, including the asked member's connected accounts even when the asker has the same
+  app, their memory, browser sessions or pending items, and any tool the core does not know, holds
+  the draft for them (fail closed); the operator cannot draft again while it is held. So does a
+  request a release before this one delegated (it recorded nothing), and any tool the drafting
+  conversation's own record shows outside the safe set (a call an older task served unrecorded
+  during a rolling deploy). A held draft is cleared once the request is answered, declined or
+  cancelled. The asked
+  member then sends it, edits it, writes their own or declines (`POST /v1/requests/{id}/answer`).
+  Only the answer text reaches the asker: the draft, what was used and how it was answered are
+  shown to the asked member alone. Each path writes an audit row (`answer_auto`, `answer_held`,
+  `answer_send`, `answer_edit`, `answer_self`, `answer_declined`; the text by hash only).
 - **Questions and answers are screened, fail closed.** Both pass the injection screen and the
   output guard before they are stored; a block, a mask or an error stores nothing. A card's preview and the
   email name only who asked; the question shows on the asked member's own DM card and on the web.
@@ -500,6 +536,43 @@ mediates every call; eve holds no AWS credentials and calls none of these.
 - **Nothing new decides.** The bot's turns use the bot's and its team's grants, record the speaker
   per turn, and ask the team's approvers, never the requester, exactly as for a Slack thread: the
   gate, `ask` and the `decider!` rule are unchanged. Reads add the agent's id and display name.
+
+## Shared chats (ORY-208)
+
+- **Private until shared** (owner's decision, 2026-12-01). Only those who took part read a chat
+  until its owner shares it into a team they belong to (`POST /v1/conversations/{id}/shares`).
+  Only web chats: a channel thread holds other people's words (409). Another reader of it gets
+  403, as does a team the owner is not in; a chat the caller can't read, or a team not in this
+  org, is 404 (another tenant's included).
+- **Read-only, for the team's current members.** The read rule (`READER` in
+  `api/conversations.rs`) is read in each request's transaction: a member of a team the chat is
+  shared into opens it and its event stream, nothing more. Sending, stopping, renaming, sharing
+  and its documents stay with the owner (and participants) as before, and approval cards still
+  show by the approvals inbox's rule, so sharing lets no one decide anything. An unshare, or
+  leaving the team or the org, ends access at once: an open stream re-checks on every poll and
+  ends.
+- **Unsharing** (`DELETE /v1/conversations/{id}/shares/{team}`): the owner or that team's admins;
+  anyone else 403. A deleted team's shares go in the delete's own statement (a foreign key). A
+  share stays when its owner leaves the team or the org, as grants they gave do, until unshared.
+- **A team's chats** (`GET /v1/org/teams/{id}/conversations`): its members and org owners and
+  admins only (403; another org's team 404). It lists chats shared into the team and chats with
+  its bots, but only those the caller may already read: a bot chat stays its owner's until shared,
+  and an org admin outside the team sees only their own.
+- Each share and unshare writes an audit row (arguments by hash) and publishes
+  `conversation.shared.v1` or `conversation.unshared.v1` (conversation, team and member ids) in its
+  transaction, within chats' limit of 60 changes a minute per person.
+
+## Team activity (ORY-219)
+
+- **A team's feed** (`GET /v1/activity?team={id}`, owner's decision 2026-12-02) shows calls made
+  by the team's bots and calls made in chats shared into the team, by any agent; nothing else a
+  member's own agent did. Its members and org owners and admins read it; anyone else, another
+  org's team, a missing team or a malformed id gets 404. Membership, role and shares are read in
+  the request's transaction, so an unshare or a removal from the team applies at once.
+- **Where a call was made** is the turn's conversation from the core's own assertion, recorded on
+  its audit row by the gate (`audit.conversation`); older rows were filled from their approval's or
+  scheduled run's conversation by migration `0061` (ORY-222). The feed matches a team's chats on
+  that column only. A row links its chat only for someone who may read it (`READER`).
 
 ## Composio app tools (ORY-102)
 
@@ -570,6 +643,68 @@ who a name means, never access: every call it leads to still goes through the ga
   speaker's agent was only given as a medium-confidence pick, in this conversation in the last day,
   answers `confirm_recipient` and does not run. This guards against mistakes, not a compromised eve
   (which could confirm on its own); the gate decides the call either way.
+
+## Audit log (ORY-209)
+
+- **Org owners and admins only.** `GET /v1/audit`, `/v1/audit/{id}` and `/v1/audit.csv` read the
+  caller's role in the request's own transaction (RLS applies), so a demoted or removed admin gets
+  403 at once; another org's rows are never visible.
+- **Ids and stored fields only.** Rows carry ids, timestamps, the decision and its fixed reason;
+  never the arguments, their hash, message text or names. A row's approval shows who asked and
+  decided and when, never its arguments.
+- **Filters are validated, then bound.** Person, agent, team and tool are id types, the decision a
+  lowercase word, `from`/`to` RFC 3339; anything else is 400 and never reaches SQL.
+- **CSV is defused.** A cell starting with `= + - @`, tab or CR gets a leading `'`, then RFC 4180
+  quoting. An export carries at most 50,000 rows (`X-Mandate-Row-Cap`, `X-Mandate-Truncated`).
+- **Reading is audited.** Each read or export writes a row in its transaction (`audit.read` /
+  `audit.export`, the reader in `member`, the fixed `admin-console` in `agent` so agent filters
+  skip it, the validated filter in `reason`). The `team` filter matches current membership.
+
+## Admin access to a chat (ORY-213)
+
+- **Org owners and admins only, with a reason** (owner's decision, 2026-12-02).
+  `POST /v1/audit/access` with `{ conversation, reason }` reads the caller's role in the request's
+  transaction (403 for anyone else). The reason is one line of 1 to 200 characters, with no
+  control, bidi or zero-width characters (400 otherwise). Another org's chat, or none, is 404. The
+  admin's own chat is 409: they read it already. An org owner's chat is 403 to an admin; only
+  another owner may open it, so an admin can't read the person who can remove them.
+- **Read-only, for 30 minutes.** The access is a row in `conversation_admin_access` (forced RLS).
+  While it lasts, the read rule (`ADMIN_ACCESS` in `api/conversations.rs`, read in each request's
+  transaction) lets that admin open the chat and its event stream, nothing more. Sending, stopping,
+  continuing, renaming and sharing stay with the owner, the chat stays out of the admin's list, its
+  documents stay with their reader, and approval cards show by the approvals inbox's rule, so the
+  access lets no one decide anything. An open stream re-checks on every poll and ends when the
+  access expires.
+- **A demoted or removed admin reads nothing.** The rule joins `members` for the admin's current
+  role, so a demotion or removal ends every access they hold at once (the session re-check's lag
+  applies, as for every admin route). Promoted again before it expires, an access works again.
+- **Audited, published and told, in one transaction.** Each access writes an audit row (the admin
+  in `member`, the chat's agent in `agent`, `conversation.admin_access` / `conversation_admin_accessed`,
+  and the chat id, expiry and the admin's stated reason in `reason`), publishes
+  `conversation.admin_accessed.v1` (conversation, access, admin and owner ids; never the reason) and
+  stores the row that is the owner's inbox item: FYI while the access lasts, then done, naming the
+  admin, the chat and when. If any of it fails, none of it happens. Each access counts against
+  chats' limit of 60 changes a minute per person.
+
+## Team digest (ORY-218)
+
+- **Counts only, from the core's own rows.** Once a day, for the previous UTC day, each team whose
+  bots did anything gets one digest: the calls its bots ran, had refused and had withheld (audit),
+  its bots' asks approved, denied and expired (approvals), and the requests its bots asked that
+  were answered (member requests). Only the team's own bots count, so a member's personal agent
+  and the requests people ask each other stay theirs. Never arguments, message text, questions,
+  answers or prompts.
+- **For the team's current members only.** `/v1/inbox` shows a digest (FYI for a day, then done)
+  to the members of its team, read in the request's transaction: an org admin not on the team
+  doesn't see it, and leaving the team ends it at once. Another org's digest is never visible
+  (forced RLS), and a deleted team's digests go with it.
+- **Once per team and day.** The run claims the tenant's day in the transaction that writes its
+  digests and publishes `team.digest_ready.v1` (digest and team ids only), and a digest is unique
+  per team and day, so a rerun, a retry or a second core makes nothing new. A day with nothing
+  makes no digest. A failed run commits nothing and is tried again ten minutes later; a team whose
+  stored id the core refuses is skipped (logged), not the whole tenant. A day is built five
+  minutes after it ends, so most of its last rows have committed: a row carries its
+  transaction's start time, so one still open then is missed.
 
 ## What a compromise of each part can do
 

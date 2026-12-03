@@ -226,8 +226,35 @@ export type MemberRequest = {
 	expires_at: string;
 	/** The asked member's drafting chat, once they handed the question to their agent. */
 	conversation?: string;
-	answer?: { text: string; audience: AnswerAudience; by: string };
+	/** `path` is the asked member's alone: how the answer went (ORY-212). */
+	answer?: {
+		text: string;
+		audience: AnswerAudience;
+		by: string;
+		path?: AnswerPath | null;
+	};
+	/** Their agent's draft, held for them because it used something not known to be safe. Never the asker's. */
+	draft?: { text: string; audience: AnswerAudience | null };
+	/** What the drafting chat used, for the asked member alone. */
+	sources?: AnswerSource[];
 };
+/** How an answer went: sent on its own, the held draft as is or edited, or the member's own words. */
+export type AnswerPath = "auto" | "send" | "edit" | "self";
+/** One tool a drafting chat ran (core/src/pending/sources.rs); only all public or shared goes out unreviewed. */
+export type AnswerSource = {
+	tool: string;
+	effect: string;
+	class: "public" | "shared" | "private" | "unknown";
+	calls: number;
+};
+/**
+ * What the asked member does (core/src/api/requests.rs `AnswerBody`): send the held draft as is,
+ * send an edit of it, answer in their own words, or decline. `audience` left out keeps the draft's.
+ */
+export type AnswerAction =
+	| { action: "send"; audience?: AnswerAudience }
+	| { action: "edit" | "self"; text: string; audience?: AnswerAudience }
+	| { action: "decline" };
 
 /**
  * Something the person's agent started and is still waiting on (core/src/api/requests.rs
@@ -821,6 +848,12 @@ export const api = {
 		team: {
 			get: (id: string) =>
 				call<TeamDetail>("GET", `/v1/org/teams/${encodeURIComponent(id)}`),
+			/** Its bots' calls and calls in chats shared into it; 404 unless a member or org admin. */
+			activity: (id: string, cursor?: string) =>
+				call<Page<Activity>>(
+					"GET",
+					`/v1/activity${query({ team: id, cursor })}`,
+				),
 			/** 409 when another team has the name (any case). */
 			create: (name: string) =>
 				call<TeamDetail>("POST", "/v1/org/teams", { name }),
@@ -1048,15 +1081,15 @@ export const api = {
 		/** 404 `not_found` unless you asked it or were asked it. */
 		get: (id: string) =>
 			call<MemberRequest>("GET", `/v1/requests/${encodeURIComponent(id)}`),
-		/** 409 `conflict` once settled; 422 `screened_out` when the answer looks like instructions. */
-		answer: (id: string, text: string, audience: AnswerAudience) =>
-			call<void>("POST", `/v1/requests/${encodeURIComponent(id)}/answer`, {
-				text,
-				audience,
-			}),
+		/**
+		 * 409 `conflict` once settled or when there is no draft to send; 422 `screened_out` when the
+		 * answer looks like instructions.
+		 */
+		answer: (id: string, body: AnswerAction) =>
+			call<void>("POST", `/v1/requests/${encodeURIComponent(id)}/answer`, body),
 		decline: (id: string) =>
 			call<void>("POST", `/v1/requests/${encodeURIComponent(id)}/decline`),
-		/** Hands it to your own agent, which drafts an answer you approve in a new chat. */
+		/** Hands it to your own agent, which drafts in a new chat; a safe answer goes at once, else it waits for you. */
 		delegate: (id: string) =>
 			call<{ conversation: string }>(
 				"POST",

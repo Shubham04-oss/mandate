@@ -15,6 +15,7 @@ import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { type Agent, ApiError, api } from "#/lib/api/index.ts";
 import { type PanelSearch, readPanelSearch } from "#/lib/panels.ts";
 import { handoffs } from "#/lib/pending.ts";
+import { waitsOnMe } from "#/lib/requests.ts";
 
 type AppSearch = { settings?: SettingsSection } & PanelSearch;
 
@@ -38,7 +39,7 @@ export const Route = createFileRoute("/_app")({
 			// teammates' questions for the tray and the count: a failure leaves them out rather than
 			// taking the app down
 			api.requests.list("inbox").then(
-				(r) => r.requests.filter((q) => q.state === "waiting"),
+				(r) => r.requests.filter(waitsOnMe),
 				() => [],
 			),
 			// browsers handed to the person, likewise; only these of the pending items wait on them

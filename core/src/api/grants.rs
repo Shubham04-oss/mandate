@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 const MAX_REASON_CHARS: usize = 500;
 /// The longest a grant may run; a standing need is granted again, not forever.
-const MAX_GRANT: Duration = Duration::days(90);
+pub(crate) const MAX_GRANT: Duration = Duration::days(90);
 
 pub fn routes() -> axum::Router<Arc<ApiState>> {
     axum::Router::new()
@@ -35,7 +35,7 @@ pub fn routes() -> axum::Router<Arc<ApiState>> {
 
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
-enum Kind {
+pub(crate) enum Kind {
     Agent,
     Member,
     Team,
@@ -80,7 +80,7 @@ fn view(r: &PgRow, now: OffsetDateTime) -> Result<Value, sqlx::Error> {
     }))
 }
 
-fn kind_str(k: Kind) -> &'static str {
+pub(crate) fn kind_str(k: Kind) -> &'static str {
     match k {
         Kind::Agent => "agent",
         Kind::Member => "member",
@@ -184,53 +184,68 @@ async fn principal_exists(tx: &mut Tx, kind: Kind, id: &str) -> Result<bool, Sto
     Ok(sqlx::query_scalar(q).bind(id).fetch_one(&mut **tx).await?)
 }
 
-/// `POST /v1/grants`: 201 with the grant; 409 if the principal already has a grant for the tool.
-async fn create(
-    State(s): State<Arc<ApiState>>,
-    session: Session,
-    body: Result<Json<NewGrant>, JsonRejection>,
-) -> Result<Response, ApiError> {
-    let mut tx = admin_tx(&s, &session).await?;
-    let Json(g) = body.map_err(|_| ApiError::invalid_input())?;
-    let valid_id = match g.principal.kind {
-        Kind::Agent => AgentId::parse(&g.principal.id).is_ok(),
-        Kind::Member => MemberId::parse(&g.principal.id).is_ok(),
-        Kind::Team => TeamId::parse(&g.principal.id).is_ok(),
+/// One grant to make: `POST /v1/grants` and a confirmed standing suggestion both make it here.
+pub(crate) struct Grant<'a> {
+    pub kind: Kind,
+    pub principal: &'a str,
+    pub tool: &'a ToolId,
+    pub standing: bool,
+    pub expires: OffsetDateTime,
+    pub reason: Option<&'a str>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum GrantError {
+    /// The principal is malformed, gone or disabled, the tool is not served, or the expiry or
+    /// reason is out of bounds.
+    #[error("not a grant that can be made")]
+    Invalid,
+    #[error("the principal already has a live grant for the tool")]
+    Exists,
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// Makes the grant by `by`, with its audit row and `grant.created.v1`, in `tx`. An expired grant
+/// for the same principal and tool gives way; a live one is `Exists`.
+pub(crate) async fn make(
+    tx: &mut Tx,
+    s: &ApiState,
+    by: &MemberId,
+    g: &Grant<'_>,
+    now: OffsetDateTime,
+) -> Result<Uuid, GrantError> {
+    let valid_id = match g.kind {
+        Kind::Agent => AgentId::parse(g.principal).is_ok(),
+        Kind::Member => MemberId::parse(g.principal).is_ok(),
+        Kind::Team => TeamId::parse(g.principal).is_ok(),
     };
-    if !valid_id || !principal_exists(&mut tx, g.principal.kind, &g.principal.id).await? {
-        return Err(ApiError::invalid_input());
+    if !valid_id || !principal_exists(tx, g.kind, g.principal).await? {
+        return Err(GrantError::Invalid);
     }
-    let served = s.catalog.get(&g.tool).is_some()
+    let served = s.catalog.get(g.tool).is_some()
         || match s.catalog.composio() {
-            Some(c) => c.grantable(&mut tx, &g.tool).await?,
+            Some(c) => c.grantable(tx, g.tool).await?,
             None => false,
         };
-    if !served {
-        return Err(ApiError::invalid_input());
-    }
-    let now = OffsetDateTime::now_utc();
-    let expires =
-        OffsetDateTime::parse(&g.expires_at, &Rfc3339).map_err(|_| ApiError::invalid_input())?;
-    if expires <= now || expires > now + MAX_GRANT {
-        return Err(ApiError::invalid_input());
-    }
-    if g.reason
-        .as_ref()
-        .is_some_and(|r| r.chars().count() > MAX_REASON_CHARS)
+    if !served
+        || g.expires <= now
+        || g.expires > now + MAX_GRANT
+        || g.reason
+            .is_some_and(|r| r.chars().count() > MAX_REASON_CHARS)
     {
-        return Err(ApiError::invalid_input());
+        return Err(GrantError::Invalid);
     }
-    let kind = kind_str(g.principal.kind);
-    // An expired grant for the same principal and tool gives way; a live one is a conflict.
+    let kind = kind_str(g.kind);
     sqlx::query(
         "delete from grants where tenant_id = current_setting('mandate.tenant', true) \
          and principal_kind = $1 and principal_id = $2 and tool = $3 and expires_at <= $4",
     )
     .bind(kind)
-    .bind(&g.principal.id)
+    .bind(g.principal)
     .bind(g.tool.as_str())
     .bind(now)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(StoreError::from)?;
     let id: Option<Uuid> = sqlx::query_scalar(
@@ -239,28 +254,50 @@ async fn create(
          on conflict do nothing returning id",
     )
     .bind(kind)
-    .bind(&g.principal.id)
+    .bind(g.principal)
     .bind(g.tool.as_str())
     .bind(g.standing)
-    .bind(expires)
-    .bind(session.member.as_str())
-    .bind(&g.reason)
-    .fetch_optional(&mut *tx)
+    .bind(g.expires)
+    .bind(by.as_str())
+    .bind(g.reason)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(StoreError::from)?;
-    let id = id.ok_or(ApiError::conflict(
-        "This principal already has a grant for this tool.",
-    ))?;
-    audit(
-        &mut tx,
-        &session.member,
-        kind,
-        &g.principal.id,
-        &g.tool,
-        "grant_created",
-    )
-    .await?;
-    events::publish(&mut tx, Event::GrantCreated { grant: id }).await?;
+    let id = id.ok_or(GrantError::Exists)?;
+    audit(tx, by, kind, g.principal, g.tool, "grant_created").await?;
+    events::publish(tx, Event::GrantCreated { grant: id }).await?;
+    Ok(id)
+}
+
+/// `POST /v1/grants`: 201 with the grant; 409 if the principal already has a grant for the tool.
+async fn create(
+    State(s): State<Arc<ApiState>>,
+    session: Session,
+    body: Result<Json<NewGrant>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let mut tx = admin_tx(&s, &session).await?;
+    let Json(g) = body.map_err(|_| ApiError::invalid_input())?;
+    let now = OffsetDateTime::now_utc();
+    let expires =
+        OffsetDateTime::parse(&g.expires_at, &Rfc3339).map_err(|_| ApiError::invalid_input())?;
+    let grant = Grant {
+        kind: g.principal.kind,
+        principal: &g.principal.id,
+        tool: &g.tool,
+        standing: g.standing,
+        expires,
+        reason: g.reason.as_deref(),
+    };
+    let id = match make(&mut tx, &s, &session.member, &grant, now).await {
+        Ok(id) => id,
+        Err(GrantError::Invalid) => return Err(ApiError::invalid_input()),
+        Err(GrantError::Exists) => {
+            return Err(ApiError::conflict(
+                "This principal already has a grant for this tool.",
+            ));
+        }
+        Err(GrantError::Store(e)) => return Err(e.into()),
+    };
     let r = sqlx::query(sqlx::AssertSqlSafe(format!("{GRANT_SQL} and r.id = $1")))
         .bind(id)
         .fetch_one(&mut *tx)

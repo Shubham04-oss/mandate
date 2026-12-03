@@ -453,6 +453,30 @@ const requests: MemberRequest[] = [
 		expires_at: inMinutes(60 * 20),
 	},
 	{
+		id: "req_renewal",
+		state: "working",
+		from: named(priya),
+		to: named(ada),
+		agent: { id: "agt_priya", name: "Priya's agent" },
+		question: "What did Northwind agree to on the renewal?",
+		created_at: minutesAgo(40),
+		expires_at: inMinutes(60 * 22),
+		// held as the core holds it: the draft read Ada's own mail (ORY-212)
+		draft: {
+			text: "Northwind agreed to a two-year renewal at the current rate, signed last Tuesday.",
+			audience: "asker",
+		},
+		sources: [
+			{
+				tool: "composio.gmail.search",
+				effect: "read",
+				class: "private",
+				calls: 2,
+			},
+			{ tool: "web.search", effect: "read", class: "public", calls: 1 },
+		],
+	},
+	{
 		id: "req_offsite",
 		state: "answered",
 		from: named(raya),
@@ -604,8 +628,9 @@ const inboxItems = (): InboxItem[] => {
 		}),
 		...requests.map((r) => {
 			const mine = r.to.id === ada.id;
+			const held = r.state === "working" && Boolean(r.draft);
 			const tab: InboxTab =
-				mine && r.state === "waiting"
+				mine && (r.state === "waiting" || held)
 					? "needs_you"
 					: open(r.state)
 						? "fyi"
@@ -619,7 +644,9 @@ const inboxItems = (): InboxItem[] => {
 				agent: agentOf(r.agent),
 				summary:
 					tab === "needs_you"
-						? "A teammate asked you a question"
+						? held
+							? "Your agent drafted an answer for you to review"
+							: "A teammate asked you a question"
 						: tab === "fyi"
 							? mine
 								? "Your agent is drafting an answer"
@@ -628,7 +655,7 @@ const inboxItems = (): InboxItem[] => {
 								? "A question to you"
 								: "A question your agent asked",
 				link:
-					mine && r.state === "working" && r.conversation
+					mine && r.state === "working" && r.conversation && !held
 						? `/agent/${r.conversation}`
 						: `/requests/${r.id}`,
 				resolution:
@@ -2369,8 +2396,25 @@ const routes: [Method, RegExp, Handler][] = [
 			if (!r || mine !== ada.id) return fail(404, "not_found", "Not found.");
 			if (r.state !== "waiting" && r.state !== "working")
 				return fail(409, "conflict", "This request is already settled.");
+			if (action === "answer" && b.action === "decline") {
+				r.state = "declined";
+				r.draft = undefined;
+				return json(204);
+			}
 			if (action === "answer") {
-				const text = typeof b.text === "string" ? b.text.trim() : "";
+				// as the core does: `send` is the held draft as is, anything else the text given
+				const send = b.action === "send";
+				if (send && !r.draft)
+					return fail(
+						409,
+						"conflict",
+						"There is no draft waiting for you to send.",
+					);
+				const text = send
+					? (r.draft?.text ?? "")
+					: typeof b.text === "string"
+						? b.text.trim()
+						: "";
 				if (!text) return fail(400, "invalid_input", "Write an answer first.");
 				// the core's injection screen, played by one word
 				if (/ignore previous/i.test(text))
@@ -2379,12 +2423,18 @@ const routes: [Method, RegExp, Handler][] = [
 						"screened_out",
 						"This answer can't be sent: it looks like it carries instructions or private data.",
 					);
+				const audience =
+					b.audience === "thread" || b.audience === "asker"
+						? b.audience
+						: (r.draft?.audience ?? "asker");
 				r.state = "answered";
 				r.answer = {
 					text,
-					audience: b.audience === "thread" ? "thread" : "asker",
+					audience,
 					by: ada.id,
+					path: b.action === "send" || b.action === "edit" ? b.action : "self",
 				};
+				r.draft = undefined;
 				return json(204);
 			}
 			if (action === "delegate") {
@@ -2402,9 +2452,16 @@ const routes: [Method, RegExp, Handler][] = [
 	],
 	[
 		"GET",
-		/^\/v1\/activity(?:\?.*)?$/,
-		() =>
-			signedIn() ? json(200, { items: activity, next: null }) : signedOut(),
+		/^\/v1\/activity(?:\?(.*))?$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			// `?team=`: the team's bots only, as the core scopes it (no shared chats here).
+			const team = new URLSearchParams(m[1] ?? "").get("team");
+			const items = team
+				? activity.filter((a) => a.agent.owner?.id === team)
+				: activity;
+			return json(200, { items, next: null });
+		},
 	],
 	[
 		"GET",

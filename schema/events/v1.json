@@ -562,6 +562,113 @@
       ]
     },
     {
+      "description": "A chat's owner shared it into `team` (ORY-208); the team's members read it from now on.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "conversation.shared.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "conversation": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "team": {
+              "type": "string"
+            },
+            "by": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "conversation",
+            "team",
+            "by"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "A chat's owner or a team admin unshared it from `team` (ORY-208).",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "conversation.unshared.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "conversation": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "team": {
+              "type": "string"
+            },
+            "by": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "conversation",
+            "team",
+            "by"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "An org owner or admin (`by`) opened `owner`'s chat read-only under `access` (ORY-213).",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "conversation.admin_accessed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "conversation": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "access": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "by": {
+              "type": "string"
+            },
+            "owner": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "conversation",
+            "access",
+            "by",
+            "owner"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
       "type": "object",
       "properties": {
         "type": {
@@ -603,6 +710,109 @@
           },
           "required": [
             "grant"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "A decider of `approval` asked for a standing grant to `agent` (ORY-210); it grants nothing.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "standing_suggestion.created.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "suggestion": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "approval": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "by": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "suggestion",
+            "approval",
+            "agent",
+            "by"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "An org admin confirmed it; `grant` was created in the same transaction.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "standing_suggestion.confirmed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "suggestion": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "grant": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "by": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "suggestion",
+            "grant",
+            "by"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "standing_suggestion.declined.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "suggestion": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "by": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "suggestion",
+            "by"
           ]
         }
       },
@@ -1615,6 +1825,7 @@
       ]
     },
     {
+      "description": "`path` is absent on answers from before brokered answers (ORY-212).",
       "type": "object",
       "properties": {
         "type": {
@@ -1636,6 +1847,16 @@
             },
             "audience": {
               "$ref": "#/$defs/Audience"
+            },
+            "path": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AnswerPath"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -1643,6 +1864,36 @@
             "by",
             "via",
             "audience"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "The operator's draft used something private to `by`, so it waits for them (ORY-212).",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "member_request.held.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "request": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "by": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "request",
+            "by"
           ]
         }
       },
@@ -2210,6 +2461,36 @@
       ]
     },
     {
+      "description": "`team`'s daily digest (ORY-218) is ready for its members; its counts are on the row.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "team.digest_ready.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "digest": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "team": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "digest",
+            "team"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
       "description": "One per gated tool call (ORY-142), published with the gate's decision. `member` is the\nspeaker (none for a scheduled run, or when the gate could not read who the call was for);\n`approval` is the one asked for or spent.",
       "type": "object",
       "properties": {
@@ -2520,7 +2801,8 @@
       "type": "string",
       "enum": [
         "approval_requested",
-        "member_request"
+        "member_request",
+        "member_request_held"
       ]
     },
     "MemoryScope": {
@@ -2562,6 +2844,16 @@
       "enum": [
         "asker",
         "thread"
+      ]
+    },
+    "AnswerPath": {
+      "description": "Which way an answer went out (ORY-212): auto-sent because its draft used nothing private to\nthe asked member, the held draft sent as is or edited, or the asked member's own words.",
+      "type": "string",
+      "enum": [
+        "auto",
+        "send",
+        "edit",
+        "self"
       ]
     },
     "TaskKind": {

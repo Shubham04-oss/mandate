@@ -343,6 +343,9 @@ pub enum EmailTemplate {
     // A member asked the recipient something through their agent (docs/tools.md 5.2). Not a doc
     // comment: schemars would emit `oneOf` for it, which the contract check rejects as non-additive.
     MemberRequest,
+    // The asked member's operator drafted an answer that waits for them (ORY-212). Not a doc
+    // comment, as above.
+    MemberRequestHeld,
 }
 
 impl EmailTemplate {
@@ -350,6 +353,7 @@ impl EmailTemplate {
         match self {
             EmailTemplate::ApprovalRequested => "approval_requested",
             EmailTemplate::MemberRequest => "member_request",
+            EmailTemplate::MemberRequestHeld => "member_request_held",
         }
     }
 
@@ -357,6 +361,7 @@ impl EmailTemplate {
         match s {
             "approval_requested" => Some(EmailTemplate::ApprovalRequested),
             "member_request" => Some(EmailTemplate::MemberRequest),
+            "member_request_held" => Some(EmailTemplate::MemberRequestHeld),
             _ => None,
         }
     }
@@ -384,6 +389,29 @@ pub enum ScheduleState {
 pub enum AnswerVia {
     Direct,
     Operator,
+}
+
+/// Which way an answer went out (ORY-212): auto-sent because its draft used nothing private to
+/// the asked member, the held draft sent as is or edited, or the asked member's own words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerPath {
+    Auto,
+    Send,
+    Edit,
+    #[serde(rename = "self")]
+    Own,
+}
+
+impl AnswerPath {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AnswerPath::Auto => "auto",
+            AnswerPath::Send => "send",
+            AnswerPath::Edit => "edit",
+            AnswerPath::Own => "self",
+        }
+    }
 }
 
 /// Who an answer may be shown to: the asker alone, or the thread it was asked in.
@@ -576,10 +604,62 @@ pub enum Event {
         #[schemars(with = "Option<String>")]
         by: Option<MemberId>,
     },
+    /// A chat's owner shared it into `team` (ORY-208); the team's members read it from now on.
+    #[serde(rename = "conversation.shared.v1")]
+    ConversationShared {
+        conversation: Uuid,
+        #[schemars(with = "String")]
+        team: TeamId,
+        #[schemars(with = "String")]
+        by: MemberId,
+    },
+    /// A chat's owner or a team admin unshared it from `team` (ORY-208).
+    #[serde(rename = "conversation.unshared.v1")]
+    ConversationUnshared {
+        conversation: Uuid,
+        #[schemars(with = "String")]
+        team: TeamId,
+        #[schemars(with = "String")]
+        by: MemberId,
+    },
+    /// An org owner or admin (`by`) opened `owner`'s chat read-only under `access` (ORY-213).
+    #[serde(rename = "conversation.admin_accessed.v1")]
+    ConversationAdminAccessed {
+        conversation: Uuid,
+        access: Uuid,
+        #[schemars(with = "String")]
+        by: MemberId,
+        #[schemars(with = "String")]
+        owner: MemberId,
+    },
     #[serde(rename = "grant.created.v1")]
     GrantCreated { grant: Uuid },
     #[serde(rename = "grant.revoked.v1")]
     GrantRevoked { grant: Uuid },
+    /// A decider of `approval` asked for a standing grant to `agent` (ORY-210); it grants nothing.
+    #[serde(rename = "standing_suggestion.created.v1")]
+    StandingSuggestionCreated {
+        suggestion: Uuid,
+        approval: Uuid,
+        #[schemars(with = "String")]
+        agent: AgentId,
+        #[schemars(with = "String")]
+        by: MemberId,
+    },
+    /// An org admin confirmed it; `grant` was created in the same transaction.
+    #[serde(rename = "standing_suggestion.confirmed.v1")]
+    StandingSuggestionConfirmed {
+        suggestion: Uuid,
+        grant: Uuid,
+        #[schemars(with = "String")]
+        by: MemberId,
+    },
+    #[serde(rename = "standing_suggestion.declined.v1")]
+    StandingSuggestionDeclined {
+        suggestion: Uuid,
+        #[schemars(with = "String")]
+        by: MemberId,
+    },
     /// An admin enabled a Composio app (docs/tools.md 18.5).
     #[serde(rename = "tool_app.enabled.v1")]
     ToolAppEnabled {
@@ -810,6 +890,7 @@ pub enum Event {
         #[schemars(with = "String")]
         by: MemberId,
     },
+    /// `path` is absent on answers from before brokered answers (ORY-212).
     #[serde(rename = "member_request.answered.v1")]
     MemberRequestAnswered {
         request: Uuid,
@@ -817,6 +898,15 @@ pub enum Event {
         by: MemberId,
         via: AnswerVia,
         audience: Audience,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<AnswerPath>,
+    },
+    /// The operator's draft used something private to `by`, so it waits for them (ORY-212).
+    #[serde(rename = "member_request.held.v1")]
+    MemberRequestHeld {
+        request: Uuid,
+        #[schemars(with = "String")]
+        by: MemberId,
     },
     #[serde(rename = "member_request.declined.v1")]
     MemberRequestDeclined {
@@ -941,6 +1031,13 @@ pub enum Event {
         member: MemberId,
         actor: Actor,
     },
+    /// `team`'s daily digest (ORY-218) is ready for its members; its counts are on the row.
+    #[serde(rename = "team.digest_ready.v1")]
+    TeamDigestReady {
+        digest: Uuid,
+        #[schemars(with = "String")]
+        team: TeamId,
+    },
     /// One per gated tool call (ORY-142), published with the gate's decision. `member` is the
     /// speaker (none for a scheduled run, or when the gate could not read who the call was for);
     /// `approval` is the one asked for or spent.
@@ -1002,8 +1099,14 @@ impl Event {
             Event::MessageWithheld { .. } => "message.withheld.v1",
             Event::ConversationFinished { .. } => "conversation.finished.v1",
             Event::ConversationChanged { .. } => "conversation.changed.v1",
+            Event::ConversationShared { .. } => "conversation.shared.v1",
+            Event::ConversationUnshared { .. } => "conversation.unshared.v1",
+            Event::ConversationAdminAccessed { .. } => "conversation.admin_accessed.v1",
             Event::GrantCreated { .. } => "grant.created.v1",
             Event::GrantRevoked { .. } => "grant.revoked.v1",
+            Event::StandingSuggestionCreated { .. } => "standing_suggestion.created.v1",
+            Event::StandingSuggestionConfirmed { .. } => "standing_suggestion.confirmed.v1",
+            Event::StandingSuggestionDeclined { .. } => "standing_suggestion.declined.v1",
             Event::ToolAppEnabled { .. } => "tool_app.enabled.v1",
             Event::ToolAppUpdated { .. } => "tool_app.updated.v1",
             Event::ToolAppDisabled { .. } => "tool_app.disabled.v1",
@@ -1035,6 +1138,7 @@ impl Event {
             Event::MemberRequestCreated { .. } => "member_request.created.v1",
             Event::MemberRequestDelegated { .. } => "member_request.delegated.v1",
             Event::MemberRequestAnswered { .. } => "member_request.answered.v1",
+            Event::MemberRequestHeld { .. } => "member_request.held.v1",
             Event::MemberRequestDeclined { .. } => "member_request.declined.v1",
             Event::MemberRequestExpired { .. } => "member_request.expired.v1",
             Event::MemberRequestCancelled { .. } => "member_request.cancelled.v1",
@@ -1053,6 +1157,7 @@ impl Event {
             Event::TeamDeleted { .. } => "team.deleted.v1",
             Event::TeamMemberAdded { .. } => "team.member_added.v1",
             Event::TeamMemberRemoved { .. } => "team.member_removed.v1",
+            Event::TeamDigestReady { .. } => "team.digest_ready.v1",
             Event::ToolCalled { .. } => "tool.called.v1",
             Event::ToolFailed { .. } => "tool.failed.v1",
         }
@@ -1189,6 +1294,22 @@ pub(crate) fn samples() -> Vec<Event> {
             change: ConversationChange::Renamed,
             by: Some(m.clone()),
         },
+        Event::ConversationShared {
+            conversation: u,
+            team: TeamId::parse("eng").unwrap(),
+            by: m.clone(),
+        },
+        Event::ConversationUnshared {
+            conversation: u,
+            team: TeamId::parse("eng").unwrap(),
+            by: m.clone(),
+        },
+        Event::ConversationAdminAccessed {
+            conversation: u,
+            access: u,
+            by: m.clone(),
+            owner: MemberId::parse("m2").unwrap(),
+        },
         Event::ChannelInstalled {
             installation: u,
             kind: ChannelKind::Slack,
@@ -1228,6 +1349,21 @@ pub(crate) fn samples() -> Vec<Event> {
         },
         Event::GrantCreated { grant: u },
         Event::GrantRevoked { grant: u },
+        Event::StandingSuggestionCreated {
+            suggestion: u,
+            approval: u,
+            agent: AgentId::parse("a1").unwrap(),
+            by: m.clone(),
+        },
+        Event::StandingSuggestionConfirmed {
+            suggestion: u,
+            grant: u,
+            by: m.clone(),
+        },
+        Event::StandingSuggestionDeclined {
+            suggestion: u,
+            by: m.clone(),
+        },
         Event::ToolAppEnabled {
             app: App::parse("gmail").unwrap(),
             mode: Mode::Member,
@@ -1369,6 +1505,11 @@ pub(crate) fn samples() -> Vec<Event> {
             by: m.clone(),
             via: AnswerVia::Operator,
             audience: Audience::Thread,
+            path: Some(AnswerPath::Auto),
+        },
+        Event::MemberRequestHeld {
+            request: u,
+            by: m.clone(),
         },
         Event::MemberRequestDeclined {
             request: u,
@@ -1449,6 +1590,10 @@ pub(crate) fn samples() -> Vec<Event> {
             member: m.clone(),
             actor: Actor::Member(m.clone()),
         },
+        Event::TeamDigestReady {
+            digest: u,
+            team: TeamId::parse("eng").unwrap(),
+        },
         Event::ToolCalled {
             tool: ToolId::parse("composio.gmail.fetch_emails").unwrap(),
             effect: Effect::External,
@@ -1478,7 +1623,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 68, "add every new variant to samples()");
+        assert_eq!(all.len(), 76, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1579,6 +1724,15 @@ mod tests {
             "refusal",
             // conversation.changed (ORY-177): what changed, as an enum; never the title.
             "change",
+            // Brokered answers (ORY-212): which way an answer went, as an enum; never its text.
+            "path",
+            // conversation.admin_accessed (ORY-213): the access and the chat's owner; never the reason.
+            "access",
+            "owner",
+            // Standing-grant suggestions (ORY-210): the suggestion's id.
+            "suggestion",
+            // team.digest_ready (ORY-218): the digest's id; its counts stay on the row.
+            "digest",
         ];
         fn walk(v: &Value) {
             match v {

@@ -92,7 +92,7 @@ Delete: destructive); `idempotent` is set only where the tool keys its side effe
 | `directory.resolve` | the person, agent or team a name means to the speaker, teams first (ORY-110) | core directory | Read; Write with `choose` (learns the speaker's pick) | `Builtin(tools.ask_member, Always)` | run | no | name, role and team only; never emails; a medium-confidence pick makes an action on that person confirm the recipient first |
 | `directory.expand` | a person's teams and agents, an agent's owner, parent, sub-agents and shares, a team's members and bots | core directory | Read | `Builtin(tools.ask_member, Never)` | run | no | same projection; disabled agents and removed members never appear |
 | `ask_member` | ask another member something | core pending item; their consent | Write | `Builtin(tools.ask_member, Always)` | run (the asked member's consent is the gate) | **yes**: pending | spam (rate limit, repeat refusal), loops (hop limit), injection (screen) |
-| `member_request.answer` | the asked member's operator drafts the answer | core | External | `Builtin(tools.ask_member, Never)` | ask (always: the asked member approves the exact text) | no | leaking the asked member's data (they approve it) |
+| `member_request.answer` | the asked member's operator drafts the answer | core | Write | `Builtin(tools.ask_member, Always)` | run (the call sends it only if the draft used nothing private; otherwise holds it for the asked member, ORY-212) | no | leaking the asked member's data (held unless every source is public or org-shared) |
 | `pending.list`, `pending.get` | see this speaker's pending items and answers | core | Read | `Builtin(tools.ask_member, Never)` | run | no | answer shown only where its audience allows; in a shared space, `pending.list` shows only that space's items |
 | `pending.cancel` | cancel one's own pending item | core | Write, idempotent | `Builtin(tools.ask_member, Always)` | run | no | none |
 | `schedule.create` | create a recurring or one-time run | core + EventBridge Scheduler | Write | `Builtin(tools.schedules, Setting(schedules.creation))` | **ask** (default) | no (fires later) | standing work that outlives the turn |
@@ -655,13 +655,21 @@ items: `ask_member` and `web.session.handoff` from an agent principal are refuse
    publishes `member_request.delegated.v1`, and opens a web conversation for Ana with her personal
    operator (`Conversations::open_internal`, `origin_request` = the request) whose first message is
    a core note: who asks, the guarded question, marked as information, and "draft an answer with
-   `member_request.answer`; Ana approves it before it is sent". Her operator works under Ana's
-   grants and credentials (design §8.1). `member_request.answer` is External, so it always asks Ana
-   with the exact text; it is accepted only in that conversation, by Ana.
-4. **Answer.** Either path guards the answer (screen and output guard; a block refuses it and Ana
-   sees why), stores it, sets `answered` with `answered_via` (`direct` or `operator`) and `audience`
-   (`asker` by default, or `thread`), and publishes `member_request.answered.v1`, in one
-   transaction.
+   `member_request.answer`". Her operator works under Ana's grants and credentials (design §8.1).
+   `member_request.answer` is accepted only in that conversation, by Ana. **Brokered answers
+   (ORY-212):** the gate records every call it runs in that conversation (tool and effect, in
+   `member_request_sources`, in the run's transaction). If each is a public web read or an
+   org-wide directory read (`pending::sources::classify`), the answer goes to Bo at once
+   (`answer_path = auto`) and Ana sees it under FYI; anything else (her connected accounts, memory,
+   browser, pending items, or a tool the core does not know) holds the draft
+   (`member_request.held.v1`), and Ana sees the question, the draft and its sources in Needs you
+   (`GET /v1/requests/{id}`, hers alone). She sends it (`action: send`), edits it (`edit`), writes
+   her own (`self`, the default) or declines (`decline`) through `POST /v1/requests/{id}/answer`.
+4. **Answer.** Every path guards new text (screen and output guard; a block refuses it and Ana
+   sees why), stores it, sets `answered` with `answered_via` (`direct` or `operator`),
+   `answer_path` and `audience` (`asker` by default, or `thread`; a sent or edited draft keeps the
+   draft's unless Ana chooses), writes an audit row of the path, and publishes
+   `member_request.answered.v1`, in one transaction.
 5. **Wake.** `agent-resume` wakes Bo's conversation (5.4). Bo's operator can also read the answer
    with `pending.get`.
 
@@ -765,6 +773,9 @@ Where the build differs from, or settles, the sections above:
   calls `Email::member_request`, which claims in `email_sends` like approval email. New
   `EmailTemplate` value `member_request` and template `member-request` (who asked, through which
   agent, the organization, the link; never the question).
+- **A held draft** (`member_request.held.v1`, ORY-217) edits the cards to "waiting for you" and
+  sends `member-request-held` (`EmailTemplate` `member_request_held`): the same fields, never the
+  draft, what it used or the question, and only while the draft still waits.
 - **Delegating** opens the drafting conversation in the delegation's transaction, with
   `member_request.delegated.v1`, and answers `201 { conversation }` without calling eve.
   `member-request-notify` starts it (`opened`, then `start_internal`) before editing the cards, and
@@ -1231,8 +1242,10 @@ Pending items and `ask_member` (T3):
 - question and answer each pass the screen and the output guard; a block stores nothing;
 - only the target answers, delegates or declines; only the requester cancels; the first terminal
   transition wins and a late one is 409;
-- `member_request.answer` always asks and is refused outside its delegated conversation or by
-  anyone but the target;
+- `member_request.answer` is refused outside its delegated conversation or by anyone but the
+  target; it goes at once only when every source is public or org-shared, and is held otherwise
+  (ORY-212: an owner's Gmail even when the asker has Gmail, an unknown tool), and the asker never
+  sees a draft or its sources;
 - an `asker` answer never reaches a shared space: the wake there carries no answer text;
   `pending.get` follows the same rule;
 - each terminal event wakes once (handler run twice), only the requesting conversation, and nothing

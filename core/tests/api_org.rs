@@ -298,6 +298,7 @@ async fn activity_links_the_conversation_its_viewer_can_open() {
         },
         None,
         Some(run),
+        None,
     )
     .await
     .unwrap();
@@ -336,6 +337,373 @@ async fn activity_links_the_conversation_its_viewer_can_open() {
     assert_eq!(
         convs(&v),
         [json!(null), json!(null), bobs.clone(), bobs],
+        "{v}"
+    );
+}
+
+/// A call `agent` ran for `by` in `conversation`, audited as the gate records one.
+async fn audit_in_chat(s: &Store, t: &TenantId, agent: &str, by: &str, conversation: Uuid) {
+    let mut tx = s.begin(t).await.unwrap();
+    store::audit_as(
+        &mut tx,
+        &AuditEntry {
+            agent: AgentId::parse(agent).unwrap(),
+            member: member(by),
+            tool: ToolId::parse("docs.read").unwrap(),
+            args_hash: [0; 32],
+            decision: "run".into(),
+            reason: None,
+            approval_id: None,
+            approved_by: None,
+        },
+        None,
+        None,
+        Some(conversation),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore]
+async fn team_activity_shows_its_bots_and_its_shared_chats() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    add_member(&s, &t, "dee", "Dee Ox", false).await;
+    team_agent(&s, &t, "ops-bot", "ops", &["dee"]).await;
+    let app = app(s.clone());
+    let (shared, private) = (
+        conversation(&t, "bob", "bob-bot").await,
+        conversation(&t, "bob", "bob-bot").await,
+    );
+    admin_exec(
+        "insert into conversation_shares (tenant_id, conversation, team, shared_by) \
+         values ($1, $2::uuid, 'eng', 'bob')",
+        &[t.as_str(), &shared.to_string()],
+    )
+    .await;
+    audit(&s, &t, "eng-bot", "cy", "refuse", None).await;
+    audit(&s, &t, "ops-bot", "dee", "run", None).await;
+    // Bob's own agent: outside any chat, in a chat he kept, then in the chat he shared into eng.
+    audit(&s, &t, "bob-bot", "bob", "run", None).await;
+    audit_in_chat(&s, &t, "bob-bot", "bob", private).await;
+    audit_in_chat(&s, &t, "bob-bot", "bob", shared).await;
+    let get = |who: &'static str, team: &'static str, cursor: Option<String>| {
+        let q = cursor.map_or(String::new(), |c| format!("&cursor={c}"));
+        let path = format!("/v1/activity?team={team}{q}");
+        let (app, t) = (&app, &t);
+        async move { call(app, "GET", &path, Some((t, who)), None).await }
+    };
+    let link = |v: &Value| -> Vec<Value> {
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["conversation"].clone())
+            .collect()
+    };
+
+    // Cy (on the team): the team's bot and the shared chat's call, never Bob's other calls or
+    // another team's bot; the shared chat is hers to open.
+    let (st, v) = get("cy", "eng", None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(agents_of(&v), ["bob-bot", "eng-bot"], "{v}");
+    assert_eq!(link(&v), [json!(shared.to_string()), json!(null)]);
+    assert_eq!(v["items"][1]["reason"], json!("no_grant"));
+    assert_eq!(v["next"], json!(null));
+    // Paged like `/v1/activity`.
+    let first = v["items"][0]["id"].as_str().unwrap().to_owned();
+    let (_, v) = get("cy", "eng", Some(first)).await;
+    assert_eq!(agents_of(&v), ["eng-bot"]);
+    // Ann (an org admin, not on the team) sees the same rows, but no link into Bob's chat.
+    let (st, v) = get("ann", "eng", None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(agents_of(&v), ["bob-bot", "eng-bot"]);
+    assert_eq!(link(&v), [json!(null), json!(null)]);
+    // Dee isn't on eng; Cy isn't on ops; nobody's team is not found.
+    for (who, team) in [
+        ("dee", "eng"),
+        ("cy", "ops"),
+        ("cy", "nope"),
+        ("cy", "a%20b"),
+    ] {
+        let (st, _) = get(who, team, None).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{who} {team}");
+    }
+    // Another tenant's eng is its own: none of this tenant's rows.
+    let other = tenant();
+    add_member(&s, &other, "bob", "Bob Other", false).await;
+    team_agent(&s, &other, "eng-bot", "eng", &["bob"]).await;
+    let (st, v) = call(
+        &app,
+        "GET",
+        "/v1/activity?team=eng",
+        Some((&other, "bob")),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(agents_of(&v), Vec::<String>::new());
+    // Unshared, the chat's calls drop out at once.
+    exec(
+        &s,
+        &t,
+        "delete from conversation_shares where tenant_id = $1 and team = 'eng'",
+        &[],
+    )
+    .await;
+    let (_, v) = get("cy", "eng", None).await;
+    assert_eq!(agents_of(&v), ["eng-bot"]);
+    // Leaving the team ends it at once.
+    exec(
+        &s,
+        &t,
+        "delete from team_members where tenant_id = $1 and member_id = 'cy'",
+        &[],
+    )
+    .await;
+    let (st, _) = get("cy", "eng", None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = call(&app, "GET", "/v1/activity?team=eng", None, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+#[ignore]
+async fn team_activity_finds_its_rows_by_index() {
+    app_store().await;
+    let pool = common::admin_pool().await;
+    // A team's chats, and its bots (ORY-222). Built concurrently (a no-transaction migration), so
+    // check each finished valid.
+    for (name, cols) in [
+        ("audit_conversation", "(tenant_id, conversation)"),
+        ("audit_agent", "(tenant_id, agent)"),
+    ] {
+        let (def, valid): (String, bool) = sqlx::query_as(
+            "select pg_get_indexdef(i.indexrelid), i.indisvalid from pg_index i \
+             join pg_class c on c.oid = i.indexrelid where c.relname = $1",
+        )
+        .bind(name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(valid, "{name}");
+        assert_eq!(
+            def.split_once(" USING ").unwrap().1,
+            format!("btree {cols}")
+        );
+    }
+}
+
+/// Runs migration 0061 again, as on RDS: as a role the tenant policy binds, not a superuser, and
+/// one that may change only `audit.conversation`.
+async fn backfill() {
+    use sqlx::Connection;
+    let url = std::env::var("DATABASE_URL").unwrap();
+    let mut c = sqlx::PgConnection::connect(&url).await.unwrap();
+    sqlx::raw_sql(
+        "begin; select pg_advisory_xact_lock(4242); \
+         do $$ begin if not exists (select from pg_roles where rolname = 'mandate_migrate_test') \
+         then create role mandate_migrate_test; end if; end $$; \
+         grant select, update (conversation) on audit to mandate_migrate_test; \
+         grant select on approvals, schedule_runs, tenants to mandate_migrate_test; commit;",
+    )
+    .execute(&mut c)
+    .await
+    .unwrap();
+    sqlx::raw_sql("set role mandate_migrate_test")
+        .execute(&mut c)
+        .await
+        .unwrap();
+    // Alone, as sqlx runs a no-transaction migration, so it may commit between batches.
+    sqlx::raw_sql(include_str!(
+        "../migrations/0061_audit_conversation_backfill.sql"
+    ))
+    .execute(&mut c)
+    .await
+    .unwrap();
+}
+
+/// An ask in `conversation` (or in none), approved by `by`: its approval names the conversation.
+async fn approval_in(s: &Store, t: &TenantId, by: &str, conversation: Option<Uuid>) -> Uuid {
+    let mut tx = s.begin(t).await.unwrap();
+    let (agent, who, tool) = (
+        AgentId::parse("bob-bot").unwrap(),
+        member(by),
+        ToolId::parse("web.submit_form").unwrap(),
+    );
+    let args = json!({ "n": Uuid::new_v4().to_string() });
+    let ask = store::ApprovalCall {
+        agent: &agent,
+        member: &who,
+        tool: &tool,
+        args: &args,
+        conversation,
+    };
+    let id = store::request_approval(&mut tx, &ask, time::OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    id
+}
+
+#[tokio::test]
+#[ignore]
+async fn team_activity_finds_older_rows_once_filled_from_their_approval_or_run() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    // The backfill visits the tenants listed here, as every real tenant is.
+    admin_exec(
+        "insert into tenants (id, workos_org_id) values ($1, $1)",
+        &[t.as_str()],
+    )
+    .await;
+    let app = app(s.clone());
+    let shared = conversation(&t, "bob", "bob-bot").await;
+    admin_exec(
+        "insert into conversation_shares (tenant_id, conversation, team, shared_by) \
+         values ($1, $2::uuid, 'eng', 'bob')",
+        &[t.as_str(), &shared.to_string()],
+    )
+    .await;
+    // Rows from before `audit.conversation`: the approval they spent names the shared chat.
+    let approval = approval_in(&s, &t, "bob", Some(shared)).await;
+    audit(&s, &t, "bob-bot", "bob", "run", Some((approval, "bob"))).await;
+    // One whose approval names a chat shared into another team (ops) is that team's, not eng's.
+    team_agent(&s, &t, "ops-bot", "ops", &["bob"]).await;
+    let elsewhere = conversation(&t, "bob", "bob-bot").await;
+    admin_exec(
+        "insert into conversation_shares (tenant_id, conversation, team, shared_by) \
+         values ($1, $2::uuid, 'ops', 'bob')",
+        &[t.as_str(), &elsewhere.to_string()],
+    )
+    .await;
+    let theirs = approval_in(&s, &t, "bob", Some(elsewhere)).await;
+    audit(&s, &t, "bob-bot", "bob", "run", Some((theirs, "bob"))).await;
+    // An approval from before conversations holds an opaque reference, not a chat id.
+    let opaque = approval_in(&s, &t, "bob", None).await;
+    admin_exec(
+        "update approvals set conversation = 'thread-1' where tenant_id = $1 and id = $2::uuid",
+        &[t.as_str(), &opaque.to_string()],
+    )
+    .await;
+    audit(&s, &t, "bob-bot", "bob", "run", Some((opaque, "bob"))).await;
+    // A scheduled run's call: its run names the shared chat.
+    let (schedule, run) = (Uuid::new_v4(), Uuid::new_v4());
+    admin_exec(
+        "insert into schedules (tenant_id, id, agent, created_by, title, prompt, cron, timezone, \
+         target, run_mode, state) values ($1, $2::uuid, 'bob-bot', 'bob', 't', 'p', '0 9 * * *', \
+         'UTC', 'web', 'read_only', 'active')",
+        &[t.as_str(), &schedule.to_string()],
+    )
+    .await;
+    admin_exec(
+        "insert into schedule_runs (tenant_id, id, schedule, scheduled_for, outcome, conversation) \
+         values ($1, $2::uuid, $3::uuid, now(), 'started', $4::uuid)",
+        &[
+            t.as_str(),
+            &run.to_string(),
+            &schedule.to_string(),
+            &shared.to_string(),
+        ],
+    )
+    .await;
+    let mut tx = s.begin(&t).await.unwrap();
+    store::audit_as(
+        &mut tx,
+        &AuditEntry {
+            agent: AgentId::parse("bob-bot").unwrap(),
+            member: member("bob"),
+            tool: ToolId::parse("docs.read").unwrap(),
+            args_hash: [0; 32],
+            decision: "run".into(),
+            reason: None,
+            approval_id: None,
+            approved_by: None,
+        },
+        None,
+        Some(run),
+        None,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    // Bob's call outside any chat stays his.
+    audit(&s, &t, "bob-bot", "bob", "run", None).await;
+    // An approval's decision row is no call: it keeps no chat.
+    audit(&s, &t, "bob-bot", "bob", "approve", Some((approval, "bob"))).await;
+
+    // Each row gets the chat its approval or run names, the opaque reference none; a rerun (a
+    // migrate retried after a failure) changes nothing.
+    let filled = || async {
+        let mut tx = s.begin(&t).await.unwrap();
+        let rows: Vec<(String, Option<Uuid>)> =
+            sqlx::query_as("select decision, conversation from audit order by id")
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap();
+        rows
+    };
+    let row = |d: &str, c: Option<Uuid>| (d.to_owned(), c);
+    let want = [
+        row("run", Some(shared)),
+        row("run", Some(elsewhere)),
+        row("run", None),
+        row("run", Some(shared)),
+        row("run", None),
+        row("approve", None),
+    ];
+    assert!(filled().await.iter().all(|(_, c)| c.is_none()));
+    backfill().await;
+    assert_eq!(filled().await, want);
+    backfill().await;
+    assert_eq!(filled().await, want);
+    let (shared, elsewhere) = (json!(shared.to_string()), json!(elsewhere.to_string()));
+    let rows = |v: &Value| -> Vec<(Value, Value)> {
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| (i["started_by"].clone(), i["conversation"].clone()))
+            .collect()
+    };
+
+    // Cy (on eng) sees the run's call and the approved call, each linking the shared chat; the
+    // opaque approval's call matches no chat, and the one for ops's chat stays hidden.
+    let (st, v) = call(&app, "GET", "/v1/activity?team=eng", Some((&t, "cy")), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        rows(&v),
+        [
+            (json!("schedule"), shared.clone()),
+            (json!(null), shared.clone())
+        ],
+        "{v}"
+    );
+    // That call is ops's: its approval's chat finds it there.
+    let (st, v) = call(
+        &app,
+        "GET",
+        "/v1/activity?team=ops",
+        Some((&t, "bob")),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(rows(&v), [(json!(null), elsewhere.clone())], "{v}");
+    // Bob's own feed reads the opaque approval's call as made in no conversation.
+    let (st, v) = call(&app, "GET", "/v1/activity", Some((&t, "bob")), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        rows(&v),
+        [
+            (json!(null), json!(null)),
+            (json!("schedule"), shared.clone()),
+            (json!(null), json!(null)),
+            (json!(null), elsewhere),
+            (json!(null), shared)
+        ],
         "{v}"
     );
 }

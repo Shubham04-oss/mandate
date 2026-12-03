@@ -6,11 +6,13 @@ use crate::api::agents::{AGENT_COLS, AGENT_JOINS, display_name};
 use crate::api::approvals::{MAY_DECIDE, PENDING, State as ApprovalState, state_of};
 use crate::api::org::{PAGE, bounded, is_admin, person, ts};
 use crate::api::session::Session;
+use crate::api::standing;
 use crate::api::{ApiError, ApiState};
 use crate::ids::{MemberId, TeamId};
 use crate::pending::State as PendingState;
 use crate::pending::requests;
 use crate::store::{StoreError, Tx};
+use crate::team_digest;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::routing::get;
@@ -26,6 +28,8 @@ use uuid::Uuid;
 const GRANT_WARNING: Duration = Duration::days(3);
 /// How long a settled item stays under `done`.
 const DONE_FOR: Duration = Duration::days(7);
+/// A team digest is news for a day, until the next one.
+const DIGEST_NEWS_FOR: Duration = Duration::days(1);
 /// The most rows read from each source; counts and pages are over what was read.
 // ponytail: a member with more than this many items of one type in a week sees the newest only.
 const PER_SOURCE: i64 = 200;
@@ -67,12 +71,16 @@ pub(crate) enum Kind {
     RunBlocked,
     RunFailed,
     GrantEnding,
-    /// Step D (ORY-185): reserved, nothing produces it yet.
+    /// "Always allow" asked for a standing grant (ORY-210).
     StandingSuggestion,
+    /// An org admin opened one of the caller's chats as admin (ORY-213).
+    AdminAccess,
+    /// What one of the caller's teams' bots did yesterday (ORY-218).
+    TeamDigest,
 }
 
 impl Kind {
-    const ALL: [Kind; 7] = [
+    const ALL: [Kind; 9] = [
         Kind::Approval,
         Kind::Question,
         Kind::Handoff,
@@ -80,6 +88,8 @@ impl Kind {
         Kind::RunFailed,
         Kind::GrantEnding,
         Kind::StandingSuggestion,
+        Kind::AdminAccess,
+        Kind::TeamDigest,
     ];
 
     fn as_str(self) -> &'static str {
@@ -91,6 +101,8 @@ impl Kind {
             Kind::RunFailed => "run_failed",
             Kind::GrantEnding => "grant_ending",
             Kind::StandingSuggestion => "standing_suggestion",
+            Kind::AdminAccess => "admin_access",
+            Kind::TeamDigest => "team_digest",
         }
     }
 
@@ -122,6 +134,12 @@ struct Item {
     grant: Option<Uuid>,
     link: Option<String>,
     resolution: Option<Resolution>,
+    /// The member who did it, when that is the news (an admin's access).
+    by: Option<String>,
+    /// A standing suggestion's exact grant and evidence.
+    suggestion: Option<Value>,
+    /// A team digest's day and counts.
+    digest: Option<Value>,
 }
 
 impl Item {
@@ -217,13 +235,29 @@ async fn approvals(
             grant: None,
             link: Some(format!("/approvals/{id}")),
             resolution,
+            by: None,
+            suggestion: None,
+            digest: None,
         });
     }
     Ok(out)
 }
 
-/// The `/v1/requests` boxes: asked of the caller (waiting needs them; their agent drafting is
-/// FYI) and asked by the caller's agent (FYI while open). Settled ones are done.
+/// How a question asked of or by the caller shows (ORY-212): waiting, or a draft held for them,
+/// needs them; their agent drafting, their agent's own open ask, or an answer their agent sent on
+/// its own is FYI; anything else settled is done.
+fn question_tab(state: PendingState, asked_me: bool, held: bool, auto: bool) -> Tab {
+    match (state, asked_me) {
+        (PendingState::Waiting, true) => Tab::NeedsYou,
+        (PendingState::Working, true) if held => Tab::NeedsYou,
+        (s, _) if s.is_open() => Tab::Fyi,
+        (PendingState::Answered, true) if auto => Tab::Fyi,
+        _ => Tab::Done,
+    }
+}
+
+/// The `/v1/requests` boxes: asked of the caller and asked by the caller's agent. The question,
+/// draft and sources are on `/v1/requests/{id}`, never in a summary.
 async fn questions(
     tx: &mut Tx,
     me: &MemberId,
@@ -233,27 +267,30 @@ async fn questions(
     for asked_me in [true, false] {
         for r in requests::list(tx, me, asked_me).await? {
             let state = r.state_at(now);
-            let tab = match (state, asked_me) {
-                (PendingState::Waiting, true) => Tab::NeedsYou,
-                (s, _) if s.is_open() => Tab::Fyi,
-                _ => Tab::Done,
-            };
-            // A request settles within its day, so its asking time bounds how long it is done.
-            if tab == Tab::Done && r.created_at <= now - DONE_FOR {
+            let held = r.draft.is_some();
+            let auto = r.answer_path.as_deref() == Some("auto");
+            let tab = question_tab(state, asked_me, held, auto);
+            // A request settles within its day, so its asking time bounds how long it is done,
+            // and how long an answer sent on its own stays FYI.
+            if !state.is_open() && r.created_at <= now - DONE_FOR {
                 continue;
             }
             let summary = match (tab, asked_me) {
+                (Tab::NeedsYou, _) if held => "Your agent drafted an answer for you to review",
                 (Tab::NeedsYou, _) => "A teammate asked you a question",
+                (Tab::Fyi, true) if auto => "Your agent answered a teammate's question",
                 (Tab::Fyi, true) => "Your agent is drafting an answer",
                 (Tab::Fyi, false) => "Your agent asked a teammate a question",
                 (_, true) => "A question to you",
                 (_, false) => "A question your agent asked",
             };
             let link = match r.delegated_conversation {
-                Some(c) if state == PendingState::Working && asked_me => format!("/agent/{c}"),
+                Some(c) if state == PendingState::Working && asked_me && !held => {
+                    format!("/agent/{c}")
+                }
                 _ => format!("/requests/{}", r.id),
             };
-            let resolution = (tab == Tab::Done).then(|| Resolution {
+            let resolution = (!state.is_open()).then(|| Resolution {
                 how: state.as_str(),
                 by: r.answered_by.clone(),
                 at: None,
@@ -271,6 +308,9 @@ async fn questions(
                 grant: None,
                 link: Some(link),
                 resolution,
+                by: None,
+                suggestion: None,
+                digest: None,
             });
         }
     }
@@ -339,6 +379,9 @@ async fn handoffs(
             } else {
                 settled(state.as_str(), None, settled_at.or(Some(expires_at)))
             },
+            by: None,
+            suggestion: None,
+            digest: None,
         });
     }
     Ok(out)
@@ -406,6 +449,9 @@ async fn failed_runs(
                             .map_or_else(|| "/activity".to_owned(), |c| format!("/agent/{c}")),
                     ),
                     resolution,
+                    by: None,
+                    suggestion: None,
+                    digest: None,
                 }
             },
         )
@@ -463,9 +509,180 @@ async fn grants_ending(
                 } else {
                     None
                 },
+                by: None,
+                suggestion: None,
+                digest: None,
             }
         })
         .collect())
+}
+
+/// Each time an org admin opened one of the caller's chats as admin (ORY-213): FYI, naming the
+/// admin, the chat and when, while the access lasts; done once it has ended.
+async fn admin_accesses(
+    tx: &mut Tx,
+    me: &MemberId,
+    now: OffsetDateTime,
+) -> Result<Vec<Item>, StoreError> {
+    type AccessRow = (Uuid, Uuid, String, String, OffsetDateTime, OffsetDateTime);
+    let rows: Vec<AccessRow> = sqlx::query_as(
+        "select x.id, x.conversation, x.admin, c.agent, x.created_at, x.expires_at \
+         from conversation_admin_access x join conversations c \
+           on c.tenant_id = x.tenant_id and c.id = x.conversation \
+         where x.tenant_id = current_setting('mandate.tenant', true) and c.member = $1 \
+         and x.expires_at > $2 - $3::interval \
+         order by x.created_at desc, x.id desc limit $4",
+    )
+    .bind(me.as_str())
+    .bind(now)
+    .bind(pg_interval(DONE_FOR))
+    .bind(PER_SOURCE)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, conversation, admin, agent, created_at, expires_at)| {
+            let ended = expires_at <= now;
+            Item {
+                kind: Kind::AdminAccess,
+                source: id.to_string(),
+                tab: if ended { Tab::Done } else { Tab::Fyi },
+                created_at,
+                expires_at: Some(expires_at),
+                agent: Some(agent),
+                team: None,
+                summary: "An admin opened your chat to read it".to_owned(),
+                tool: None,
+                grant: None,
+                link: Some(format!("/agent/{conversation}")),
+                resolution: if ended {
+                    settled("expired", None, Some(expires_at))
+                } else {
+                    None
+                },
+                by: Some(admin),
+                suggestion: None,
+                digest: None,
+            }
+        })
+        .collect())
+}
+
+/// The daily digests of the teams the caller is on now (ORY-218), whatever their org role: FYI for
+/// a day, then done.
+async fn team_digests(
+    tx: &mut Tx,
+    me: &MemberId,
+    now: OffsetDateTime,
+) -> Result<Vec<Item>, StoreError> {
+    let since = now - DIGEST_NEWS_FOR - DONE_FOR;
+    let digests = team_digest::of_member(tx, me, since, PER_SOURCE).await?;
+    Ok(digests
+        .into_iter()
+        .map(|d| {
+            let expires_at = d.created_at + DIGEST_NEWS_FOR;
+            let ended = expires_at <= now;
+            Item {
+                kind: Kind::TeamDigest,
+                source: d.id.to_string(),
+                tab: if ended { Tab::Done } else { Tab::Fyi },
+                created_at: d.created_at,
+                expires_at: Some(expires_at),
+                agent: None,
+                summary: d.counts.summary(d.day),
+                tool: None,
+                grant: None,
+                link: Some(format!("/teams/{}", d.team)),
+                team: Some(d.team),
+                resolution: if ended {
+                    settled("expired", None, Some(expires_at))
+                } else {
+                    None
+                },
+                by: None,
+                suggestion: None,
+                digest: Some(d.counts.json(d.day)),
+            }
+        })
+        .collect())
+}
+
+/// Standing-grant suggestions: org admins, who confirm grants, decide open ones; the suggester
+/// waits on theirs, then sees how it went. Both under FYI, so the outcome reaches the suggester.
+// ponytail: a suggestion whose agent was since removed stays open until an admin declines it.
+async fn standing_suggestions(
+    tx: &mut Tx,
+    me: &MemberId,
+    admin: bool,
+    now: OffsetDateTime,
+) -> Result<Vec<Item>, StoreError> {
+    // Open first, so the limit keeps what still needs deciding over what was settled.
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "select {} from standing_suggestions x \
+         where x.tenant_id = current_setting('mandate.tenant', true) \
+         and ($1 or x.suggested_by = $2) and (x.state = 'open' or x.decided_at > $3 - $4::interval) \
+         order by x.state = 'open' desc, x.suggested_at desc, x.id desc limit $5",
+        standing::COLS
+    )))
+    .bind(admin)
+    .bind(me.as_str())
+    .bind(now)
+    .bind(pg_interval(DONE_FOR))
+    .bind(PER_SOURCE)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let id: Uuid = r.try_get("id")?;
+        let tool: String = r.try_get("tool")?;
+        let state: String = r.try_get("state")?;
+        let kind: String = r.try_get("principal_kind")?;
+        let principal: String = r.try_get("principal_id")?;
+        let mine = r.try_get::<String, _>("suggested_by")? == me.as_str();
+        let open = state == "open";
+        let tab = match (open, admin, mine) {
+            (true, true, _) => Tab::NeedsYou,
+            (_, _, true) => Tab::Fyi,
+            _ => Tab::Done,
+        };
+        let summary = if open && tab == Tab::NeedsYou {
+            let (n, m): (i32, i32) = (r.try_get("approved")?, r.try_get("asked")?);
+            let days: i32 = r.try_get("window_days")?;
+            format!("Always allow {tool}? Approved {n} of {m} times in {days} days")
+        } else if open {
+            format!("Waiting for an admin: always allow {tool}")
+        } else {
+            format!("Always allow {tool} {state}")
+        };
+        let resolution = if open {
+            None
+        } else {
+            let how = if state == "confirmed" {
+                "confirmed"
+            } else {
+                "declined"
+            };
+            settled(how, r.try_get("decided_by")?, r.try_get("decided_at")?)
+        };
+        out.push(Item {
+            kind: Kind::StandingSuggestion,
+            source: id.to_string(),
+            tab,
+            created_at: r.try_get("suggested_at")?,
+            expires_at: None,
+            agent: Some(r.try_get("agent")?),
+            team: (kind == "team").then_some(principal),
+            summary,
+            tool: Some(tool),
+            grant: r.try_get("granted")?,
+            link: Some("/?settings=tools".to_owned()),
+            resolution,
+            by: None,
+            suggestion: Some(standing::detail(r)?),
+            digest: None,
+        });
+    }
+    Ok(out)
 }
 
 /// A duration as a Postgres interval literal, for `$n::interval`.
@@ -487,6 +704,9 @@ async fn gather(
     items.extend(handoffs(tx, me, now).await?);
     items.extend(failed_runs(tx, me, now).await?);
     items.extend(grants_ending(tx, admin, now).await?);
+    items.extend(standing_suggestions(tx, me, admin, now).await?);
+    items.extend(admin_accesses(tx, me, now).await?);
+    items.extend(team_digests(tx, me, now).await?);
     sort(&mut items);
     Ok(items)
 }
@@ -596,7 +816,7 @@ fn view(
         .and_then(|a| agents.get(a))
         .and_then(|a| a.owner.as_ref())
         .map(|o| json!({ "id": o["id"], "name": o["name"] }));
-    json!({
+    let mut v = json!({
         "id": i.id(),
         "type": i.kind.as_str(),
         "tab": i.tab.as_str(),
@@ -614,7 +834,18 @@ fn view(
             "by": r.by.as_deref().map(|m| named(m, members)),
             "at": r.at.map(ts),
         })),
-    })
+    });
+    // Only on its own type, so every other item keeps its shape.
+    if let Some(x) = &i.suggestion {
+        v["suggestion"] = x.clone();
+    }
+    if let Some(b) = &i.by {
+        v["by"] = named(b, members);
+    }
+    if let Some(x) = &i.digest {
+        v["digest"] = x.clone();
+    }
+    v
 }
 
 #[derive(Deserialize)]
@@ -715,7 +946,10 @@ async fn list(
     .await?;
     let by = shown
         .iter()
-        .filter_map(|i| i.resolution.as_ref().and_then(|r| r.by.clone()))
+        .flat_map(|i| {
+            let settled_by = i.resolution.as_ref().and_then(|r| r.by.clone());
+            settled_by.into_iter().chain(i.by.clone())
+        })
         .collect();
     let members = names(&mut tx, "members", by).await?;
     tx.commit().await.map_err(StoreError::from)?;
@@ -794,6 +1028,9 @@ mod tests {
             grant: None,
             link: None,
             resolution: None,
+            by: None,
+            suggestion: None,
+            digest: None,
         }
     }
 
@@ -821,6 +1058,31 @@ mod tests {
         ] {
             assert_eq!(approval_tab(s, true), Tab::Done);
             assert_eq!(approval_tab(s, false), Tab::Done);
+        }
+    }
+
+    #[test]
+    fn a_held_draft_needs_its_owner_and_an_answer_sent_on_its_own_is_fyi() {
+        use PendingState::*;
+        // (state, asked me, held, auto) -> tab
+        let rows = [
+            (Waiting, true, false, false, Tab::NeedsYou),
+            (Working, true, false, false, Tab::Fyi),
+            (Working, true, true, false, Tab::NeedsYou),
+            (Answered, true, false, true, Tab::Fyi),
+            (Answered, true, false, false, Tab::Done),
+            (Declined, true, true, false, Tab::Done),
+            (Expired, true, true, false, Tab::Done),
+            // The asker's side never changes with how it was answered.
+            (Working, false, true, false, Tab::Fyi),
+            (Answered, false, false, true, Tab::Done),
+        ];
+        for (state, asked_me, held, auto, want) in rows {
+            assert_eq!(
+                question_tab(state, asked_me, held, auto),
+                want,
+                "{state:?} {asked_me} {held} {auto}"
+            );
         }
     }
 
@@ -872,6 +1134,8 @@ mod tests {
         assert_eq!(c["needs_you_by_type"]["approval"], 1);
         assert_eq!(c["needs_you_by_type"]["question"], 1);
         assert_eq!(c["needs_you_by_type"]["standing_suggestion"], 0);
+        assert_eq!(c["needs_you_by_type"]["admin_access"], 0);
+        assert_eq!(c["needs_you_by_type"]["team_digest"], 0);
         let eng = TeamId::parse("eng").unwrap();
         let c = counts(&items, Some(&eng));
         assert_eq!(c["needs_you"], 1);
