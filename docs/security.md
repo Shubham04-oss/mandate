@@ -144,7 +144,8 @@
   (`/mandate/t/<tenant>/tm/<team>/`) with the tag `tm:<team>`, built from validated ids only. A
   team bot's recall in a web chat or a DM reads its team's entries and instructions, never the
   speaker's own memory, and only when the speaker may use the bot; a personal agent never reads a
-  team's. A team bot never writes or forgets member memory.
+  team's. A team bot never writes or forgets member memory, and its conversations are never
+  learned from (ORY-230).
 - **Not in shared channels.** In a shared space a team bot gets the space's memory, as any agent
   does, and neither its team's entries nor its instructions, since people off the team may read
   the channel (decision 2).
@@ -424,7 +425,14 @@ mediates every call; eve holds no AWS credentials and calls none of these.
 - **Memory writes are screened, fail closed.** Every saved text passes the injection screen (the
   `PROMPT_ATTACK` guardrail, source `INPUT`) and the output guard (credentials, personal data); a
   block, a mask, an error or a timeout writes nothing. Recalled memory reaches eve only as a tool result,
-  marked as information.
+  or as a web turn's context, marked as information.
+- **Learned memory is the core's, checked like a save (ORY-230).** Only the core asks the model
+  what a quiet web conversation changes, with the transcript as untrusted data, through AI Gateway
+  with ids-only metadata and no payload logging. Its answer must be strict JSON operations on
+  records the core offered; anything else writes nothing. Every new text is screened like a save,
+  fail closed, and written to the speaker's own namespace only, never a space's or a team's, and
+  never for a team bot or a guest. Each operation writes an audit row and ids-only events.
+  `memory.learning` turns it off per org or per member.
 - **Forgetting asks and is immediate.** `memory.forget` is a Delete, so it always asks, even under a
   standing grant. Recall stops at the commit that publishes `memory.removed.v1`; `memory-purge`
   then deletes the record from AgentCore, and a removed member's records with it.

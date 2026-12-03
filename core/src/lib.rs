@@ -13,6 +13,7 @@ pub mod guard;
 pub mod identity;
 pub mod ids;
 pub mod mcp;
+pub mod model;
 pub mod pending;
 pub mod policy;
 pub mod schedules;

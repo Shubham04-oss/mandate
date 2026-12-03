@@ -1,6 +1,8 @@
 # The EventBridge enhanced custom bus (spec 6a). Adding a consumer is one entry here: a FIFO
 # subscriber, its SQS FIFO queue and a dead-letter queue.
 locals {
+  # Memory that learns needs memory itself (variables.tf).
+  memory_learning = var.memory_enabled && var.memory_learning_enabled
   # Member requests' answers and a browser handoff's end wake the asking session (docs/tools.md 9).
   member_request_ends = ["member_request.answered.v1", "member_request.declined.v1", "member_request.expired.v1"]
   consumers = merge({
@@ -40,6 +42,8 @@ locals {
     } : {},
     # Deletes forgotten records, and a removed member's, from AgentCore Memory (memory.tf).
     var.memory_enabled ? { "memory-purge" = ["memory.removed.v1", "member.removed.v1"] } : {},
+    # Runs each learning pass the core's sweep requests (ORY-230), only while memory learning is on.
+    local.memory_learning ? { "memory-learn" = ["memory.learn_requested.v1"] } : {},
     # Makes EventBridge Scheduler match the schedules table, and starts each fired run (schedules.tf).
     var.schedules_enabled ? {
       "schedule-sync" = ["schedule.created.v1", "schedule.updated.v1", "schedule.removed.v1"]
@@ -51,7 +55,7 @@ locals {
   # outside services, so ride out about 50 and 20 minutes of outage (60 s visibility each) instead of 5.
   receive_limits = merge(
     { "posthog" = 50, "email" = 20, "approval-notify" = 20, "card-update" = 20, "channel-cleanup" = 20 },
-    { "schedule-sync" = 20, "member-request-notify" = 20, "memory-purge" = 20 },
+    { "schedule-sync" = 20, "member-request-notify" = 20, "memory-purge" = 20, "memory-learn" = 20 },
   )
 }
 

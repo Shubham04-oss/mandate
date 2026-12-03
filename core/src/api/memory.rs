@@ -68,6 +68,8 @@ async fn list(
                 "text": r.text,
                 "saved_at": r.saved_at.format(&Rfc3339).unwrap_or_default(),
                 "agent": r.agent,
+                // `learned`: the core's learning pass wrote it (ORY-230); forgotten like any other.
+                "source": r.source,
             })
         })
         .collect();

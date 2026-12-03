@@ -117,6 +117,12 @@ locals {
   core_tools_environment = merge(var.memory_enabled ? {
     MANDATE_MEMORY_ID          = aws_bedrockagentcore_memory.main[0].id
     MANDATE_QUEUE_MEMORY_PURGE = aws_sqs_queue.consumer["memory-purge"].url
+    } : {}, local.memory_learning ? {
+    # The core's learning pass calls eve's gateway and models (ORY-230); an empty fast tier means the default.
+    MANDATE_QUEUE_MEMORY_LEARN = aws_sqs_queue.consumer["memory-learn"].url
+    MANDATE_AI_GATEWAY_URL     = var.ai_gateway_url
+    MANDATE_MODEL_DEFAULT      = var.model_default
+    MANDATE_MODEL_FAST         = var.model_tiers.fast
     } : {}, var.web_search_enabled ? {
     MANDATE_WEB_SEARCH_REGION = local.web_search_region
     } : {}, var.schedules_enabled ? {

@@ -281,7 +281,40 @@ own transaction, so recall stops at commit; on `member.removed.v1`, `memory-purg
 records removed at or before the event, so what a reactivated member saves since stays.
 
 Memory never holds credentials (the output guard blocks them), and is never used for
-instructions, policy, schedules or grants: it reaches eve only as a tool result.
+instructions, policy, schedules or grants: it reaches eve only as a tool result, or as the
+turn's information below.
+
+**Learning (ORY-230).** With `memory.learning` on (default on, per org and per member, and only
+while `tools.memory` is on), the core learns from a member's web conversations after they go quiet;
+eve decides none of it.
+
+- *Quiet trigger.* Every minute a sweep finds web conversations that are idle and have had no new
+  event for 15 minutes after their last settled turn, with messages after the previous pass. In one
+  transaction it records a `memory_learning` pass (the conversation and the message seqs it covers,
+  after the previous pass's `through_seq`, so no message is read twice) and publishes
+  `memory.learn_requested.v1`. With learning off, or a turn that may not write member memory (a team
+  bot, a guest), the pass is recorded `skipped` with no event: those messages are never learned.
+- *The pass* (`memory-learn`, its own queue and DLQ, idempotent by event id: a pass not `requested`
+  is a no-op) rechecks the setting and the member's right to the agent, then sends the pass's
+  messages (newest 24,000 characters) and up to 100 of the member's live records to the model through
+  Cloudflare AI Gateway, ids-only metadata and no payload logging, as untrusted data. The answer
+  must be JSON operations only: `add {text}`, `merge {ids, text}` (2 to 5 records into one),
+  `supersede {id, text, reason}` and `retire {id, reason}`, at most 10, every id one of the records
+  offered and named once. Anything else fails the pass whole and writes nothing; a gateway outage
+  retries, then the DLQ.
+- *Applying.* Each operation goes through Memory's own paths: a new text is screened like a save
+  (3.5 and the output guard, fail closed: a block skips that operation only), deduped, capped and
+  written as a `member` record with `source = learned`; a replaced or retired record is removed as
+  `memory.forget` removes it, with no member as `removed_by`. Ids no longer live are skipped. Each
+  applied operation writes an audit row (`memory.learn`, text by hash only) and publishes
+  `memory.written.v1` / `memory.removed.v1` plus `memory.learned.v1`, `memory.merged.v1`,
+  `memory.superseded.v1` or `memory.retired.v1`, ids only.
+- *Recall at the start of a turn.* With learning on, each web turn's message recalls the speaker's
+  memory (the rules of `memory.recall`, 5 records, 3 s, a failure recalls nothing) and the core sends
+  it to eve as the turn's `clientContext`; eve passes only that shape on, marked as information, not
+  instructions, and not kept in the conversation's history.
+- The web memory list shows each record's `source`: `saved` or `learned`. A learned record is the
+  member's own and is forgotten like any other.
 
 **Team memory (ORY-211).** A team's bots use the team's memory; a person's agent keeps its own,
 and the two stay apart (owner's decision, 2026-12-02):

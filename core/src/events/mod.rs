@@ -286,6 +286,8 @@ pub enum Setting {
     Memory,
     /// `memory.spaces`, for the org or one `space`.
     SpaceMemory,
+    /// `memory.learning`, for the org or the member who changed their own.
+    MemoryLearning,
     /// `tools.ask_member`.
     AskMember,
     /// The member's `ask_member.accept`.
@@ -312,6 +314,7 @@ impl Setting {
             Setting::WebSearch => "web_search",
             Setting::Memory => "memory",
             Setting::SpaceMemory => "space_memory",
+            Setting::MemoryLearning => "memory_learning",
             Setting::AskMember => "ask_member",
             Setting::AskMemberAccept => "ask_member_accept",
             Setting::Schedules => "schedules",
@@ -848,6 +851,30 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<Uuid>,
     },
+    /// The learning sweep found `conversation` quiet with messages not yet learned from and
+    /// recorded learning pass `pass` (ORY-230); `memory-learn` runs it.
+    #[serde(rename = "memory.learn_requested.v1")]
+    MemoryLearnRequested { pass: Uuid, conversation: Uuid },
+    /// Learning pass `pass` added `record` to its member's memory.
+    #[serde(rename = "memory.learned.v1")]
+    MemoryLearned { record: Uuid, pass: Uuid },
+    /// Learning pass `pass` merged `from` into the new `record`; one event per merged record.
+    #[serde(rename = "memory.merged.v1")]
+    MemoryMerged {
+        record: Uuid,
+        from: Uuid,
+        pass: Uuid,
+    },
+    /// Learning pass `pass` replaced `from`, no longer true, with the new `record`.
+    #[serde(rename = "memory.superseded.v1")]
+    MemorySuperseded {
+        record: Uuid,
+        from: Uuid,
+        pass: Uuid,
+    },
+    /// Learning pass `pass` forgot `record`, no longer true.
+    #[serde(rename = "memory.retired.v1")]
+    MemoryRetired { record: Uuid, pass: Uuid },
     /// A schedule was created (after its approval, if one was asked).
     #[serde(rename = "schedule.created.v1")]
     ScheduleCreated {
@@ -1135,6 +1162,11 @@ impl Event {
             Event::MemoryWritten { .. } => "memory.written.v1",
             Event::MemoryRemoved { .. } => "memory.removed.v1",
             Event::MemoryTeamAdded { .. } => "memory.team_added.v1",
+            Event::MemoryLearnRequested { .. } => "memory.learn_requested.v1",
+            Event::MemoryLearned { .. } => "memory.learned.v1",
+            Event::MemoryMerged { .. } => "memory.merged.v1",
+            Event::MemorySuperseded { .. } => "memory.superseded.v1",
+            Event::MemoryRetired { .. } => "memory.retired.v1",
             Event::ScheduleCreated { .. } => "schedule.created.v1",
             Event::ScheduleUpdated { .. } => "schedule.updated.v1",
             Event::ScheduleRemoved { .. } => "schedule.removed.v1",
@@ -1472,6 +1504,22 @@ pub(crate) fn samples() -> Vec<Event> {
             actor: Actor::Member(m.clone()),
             from: Some(u),
         },
+        Event::MemoryLearnRequested {
+            pass: u,
+            conversation: u,
+        },
+        Event::MemoryLearned { record: u, pass: u },
+        Event::MemoryMerged {
+            record: u,
+            from: u,
+            pass: u,
+        },
+        Event::MemorySuperseded {
+            record: u,
+            from: u,
+            pass: u,
+        },
+        Event::MemoryRetired { record: u, pass: u },
         Event::ScheduleCreated {
             schedule: u,
             agent: AgentId::parse("a1").unwrap(),
@@ -1627,7 +1675,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 76, "add every new variant to samples()");
+        assert_eq!(all.len(), 81, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1737,6 +1785,8 @@ mod tests {
             "suggestion",
             // team.digest_ready (ORY-218): the digest's id; its counts stay on the row.
             "digest",
+            // Memory that learns (ORY-230): the learning pass's id; never text or reasons.
+            "pass",
         ];
         fn walk(v: &Value) {
             match v {

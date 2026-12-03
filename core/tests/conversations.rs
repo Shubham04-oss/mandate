@@ -278,7 +278,7 @@ async fn starts_session_with_assertion() {
     let eve = EveClient::new(serve_fake(fake.clone()).await).unwrap();
     let id = eve.create("signed.assertion", "op-1").await.unwrap();
     assert_eq!(id.as_str(), "wrun_FAKE01");
-    eve.send("signed.assertion", &id, "and again", "op-1:1")
+    eve.send("signed.assertion", &id, "and again", "op-1:1", None)
         .await
         .unwrap();
     eve.answer("signed.assertion", &id, "int_1", true)
@@ -304,6 +304,21 @@ async fn starts_session_with_assertion() {
         json!({ "answers": [{ "interactionId": "int_1", "optionId": "approve" }] })
     );
     assert_eq!(seen[3].path, "/eve/v1/session/wrun_FAKE01/cancel");
+}
+
+#[tokio::test]
+async fn a_turns_context_goes_as_eves_client_context() {
+    let fake = Arc::new(FakeEve::default());
+    let eve = EveClient::new(serve_fake(fake.clone()).await).unwrap();
+    let id = EveSessionId::parse("wrun_FAKE01").unwrap();
+    let context = json!({ "mandate_memory": [{ "id": "r1", "text": "Prefers tea" }] });
+    eve.send("signed.assertion", &id, "hi", "op-1:2", Some(&context))
+        .await
+        .unwrap();
+    assert_eq!(
+        fake.seen()[0].body,
+        json!({ "message": "hi", "idempotencyKey": "op-1:2", "clientContext": context })
+    );
 }
 
 #[tokio::test]
@@ -5160,4 +5175,108 @@ async fn conversation_admin_access_is_isolated_by_tenant_under_forced_rls() {
     .await
     .unwrap();
     assert!(policy);
+}
+
+/// AgentCore Memory holding fixed records in one namespace, for the recall at a turn's start.
+struct OneNamespace(Mutex<Vec<(String, String, String)>>);
+
+#[async_trait]
+impl mandate::tools::memory::MemoryBackend for OneNamespace {
+    async fn put(
+        &self,
+        ns: &mandate::tools::memory::Namespace,
+        _: Uuid,
+        text: &str,
+        _: &[mandate::tools::memory::Tag],
+    ) -> Result<mandate::tools::memory::BackendRecord, ToolError> {
+        let rec = format!("rec-{}", Uuid::new_v4().simple());
+        let row = (ns.as_str().to_owned(), rec.clone(), text.to_owned());
+        self.0.lock().unwrap().push(row);
+        Ok(mandate::tools::memory::BackendRecord(rec))
+    }
+    async fn retrieve(
+        &self,
+        ns: &mandate::tools::memory::Namespace,
+        _: &str,
+        _: u8,
+    ) -> Result<Vec<mandate::tools::memory::Recalled>, ToolError> {
+        let all = self.0.lock().unwrap();
+        Ok(all
+            .iter()
+            .filter(|r| r.0 == ns.as_str())
+            .map(|r| mandate::tools::memory::Recalled {
+                record: mandate::tools::memory::BackendRecord(r.1.clone()),
+                namespaces: vec![r.0.clone()],
+                text: r.2.clone(),
+            })
+            .collect())
+    }
+    async fn fetch(
+        &self,
+        _: &[mandate::tools::memory::BackendRecord],
+    ) -> Result<Vec<mandate::tools::memory::Recalled>, ToolError> {
+        Ok(vec![])
+    }
+    async fn delete(
+        &self,
+        _: &mandate::tools::memory::Namespace,
+        _: &mandate::tools::memory::BackendRecord,
+    ) -> Result<(), ToolError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn each_web_turn_starts_with_recalled_memory_unless_learning_is_off() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let memory = Arc::new(mandate::tools::memory::Memory {
+        store: h.store.clone(),
+        backend: Arc::new(OneNamespace(Mutex::default())),
+        screen: Arc::new(mandate::guard::Unconfigured),
+        guard: h.guard.clone(),
+    });
+    let ann = MemberId::parse("ann").unwrap();
+    let mut tx = h.store.begin(&t).await.unwrap();
+    memory
+        .write_member(
+            &mut tx,
+            &t,
+            &ann,
+            &AgentId::parse("ann-op").unwrap(),
+            None,
+            "Prefers tea",
+            "saved",
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    h.conv.recall_with(memory);
+    let id = start(&h, &t, "what do I drink?").await;
+    let sent = h.fake.seen()[1].body.clone();
+    let recalled = sent["clientContext"]["mandate_memory"].as_array().unwrap();
+    assert_eq!(recalled.len(), 1);
+    assert_eq!(recalled[0]["text"], "Prefers tea");
+    // Off for ann: her next turn carries no context.
+    sqlx::query(
+        "insert into settings (tenant_id, scope, scope_id, name, value, updated_by) \
+         values ($1, 'member', 'ann', 'memory.learning', '\"off\"', 'ann')",
+    )
+    .bind(t.as_str())
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+    let (status, _) = call(
+        &h.app(&t, "ann").await,
+        "POST",
+        &format!("/v1/conversations/{id}/messages"),
+        Some(json!({ "message": "and coffee?" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let last = h.fake.seen().last().unwrap().body.clone();
+    assert_eq!(last["message"], "and coffee?");
+    assert!(last.get("clientContext").is_none(), "{last}");
 }

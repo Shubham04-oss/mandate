@@ -1598,6 +1598,171 @@
       ]
     },
     {
+      "description": "The learning sweep found `conversation` quiet with messages not yet learned from and\nrecorded learning pass `pass` (ORY-230); `memory-learn` runs it.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "memory.learn_requested.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "pass": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "conversation": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "pass",
+            "conversation"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "Learning pass `pass` added `record` to its member's memory.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "memory.learned.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "record": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "pass": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "record",
+            "pass"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "Learning pass `pass` merged `from` into the new `record`; one event per merged record.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "memory.merged.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "record": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "from": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "pass": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "record",
+            "from",
+            "pass"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "Learning pass `pass` replaced `from`, no longer true, with the new `record`.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "memory.superseded.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "record": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "from": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "pass": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "record",
+            "from",
+            "pass"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "Learning pass `pass` forgot `record`, no longer true.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "memory.retired.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "record": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "pass": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "record",
+            "pass"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
       "description": "A schedule was created (after its approval, if one was asked).",
       "type": "object",
       "properties": {
@@ -2763,6 +2928,11 @@
           "description": "`memory.spaces`, for the org or one `space`.",
           "type": "string",
           "const": "space_memory"
+        },
+        {
+          "description": "`memory.learning`, for the org or the member who changed their own.",
+          "type": "string",
+          "const": "memory_learning"
         },
         {
           "description": "`tools.ask_member`.",

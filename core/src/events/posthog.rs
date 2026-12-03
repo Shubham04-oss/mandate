@@ -488,6 +488,31 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             }
             ("memory_team_added", actor_member(actor, &mut props))
         }
+        Event::MemoryLearnRequested { pass, conversation } => {
+            props.insert("pass_id".into(), id(pass));
+            props.insert("conversation_id".into(), id(conversation));
+            ("memory_learn_requested", None)
+        }
+        Event::MemoryLearned { record, pass } | Event::MemoryRetired { record, pass } => {
+            props.insert("record_id".into(), id(record));
+            props.insert("pass_id".into(), id(pass));
+            let name = match event {
+                Event::MemoryLearned { .. } => "memory_learned",
+                _ => "memory_retired",
+            };
+            (name, None)
+        }
+        Event::MemoryMerged { record, from, pass }
+        | Event::MemorySuperseded { record, from, pass } => {
+            props.insert("record_id".into(), id(record));
+            props.insert("from_record_id".into(), id(from));
+            props.insert("pass_id".into(), id(pass));
+            let name = match event {
+                Event::MemoryMerged { .. } => "memory_merged",
+                _ => "memory_superseded",
+            };
+            (name, None)
+        }
         Event::ScheduleCreated {
             schedule,
             agent,

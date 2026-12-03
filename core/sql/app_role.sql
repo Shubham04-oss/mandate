@@ -149,3 +149,7 @@ grant select, insert, delete on tool_app_triggers to :"role";
 grant select, insert, delete on tool_triggers to :"role";
 grant update (state) on tool_triggers to :"role";
 grant select, insert, delete on tool_trigger_routes to :"role";
+-- Memory that learns (ORY-230): a pass is requested once and settled once; memory_records.source
+-- is set on insert only.
+grant select, insert on memory_learning to :"role";
+grant update (state, settled_at) on memory_learning to :"role";

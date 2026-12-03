@@ -278,6 +278,7 @@ struct IndexRow {
     visibility: Vec<String>,
     created_at: OffsetDateTime,
     agent: Option<String>,
+    source: String,
 }
 
 /// One index row.
@@ -287,6 +288,7 @@ struct Row {
     visibility: Vec<String>,
     created_at: OffsetDateTime,
     agent: Option<String>,
+    source: String,
 }
 
 /// A recalled record that passed the index; `text` is AgentCore's. `agent` is none for a team
@@ -297,14 +299,17 @@ pub struct Kept {
     pub text: String,
     pub saved_at: OffsetDateTime,
     pub agent: Option<String>,
+    /// `saved` (by a tool call or a person) or `learned` (by the core's learning pass, ORY-230).
+    pub source: String,
 }
 
-/// What adding to a team's memory did.
+/// What adding to a team's (or, for the learning pass, a member's) memory did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TeamAdd {
     Added(Uuid),
-    /// The team already has a live entry with this text.
+    /// The owner already has a live record with this text.
     Duplicate(Uuid),
-    /// The team is full, or the writer saved too much this hour.
+    /// The owner is full, or the writer saved too much this hour.
     Full,
 }
 
@@ -341,7 +346,7 @@ impl Memory {
                 let ids: Vec<String> = found.iter().map(|r| r.record.0.clone()).collect();
                 let mut tx = self.store.begin(tenant).await.map_err(db)?;
                 let rows: Vec<IndexRow> = sqlx::query_as(
-                    "select id, backend_record, scope, member, space, team, visibility, created_at, agent \
+                    "select id, backend_record, scope, member, space, team, visibility, created_at, agent, source \
                      from memory_records where tenant_id = current_setting('mandate.tenant', true) \
                      and backend_record = any($1) and removed_at is null",
                 )
@@ -357,7 +362,7 @@ impl Memory {
                 let owner = audience.owner();
                 let mut tx = self.store.begin(tenant).await.map_err(db)?;
                 let sql = format!(
-                    "select id, backend_record, scope, member, space, team, visibility, created_at, agent \
+                    "select id, backend_record, scope, member, space, team, visibility, created_at, agent, source \
                      from memory_records where tenant_id = current_setting('mandate.tenant', true) \
                      and scope = $1 and {} = $2 and removed_at is null \
                      and cardinality(visibility) > 0 and visibility <@ $3 \
@@ -390,6 +395,7 @@ impl Memory {
                     visibility: r.visibility,
                     created_at: r.created_at,
                     agent: r.agent,
+                    source: r.source,
                 };
                 Some((r.backend_record, row))
             })
@@ -410,6 +416,7 @@ impl Memory {
                     text: r.text,
                     saved_at: row.created_at,
                     agent: row.agent.clone(),
+                    source: row.source.clone(),
                 })
             })
             .collect();
@@ -424,21 +431,123 @@ impl Memory {
     /// Marks one record removed and publishes `memory.removed.v1` in the same transaction; a
     /// record already removed is done again, silently (false). Who may is the caller's check.
     pub async fn remove(tx: &mut Tx, id: Uuid, by: &MemberId) -> Result<bool, StoreError> {
+        Self::remove_as(tx, id, &Actor::Member(by.clone())).await
+    }
+
+    /// `remove` by any actor: the core's learning pass removes as `System` (no `removed_by`).
+    pub async fn remove_as(tx: &mut Tx, id: Uuid, actor: &Actor) -> Result<bool, StoreError> {
+        let by = match actor {
+            Actor::Member(m) => Some(m.as_str()),
+            Actor::Directory | Actor::System => None,
+        };
         let n = sqlx::query(
             "update memory_records set removed_at = now(), removed_by = $2 \
              where tenant_id = current_setting('mandate.tenant', true) and id = $1 \
              and removed_at is null",
         )
         .bind(id)
-        .bind(by.as_str())
+        .bind(by)
         .execute(&mut **tx)
         .await?
         .rows_affected();
         if n == 1 {
-            let actor = Actor::Member(by.clone());
+            let actor = actor.clone();
             events::publish(tx, Event::MemoryRemoved { record: id, actor }).await?;
         }
         Ok(n == 1)
+    }
+
+    /// Of `ids`, those that are `member`'s own live member records now, locked until commit.
+    pub async fn live_member_records(
+        tx: &mut Tx,
+        member: &MemberId,
+        ids: &[Uuid],
+    ) -> Result<Vec<Uuid>, StoreError> {
+        Ok(sqlx::query_scalar(
+            "select id from memory_records where tenant_id = current_setting('mandate.tenant', true) \
+             and id = any($1) and scope = 'member' and member = $2 and removed_at is null \
+             order by id for update",
+        )
+        .bind(ids)
+        .bind(member.as_str())
+        .fetch_all(&mut **tx)
+        .await?)
+    }
+
+    /// Whether `member`'s turns with `agent` may write `member`'s memory, as `memory.save`
+    /// decides: never through a team bot (ORY-211), never as a guest.
+    pub async fn member_writes(
+        tx: &mut Tx,
+        member: &MemberId,
+        agent: &AgentId,
+    ) -> Result<bool, StoreError> {
+        Ok(team_of(tx, agent).await?.is_none() && store::may_use_agent(tx, member, agent).await?)
+    }
+
+    /// Writes `text`, already screened, to `member`'s memory in `tx` and publishes
+    /// `memory.written.v1`, as `memory.save` does (dedupe by hash, the cap, the hourly limit);
+    /// `source` says who chose it. Who may is the caller's check (`member_writes`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn write_member(
+        &self,
+        tx: &mut Tx,
+        tenant: &TenantId,
+        member: &MemberId,
+        agent: &AgentId,
+        conversation: Option<Uuid>,
+        text: &str,
+        source: &str,
+    ) -> Result<TeamAdd, ToolError> {
+        let owner = Owner::Member(member.clone());
+        let hash: [u8; 32] = Sha256::digest(text.as_bytes()).into();
+        if let Some(id) = Save::existing(tx, &owner, &hash).await.map_err(db)? {
+            return Ok(TeamAdd::Duplicate(id));
+        }
+        if Save::over_limit(tx, &owner, member).await.map_err(db)? {
+            return Ok(TeamAdd::Full);
+        }
+        let id = Uuid::new_v4();
+        let tags = [Tag::of(&owner)];
+        // As a save: a crash after this leaves an AgentCore record no read returns.
+        let rec = self
+            .backend
+            .put(&Namespace::member(tenant, member), id, text, &tags)
+            .await?;
+        let visibility: Vec<&str> = tags.iter().map(Tag::as_str).collect();
+        let inserted = sqlx::query(
+            "insert into memory_records (tenant_id, id, scope, member, visibility, backend_record, \
+             content_hash, written_by, agent, conversation, source) \
+             values (current_setting('mandate.tenant'), $1, 'member', $2, $3, $4, $5, $2, $6, $7, $8) \
+             on conflict do nothing",
+        )
+        .bind(id)
+        .bind(member.as_str())
+        .bind(&visibility)
+        .bind(&rec.0)
+        .bind(hash.as_slice())
+        .bind(agent.as_str())
+        .bind(conversation)
+        .bind(source)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?
+        .rows_affected();
+        if inserted == 0 {
+            // A concurrent write of the same text won the unique index.
+            let id = Save::existing(tx, &owner, &hash).await.map_err(db)?;
+            return id
+                .map(TeamAdd::Duplicate)
+                .ok_or(ToolError::Backend("write raced".into()));
+        }
+        let event = Event::MemoryWritten {
+            record: id,
+            scope: MemoryScope::Member,
+            agent: agent.clone(),
+            member: Some(member.clone()),
+            space: None,
+        };
+        events::publish(tx, event).await.map_err(db)?;
+        Ok(TeamAdd::Added(id))
     }
 
     /// The record's owner, locked, if it exists in this tenant.
@@ -728,6 +837,61 @@ impl Tool for Recall {
     }
 }
 
+/// What a turn recalls: its audience, that audience's namespace, and for a team bot its team's
+/// instructions.
+pub struct RecallScope {
+    pub audience: Audience,
+    pub ns: Namespace,
+    pub instructions: Option<String>,
+}
+
+/// What `who`'s turn may recall, or why it may recall nothing. `memory.recall` and the recall at
+/// a turn's start (ORY-230) both use it, so both keep the same rules.
+pub async fn recall_scope(
+    tx: &mut Tx,
+    who: &Assertion,
+) -> Result<Result<RecallScope, &'static str>, StoreError> {
+    let Some(aud) = audience(tx, who).await? else {
+        return Ok(Err(refusal(who)));
+    };
+    let mut instructions = None;
+    let (audience, ns) = match aud {
+        Audience::Member(member) => match team_of(tx, &who.agent).await? {
+            // A team bot reads its team's memory, never a member's, and only for someone on
+            // the team (ORY-211).
+            Some(team) => {
+                if !store::may_use_agent(tx, &member, &who.agent).await? {
+                    return Ok(Err("guest"));
+                }
+                // ponytail: instructions reach the bot only in this result, as data; eve
+                // loading them on every turn is ORY-215.
+                instructions = teams::instructions(tx, &team).await?;
+                let ns = Namespace::team(&who.tenant, &team);
+                (Audience::Team(team), ns)
+            }
+            None => {
+                let ns = Namespace::member(&who.tenant, &member);
+                (Audience::Member(member), ns)
+            }
+        },
+        // A shared channel may hold people off the team: a team bot gets the space's memory
+        // there, as any agent does, and nothing of its team's.
+        Audience::Space(space) => {
+            if !Memory::spaces_on(tx, &space).await? {
+                return Ok(Err("space_memory_off"));
+            }
+            let ns = Namespace::space(&who.tenant, &space);
+            (Audience::Space(space), ns)
+        }
+        Audience::Team(_) => return Ok(Err("not_found")),
+    };
+    Ok(Ok(RecallScope {
+        audience,
+        ns,
+        instructions,
+    }))
+}
+
 impl Recall {
     async fn recall(
         &self,
@@ -739,50 +903,19 @@ impl Recall {
         let a = recall_args(args)?;
         let m = &self.memory;
         let mut tx = m.store.begin(&who.tenant).await.map_err(db)?;
-        let Some(aud) = audience(&mut tx, who).await.map_err(db)? else {
-            record(&span, "refused");
-            return Err(ToolError::Refused(refusal(who)));
-        };
-        let mut instructions = None;
-        let (aud, ns) = match aud {
-            Audience::Member(member) => match team_of(&mut tx, &who.agent).await.map_err(db)? {
-                // A team bot reads its team's memory, never a member's, and only for someone on
-                // the team (ORY-211).
-                Some(team) => {
-                    if !store::may_use_agent(&mut tx, &member, &who.agent)
-                        .await
-                        .map_err(db)?
-                    {
-                        record(&span, "refused");
-                        return Err(ToolError::Refused("guest"));
-                    }
-                    // ponytail: instructions reach the bot only in this result, as data; eve
-                    // loading them on every turn is ORY-215.
-                    instructions = teams::instructions(&mut tx, &team).await.map_err(db)?;
-                    let ns = Namespace::team(&who.tenant, &team);
-                    (Audience::Team(team), ns)
-                }
-                None => {
-                    let ns = Namespace::member(&who.tenant, &member);
-                    (Audience::Member(member), ns)
-                }
-            },
-            // A shared channel may hold people off the team: a team bot gets the space's memory
-            // there, as any agent does, and nothing of its team's.
-            Audience::Space(space) => {
-                if !Memory::spaces_on(&mut tx, &space).await.map_err(db)? {
-                    record(&span, "refused");
-                    return Err(ToolError::Refused("space_memory_off"));
-                }
-                let ns = Namespace::space(&who.tenant, &space);
-                (Audience::Space(space), ns)
-            }
-            Audience::Team(_) => {
+        let scope = match recall_scope(&mut tx, who).await.map_err(db)? {
+            Ok(scope) => scope,
+            Err(why) => {
                 record(&span, "refused");
-                return Err(ToolError::Refused("not_found"));
+                return Err(ToolError::Refused(why));
             }
         };
         drop(tx);
+        let RecallScope {
+            audience: aud,
+            ns,
+            instructions,
+        } = scope;
         span.record("scope", aud.owner().scope());
         let k = a.limit.unwrap_or(DEFAULT_LIMIT);
         let query = a.query.as_deref().filter(|q| !q.trim().is_empty());

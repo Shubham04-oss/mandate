@@ -645,6 +645,7 @@ deployed (the extra env is ignored until then):
 | Variable | Adds |
 | --- | --- |
 | `memory_enabled` | AgentCore Memory `mandate_dev` in ap-south-1 under the environment's KMS key (no strategy, no execution role); the `memory-purge` queue, DLQ and alarms; the core's record actions (create, retrieve, list, get, delete) on that memory only, and the key through AgentCore only; `MANDATE_MEMORY_ID`, `MANDATE_QUEUE_MEMORY_PURGE` |
+| `memory_learning_enabled` | only with `memory_enabled` (ORY-230, [tools.md](tools.md) 3.3): the `memory-learn` queue (20 receives), DLQ and alarms; the core reads `eve/ai-gateway-key` as `MANDATE_AI_GATEWAY_KEY` and gets `MANDATE_QUEUE_MEMORY_LEARN`, `MANDATE_AI_GATEWAY_URL`, `MANDATE_MODEL_DEFAULT` and `MANDATE_MODEL_FAST` (eve's); no new AWS permission |
 | `web_search_enabled` | the core's `bedrock-agentcore:InvokeWebSearch` on `arn:aws:bedrock-agentcore:us-east-1:aws:tool/web-search.v1` only; `MANDATE_WEB_SEARCH_REGION=us-east-1` |
 | `composio_enabled` | wires `core/composio-api-key` into the core as `MANDATE_COMPOSIO_API_KEY` (Composio app tools, [tools.md](tools.md) 18); no new AWS permission and no new host (the core's egress is HTTPS to the internet; the core itself allows only `backend.composio.dev`) |
 | `schedules_enabled` | the `mandate-dev` schedule group; the `mandate-dev-scheduler` role (assumable only by the Scheduler for that group; may only send to the fire queue and its delivery DLQ); `mandate-dev-schedule-fire.fifo` (only that role may send; 5 receives to `-schedule-fire-dlq.fifo`) and `mandate-dev-schedule-deliver-dlq`, each alarmed; the `schedule-sync` (20 receives) and `schedule-run` (5) queues; the core's create, update, delete and get on schedules in the group only, `iam:PassRole` of the scheduler role to the Scheduler only, and reading the fire queue; the `MANDATE_SCHEDULE_*` env and both queue URLs |
@@ -669,6 +670,8 @@ check each before the next:
    tofu apply dev.tfplan
    gh workflow run deploy.yml --ref main
    ```
+   Learning, once memory works: `memory_learning_enabled = true`, the same plan, apply and deploy
+   (one queue, DLQ, two alarms, the core's task definition gains one secret and four env).
 3. Web search: `web_search_enabled = true`, the same plan, apply and deploy (one policy, one env).
 4. Schedules: `schedules_enabled = true`, the same (the group, the role, three queues plus two
    consumer queues with their DLQs, seven alarms, the schedules policy).
