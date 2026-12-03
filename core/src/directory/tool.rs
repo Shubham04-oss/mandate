@@ -1,6 +1,6 @@
 //! `directory.resolve` and `directory.expand`: the resolver for agents, behind the gate. Both run
 //! as the speaker; a scheduled run is refused in v1.
-use super::{Asker, Kind, MAX_MENTION_CHARS, Mention, NodeRef};
+use super::{Asker, Chosen, Kind, MAX_MENTION_CHARS, Mention, Node, NodeRef};
 use crate::assertion::Assertion;
 use crate::ids::ToolId;
 use crate::policy::Effect;
@@ -30,15 +30,44 @@ struct ResolveArgs {
     #[serde(default)]
     kind: Option<Kind>,
     #[serde(default)]
-    choose: Option<NodeRef>,
+    choose: Option<String>,
 }
 
-fn resolve_args(args: &Value) -> Result<(Mention, Option<Kind>, Option<NodeRef>), ToolError> {
+fn resolve_args(args: &Value) -> Result<(Mention, Option<Kind>, Option<String>), ToolError> {
     let a: ResolveArgs = parse(args)?;
     let mention = Mention::parse(&a.mention)
         .ok_or_else(|| ToolError::InvalidArgs("mention must be 1 to 64 characters".into()))?;
-    Ok((mention, a.kind, a.choose))
+    let choose = match a.choose {
+        Some(c) if c.trim().is_empty() || c.chars().count() > MAX_CHOSEN_CHARS => {
+            return Err(ToolError::InvalidArgs(
+                "choose must be 1 to 64 characters".into(),
+            ));
+        }
+        c => c,
+    };
+    Ok((mention, a.kind, choose))
 }
+
+/// An id or a name; both fit in 64 characters.
+const MAX_CHOSEN_CHARS: usize = 64;
+
+/// Names the candidates a `choose` can be, so a model that sent something else can retry.
+fn not_a_candidate(candidates: &[Node]) -> ToolError {
+    if candidates.is_empty() {
+        return ToolError::InvalidArgs("choose matches no candidate for this mention".into());
+    }
+    let listed: Vec<String> = candidates
+        .iter()
+        .take(MAX_LISTED)
+        .map(|n| format!("\"{}\" ({})", n.id, n.name))
+        .collect();
+    ToolError::InvalidArgs(format!(
+        "choose must be the id of one of this mention's candidates: {}",
+        listed.join(", ")
+    ))
+}
+
+const MAX_LISTED: usize = 5;
 
 fn asker(who: &Assertion) -> Result<Asker, ToolError> {
     let member = who.speaker().ok_or(ToolError::Refused("agent_principal"))?;
@@ -55,11 +84,7 @@ fn node_schema() -> Value {
         "type": "object",
         "properties": {
             "kind": { "type": "string", "enum": ["member", "agent", "team"] },
-            "id": {
-                "type": "string", "minLength": 1, "maxLength": 64,
-                // Some models put the name here; the schema says plainly it is the candidate's id.
-                "description": "The `id` of a candidate from this tool's earlier answer, copied exactly. Never a name."
-            }
+            "id": { "type": "string", "minLength": 1, "maxLength": 64 }
         },
         "required": ["kind", "id"],
         "additionalProperties": false
@@ -98,10 +123,10 @@ impl Tool for Resolve {
         "Find who a name means (a colleague, an agent or a team) as the person you work for means \
          it; never ask them for an id. `resolved`: use the pick, and say who you understood (\"Ana \
          in Engineering\"). `ambiguous`: ask the person once which one they mean, with the facts \
-         given, then call again with `choose` set to that candidate's `kind` and `id` (its id, not \
-         its name). `none`: say so and offer to invite them. When an \
-         action answers `confirm_recipient`, confirm with the person, call this with `choose` \
-         (the candidate's `kind` and `id`), then retry."
+         given, and wait for their answer. `none`: say so and offer to invite them. After the \
+         person says which one they mean (after `ambiguous`, or when an action answered \
+         `confirm_recipient`), call this again with the same `mention` and `choose` set to that \
+         candidate's `id`, then do the action."
     }
     fn effect(&self, args: &Value) -> Effect {
         // Choosing teaches the asker's own preference; anything else only reads.
@@ -117,7 +142,10 @@ impl Tool for Resolve {
             "properties": {
                 "mention": { "type": "string", "minLength": 1, "maxLength": MAX_MENTION_CHARS },
                 "kind": { "type": "string", "enum": ["member", "agent", "team"] },
-                "choose": node_schema()
+                "choose": {
+                    "type": "string", "minLength": 1, "maxLength": MAX_CHOSEN_CHARS,
+                    "description": "Only once the person has answered: the `id` of the candidate they said they mean, exactly as listed (for example \"ana-rao\")."
+                }
             },
             "required": ["mention"],
             "additionalProperties": false
@@ -138,10 +166,13 @@ impl Tool for Resolve {
         let asker = asker(who)?;
         let mut tx = self.store.begin(&who.tenant).await.map_err(db)?;
         let r = match &choose {
-            Some(chosen) => super::choose(&mut tx, &asker, &mention, kind, chosen)
+            Some(chosen) => match super::choose(&mut tx, &asker, &mention, kind, chosen)
                 .await
                 .map_err(db)?
-                .ok_or(ToolError::Refused("not_a_match"))?,
+            {
+                Chosen::Resolved(r) => r,
+                Chosen::NotACandidate(c) => return Err(not_a_candidate(&c)),
+            },
             None => {
                 let r = super::resolve(&mut tx, &asker, &mention, kind)
                     .await
