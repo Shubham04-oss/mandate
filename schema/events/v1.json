@@ -855,7 +855,7 @@
       ]
     },
     {
-      "description": "An admin changed an enabled app's mode or allow list.",
+      "description": "An admin changed an enabled app's mode, access preset or allow list.",
       "type": "object",
       "properties": {
         "type": {

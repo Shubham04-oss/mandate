@@ -29,6 +29,7 @@ import {
 	api,
 	type ToolAction,
 	type ToolApp,
+	type ToolAppAccess,
 	type ToolAppDetail,
 	type ToolAppMode,
 	type ToolAppPage,
@@ -603,10 +604,11 @@ function AppPanel({
 			) : null}
 
 			{mode ? (
-				<AllowList
+				<AccessPicker
 					detail={detail}
 					admin={admin}
 					busy={busy}
+					onChoose={(access) => act(() => api.tools.setAccess(slug, access))}
 					onSave={(tools) => act(() => api.tools.setAllowed(slug, tools))}
 				/>
 			) : null}
@@ -685,6 +687,143 @@ function AppPanel({
 	);
 }
 
+type Preset = Exclude<ToolAppAccess, "custom">;
+
+/** The three presets people choose from (docs/tools.md 18.1), in the order shown. */
+const presets: readonly (readonly [Preset, string, string])[] = [
+	["ask", "Ask every time", "Every action asks first."],
+	["read", "Read", "Reading runs on its own. Changes ask first."],
+	[
+		"read_write",
+		"Read and write",
+		"Reading and changes run on their own. Deletes always ask.",
+	],
+];
+
+/**
+ * What agents may do without asking: one of three presets, with the per-action ticks folded
+ * under Customize. Ticking by hand leaves the presets, and the app shows Custom.
+ */
+function AccessPicker({
+	detail,
+	admin,
+	busy,
+	onChoose,
+	onSave,
+}: {
+	detail: ToolAppDetail;
+	admin: boolean;
+	busy: boolean;
+	onChoose: (access: Preset) => void;
+	onSave: (tools: string[]) => void;
+}) {
+	const access = detail.access ?? "ask";
+	const [custom, setCustom] = useState(access === "custom");
+	// The single actions follow what the core holds: open while custom, folded once a preset
+	// took, and still open when a preset failed.
+	useEffect(() => setCustom(access === "custom"), [access]);
+	const [pending, setPending] = useState<Preset | null>(null);
+	const name = detail.app.name;
+	const chosen = presets.find(([v]) => v === access);
+	return (
+		<div className="border-border border-t px-4 py-4">
+			<div className="flex flex-wrap items-start justify-between gap-2">
+				<div className="flex flex-col gap-0.5">
+					<b className="font-label text-foreground text-ui">
+						What agents can do on their own
+					</b>
+					<span className="text-meta text-muted-foreground">
+						{admin
+							? `Choose how much ${name} work runs without asking you first.`
+							: `Admins choose how much ${name} work runs without asking.`}
+					</span>
+				</div>
+				{access === "custom" ? <Chip tone="on">Custom</Chip> : null}
+			</div>
+			{admin ? (
+				// Buttons, not radios: a radio saves on each arrow key, and each save replaces ticks.
+				<fieldset
+					aria-label="What agents can do on their own"
+					className="m-0 mt-3 grid min-w-0 grid-cols-1 gap-2 border-0 p-0 sm:grid-cols-3"
+				>
+					{presets.map(([value, title, about]) => (
+						<button
+							key={value}
+							type="button"
+							aria-pressed={access === value}
+							aria-disabled={busy || undefined}
+							onClick={() => {
+								if (busy || value === access) return;
+								// Choosing a preset replaces hand-picked ticks, so that asks first.
+								if (access === "custom") setPending(value);
+								else onChoose(value);
+							}}
+							className="flex cursor-pointer flex-col items-start gap-0.5 rounded-row border-0 bg-transparent p-3 text-left shadow-ring transition-[box-shadow] duration-140 ease-finish aria-pressed:shadow-[inset_0_0_0_1.5px_var(--text)] aria-disabled:cursor-default"
+						>
+							<span className="font-label text-foreground text-ui">
+								{title}
+							</span>
+							<span className="text-meta text-muted-foreground">{about}</span>
+						</button>
+					))}
+				</fieldset>
+			) : (
+				<p className="m-0 mt-2 text-ui">
+					{chosen ? (
+						<>
+							<b className="font-label">{chosen[1]}.</b> {chosen[2]}
+						</>
+					) : (
+						"Some actions run on their own, picked one by one."
+					)}
+				</p>
+			)}
+			{admin ? (
+				<button
+					type="button"
+					aria-expanded={custom}
+					onClick={() => setCustom(!custom)}
+					className="mt-3 cursor-pointer border-0 bg-transparent p-0 font-label text-meta text-soft-foreground"
+				>
+					{custom ? "Hide single actions" : "Customize single actions"}
+				</button>
+			) : null}
+			{custom ? (
+				<AllowList detail={detail} admin={admin} busy={busy} onSave={onSave} />
+			) : null}
+			<AlertDialog
+				open={pending !== null}
+				onOpenChange={(open) => {
+					if (!open) setPending(null);
+				}}
+			>
+				<AlertDialogContent>
+					<AlertDialogHeader>
+						<AlertDialogTitle>Replace your custom choices?</AlertDialogTitle>
+						<AlertDialogDescription>
+							The actions you ticked one by one are replaced by what “
+							{presets.find(([v]) => v === pending)?.[1]}” covers.
+						</AlertDialogDescription>
+					</AlertDialogHeader>
+					<AlertDialogFooter>
+						<AlertDialogCancel variant="outline">Keep them</AlertDialogCancel>
+						<AlertDialogAction
+							disabled={busy}
+							onClick={() => {
+								const p = pending;
+								setPending(null);
+								if (p) onChoose(p);
+							}}
+						>
+							Replace
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
+		</div>
+	);
+}
+
 /** The actions that run without asking: reads and writes in two columns, destructive ones locked. */
 function AllowList({
 	detail,
@@ -718,7 +857,6 @@ function AllowList({
 	) => {
 		const all = open[key] || filter.trim() !== "";
 		const visible = all ? items : items.slice(0, FOLD);
-		const reads = key === "read" ? items.map((a) => a.id) : [];
 		return (
 			<div className="flex flex-col gap-1 rounded-section p-3 shadow-ring">
 				<div className="mb-1 flex items-center justify-between gap-2">
@@ -728,18 +866,6 @@ function AllowList({
 							{items.length}
 						</span>
 					</span>
-					{admin && key === "read" && reads.length ? (
-						<button
-							type="button"
-							aria-disabled={busy || undefined}
-							onClick={() => {
-								if (!busy) onSave([...new Set([...allowed, ...reads])].sort());
-							}}
-							className="cursor-pointer border-0 bg-transparent p-0 font-label text-meta text-sea-text aria-disabled:cursor-default aria-disabled:opacity-50"
-						>
-							Allow all reads
-						</button>
-					) : null}
 				</div>
 				{visible.length === 0 ? (
 					<span className="text-meta text-muted-foreground">None.</span>
@@ -796,17 +922,16 @@ function AllowList({
 	};
 
 	return (
-		<div className="border-border border-t-[0.5px] px-5 py-4">
+		<div className="mt-3">
 			<div className="flex flex-wrap items-start justify-between gap-2">
 				<div className="flex flex-col gap-0.5">
 					<b className="font-label text-foreground text-ui">
 						Runs without asking
 					</b>
 					<span className="text-meta text-muted-foreground">
-						Every {name} action asks first.{" "}
 						{admin
-							? "Tick the ones agents may run without asking."
-							: "Admins choose the ones agents may run without asking."}
+							? `Tick single ${name} actions. Doing so replaces the preset.`
+							: `The ${name} actions admins picked to run without asking.`}
 					</span>
 				</div>
 				<span className="text-meta text-muted-foreground tabular-nums">

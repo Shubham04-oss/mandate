@@ -219,7 +219,7 @@ describe("an ask's details", () => {
 		expect(rows).toEqual([
 			["Title", "Inbox digest"],
 			["When", whenText(when, "24", now)],
-			["May do", "Asks before changes"],
+			["May do", "Read, ask before changes"],
 			["Task", "Summarise my unread mail"],
 		]);
 		expect(rows.flat().join(" ")).not.toMatch(/[{}]|run_mode|read_only/);
@@ -239,7 +239,7 @@ describe("an ask's details", () => {
 			now,
 		);
 		expect(rows).toContainEqual(["When", "Weekdays at 09:00 (Asia/Kolkata)"]);
-		expect(rows).toContainEqual(["May do", "Only reads"]);
+		expect(rows).toContainEqual(["May do", "Read only"]);
 	});
 
 	it("names the schedule a removal is about", () => {

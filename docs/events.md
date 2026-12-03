@@ -65,7 +65,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `standing_suggestion.confirmed.v1` | `suggestion`, `grant`, `by` | `api::standing` (an org admin confirms; the grant and its `grant.created.v1` in the same transaction), with its audit row | `posthog` maps it; not routed to it yet |
 | `standing_suggestion.declined.v1` | `suggestion`, `by` | `api::standing` (an org admin declines), with its audit row | `posthog` maps it; not routed to it yet |
 | `tool_app.enabled.v1` | `app`, `mode`, `actor` | `api::tools` (enable) | `posthog` |
-| `tool_app.updated.v1` | `app`, `actor` | `api::tools` (mode, allow list) | `posthog` |
+| `tool_app.updated.v1` | `app`, `actor` | `api::tools` (mode, preset, allow list) | `posthog` |
 | `tool_app.disabled.v1` | `app`, `actor` | `api::tools` (disable) | `posthog` |
 | `tool_connection.created.v1` | `connection`, `app`, `member` | `api::tools` (confirm) | `posthog` |
 | `tool_connection.removed.v1` | `connection`, `app`, `member` | `api::tools` (disconnect, disable, mode change) | `posthog` |

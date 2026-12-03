@@ -253,12 +253,7 @@ async fn two_anas_in_the_same_team_ask_once_then_learn() {
     assert!(r.get("pick").is_none());
 
     // Ivy answers "Ana Li": learned, as a confirmed pick.
-    let r = resolve(
-        &app,
-        &ivy,
-        json!({ "mention": "Ana", "choose": { "kind": "member", "id": "ana-li" } }),
-    )
-    .await;
+    let r = resolve(&app, &ivy, json!({ "mention": "Ana", "choose": "ana-li" })).await;
     assert_eq!(
         (&r["status"], &r["pick"]["id"]),
         (&json!("resolved"), &json!("ana-li")),
@@ -293,12 +288,7 @@ async fn two_anas_in_the_same_team_ask_once_then_learn() {
     assert_eq!(r["status"], "ambiguous", "{r}");
 
     // A correction across teams is honoured too: the asker said who they mean.
-    let r = resolve(
-        &app,
-        &bo,
-        json!({ "mention": "Ana", "choose": { "kind": "member", "id": "ana-rao" } }),
-    )
-    .await;
+    let r = resolve(&app, &bo, json!({ "mention": "Ana", "choose": "ana-rao" })).await;
     assert_eq!(r["pick"]["id"], "ana-rao", "{r}");
     let r = resolve(&app, &bo, json!({ "mention": "Ana" })).await;
     assert_eq!(
@@ -312,10 +302,29 @@ async fn two_anas_in_the_same_team_ask_once_then_learn() {
         &app,
         &ivy,
         "directory.resolve",
-        json!({ "mention": "Ana", "choose": { "kind": "member", "id": "sam" } }),
+        json!({ "mention": "Ana", "choose": "sam" }),
     )
     .await;
     assert_eq!(r["isError"], true, "{r}");
+    // The refusal lists who can be chosen, so the model can correct itself.
+    let text = r["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("\"ana-shah\" (Ana Shah)"), "{r}");
+
+    // The old object form is refused with what to send instead.
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "directory.resolve",
+        "arguments": { "mention": "Ana", "choose": { "kind": "member", "id": "ana-li" } } } });
+    let r = rpc(&app, &ivy, body).await;
+    let text = r["error"]["message"].as_str().unwrap_or_default();
+    assert!(text.contains("as a string"), "{r}");
+
+    // The name the person was shown works too, when only one candidate has it.
+    let r = resolve(&app, &bo, json!({ "mention": "Ana", "choose": "Ana Shah" })).await;
+    assert_eq!(
+        (&r["pick"]["id"], &r["confidence"]),
+        (&json!("ana-shah"), &json!("high")),
+        "{r}"
+    );
 }
 
 #[tokio::test]
@@ -329,7 +338,7 @@ async fn a_removed_member_never_resolves() {
     resolve(
         &app,
         &ivy,
-        json!({ "mention": "Ana", "choose": { "kind": "member", "id": "ana-shah" } }),
+        json!({ "mention": "Ana", "choose": "ana-shah" }),
     )
     .await;
     personal_agent(&s, &t, "bo-bot", "bo").await;
@@ -423,7 +432,7 @@ async fn no_cross_tenant_results() {
         &app,
         &ivy,
         "directory.resolve",
-        json!({ "mention": "Ana", "choose": { "kind": "member", "id": "ana-x" } }),
+        json!({ "mention": "Ana", "choose": "ana-x" }),
     )
     .await;
     assert_eq!(r["isError"], true, "{r}");
@@ -488,7 +497,7 @@ async fn a_risky_action_on_a_low_confidence_pick_confirms_the_recipient() {
     resolve(
         &app,
         &ivy,
-        json!({ "mention": "Ana", "choose": { "kind": "member", "id": "ana-shah" } }),
+        json!({ "mention": "Ana", "choose": "ana-shah" }),
     )
     .await;
     let r = tool(&app, &ivy, "ask_member", ask).await;
@@ -940,12 +949,7 @@ async fn a_learned_prefix_pick_beats_an_exact_match() {
     // Whole-word Anas win over the prefix match until Ivy says she means Anastasia.
     let r = resolve(&app, &ivy, json!({ "mention": "Ana" })).await;
     assert_eq!(r["pick"]["id"], "ana-shah", "{r}");
-    let r = resolve(
-        &app,
-        &ivy,
-        json!({ "mention": "Ana", "choose": { "kind": "member", "id": "asta" } }),
-    )
-    .await;
+    let r = resolve(&app, &ivy, json!({ "mention": "Ana", "choose": "asta" })).await;
     assert_eq!(
         (&r["pick"]["id"], &r["confidence"]),
         (&json!("asta"), &json!("high")),
@@ -967,7 +971,7 @@ async fn a_learned_prefix_pick_beats_an_exact_match() {
 #[tokio::test]
 #[ignore]
 async fn two_concurrent_chooses_leave_one_confirmed_pick() {
-    use mandate::directory::{self, Asker, Kind, Mention, NodeRef};
+    use mandate::directory::{self, Asker, Chosen, Mention};
     let s = app_store().await;
     let t = org(&s).await;
     let ivy = Asker {
@@ -977,23 +981,16 @@ async fn two_concurrent_chooses_leave_one_confirmed_pick() {
         space: None,
     };
     let ana = Mention::parse("Ana").unwrap();
-    let member = |id: &str| NodeRef::parse(Kind::Member, id).unwrap();
 
     // Ivy answers "Ana Shah" while a retry answers "Ana Rao", each in its own transaction.
     let mut first = s.begin(&t).await.unwrap();
-    directory::choose(&mut first, &ivy, &ana, None, &member("ana-shah"))
+    let chosen = directory::choose(&mut first, &ivy, &ana, None, "ana-shah")
         .await
-        .unwrap()
         .unwrap();
+    assert!(matches!(chosen, Chosen::Resolved(_)), "{chosen:?}");
     let (pid_tx, pid_rx) = tokio::sync::oneshot::channel();
     let second = tokio::spawn({
-        let (s, t, ivy, ana, rao) = (
-            s.clone(),
-            t.clone(),
-            ivy.clone(),
-            ana.clone(),
-            member("ana-rao"),
-        );
+        let (s, t, ivy, ana, rao) = (s.clone(), t.clone(), ivy.clone(), ana.clone(), "ana-rao");
         async move {
             let mut tx = s.begin(&t).await.unwrap();
             let pid: i32 = sqlx::query_scalar("select pg_backend_pid()")
@@ -1001,10 +998,10 @@ async fn two_concurrent_chooses_leave_one_confirmed_pick() {
                 .await
                 .unwrap();
             pid_tx.send(pid).unwrap();
-            directory::choose(&mut tx, &ivy, &ana, None, &rao)
+            let chosen = directory::choose(&mut tx, &ivy, &ana, None, rao)
                 .await
-                .unwrap()
                 .unwrap();
+            assert!(matches!(chosen, Chosen::Resolved(_)), "{chosen:?}");
             tx.commit().await.unwrap();
         }
     });

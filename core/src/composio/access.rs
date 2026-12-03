@@ -1,7 +1,7 @@
 //! What the gate needs to decide a Composio call, read in its transaction (docs/tools.md 18.2):
 //! the tenant's enabled apps, the agent's Composio grants, the allow lists, and which
 //! connections apply. Loaded once per listing, so a large app costs no query per action.
-use super::{App, PREFIX};
+use super::{App, Column, PREFIX};
 use crate::ids::{AgentId, MemberId, ToolId};
 use crate::policy::Parent;
 use crate::store::{GrantState, StoreError, Tx, principals};
@@ -35,6 +35,74 @@ impl Mode {
             _ => None,
         }
     }
+}
+
+/// An app's access preset (ORY-233): the last preset an admin chose. Choosing one ticks the
+/// actions it covers on the allow list then, so an action Composio adds later still asks until
+/// the preset is chosen again (docs/security.md, ORY-233).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    /// Every action asks unless ticked on the allow list.
+    #[default]
+    Ask,
+    /// Actions Composio tags read-only run unasked; the rest ask.
+    Read,
+    /// Every action but a destructive one runs unasked.
+    ReadWrite,
+    /// An admin ticked actions one by one since; never chosen through the preset route.
+    Custom,
+}
+
+impl Level {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Level::Ask => "ask",
+            Level::Read => "read",
+            Level::ReadWrite => "read_write",
+            Level::Custom => "custom",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Level> {
+        match s {
+            "ask" => Some(Level::Ask),
+            "read" => Some(Level::Read),
+            "read_write" => Some(Level::ReadWrite),
+            "custom" => Some(Level::Custom),
+            _ => None,
+        }
+    }
+
+    /// Whether choosing the preset ticks an action in this column; a destructive one never.
+    pub fn ticks(self, column: Column) -> bool {
+        matches!(
+            (self, column),
+            (Level::Read, Column::Read) | (Level::ReadWrite, Column::Read | Column::Write)
+        )
+    }
+}
+
+/// The app's access preset; `Ask` for an app that is not enabled.
+pub async fn app_level(tx: &mut Tx, app: &App) -> Result<Level, StoreError> {
+    let l: Option<String> = sqlx::query_scalar(
+        "select access from tool_apps where tenant_id = current_setting('mandate.tenant', true) and app = $1",
+    )
+    .bind(app.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+    // An unknown stored value is the strictest preset.
+    Ok(l.as_deref().and_then(Level::parse).unwrap_or_default())
 }
 
 /// The app's mode if it is enabled in this tenant.
@@ -99,6 +167,8 @@ pub struct Access {
     /// Live grants naming a Composio app or action, to the agent or a parent: id -> standing.
     grants: HashMap<String, bool>,
     allowed: HashSet<String>,
+    /// Allow-listed actions that were tagged read when ticked (ORY-228).
+    read_ticks: HashSet<String>,
     /// Apps where the agent's owner has an active connection.
     own: HashSet<String>,
     /// Apps with an active org connection.
@@ -124,6 +194,7 @@ impl Access {
                 Some((r.get("app"), Mode::parse(&mode)?))
             })
             .collect();
+
         if apps.is_empty() {
             return Ok(Access::default());
         }
@@ -144,13 +215,17 @@ impl Access {
         .iter()
         .map(|r| (r.get("tool"), r.get("standing")))
         .collect();
-        let allowed = sqlx::query_scalar(
-            "select tool from tool_app_allowed where tenant_id = current_setting('mandate.tenant', true)",
+        let ticks: Vec<(String, bool)> = sqlx::query_as(
+            "select tool, read from tool_app_allowed where tenant_id = current_setting('mandate.tenant', true)",
         )
         .fetch_all(&mut **tx)
-        .await?
-        .into_iter()
-        .collect();
+        .await?;
+        let read_ticks = ticks
+            .iter()
+            .filter(|(_, read)| *read)
+            .map(|(t, _)| t.clone())
+            .collect();
+        let allowed = ticks.into_iter().map(|(t, _)| t).collect();
         let owner = personal_owner(tx, agent).await?;
         let rows = sqlx::query(
             "select app, owner_kind from tool_connections \
@@ -174,6 +249,7 @@ impl Access {
             apps,
             grants,
             allowed,
+            read_ticks,
             own,
             org,
         })
@@ -193,6 +269,11 @@ impl Access {
                 || whole == Some(true)
                 || self.allowed.contains(tool.as_str()));
         GrantState { granted, standing }
+    }
+
+    /// Whether a person ticked this action while Composio tagged it read (ORY-228).
+    pub fn ticked_as_read(&self, tool: &ToolId) -> bool {
+        self.read_ticks.contains(tool.as_str())
     }
 
     /// Whether a connection applies to this agent for the app, so its actions are listed.
@@ -303,5 +384,25 @@ mod tests {
         a.grants.insert("composio.gmailx".into(), true);
         a.grants.insert("composio.github".into(), true);
         assert_eq!(a.grant(&app(), &send()), gs(false, false));
+    }
+
+    #[test]
+    fn levels_round_trip_and_an_unknown_one_is_refused() {
+        for l in [Level::Ask, Level::Read, Level::ReadWrite, Level::Custom] {
+            assert_eq!(Level::parse(l.as_str()), Some(l));
+            assert_eq!(serde_json::to_value(l).unwrap(), l.as_str());
+        }
+        assert_eq!(Level::parse("write"), None);
+        assert_eq!(Level::default(), Level::Ask);
+    }
+
+    #[test]
+    fn a_preset_ticks_its_columns_and_never_a_destructive_action() {
+        use Column::*;
+        let ticked = |l: Level| [Read, Write, Destructive].map(|c| l.ticks(c));
+        assert_eq!(ticked(Level::Ask), [false, false, false]);
+        assert_eq!(ticked(Level::Read), [true, false, false]);
+        assert_eq!(ticked(Level::ReadWrite), [true, true, false]);
+        assert_eq!(ticked(Level::Custom), [false, false, false]);
     }
 }

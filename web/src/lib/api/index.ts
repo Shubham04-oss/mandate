@@ -527,9 +527,16 @@ export type ToolAction = {
 	column: ToolActionColumn;
 };
 export type ToolConnection = { id: string; since: string };
+/**
+ * An app's access preset (core/src/composio/access.rs `Level`): what runs without asking.
+ * `custom` is what ticking actions one by one leaves; it is never chosen.
+ */
+export type ToolAppAccess = "ask" | "read" | "read_write" | "custom";
 export type ToolAppDetail = {
 	app: Omit<ToolApp, "state">;
 	mode: ToolAppMode | null;
+	/** The preset; null while the app is off. */
+	access: ToolAppAccess | null;
 	actions: ToolAction[];
 	/** Action ids that run without asking. */
 	allowed: string[];
@@ -1318,7 +1325,14 @@ export const api = {
 		/** Admins: turns an app off, removing its allow list and every connection. */
 		disable: (slug: string) =>
 			call<void>("DELETE", `/v1/tools/apps/${encodeURIComponent(slug)}`),
-		/** Admins: replaces the actions that run without asking. */
+		/** Admins: chooses a preset, which replaces the actions that run without asking. */
+		setAccess: (slug: string, access: Exclude<ToolAppAccess, "custom">) =>
+			call<{ access: ToolAppAccess; allowed: string[] }>(
+				"PUT",
+				`/v1/tools/apps/${encodeURIComponent(slug)}/access`,
+				{ access },
+			),
+		/** Admins: replaces the actions that run without asking; the app becomes `custom`. */
 		setAllowed: (slug: string, tools: string[]) =>
 			call<{ allowed: string[] }>(
 				"PUT",

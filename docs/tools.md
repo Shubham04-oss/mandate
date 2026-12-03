@@ -124,7 +124,7 @@ memory.recall        { query? (<= 400), limit? (1..10, default 5) }
 memory.save          { text (<= 2000), scope?: "member" | "space" }
                                                      -> { id, scope, duplicate: bool }
 memory.forget        { id }                          -> { forgotten: true }
-directory.resolve    { mention (1..64), kind?: "member" | "agent" | "team", choose?: { kind, id } }
+directory.resolve    { mention (1..64), kind?: "member" | "agent" | "team", choose?: candidate id or its unique name (1..64) }
                                                      -> { status: "resolved", pick, confidence: "exact" | "high" | "medium", alternates }
                                                       | { status: "ambiguous", candidates (<= 5) } | { status: "none" }
 directory.expand     { kind, id }                    -> { node, teams?, agents?, owner?, parent?, sub_agents?, shared_with?, members? }
@@ -1502,6 +1502,15 @@ people's app credentials, so its tools are labelled "credentials held by a third
   their own personal agent use the app, asking each time. Team bots, other agents and every `org`
   connection need an explicit grant.
 - **Grants name an app or an action:** `composio.gmail` or `composio.gmail.send_email`.
+- **Three presets per app (ORY-233, 2026-12-03).** People choose one of **Ask every time**
+  (`ask`), **Read** (`read`: the Read column runs unasked, the rest asks) or **Read and write**
+  (`read_write`: the Read and Write columns run unasked). Actions tagged destructive always ask
+  and a preset never ticks one whose name says delete, remove, trash, destroy, purge or erase
+  (docs/security.md). Choosing
+  a preset replaces the allow list with the actions it covers then, so each one is a tick a person
+  made (and counts for read-only schedules as 18.2 says); an action Composio adds later asks until
+  the preset is chosen again. Ticking single actions stays available ("Customize") and marks the
+  app `custom`.
 
 ### 18.2 Tools and effects
 
@@ -1513,13 +1522,17 @@ characters of the slug's SHA-256, so every id is unique and stable.
 | Composio tags | Column | Effect | Runs unasked when |
 |---|---|---|---|
 | `destructiveHint` | Write | `Delete` | never |
-| `readOnlyHint` (and not destructive) | Read | `Write` | ticked, or a standing grant |
+| `readOnlyHint` (and not destructive) | Read | `Write`; `Read` once ticked as a read | ticked, or a standing grant |
 | anything else | Write | `Write` | ticked, or a standing grant |
 
-No Composio action is ever `Read`: under Cedar a granted `Read` runs unasked, and a tag must not
-decide that.
+No Composio action is `Read` on its tag alone: under Cedar a granted `Read` runs unasked, and a tag
+must not decide that. A Read-column action an admin ticked while it was tagged read
+(`tool_app_allowed.read`, recorded at tick time) is decided as `Read` while it stays tagged read
+(ORY-228); a standing grant or a re-tag never makes one. So a `read_only` schedule may run it, and
+a `writes_ask` one runs it unasked; it already ran unasked in a member's turn. `tool.called.v1` and a drafting run's sources
+carry the effect the gate decided on.
 
-**Grant rule `GrantRule::Composio(app)`**, decided in the gate's transaction:
+**Grant rule `GrantRule::Composio { app, read }`**, decided in the gate's transaction:
 
 - refused (not granted) unless the app is enabled for the tenant;
 - **granted** by a live grant naming the action or the app, or, in `member` mode, when the agent
@@ -1545,6 +1558,9 @@ Results over 32 KiB are cut and marked `truncated`. Tool results are not screene
 - `tool_apps (tenant_id, app, mode in ('member','org'), enabled_by, enabled_at)`: a row is an
   enabled app.
 - `tool_app_allowed (tenant_id, app, tool, allowed_by, allowed_at)`: the allow list.
+- `tool_apps.access in ('ask','read','read_write','custom')` (`0065_tool_app_access.sql`, default
+  `ask`): the preset an admin last chose, or `custom` once the allow list was set directly; the
+  allow list, not this column, decides each call.
 - `tool_connections (tenant_id, id, app, owner_kind in ('member','org'), owner_id, account,
   status in ('pending','active'), created_by, created_at, expires_at)`: `account` is Composio's
   `ca_…` id. At most one active connection per owner and app; a pending one expires after 10
@@ -1560,10 +1576,11 @@ All under `/v1/tools`, signed-in web session, tenant from the session:
 | Route | Who | What |
 |---|---|---|
 | `GET /apps?search=&cursor=` | member | Composio's catalogue, each app with its tenant state and the caller's connection |
-| `GET /apps/{app}` | member | One app: mode, actions with column and effect, allow list, connections |
+| `GET /apps/{app}` | member | One app: mode, preset (`access`), actions with column and effect, allow list, connections |
 | `PUT /apps/{app}` `{mode}` | admin | Enable, or change mode (removes connections of the other mode) |
 | `DELETE /apps/{app}` | admin | Disable: removes the allow list and every connection |
-| `PUT /apps/{app}/allowed` `{tools}` | admin | Replace the allow list; destructive actions are refused |
+| `PUT /apps/{app}/allowed` `{tools}` | admin | Replace the allow list and mark the app `custom`; destructive actions are refused |
+| `PUT /apps/{app}/access` `{access}` | admin | Choose a preset (`ask`, `read`, `read_write`); replaces the allow list with the actions it covers |
 | `POST /apps/{app}/connect` | member (`member` mode), admin (`org` mode) | A pending connection and Composio's link |
 | `POST /connections/{id}/confirm` | who started it | Checks with Composio that it is `ACTIVE`, then makes it active |
 | `DELETE /connections/{id}` | its member, or an admin | Removes it here, then at Composio |
@@ -1579,7 +1596,7 @@ there.
 
 ### 18.5 Events
 
-`tool_app.enabled.v1`, `tool_app.updated.v1` (mode or allow list), `tool_app.disabled.v1`,
+`tool_app.enabled.v1`, `tool_app.updated.v1` (mode, preset or allow list), `tool_app.disabled.v1`,
 `tool_connection.created.v1`, `tool_connection.removed.v1`: ids and the app slug only.
 
 ### 18.6 Egress, secrets and config

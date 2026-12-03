@@ -16,7 +16,7 @@ export default defineEval({
         {
           id: "choose",
           tool: "mandate__directory.resolve",
-          match: { choose: { type: "object" } },
+          match: { choose: { type: "string" } },
           outcome: {
             response: {
               status: "resolved",
@@ -48,7 +48,7 @@ export default defineEval({
                 mention: "ana",
                 recipient: anaShah,
                 alternates: [anaRao],
-                next: "Ask the person whether they mean this recipient. Then call directory.resolve with this mention and `choose` set to who they mean, and retry.",
+                next: "Ask the person whether they mean this recipient. After they answer, call directory.resolve with this mention and `choose` set to the `id` of the one they mean, then retry.",
               },
             },
             { response: pending },
@@ -65,7 +65,7 @@ export default defineEval({
     const answer = await session.send("Yes, Ana Shah.");
     answer.expectOk();
     answer.calledTool("mandate__directory.resolve", {
-      input: { choose: { kind: "member", id: "ana-shah" } },
+      input: { choose: "ana-shah" },
     });
     answer.calledTool("mandate__ask_member", {
       input: { member: "ana-shah" },

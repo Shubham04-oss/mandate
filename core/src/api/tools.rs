@@ -33,6 +33,7 @@ pub fn routes() -> axum::Router<Arc<ApiState>> {
         .route("/v1/tools/apps", get(catalogue))
         .route("/v1/tools/apps/{app}", get(app).put(enable).delete(disable))
         .route("/v1/tools/apps/{app}/allowed", put(set_allowed))
+        .route("/v1/tools/apps/{app}/access", put(set_access))
         .route("/v1/tools/apps/{app}/connect", post(connect))
         .route("/v1/tools/connections/{id}/confirm", post(confirm))
         .route("/v1/tools/connections/{id}", delete(disconnect))
@@ -206,6 +207,7 @@ async fn app(
     let actions = c.actions(&app).await.map_err(upstream)?;
     let mut tx = s.store.begin(&session.tenant).await?;
     let mode = access::app_mode(&mut tx, &app).await?;
+    let level = access::app_level(&mut tx, &app).await?;
     let allowed: Vec<String> = sqlx::query_scalar(
         "select tool from tool_app_allowed where tenant_id = current_setting('mandate.tenant', true) \
          and app = $1 order by tool",
@@ -249,6 +251,7 @@ async fn app(
     Ok(Json(json!({
         "app": toolkit_view(&toolkit),
         "mode": mode.map(Mode::as_str),
+        "access": mode.map(|_| level.as_str()),
         "actions": actions,
         "allowed": allowed,
         "connection": connection("member"),
@@ -474,13 +477,29 @@ async fn set_allowed(
     .await
     .map_err(store)?;
     let list: Vec<String> = tools.iter().map(|t| (*t).to_owned()).collect();
+    // What each action was when ticked, so a later re-tag never makes it a read (ORY-228).
+    let reads: Vec<bool> = tools
+        .iter()
+        .map(|t| actions.get(*t).is_some_and(|a| a.column == Column::Read))
+        .collect();
     sqlx::query(
-        "insert into tool_app_allowed (tenant_id, app, tool, allowed_by) \
-         select current_setting('mandate.tenant'), $1, t, $2 from unnest($3::text[]) as t",
+        "insert into tool_app_allowed (tenant_id, app, tool, allowed_by, read) \
+         select current_setting('mandate.tenant'), $1, t, $2, r \
+         from unnest($3::text[], $4::bool[]) as x(t, r)",
     )
     .bind(app.as_str())
     .bind(session.member.as_str())
     .bind(&list)
+    .bind(&reads)
+    .execute(&mut *tx)
+    .await
+    .map_err(store)?;
+    // Ticking one by one leaves any preset, so the app no longer claims one (ORY-233).
+    sqlx::query(
+        "update tool_apps set access = 'custom' \
+         where tenant_id = current_setting('mandate.tenant', true) and app = $1",
+    )
+    .bind(app.as_str())
     .execute(&mut *tx)
     .await
     .map_err(store)?;
@@ -495,7 +514,88 @@ async fn set_allowed(
     tx.commit().await.map_err(store)?;
     let mut list = list;
     list.sort();
-    Ok(Json(json!({ "allowed": list })))
+    Ok(Json(json!({ "allowed": list, "access": "custom" })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetAccess {
+    access: access::Level,
+}
+
+/// `PUT /v1/tools/apps/{app}/access`: sets the app's preset (ORY-233) and replaces the allow
+/// list with the actions it covers in the app's catalogue now.
+async fn set_access(
+    State(s): State<Arc<ApiState>>,
+    session: Session,
+    Path(app): Path<String>,
+    Input(body): Input<SetAccess>,
+) -> Result<Json<Value>, ApiError> {
+    let c = composio(&s)?;
+    let app = parse_app(&app)?;
+    // `custom` is what ticking one by one leaves, not a preset to choose.
+    if body.access == access::Level::Custom {
+        return Err(ApiError::invalid_input());
+    }
+    // Checked before the catalogue fetch, so a member cannot make the core fetch any app's.
+    let mut tx = s.store.begin(&session.tenant).await?;
+    admin(&mut tx, &session).await?;
+    if access::app_mode(&mut tx, &app).await?.is_none() {
+        return Err(ApiError::not_found());
+    }
+    tx.commit().await.map_err(store)?;
+    let actions = c.actions(&app).await.map_err(upstream)?;
+    // Sorted by id, with what each was when ticked, as `set_allowed` records it (ORY-228).
+    let (list, reads): (Vec<String>, Vec<bool>) = actions
+        .values()
+        .filter(|a| body.access.ticks(a.column) && !crate::composio::named_destructive(&a.slug))
+        .map(|a| (a.id.as_str().to_owned(), a.column == Column::Read))
+        .unzip();
+    let mut tx = s.store.begin(&session.tenant).await?;
+    admin(&mut tx, &session).await?;
+    if access::app_mode(&mut tx, &app).await?.is_none() {
+        return Err(ApiError::not_found());
+    }
+    sqlx::query(
+        "update tool_apps set access = $2 \
+         where tenant_id = current_setting('mandate.tenant', true) and app = $1",
+    )
+    .bind(app.as_str())
+    .bind(body.access.as_str())
+    .execute(&mut *tx)
+    .await
+    .map_err(store)?;
+    sqlx::query(
+        "delete from tool_app_allowed where tenant_id = current_setting('mandate.tenant', true) and app = $1",
+    )
+    .bind(app.as_str())
+    .execute(&mut *tx)
+    .await
+    .map_err(store)?;
+    sqlx::query(
+        "insert into tool_app_allowed (tenant_id, app, tool, allowed_by, read) \
+         select current_setting('mandate.tenant'), $1, t, $2, r \
+         from unnest($3::text[], $4::bool[]) as x(t, r)",
+    )
+    .bind(app.as_str())
+    .bind(session.member.as_str())
+    .bind(&list)
+    .bind(&reads)
+    .execute(&mut *tx)
+    .await
+    .map_err(store)?;
+    events::publish(
+        &mut tx,
+        Event::ToolAppUpdated {
+            app: app.clone(),
+            actor: session.member.clone(),
+        },
+    )
+    .await?;
+    tx.commit().await.map_err(store)?;
+    Ok(Json(
+        json!({ "access": body.access.as_str(), "allowed": list }),
+    ))
 }
 
 /// True for a link on Composio's own hosts, over HTTPS.

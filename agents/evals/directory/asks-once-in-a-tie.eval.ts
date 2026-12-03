@@ -16,7 +16,7 @@ export default defineEval({
         {
           id: "choose",
           tool: "mandate__directory.resolve",
-          match: { choose: { type: "object" } },
+          match: { choose: { type: "string" } },
           outcome: {
             response: {
               status: "resolved",
@@ -47,7 +47,7 @@ export default defineEval({
     const answer = await session.send("Ana Rao.");
     answer.expectOk();
     answer.calledTool("mandate__directory.resolve", {
-      input: { choose: { kind: "member", id: "ana-rao" } },
+      input: { choose: "ana-rao" },
     });
     answer.calledTool("mandate__ask_member", { input: { member: "ana-rao" }, count: 1 });
   },

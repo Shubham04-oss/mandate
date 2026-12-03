@@ -597,9 +597,21 @@ key and Composio's account ids.
   not check that an account belongs to the `user_id` sent with it. The core therefore looks the
   account up itself, tenant-scoped, from the agent's owner (or the org), on every call; the agent
   never names an account, and its arguments go to Composio only as the action's `arguments`.
-- **Hint tags never loosen the gate.** Composio's `readOnlyHint` and friends are best-effort
-  guesses. No Composio action is a `Read`; every one asks until an admin ticks it or a standing
-  grant names it, and a `destructiveHint` action is a `Delete`, which always asks.
+- **Hint tags never loosen the gate on their own.** Composio's `readOnlyHint` and friends are
+  best-effort guesses. Every Composio action asks until an admin ticks it or a standing grant names
+  it, and a `destructiveHint` action is a `Delete`, which always asks. A Composio action is a `Read`
+  (so a `read_only` routine may run it) only when an admin ticked it while it was tagged read, the
+  tick recorded that, and it is still tagged read now (ORY-228, decided by Shubham 2026-12-03): a
+  later re-tag, or a standing grant, never makes one a read.
+- **Presets tick in bulk (ORY-233, decided by Shubham 2026-12-03).** An admin may choose a preset
+  for an app instead of ticking actions one by one: `read` ticks every action tagged read, and
+  `read_write` ticks every action not tagged destructive. That is an admin tick of each action,
+  recorded at the time, so the rule above holds; an action Composio adds later asks until a preset
+  is chosen again. A preset never ticks an action whose slug has the word DELETE, REMOVE, TRASH,
+  DESTROY, PURGE or ERASE, tagged or not (only ever stricter). *Accepted risk:* `read_write`
+  otherwise relies on Composio's tags, so an untagged action that deletes under another name, or
+  that sends, runs unasked under it. Ticking one by one
+  marks the app `custom`, so it never shows a preset it no longer matches.
 - **A connection is confirmed with Composio.** The callback's parameters are hints; the core
   activates a connection only when Composio reports that exact account active for that exact
   `user_id` and app, and only for the person who started it. The link must be HTTPS on Composio's
