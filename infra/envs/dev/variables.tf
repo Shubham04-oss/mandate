@@ -84,6 +84,17 @@ variable "model_default" {
   description = "MANDATE_MODEL_DEFAULT as the gateway names it, e.g. dynamic/mandate-default"
 }
 
+# Optional model tiers and fallbacks (ORY-166, ORY-235); empty leaves each unset in eve.
+variable "model_tiers" {
+  type = object({
+    fallback       = optional(string, "") # MANDATE_MODEL_FALLBACK: called directly when the default stalls
+    fast           = optional(string, "") # MANDATE_MODEL_FAST: helpers and small jobs
+    fast_fallback  = optional(string, "") # MANDATE_MODEL_FAST_FALLBACK
+    first_token_ms = optional(number, 0)  # MANDATE_MODEL_FIRST_TOKEN_MS: 1000 to 60000; 0 keeps eve's 8000
+  })
+  default = {}
+}
+
 # Tag of the first task definitions; the deploy workflow registers new revisions per commit.
 variable "image_tag" {
   type    = string

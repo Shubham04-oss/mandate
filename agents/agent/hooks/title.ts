@@ -5,7 +5,7 @@ import { defineHook } from "eve/hooks";
 import { coreKey } from "#lib/assertion.ts";
 import { identityOf } from "#lib/caller.ts";
 import { corePrivateUrl } from "#lib/core.ts";
-import { gatewayModel, testModel, withMetadata } from "#lib/model.ts";
+import { testModel, tierModel, withMetadata } from "#lib/model.ts";
 import { turnGrant } from "#lib/state.ts";
 import { sendTitle, suggestTitle, titleGrant } from "#lib/title.ts";
 
@@ -35,14 +35,8 @@ export default defineHook({
       try {
         const env = process.env;
         const ids = { tenant: caller.tenant, agent: caller.agent, session: ctx.session.id };
-        const model =
-          testModel(env) ??
-          gatewayModel(
-            env.MANDATE_AI_GATEWAY_URL ?? "",
-            env.MANDATE_AI_GATEWAY_KEY ?? "",
-            env.MANDATE_MODEL_DEFAULT ?? "",
-            withMetadata(fetch, ids),
-          );
+        // A title is a small job: the fast tier when one is set (ORY-235).
+        const model = testModel(env) ?? tierModel(env, "fast", withMetadata(fetch, ids));
         const title = await suggestTitle(model, ask, answer, AbortSignal.timeout(TIMEOUT_MS));
         if (title) await sendTitle(corePrivateUrl(), grant.token, title);
       } catch (e) {

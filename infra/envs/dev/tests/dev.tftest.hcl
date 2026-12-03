@@ -2234,3 +2234,42 @@ run "all_agent_tools_on_add_exactly_the_consumers_of_the_contract" {
     error_message = "eve gets no tool env and no AWS role: it reaches memory, search and schedules only through the core"
   }
 }
+
+run "model_tiers_are_unset_by_default_and_reach_only_eve_when_set" {
+  command = apply
+
+  assert {
+    condition = !anytrue([
+      for e in jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].environment :
+      contains(["MANDATE_MODEL_FALLBACK", "MANDATE_MODEL_FAST", "MANDATE_MODEL_FAST_FALLBACK", "MANDATE_MODEL_FIRST_TOKEN_MS"], e.name)
+    ])
+    error_message = "no tier or fallback model on eve unless set"
+  }
+}
+
+run "set_model_tiers_reach_eve_and_skip_empty_ones" {
+  command = apply
+
+  variables {
+    model_tiers = { fallback = "vendor/backup", fast = "vendor/fast", first_token_ms = 6000 }
+  }
+
+  assert {
+    condition = {
+      for e in jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].environment :
+      e.name => e.value if startswith(e.name, "MANDATE_MODEL_")
+      } == {
+      MANDATE_MODEL_DEFAULT        = "model"
+      MANDATE_MODEL_FALLBACK       = "vendor/backup"
+      MANDATE_MODEL_FAST           = "vendor/fast"
+      MANDATE_MODEL_FIRST_TOKEN_MS = "6000"
+    }
+    error_message = "eve gets each set tier and fallback, and no empty one"
+  }
+  assert {
+    condition = !anytrue([
+      for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment : startswith(e.name, "MANDATE_MODEL_")
+    ])
+    error_message = "model ids are eve's configuration only"
+  }
+}
