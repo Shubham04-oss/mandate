@@ -319,13 +319,17 @@ async fn activity_links_the_conversation_recorded_on_the_row_for_its_viewer() {
     let (st, v) = call(&app, "GET", "/v1/activity", Some((&t, "bob")), None).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(convs(&v), vec![Value::Null; 4], "{v}");
-    // Once 0061 has filled them, each links its approval's or run's chat.
+    // Once filled as 0061 fills them, each links its approval's or run's chat. Only this tenant:
+    // `backfill()` visits every tenant, which would race the backfill test.
     admin_exec(
-        "insert into tenants (id, workos_org_id) values ($1, $1)",
+        "update audit u set conversation = coalesce(a.conversation::uuid, sr.conversation) \
+         from audit o \
+         left join approvals a on a.tenant_id = o.tenant_id and a.id = o.approval_id \
+         left join schedule_runs sr on sr.tenant_id = o.tenant_id and sr.id = o.run \
+         where u.tenant_id = $1 and o.tenant_id = u.tenant_id and o.id = u.id",
         &[t.as_str()],
     )
     .await;
-    backfill().await;
     let (st, v) = call(&app, "GET", "/v1/activity", Some((&t, "bob")), None).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     let (bobs, ran) = (json!(bobs.to_string()), json!(ran.to_string()));
