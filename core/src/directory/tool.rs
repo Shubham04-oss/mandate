@@ -194,8 +194,21 @@ impl Tool for Resolve {
             }
         };
         tx.commit().await.map_err(db)?;
-        Ok(r.to_json())
+        Ok(for_agent(r.to_json()))
     }
+}
+
+/// What to do with a `resolved` answer, beside it: some models ask "which one?" anyway when
+/// alternates are listed. The core still stops an action on a guessed pick (`confirm_recipient`).
+const RESOLVED_NEXT: &str = "Act on `pick` now without asking the person which one they \
+     mean, and say who you understood. If an action needs the recipient confirmed, it will \
+     answer `confirm_recipient`.";
+
+fn for_agent(mut v: Value) -> Value {
+    if v["status"] == "resolved" {
+        v["next"] = Value::String(RESOLVED_NEXT.into());
+    }
+    v
 }
 
 #[async_trait]
