@@ -278,7 +278,7 @@ async fn starts_session_with_assertion() {
     let eve = EveClient::new(serve_fake(fake.clone()).await).unwrap();
     let id = eve.create("signed.assertion", "op-1").await.unwrap();
     assert_eq!(id.as_str(), "wrun_FAKE01");
-    eve.send("signed.assertion", &id, "and again", "op-1:1")
+    eve.send("signed.assertion", &id, "and again", "op-1:1", None)
         .await
         .unwrap();
     eve.answer("signed.assertion", &id, "int_1", true)
@@ -304,6 +304,21 @@ async fn starts_session_with_assertion() {
         json!({ "answers": [{ "interactionId": "int_1", "optionId": "approve" }] })
     );
     assert_eq!(seen[3].path, "/eve/v1/session/wrun_FAKE01/cancel");
+}
+
+#[tokio::test]
+async fn a_turns_context_goes_as_eves_client_context() {
+    let fake = Arc::new(FakeEve::default());
+    let eve = EveClient::new(serve_fake(fake.clone()).await).unwrap();
+    let id = EveSessionId::parse("wrun_FAKE01").unwrap();
+    let context = json!({ "mandate_memory": [{ "id": "r1", "text": "Prefers tea" }] });
+    eve.send("signed.assertion", &id, "hi", "op-1:2", Some(&context))
+        .await
+        .unwrap();
+    assert_eq!(
+        fake.seen()[0].body,
+        json!({ "message": "hi", "idempotencyKey": "op-1:2", "clientContext": context })
+    );
 }
 
 #[tokio::test]
@@ -612,6 +627,23 @@ impl Harness {
     }
 }
 
+/// The outbox's events without `agent.state_changed.v1`, for tests about a chat's own events.
+fn without_agent_states(kinds: Vec<String>) -> Vec<String> {
+    kinds
+        .into_iter()
+        .filter(|k| k != "agent.state_changed.v1")
+        .collect()
+}
+
+/// `outbox` without `agent.state_changed.v1`.
+async fn conversation_events(s: &Store, t: &TenantId) -> Vec<(String, Value)> {
+    outbox(s, t)
+        .await
+        .into_iter()
+        .filter(|(k, _)| k != "agent.state_changed.v1")
+        .collect()
+}
+
 async fn call(app: &Who, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
     let mut req = app.request(method, path);
     if body.is_some() {
@@ -776,12 +808,19 @@ async fn start_conversation_returns_201_and_starts_eve() {
     );
 
     let id = body["id"].as_str().unwrap();
+    // Her agent is working on it (ORY-241), ids only.
     assert_eq!(
         outbox(&h.store, &t).await,
-        vec![(
-            "conversation.started.v1".to_owned(),
-            json!({ "conversation": id })
-        )]
+        vec![
+            (
+                "agent.state_changed.v1".to_owned(),
+                json!({ "agent": "ann-op", "state": "working" })
+            ),
+            (
+                "conversation.started.v1".to_owned(),
+                json!({ "conversation": id })
+            )
+        ]
     );
 
     let (status, list) = call(&h.app(&t, "ann").await, "GET", "/v1/conversations", None).await;
@@ -855,9 +894,15 @@ async fn events_stream_as_sse() {
     );
     h.settle(&t, &id).await;
     assert_eq!(h.state(&t, &id).await, "idle");
+    // The agent works while the turn runs and is idle once it settles (ORY-241).
     assert_eq!(
-        h.outbox_kinds(&t, 2).await,
-        vec!["conversation.started.v1", "conversation.finished.v1"]
+        h.outbox_kinds(&t, 4).await,
+        vec![
+            "agent.state_changed.v1",
+            "conversation.started.v1",
+            "agent.state_changed.v1",
+            "conversation.finished.v1"
+        ]
     );
     assert_eq!(h.state(&t, &id).await, "idle");
 }
@@ -2163,7 +2208,7 @@ async fn a_failed_eve_start_marks_the_conversation_failed() {
         .map(|(k, _)| k)
         .collect();
     assert_eq!(
-        kinds,
+        without_agent_states(kinds),
         vec!["conversation.started.v1", "conversation.finished.v1"]
     );
 }
@@ -2492,7 +2537,7 @@ async fn a_gone_session_ends_the_conversation_once() {
         .map(|(k, _)| k)
         .collect();
     assert_eq!(
-        kinds,
+        without_agent_states(kinds),
         vec!["conversation.started.v1", "conversation.finished.v1"]
     );
 }
@@ -2524,7 +2569,8 @@ async fn other_eve_4xx_on_send_are_503_and_end_nothing() {
         .into_iter()
         .map(|(k, _)| k)
         .collect();
-    assert_eq!(kinds, vec!["conversation.started.v1"]);
+    // Each refused send was working until eve said no, then idle again: only agent states moved.
+    assert_eq!(without_agent_states(kinds), vec!["conversation.started.v1"]);
 }
 
 #[tokio::test]
@@ -3166,7 +3212,7 @@ async fn continue_on_the_web_opens_a_linked_conversation_with_a_guarded_note() {
 
     // Its event in the same transaction: the channel and the link, nothing else.
     assert_eq!(
-        outbox(&h.store, &t).await,
+        conversation_events(&h.store, &t).await,
         vec![(
             "conversation.started.v1".to_owned(),
             json!({ "conversation": id, "channel": "web", "handoff_from": source.to_string() })
@@ -5202,4 +5248,108 @@ async fn conversation_admin_access_is_isolated_by_tenant_under_forced_rls() {
     .await
     .unwrap();
     assert!(policy);
+}
+
+/// AgentCore Memory holding fixed records in one namespace, for the recall at a turn's start.
+struct OneNamespace(Mutex<Vec<(String, String, String)>>);
+
+#[async_trait]
+impl mandate::tools::memory::MemoryBackend for OneNamespace {
+    async fn put(
+        &self,
+        ns: &mandate::tools::memory::Namespace,
+        _: Uuid,
+        text: &str,
+        _: &[mandate::tools::memory::Tag],
+    ) -> Result<mandate::tools::memory::BackendRecord, ToolError> {
+        let rec = format!("rec-{}", Uuid::new_v4().simple());
+        let row = (ns.as_str().to_owned(), rec.clone(), text.to_owned());
+        self.0.lock().unwrap().push(row);
+        Ok(mandate::tools::memory::BackendRecord(rec))
+    }
+    async fn retrieve(
+        &self,
+        ns: &mandate::tools::memory::Namespace,
+        _: &str,
+        _: u8,
+    ) -> Result<Vec<mandate::tools::memory::Recalled>, ToolError> {
+        let all = self.0.lock().unwrap();
+        Ok(all
+            .iter()
+            .filter(|r| r.0 == ns.as_str())
+            .map(|r| mandate::tools::memory::Recalled {
+                record: mandate::tools::memory::BackendRecord(r.1.clone()),
+                namespaces: vec![r.0.clone()],
+                text: r.2.clone(),
+            })
+            .collect())
+    }
+    async fn fetch(
+        &self,
+        _: &[mandate::tools::memory::BackendRecord],
+    ) -> Result<Vec<mandate::tools::memory::Recalled>, ToolError> {
+        Ok(vec![])
+    }
+    async fn delete(
+        &self,
+        _: &mandate::tools::memory::Namespace,
+        _: &mandate::tools::memory::BackendRecord,
+    ) -> Result<(), ToolError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn each_web_turn_starts_with_recalled_memory_unless_learning_is_off() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let memory = Arc::new(mandate::tools::memory::Memory {
+        store: h.store.clone(),
+        backend: Arc::new(OneNamespace(Mutex::default())),
+        screen: Arc::new(mandate::guard::Unconfigured),
+        guard: h.guard.clone(),
+    });
+    let ann = MemberId::parse("ann").unwrap();
+    let mut tx = h.store.begin(&t).await.unwrap();
+    memory
+        .write_member(
+            &mut tx,
+            &t,
+            &ann,
+            &AgentId::parse("ann-op").unwrap(),
+            None,
+            "Prefers tea",
+            "saved",
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    h.conv.recall_with(memory);
+    let id = start(&h, &t, "what do I drink?").await;
+    let sent = h.fake.seen()[1].body.clone();
+    let recalled = sent["clientContext"]["mandate_memory"].as_array().unwrap();
+    assert_eq!(recalled.len(), 1);
+    assert_eq!(recalled[0]["text"], "Prefers tea");
+    // Off for ann: her next turn carries no context.
+    sqlx::query(
+        "insert into settings (tenant_id, scope, scope_id, name, value, updated_by) \
+         values ($1, 'member', 'ann', 'memory.learning', '\"off\"', 'ann')",
+    )
+    .bind(t.as_str())
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+    let (status, _) = call(
+        &h.app(&t, "ann").await,
+        "POST",
+        &format!("/v1/conversations/{id}/messages"),
+        Some(json!({ "message": "and coffee?" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let last = h.fake.seen().last().unwrap().body.clone();
+    assert_eq!(last["message"], "and coffee?");
+    assert!(last.get("clientContext").is_none(), "{last}");
 }

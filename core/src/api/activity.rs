@@ -33,13 +33,6 @@ struct ListQuery {
     team: Option<String>,
 }
 
-// The conversation a row's call was made in: its own (ORY-219), else its approval's or its
-// scheduled run's. As a uuid; `approvals.conversation` is text, and one from before conversations
-// holds an opaque reference, which names no chat. 0061 filled older rows' own from the same, so
-// the fallback goes once that has run everywhere (ORY-223).
-const CONVERSATION: &str = "coalesce(u.conversation, case when pg_input_is_valid(a.conversation, 'uuid') \
-     then a.conversation::uuid end, sr.conversation)";
-
 fn item(r: &PgRow) -> Result<Value, sqlx::Error> {
     let agent: String = r.try_get("agent")?;
     let member: String = r.try_get("member")?;
@@ -68,7 +61,8 @@ fn item(r: &PgRow) -> Result<Value, sqlx::Error> {
 
 /// `GET /v1/activity`: newest first; the cursor is the last audit id shown. An ask carries how its
 /// approval ended (`outcome`); an approval approved but never used still reads as approved. A row
-/// names its conversation only for a participant in it.
+/// names the conversation recorded on it (`audit.conversation`; 0061 filled older rows from their
+/// approval or run, ORY-223) only for a participant in it.
 ///
 /// `?team=`: the team's bots' calls and every call in a chat shared into the team, nothing else of
 /// a member's own agent; for the team's members and org admins only (404 for anyone else), read in
@@ -86,9 +80,24 @@ async fn list(
     let team = q.team.as_deref().map(team_id).transpose()?;
     let mut tx = s.store.begin(&session.tenant).await?;
     let admin = is_admin(&mut tx, &session).await?;
-    // The team's bots and the chats shared into it, read in this transaction.
-    let (bots, shared): (Vec<String>, Vec<Uuid>) = match &team {
-        None => Default::default(),
+    // The agents whose rows the feed shows (and, for a team, the chats shared into it), read in
+    // this transaction; an org admin's own feed shows every row.
+    let (agents, shared): (Vec<String>, Vec<Uuid>) = match &team {
+        None if admin => Default::default(),
+        None => {
+            // The viewer's own agents and their teams' bots.
+            let agents: Vec<String> = sqlx::query_scalar(
+                "select array(select id from agents \
+                 where tenant_id = current_setting('mandate.tenant', true) and (owner_member = $1 \
+                 or owner_team in (select team_id from team_members \
+                 where tenant_id = current_setting('mandate.tenant', true) and member_id = $1)))",
+            )
+            .bind(session.member.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(StoreError::from)?;
+            (agents, Vec::new())
+        }
         Some(team) => {
             // Another org's team, a missing one and one the viewer may not see all read the same.
             let (exists, bots, shared): (bool, Vec<String>, Vec<Uuid>) = sqlx::query_as(
@@ -114,8 +123,9 @@ async fn list(
     };
     let link = if team.is_some() { READER } else { PARTICIPANT };
     // Decisions and grant changes are audited too; the feed shows only what agents did.
-    // `?team=` matches by `audit_agent` and `audit_conversation` (rows from before ORY-219 were
-    // filled by 0061), so a quiet team's page reads only its own rows (ORY-222).
+    // Matched by `audit_agent` (and `?team=` by `audit_conversation`; rows from before ORY-219
+    // were filled by 0061), so a quiet member's or team's page reads only its own rows
+    // (ORY-222, ORY-224).
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "select u.id, u.at, u.agent, u.member, u.tool, u.decision, u.reason, u.approval_id, u.approved_by, \
          m.name as m_name, m.email as m_email, ab.name as ab_name, ab.email as ab_email, {AGENT_COLS}, \
@@ -124,7 +134,7 @@ async fn list(
            when a.expires_at <= now() then 'expired' else 'pending' end end as outcome, \
          case when sr.trigger is not null then 'trigger' when sr.schedule is not null then 'schedule' end as started_by, \
          (select c.id::text from conversations c where c.tenant_id = u.tenant_id \
-           and c.id = {CONVERSATION} and {link}) as conversation \
+           and c.id = u.conversation and {link}) as conversation \
          from audit u \
          left join schedule_runs sr on sr.tenant_id = u.tenant_id and sr.id = u.run \
          left join agents g on g.tenant_id = u.tenant_id and g.id = u.agent {AGENT_JOINS} \
@@ -133,9 +143,7 @@ async fn list(
          left join approvals a on a.tenant_id = u.tenant_id and a.id = u.approval_id \
          where u.tenant_id = current_setting('mandate.tenant', true) \
          and u.decision in ('run', 'ask', 'refuse') \
-         and (case when $4::text is null then ($3 or g.owner_member = $2 \
-           or exists (select 1 from team_members tm \
-             where tm.tenant_id = u.tenant_id and tm.team_id = g.owner_team and tm.member_id = $2)) \
+         and (case when $4::text is null then ($3 or u.agent = any($5)) \
            else (u.agent = any($5) or u.conversation = any($6)) end) \
          and ($1::bigint is null or u.id < $1) \
          order by u.id desc limit {}",
@@ -146,11 +154,11 @@ async fn list(
     .bind(session.member.as_str())
     .bind(admin)
     .bind(team.as_ref().map(|t| t.as_str()))
-    .bind(&bots)
+    .bind(&agents)
     .bind(&shared)
-    // Planned with the team's own values: a generic plan can't tell a quiet team from a busy one,
-    // and walks the tenant's audit newest first.
-    .persistent(team.is_none())
+    // Planned with the viewer's or team's own values: a generic plan can't tell a quiet member or
+    // team from a busy one, and walks the tenant's audit newest first.
+    .persistent(false)
     .fetch_all(&mut *tx)
     .await
     .map_err(StoreError::from)?;

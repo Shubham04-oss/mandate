@@ -264,6 +264,35 @@ impl AgentOff {
     }
 }
 
+/// What an agent is doing now (ORY-241), from its open chats; pause is the agent's own flag
+/// (`agent.disabled.v1`), never this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    Idle,
+    Working,
+    Waiting,
+}
+
+impl AgentState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentState::Idle => "idle",
+            AgentState::Working => "working",
+            AgentState::Waiting => "waiting",
+        }
+    }
+
+    /// The stored form; anything else is idle.
+    pub fn from_stored(s: &str) -> Self {
+        match s {
+            "working" => AgentState::Working,
+            "waiting" => AgentState::Waiting,
+            _ => AgentState::Idle,
+        }
+    }
+}
+
 /// Which setting changed; never its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -286,6 +315,8 @@ pub enum Setting {
     Memory,
     /// `memory.spaces`, for the org or one `space`.
     SpaceMemory,
+    /// `memory.learning`, for the org or the member who changed their own.
+    MemoryLearning,
     /// `tools.ask_member`.
     AskMember,
     /// The member's `ask_member.accept`.
@@ -298,6 +329,8 @@ pub enum Setting {
     ScheduleRunMode,
     /// `tools.composio_skills`.
     ComposioSkills,
+    /// `tools.code`.
+    Code,
     /// `agents.helpers_max`.
     HelpersMax,
     /// `tools.agent_threads`.
@@ -316,11 +349,13 @@ impl Setting {
             Setting::WebSearch => "web_search",
             Setting::Memory => "memory",
             Setting::SpaceMemory => "space_memory",
+            Setting::MemoryLearning => "memory_learning",
             Setting::AskMember => "ask_member",
             Setting::AskMemberAccept => "ask_member_accept",
             Setting::Schedules => "schedules",
             Setting::ScheduleCreation => "schedule_creation",
             Setting::ComposioSkills => "composio_skills",
+            Setting::Code => "code",
             Setting::HelpersMax => "helpers_max",
             Setting::AgentThreads => "agent_threads",
             Setting::ScheduleRunMode => "schedule_run_mode",
@@ -902,6 +937,35 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<Uuid>,
     },
+    /// The learning sweep found `conversation` quiet with messages not yet learned from and
+    /// recorded learning pass `pass` (ORY-230); `memory-learn` runs it.
+    #[serde(rename = "memory.learn_requested.v1")]
+    MemoryLearnRequested { pass: Uuid, conversation: Uuid },
+    /// Learning pass `pass` added `record` to its member's memory.
+    #[serde(rename = "memory.learned.v1")]
+    MemoryLearned { record: Uuid, pass: Uuid },
+    /// Learning pass `pass` merged `from` into the new `record`; one event per merged record.
+    #[serde(rename = "memory.merged.v1")]
+    MemoryMerged {
+        record: Uuid,
+        from: Uuid,
+        pass: Uuid,
+    },
+    /// Learning pass `pass` replaced `from`, no longer true, with the new `record`.
+    #[serde(rename = "memory.superseded.v1")]
+    MemorySuperseded {
+        record: Uuid,
+        from: Uuid,
+        pass: Uuid,
+    },
+    /// Learning pass `pass` retired `record`, no longer true: hidden from recall, restorable for
+    /// 30 days, then forgotten with `memory.removed.v1`.
+    #[serde(rename = "memory.retired.v1")]
+    MemoryRetired { record: Uuid, pass: Uuid },
+    /// A record a learning pass had hidden is back in recall: its member restored it, or saved
+    /// its text again.
+    #[serde(rename = "memory.restored.v1")]
+    MemoryRestored { record: Uuid, actor: Actor },
     /// A schedule was created (after its approval, if one was asked).
     #[serde(rename = "schedule.created.v1")]
     ScheduleCreated {
@@ -1088,6 +1152,13 @@ pub enum Event {
         reason: AgentOff,
         actor: Actor,
     },
+    /// The agent started working, began waiting on someone, or went idle (ORY-241); never the task.
+    #[serde(rename = "agent.state_changed.v1")]
+    AgentStateChanged {
+        #[schemars(with = "String")]
+        agent: AgentId,
+        state: AgentState,
+    },
     #[serde(rename = "team.created.v1")]
     TeamCreated {
         #[schemars(with = "String")]
@@ -1231,6 +1302,12 @@ impl Event {
             Event::MemoryWritten { .. } => "memory.written.v1",
             Event::MemoryRemoved { .. } => "memory.removed.v1",
             Event::MemoryTeamAdded { .. } => "memory.team_added.v1",
+            Event::MemoryLearnRequested { .. } => "memory.learn_requested.v1",
+            Event::MemoryLearned { .. } => "memory.learned.v1",
+            Event::MemoryMerged { .. } => "memory.merged.v1",
+            Event::MemorySuperseded { .. } => "memory.superseded.v1",
+            Event::MemoryRetired { .. } => "memory.retired.v1",
+            Event::MemoryRestored { .. } => "memory.restored.v1",
             Event::ScheduleCreated { .. } => "schedule.created.v1",
             Event::ScheduleUpdated { .. } => "schedule.updated.v1",
             Event::ScheduleRemoved { .. } => "schedule.removed.v1",
@@ -1259,6 +1336,7 @@ impl Event {
             Event::AgentCreated { .. } => "agent.created.v1",
             Event::AgentUpdated { .. } => "agent.updated.v1",
             Event::AgentDisabled { .. } => "agent.disabled.v1",
+            Event::AgentStateChanged { .. } => "agent.state_changed.v1",
             Event::TeamCreated { .. } => "team.created.v1",
             Event::TeamUpdated { .. } => "team.updated.v1",
             Event::TeamDeleted { .. } => "team.deleted.v1",
@@ -1581,6 +1659,26 @@ pub(crate) fn samples() -> Vec<Event> {
             actor: Actor::Member(m.clone()),
             from: Some(u),
         },
+        Event::MemoryLearnRequested {
+            pass: u,
+            conversation: u,
+        },
+        Event::MemoryLearned { record: u, pass: u },
+        Event::MemoryMerged {
+            record: u,
+            from: u,
+            pass: u,
+        },
+        Event::MemorySuperseded {
+            record: u,
+            from: u,
+            pass: u,
+        },
+        Event::MemoryRetired { record: u, pass: u },
+        Event::MemoryRestored {
+            record: u,
+            actor: Actor::Member(m.clone()),
+        },
         Event::ScheduleCreated {
             schedule: u,
             agent: AgentId::parse("a1").unwrap(),
@@ -1715,6 +1813,10 @@ pub(crate) fn samples() -> Vec<Event> {
             reason: AgentOff::Removed,
             actor: Actor::Member(m.clone()),
         },
+        Event::AgentStateChanged {
+            agent: AgentId::parse("a1").unwrap(),
+            state: AgentState::Working,
+        },
         Event::TeamCreated {
             team: TeamId::parse("eng").unwrap(),
             source: TeamSource::Manual,
@@ -1772,7 +1874,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 85, "add every new variant to samples()");
+        assert_eq!(all.len(), 92, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1882,6 +1984,8 @@ mod tests {
             "suggestion",
             // team.digest_ready (ORY-218): the digest's id; its counts stay on the row.
             "digest",
+            // Memory that learns (ORY-230): the learning pass's id; never text or reasons.
+            "pass",
             // today.prep_linked (ORY-242): the link's id; its note stays on the row.
             "prep",
             // Agent threads (ORY-232): the thread's and the message's ids and which side spoke.

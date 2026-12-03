@@ -1,12 +1,13 @@
-//! `GET /v1/memory` and `DELETE /v1/memory/{id}` (docs/tools.md, section 7): a member sees and
-//! forgets their own memory on the web; an org admin sees and forgets a space's.
+//! `GET /v1/memory`, `DELETE /v1/memory/{id}` and `POST /v1/memory/{id}/restore` (docs/tools.md,
+//! section 7): a member sees, forgets and restores their own memory on the web; an org admin sees
+//! and forgets a space's.
 use super::session::Session;
 use super::{ApiError, ApiState};
 use crate::ids::SpaceId;
 use crate::tools::memory::{Audience, Forget, Memory, Namespace, WEB_LIST};
 use axum::extract::{Path, Query};
 use axum::http::StatusCode;
-use axum::routing::{delete, get};
+use axum::routing::{delete, get, post};
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -18,6 +19,7 @@ pub fn routes(memory: Arc<Memory>) -> Router<Arc<ApiState>> {
     Router::new()
         .route("/v1/memory", get(list))
         .route("/v1/memory/{id}", delete(forget))
+        .route("/v1/memory/{id}/restore", post(restore))
         .layer(Extension(memory))
 }
 
@@ -60,7 +62,7 @@ async fn list(
             tracing::warn!(error = %e, "memory list failed");
             ApiError::internal()
         })?;
-    let memories: Vec<Value> = kept
+    let mut memories: Vec<Value> = kept
         .into_iter()
         .map(|r| {
             json!({
@@ -68,9 +70,31 @@ async fn list(
                 "text": r.text,
                 "saved_at": r.saved_at.format(&Rfc3339).unwrap_or_default(),
                 "agent": r.agent,
+                // `learned`: the core's learning pass wrote it (ORY-230); forgotten like any other.
+                "source": r.source,
+                "state": "live",
             })
         })
         .collect();
+    // What a learning pass hid from recall, restorable until it is forgotten 30 days on.
+    if let Audience::Member(m) = &audience {
+        let retired = memory.retired(&session.tenant, m).await.map_err(|e| {
+            tracing::warn!(error = %e, "memory list failed");
+            ApiError::internal()
+        })?;
+        memories.extend(retired.into_iter().map(|(r, at, why)| {
+            json!({
+                "id": r.id.to_string(),
+                "text": r.text,
+                "saved_at": r.saved_at.format(&Rfc3339).unwrap_or_default(),
+                "agent": r.agent,
+                "source": r.source,
+                "state": "retired",
+                "retired_at": at.format(&Rfc3339).unwrap_or_default(),
+                "retired_reason": why,
+            })
+        }));
+    }
     Ok(Json(json!({ "memories": memories })))
 }
 
@@ -83,6 +107,23 @@ async fn forget(
     let id = Uuid::parse_str(&raw).map_err(|_| ApiError::not_found())?;
     match memory
         .forget_on_web(&session.tenant, id, &session.member, session.is_admin())
+        .await?
+    {
+        Forget::Done => Ok(StatusCode::NO_CONTENT),
+        Forget::NotFound => Err(ApiError::not_found()),
+    }
+}
+
+/// Puts a record a learning pass hid back in recall: 204, or 404 unless it is the caller's own
+/// hidden member record.
+async fn restore(
+    Extension(memory): Extension<Arc<Memory>>,
+    session: Session,
+    Path(raw): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let id = Uuid::parse_str(&raw).map_err(|_| ApiError::not_found())?;
+    match memory
+        .restore_on_web(&session.tenant, id, &session.member)
         .await?
     {
         Forget::Done => Ok(StatusCode::NO_CONTENT),

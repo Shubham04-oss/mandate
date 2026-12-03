@@ -1,4 +1,4 @@
-//! `/v1/agent-threads` (ORY-232, docs/tools.md 20): agent threads as the people on either side see
+//! `/v1/agent-threads` (ORY-232, docs/tools.md 21): agent threads as the people on either side see
 //! them, and the owner's review of a held reply. Each side's people (the asking member; the
 //! answering agent's owner, or its team) see the thread and what reached the other side; only the
 //! owner (a personal agent's owner, or an admin of a team bot's team) sees a held draft and sends,

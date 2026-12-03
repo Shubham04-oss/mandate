@@ -2,6 +2,7 @@
 //! teams made in Mandate and manage every team; a team admin manages their own: its name, its
 //! members, and its admins and approvers. A directory team's name and members are the
 //! directory's (409 here); its admins, approvers and approvals rule are Mandate's.
+use crate::api::agents;
 use crate::api::conversations::{PAGE, READER, conversation_json};
 use crate::api::org::{is_admin, person};
 use crate::api::session::Session;
@@ -18,6 +19,7 @@ use axum::routing::{get, patch, post};
 use http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::Arc;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -199,16 +201,57 @@ async fn detail_view(tx: &mut Tx, session: &Session, id: &TeamId) -> Result<Valu
             .fetch_all(&mut **tx)
             .await
             .map_err(StoreError::from)?;
-    let members: Vec<Value> = rows
+    let mut members: Vec<Value> = rows
         .into_iter()
         .map(|(id, name, email, role, approver)| member_view(&id, name, email, &role, approver))
         .collect();
+    personal_agents(tx, session, &mut members).await?;
     Ok(json!({
         "id": team.id, "name": team.name.unwrap_or_else(|| team.id.to_string()),
         "source": team.source.as_str(), "approvals": team.approvals.as_str(),
         "bots_answer_org": teams::bots_answer_org(tx, id).await?,
         "is_admin": rights.team_admin, "can_manage": rights.manage(), "members": members,
     }))
+}
+
+/// Sets each member's `agent` (ORY-241): their personal agent's id, name, avatar, live state and task as
+/// the caller sees them (`agents::live`), or null when they have none.
+async fn personal_agents(
+    tx: &mut Tx,
+    session: &Session,
+    members: &mut [Value],
+) -> Result<(), StoreError> {
+    let ids: Vec<String> = members
+        .iter()
+        .filter_map(|m| m["id"].as_str().map(str::to_owned))
+        .collect();
+    // One per member: `ensure_personal_agent` makes at most one; the lowest id if ever more.
+    let rows: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "select distinct on (owner_member) owner_member, id, name, avatar from agents \
+         where tenant_id = current_setting('mandate.tenant', true) and kind = 'personal' \
+         and owner_member = any($1) and not disabled order by owner_member, id",
+    )
+    .bind(&ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    let agents: Vec<String> = rows.iter().map(|(_, a, _, _)| a.clone()).collect();
+    let mut now = agents::live(tx, &agents, &session.member).await?;
+    let mut by_owner: HashMap<String, Value> = HashMap::new();
+    for (owner, id, name, avatar) in rows {
+        let (state, task) = now
+            .remove(&id)
+            .unwrap_or_else(|| ("idle".into(), Value::Null));
+        let v = json!({
+            "id": id, "name": agents::display_name(name), "avatar": avatar,
+            "state": state, "task": task,
+        });
+        by_owner.insert(owner, v);
+    }
+    for m in members {
+        let agent = m["id"].as_str().and_then(|id| by_owner.remove(id));
+        m["agent"] = agent.unwrap_or(Value::Null);
+    }
+    Ok(())
 }
 
 /// `GET /v1/org/teams/{id}`: 404 if it is not in this org.

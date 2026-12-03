@@ -1,5 +1,5 @@
 //! `agents.ask`, `agents.reply`, `agents.threads`, `agents.thread` and `agents.close`
-//! (docs/tools.md 20, ORY-232): an agent asks a teammate's personal agent or a team bot through
+//! (docs/tools.md 21, ORY-232): an agent asks a teammate's personal agent or a team bot through
 //! the core, and they go back and forth in one thread. The core opens the answering side's own
 //! conversation as a run of that agent for its owner, screens every message, and decides whether
 //! a reply goes back at once or waits for the owner; eve never addresses another agent.

@@ -246,6 +246,14 @@ override_resource {
   values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-memory-purge-dlq.fifo" }
 }
 override_resource {
+  target = aws_sqs_queue.consumer["memory-learn"]
+  values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-memory-learn.fifo", url = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-memory-learn.fifo" }
+}
+override_resource {
+  target = aws_sqs_queue.dead_letter["memory-learn"]
+  values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-memory-learn-dlq.fifo" }
+}
+override_resource {
   target = aws_sqs_queue.consumer["schedule-sync"]
   values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-schedule-sync.fifo", url = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-schedule-sync.fifo" }
 }
@@ -1934,17 +1942,17 @@ run "agent_tools_are_off_by_default_and_change_nothing" {
       && length(aws_sqs_queue.schedule_fire) == 0 && length(aws_sqs_queue.schedule_fire_dead_letter) == 0
       && length(aws_sqs_queue.schedule_deliver_dead_letter) == 0 && length(aws_sqs_queue_policy.schedule_fire) == 0
       && length(aws_cloudwatch_metric_alarm.schedule_dlq) == 0 && !contains(keys(aws_cloudwatch_metric_alarm.consumer_stuck), "schedule-fire")
-      && length(setintersection(toset(keys(aws_sqs_queue.consumer)), toset(["memory-purge", "schedule-sync", "schedule-run", "trigger-run", "helper-run", "agent-thread"]))) == 0
-      && length(setintersection(toset(keys(awscc_eventsv2_subscriber.consumer)), toset(["memory-purge", "schedule-sync", "schedule-run", "trigger-run", "helper-run", "agent-thread"]))) == 0
+      && length(setintersection(toset(keys(aws_sqs_queue.consumer)), toset(["memory-purge", "memory-learn", "schedule-sync", "schedule-run", "trigger-run", "helper-run", "agent-thread"]))) == 0
+      && length(setintersection(toset(keys(awscc_eventsv2_subscriber.consumer)), toset(["memory-purge", "memory-learn", "schedule-sync", "schedule-run", "trigger-run", "helper-run", "agent-thread"]))) == 0
     )
     error_message = "with memory, web search, the code sandbox and schedules off there is no memory, interpreter, scheduler, fire queue, tool consumer or tool permission"
   }
   assert {
     condition = !anytrue([
       for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment :
-      can(regex("^MANDATE_(MEMORY_|WEB_SEARCH_|CODE_|SCHEDULE_|QUEUE_(MEMORY_PURGE|SCHEDULE_SYNC|SCHEDULE_RUN)$)", e.name))
+      can(regex("^MANDATE_(MEMORY_|WEB_SEARCH_|CODE_|SCHEDULE_|AI_GATEWAY_|MODEL_|QUEUE_(MEMORY_PURGE|MEMORY_LEARN|SCHEDULE_SYNC|SCHEDULE_RUN)$)", e.name))
     ])
-    error_message = "no memory, search, code or schedule env on the core while they are off, so the core lists none of their tools"
+    error_message = "no memory, search, code, schedule or model env on the core while they are off, so the core lists none of their tools"
   }
 }
 
@@ -2045,6 +2053,74 @@ run "memory_is_one_encrypted_resource_only_the_core_reaches" {
   assert {
     condition     = contains(one([for st in jsondecode(aws_iam_role_policy.core_events.policy).Statement : st.Resource if contains(flatten([st.Action]), "sqs:ReceiveMessage")]), "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-memory-purge.fifo")
     error_message = "the core reads the memory-purge queue"
+  }
+  assert {
+    condition = (
+      !contains(keys(aws_sqs_queue.consumer), "memory-learn")
+      && !anytrue([for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment : can(regex("^MANDATE_(AI_GATEWAY_|MODEL_|QUEUE_MEMORY_LEARN$)", e.name))])
+      && !contains([for s in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].secrets : s.name], "MANDATE_AI_GATEWAY_KEY")
+    )
+    error_message = "memory alone learns nothing: no memory-learn consumer, no model env and no gateway key on the core"
+  }
+}
+
+run "memory_learning_gives_the_core_a_queue_and_eves_gateway" {
+  command = apply
+  variables {
+    memory_enabled          = true
+    memory_learning_enabled = true
+  }
+
+  assert {
+    condition = (
+      jsondecode(awscc_eventsv2_subscriber.consumer["memory-learn"].filter_configuration.filters[0].pattern) == { "aws:DetailType" = ["memory.learn_requested.v1"] }
+      && awscc_eventsv2_subscriber.consumer["memory-learn"].filter_configuration.filters[0].scope == "SYSTEM_METADATA"
+    )
+    error_message = "memory-learn takes memory.learn_requested.v1 alone, matched on the trusted detail type"
+  }
+  assert {
+    condition = (
+      jsondecode(aws_sqs_queue.consumer["memory-learn"].redrive_policy) == { deadLetterTargetArn = aws_sqs_queue.dead_letter["memory-learn"].arn, maxReceiveCount = 20 }
+      && aws_sqs_queue.consumer["memory-learn"].visibility_timeout_seconds == 180
+      && aws_cloudwatch_metric_alarm.consumer_stuck["memory-learn"].threshold == 3900 && contains(keys(aws_cloudwatch_metric_alarm.dlq), "memory-learn")
+      && aws_sqs_queue.consumer["memory-purge"].visibility_timeout_seconds == 60
+    )
+    error_message = "memory-learn keeps 20 receives of 180 s each (a pass outlasts the model's 60 s), alarms stuck after 3900 s, and its DLQ alarms"
+  }
+  assert {
+    condition = {
+      for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment : e.name => e.value if can(regex("^MANDATE_(AI_GATEWAY_|MODEL_|QUEUE_MEMORY_LEARN$)", e.name))
+      } == {
+      MANDATE_QUEUE_MEMORY_LEARN = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-memory-learn.fifo"
+      MANDATE_AI_GATEWAY_URL     = var.ai_gateway_url
+      MANDATE_MODEL_DEFAULT      = var.model_default
+      MANDATE_MODEL_FAST         = var.model_tiers.fast
+    }
+    error_message = "the core gets the memory-learn queue and eve's gateway and models"
+  }
+  assert {
+    condition = [
+      for s in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].secrets : s.valueFrom if s.name == "MANDATE_AI_GATEWAY_KEY"
+    ] == [aws_secretsmanager_secret.this["eve/ai-gateway-key"].arn]
+    error_message = "the core reads eve's gateway key, the one secret it shares for learning"
+  }
+  assert {
+    condition = contains(flatten([
+      for st in jsondecode(aws_iam_role_policy.execution["core"].policy).Statement : st.Resource if contains(flatten([st.Action]), "secretsmanager:GetSecretValue")
+    ]), aws_secretsmanager_secret.this["eve/ai-gateway-key"].arn)
+    error_message = "the core's execution role may read the gateway key"
+  }
+  assert {
+    condition     = contains(one([for st in jsondecode(aws_iam_role_policy.core_events.policy).Statement : st.Resource if contains(flatten([st.Action]), "sqs:ReceiveMessage")]), "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-memory-learn.fifo")
+    error_message = "the core reads the memory-learn queue"
+  }
+  assert {
+    condition = toset([for s in jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].secrets : s.valueFrom]) == toset([
+      for k, s in aws_secretsmanager_secret.this : s.arn if startswith(k, "eve/")
+      ]) && !anytrue([
+      for e in jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].environment : can(regex("^MANDATE_(MEMORY_|QUEUE_)", e.name))
+    ])
+    error_message = "eve is unchanged: its own secrets, no memory or queue env"
   }
 }
 

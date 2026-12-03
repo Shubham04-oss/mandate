@@ -1637,6 +1637,201 @@
       ]
     },
     {
+      "description": "The learning sweep found `conversation` quiet with messages not yet learned from and\nrecorded learning pass `pass` (ORY-230); `memory-learn` runs it.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "memory.learn_requested.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "pass": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "conversation": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "pass",
+            "conversation"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "Learning pass `pass` added `record` to its member's memory.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "memory.learned.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "record": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "pass": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "record",
+            "pass"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "Learning pass `pass` merged `from` into the new `record`; one event per merged record.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "memory.merged.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "record": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "from": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "pass": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "record",
+            "from",
+            "pass"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "Learning pass `pass` replaced `from`, no longer true, with the new `record`.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "memory.superseded.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "record": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "from": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "pass": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "record",
+            "from",
+            "pass"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "Learning pass `pass` retired `record`, no longer true: hidden from recall, restorable for\n30 days, then forgotten with `memory.removed.v1`.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "memory.retired.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "record": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "pass": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "record",
+            "pass"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "A record a learning pass had hidden is back in recall: its member restored it, or saved\nits text again.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "memory.restored.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "record": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "actor": {
+              "$ref": "#/$defs/Actor"
+            }
+          },
+          "required": [
+            "record",
+            "actor"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
       "description": "A schedule was created (after its approval, if one was asked).",
       "type": "object",
       "properties": {
@@ -2574,6 +2769,35 @@
       ]
     },
     {
+      "description": "The agent started working, began waiting on someone, or went idle (ORY-241); never the task.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "agent.state_changed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/AgentState"
+            }
+          },
+          "required": [
+            "agent",
+            "state"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
       "type": "object",
       "properties": {
         "type": {
@@ -3039,6 +3263,11 @@
           "const": "space_memory"
         },
         {
+          "description": "`memory.learning`, for the org or the member who changed their own.",
+          "type": "string",
+          "const": "memory_learning"
+        },
+        {
           "description": "`tools.ask_member`.",
           "type": "string",
           "const": "ask_member"
@@ -3067,6 +3296,11 @@
           "description": "`tools.composio_skills`.",
           "type": "string",
           "const": "composio_skills"
+        },
+        {
+          "description": "`tools.code`.",
+          "type": "string",
+          "const": "code"
         },
         {
           "description": "`agents.helpers_max`.",
@@ -3199,6 +3433,15 @@
       "enum": [
         "paused",
         "removed"
+      ]
+    },
+    "AgentState": {
+      "description": "What an agent is doing now (ORY-241), from its open chats; pause is the agent's own flag\n(`agent.disabled.v1`), never this.",
+      "type": "string",
+      "enum": [
+        "idle",
+        "working",
+        "waiting"
       ]
     },
     "TeamSource": {

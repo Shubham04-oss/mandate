@@ -2,6 +2,7 @@
 //! operator, or a bot of one of their teams (ORY-194), relays eve's events to the browser as
 //! server-sent events, and resumes a turn when its approval is decided. eve is untrusted: its
 //! stream is translated, never passed through.
+use crate::agent_state;
 use crate::api::session::{self, Session};
 use crate::api::{ApiError, ApiState, Input, approvals, ratelimit};
 use crate::assertion::{Assertion, Purpose, TTL_SECS, sign};
@@ -18,6 +19,8 @@ use crate::pending::{self, wake};
 use crate::policy::Decision;
 use crate::store::{self, AuditEntry, StoreError, Tx};
 use crate::tools::helpers;
+use crate::tools::learn;
+use crate::tools::memory::Memory;
 use async_trait::async_trait;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
@@ -151,6 +154,8 @@ pub struct Conversations {
     pumps: Mutex<HashMap<PumpKey, bool>>,
     /// Open browser streams: the total, and per member.
     streams: Mutex<(usize, HashMap<StreamKey, usize>)>,
+    /// Memory recalled at the start of each web turn (ORY-230); unset while learning is off.
+    recall: std::sync::OnceLock<Arc<Memory>>,
 }
 
 /// What the core keeps about one conversation.
@@ -224,7 +229,28 @@ impl Conversations {
             poll,
             pumps: Mutex::new(HashMap::new()),
             streams: Mutex::new((0, HashMap::new())),
+            recall: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Recalls `memory` at the start of each web turn from now on; a second call changes nothing.
+    pub fn recall_with(&self, memory: Arc<Memory>) {
+        let _ = self.recall.set(memory);
+    }
+
+    /// The memory recalled for the start of `member`'s turn with `agent` in `at`, as eve's
+    /// context for that turn; `None` when nothing is recalled (it never fails the turn).
+    async fn turn_context(
+        &self,
+        tenant: &TenantId,
+        member: &MemberId,
+        agent: &AgentId,
+        at: (Uuid, Option<&SpaceId>),
+        text: &str,
+    ) -> Option<Value> {
+        let memory = self.recall.get()?;
+        let who = self.who(tenant, member, agent, at, Purpose::Turn);
+        learn::recall_at_turn(memory, &self.app.policy, &who, text).await
     }
 
     /// `member` speaking to `agent` in conversation `id`, bound to it and its space.
@@ -395,8 +421,9 @@ impl Conversations {
     }
 
     /// Hands eve the member's message logged at `seq`, keyed by it, so a transport failure is
-    /// retried once without running it twice. On failure the browser is told; if eve may have
-    /// taken it anyway, the relay still runs to show what it does.
+    /// retried once without running it twice, with the turn's `context`. On failure the browser
+    /// is told; if eve may have taken it anyway, the relay still runs to show what it does.
+    #[allow(clippy::too_many_arguments)]
     async fn deliver(
         self: &Arc<Self>,
         tenant: &TenantId,
@@ -405,11 +432,12 @@ impl Conversations {
         token: &str,
         text: &str,
         seq: i64,
+        context: Option<&Value>,
     ) -> Result<(), ApiError> {
         let key = format!("{id}:{seq}");
-        let mut sent = self.eve.send(token, eve, text, &key).await;
+        let mut sent = self.eve.send(token, eve, text, &key, context).await;
         if matches!(sent, Err(EveError::Request(_))) {
-            sent = self.eve.send(token, eve, text, &key).await;
+            sent = self.eve.send(token, eve, text, &key, context).await;
         }
         match sent {
             Ok(()) => {
@@ -1168,7 +1196,8 @@ async fn finish(tx: &mut Tx, id: Uuid) -> Result<(), StoreError> {
     Ok(())
 }
 
-async fn set_state(tx: &mut Tx, id: Uuid, state: &str) -> Result<(), sqlx::Error> {
+/// Moves the chat's state, and its agent's live state with it (ORY-241).
+async fn set_state(tx: &mut Tx, id: Uuid, state: &str) -> Result<(), StoreError> {
     sqlx::query(
         "update conversations set state = $2, updated_at = now() \
          where tenant_id = current_setting('mandate.tenant', true) and id = $1",
@@ -1177,7 +1206,7 @@ async fn set_state(tx: &mut Tx, id: Uuid, state: &str) -> Result<(), sqlx::Error
     .bind(state)
     .execute(&mut **tx)
     .await?;
-    Ok(())
+    agent_state::settle_conversation(tx, id).await
 }
 
 /// Appends one browser event; the caller holds the conversation's row lock, so `seq` is unique.
@@ -1560,7 +1589,7 @@ impl Conversations {
             &self.run_who(tenant, &c, helper, Purpose::Turn),
             &self.app.assertion_signing_key,
         );
-        match self.eve.send(&token, &c.eve, &text, key).await {
+        match self.eve.send(&token, &c.eve, &text, key, None).await {
             Ok(()) => {}
             // Mid-turn: the note stays, and that turn's settling hands it out again.
             Err(EveError::Status(409)) => return Ok(()),
@@ -1585,9 +1614,7 @@ impl Conversations {
             push(&mut tx, conversation, "notice", json!({ "text": text }))
                 .await
                 .map_err(StoreError::from)?;
-            set_state(&mut tx, conversation, "working")
-                .await
-                .map_err(StoreError::from)?;
+            set_state(&mut tx, conversation, "working").await?;
         }
         tx.commit().await.map_err(StoreError::from)?;
         self.kick(tenant, conversation);
@@ -1819,7 +1846,7 @@ impl Conversations {
             (None, None) => return Ok(false),
         };
         let token = sign(&who, &self.app.assertion_signing_key);
-        if let Err(e) = self.eve.send(&token, &c.eve, text, key).await {
+        if let Err(e) = self.eve.send(&token, &c.eve, text, key, None).await {
             if matches!(e, EveError::Gone) {
                 self.give_up(tenant, conversation, GiveUp::Ended).await?;
             }
@@ -1833,9 +1860,7 @@ impl Conversations {
             push(&mut tx, conversation, "notice", json!({ "text": text }))
                 .await
                 .map_err(StoreError::from)?;
-            set_state(&mut tx, conversation, "working")
-                .await
-                .map_err(StoreError::from)?;
+            set_state(&mut tx, conversation, "working").await?;
         }
         tx.commit().await.map_err(StoreError::from)?;
         self.kick(tenant, conversation);
@@ -1969,7 +1994,7 @@ impl Conversations {
             None => self.who(tenant, &w.requester, &c.agent, c.at(), Purpose::Turn),
         };
         let token = sign(&who, &self.app.assertion_signing_key);
-        if let Err(e) = self.eve.send(&token, &c.eve, &w.text, key).await {
+        if let Err(e) = self.eve.send(&token, &c.eve, &w.text, key, None).await {
             if matches!(e, EveError::Gone) {
                 self.give_up(tenant, w.conversation, GiveUp::Ended).await?;
             }
@@ -1985,9 +2010,7 @@ impl Conversations {
             push(&mut tx, w.conversation, "notice", json!({ "text": w.text }))
                 .await
                 .map_err(StoreError::from)?;
-            set_state(&mut tx, w.conversation, "working")
-                .await
-                .map_err(StoreError::from)?;
+            set_state(&mut tx, w.conversation, "working").await?;
         }
         tx.commit().await.map_err(StoreError::from)?;
         self.kick(tenant, w.conversation);
@@ -2124,6 +2147,7 @@ async fn start(
     .bind(&title)
     .execute(&mut *tx)
     .await?;
+    agent_state::settle(&mut tx, &agent).await?;
     let seq = push(
         &mut tx,
         id,
@@ -2142,7 +2166,10 @@ async fn start(
     .await?;
     tx.commit().await?;
     let token = s.member_token(&session, &agent, id);
-    let json = launch(&s, &session.tenant, &session.member, &token, id, text, seq).await?;
+    let context =
+        (s.turn_context(&session.tenant, &session.member, &agent, (id, None), text)).await;
+    let first = (text, seq, context.as_ref());
+    let json = launch(&s, &session.tenant, &session.member, &token, id, first).await?;
     Ok((StatusCode::CREATED, Json(json)).into_response())
 }
 
@@ -2185,16 +2212,15 @@ async fn usable(tx: &mut Tx, member: &MemberId, agent: &AgentId) -> Result<(), A
 }
 
 /// Opens eve's session for a web conversation already committed (row, first message at `seq`,
-/// event) and hands it that message with `token`, the turn token of whoever speaks first.
-/// Returns the conversation in the list's shape.
+/// event) and hands it that message, with its turn's context, with `token`, the turn token of
+/// whoever speaks first. Returns the conversation in the list's shape.
 async fn launch(
     s: &Arc<Conversations>,
     tenant: &TenantId,
     member: &MemberId,
     token: &str,
     id: Uuid,
-    text: &str,
-    seq: i64,
+    (text, seq, context): (&str, i64, Option<&Value>),
 ) -> Result<Value, ApiError> {
     // A session first, with no turn: a create that is lost or repeated leaves at most an idle session.
     let failed = |err: StoreError| {
@@ -2239,7 +2265,8 @@ async fn launch(
             return Err(e.into());
         }
     };
-    s.deliver(tenant, id, &eve, token, text, seq).await?;
+    s.deliver(tenant, id, &eve, token, text, seq, context)
+        .await?;
     Ok(json)
 }
 
@@ -2288,6 +2315,7 @@ impl Conversations {
         .bind(o.run)
         .execute(&mut **tx)
         .await?;
+        agent_state::settle(tx, o.agent).await?;
         // The core's note, shown as a notice: nobody typed it.
         let seq = push(tx, id, "notice", json!({ "text": o.note })).await?;
         let event = events::Event::ConversationStarted {
@@ -2356,9 +2384,9 @@ impl Conversations {
             Err(e) => return Err(self.not_started(tenant, o.id, e).await),
         };
         let key = format!("{}:{}", o.id, o.seq);
-        let mut sent = self.eve.send(&token, &eve, &o.note, &key).await;
+        let mut sent = self.eve.send(&token, &eve, &o.note, &key, None).await;
         if matches!(sent, Err(EveError::Request(_))) {
-            sent = self.eve.send(&token, &eve, &o.note, &key).await;
+            sent = self.eve.send(&token, &eve, &o.note, &key, None).await;
         }
         if let Err(e) = sent {
             return Err(self.not_started(tenant, o.id, e).await);
@@ -2587,6 +2615,7 @@ async fn continue_on(
     .bind(source)
     .execute(&mut *tx)
     .await?;
+    agent_state::settle(&mut tx, &agent).await?;
     let seq = push(
         &mut tx,
         id,
@@ -2605,7 +2634,16 @@ async fn continue_on(
     .await?;
     tx.commit().await?;
     let token = s.member_token(&session, &agent, id);
-    launch(&s, &session.tenant, &session.member, &token, id, &note, seq).await?;
+    // The core's handoff note, not the person's words: nothing is recalled for it.
+    launch(
+        &s,
+        &session.tenant,
+        &session.member,
+        &token,
+        id,
+        (&note, seq, None),
+    )
+    .await?;
     let body = json!({ "conversation": id.to_string() });
     Ok((StatusCode::CREATED, Json(body)).into_response())
 }
@@ -2950,8 +2988,19 @@ async fn send(
     set_state(&mut tx, id, "working").await?;
     tx.commit().await?;
     let token = s.token(&session.tenant, &c);
-    s.deliver(&session.tenant, id, &c.eve, &token, text, seq)
-        .await?;
+    let context = s
+        .turn_context(&session.tenant, &session.member, &c.agent, c.at(), text)
+        .await;
+    s.deliver(
+        &session.tenant,
+        id,
+        &c.eve,
+        &token,
+        text,
+        seq,
+        context.as_ref(),
+    )
+    .await?;
     Ok(StatusCode::ACCEPTED)
 }
 

@@ -1,4 +1,4 @@
-//! Agent threads (ORY-232, docs/tools.md 20): one agent asks another through the core and they go
+//! Agent threads (ORY-232, docs/tools.md 21): one agent asks another through the core and they go
 //! back and forth. The thread's id is the run its answering side acts under, for that agent's
 //! owner (or its team's admin), never as the asker. A reply goes back at once only if everything
 //! the answering side used is public or org-wide (the brokered-answer rule of ORY-212); otherwise

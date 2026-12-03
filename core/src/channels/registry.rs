@@ -2,6 +2,7 @@
 //! channel; the core checks the report against the thread or conversation its token names,
 //! mirrors it as a conversation, and answers a started one with the speaker's turn token.
 use super::{ChannelKind, ThreadKey, private_peer};
+use crate::agent_state;
 use crate::assertion::{
     Assertion, Principal, PrincipalKind, Purpose, RENEW_GRACE, TTL_SECS, sign, verify_with_grace,
 };
@@ -187,6 +188,7 @@ async fn finish(tx: &mut Tx, id: Uuid) -> Result<(), Refusal> {
     .bind(id)
     .fetch_optional(&mut **tx)
     .await?;
+    agent_state::settle_conversation(tx, id).await?;
     if first.is_some() {
         // Its helpers end with it, and a run held open for them with them (ORY-229).
         crate::pending::cancel_helpers(tx, Some(id), None).await?;
@@ -448,6 +450,7 @@ impl Registry {
         .bind(who.run)
         .execute(&mut **tx)
         .await?;
+        agent_state::settle(tx, &a.agent).await?;
         if let Some(run) = who.run {
             sqlx::query(
                 "update schedule_runs set conversation = coalesce(conversation, $2) \
