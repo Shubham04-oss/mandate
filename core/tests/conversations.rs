@@ -612,6 +612,23 @@ impl Harness {
     }
 }
 
+/// The outbox's events without `agent.state_changed.v1`, for tests about a chat's own events.
+fn without_agent_states(kinds: Vec<String>) -> Vec<String> {
+    kinds
+        .into_iter()
+        .filter(|k| k != "agent.state_changed.v1")
+        .collect()
+}
+
+/// `outbox` without `agent.state_changed.v1`.
+async fn conversation_events(s: &Store, t: &TenantId) -> Vec<(String, Value)> {
+    outbox(s, t)
+        .await
+        .into_iter()
+        .filter(|(k, _)| k != "agent.state_changed.v1")
+        .collect()
+}
+
 async fn call(app: &Who, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
     let mut req = app.request(method, path);
     if body.is_some() {
@@ -776,12 +793,19 @@ async fn start_conversation_returns_201_and_starts_eve() {
     );
 
     let id = body["id"].as_str().unwrap();
+    // Her agent is working on it (ORY-241), ids only.
     assert_eq!(
         outbox(&h.store, &t).await,
-        vec![(
-            "conversation.started.v1".to_owned(),
-            json!({ "conversation": id })
-        )]
+        vec![
+            (
+                "agent.state_changed.v1".to_owned(),
+                json!({ "agent": "ann-op", "state": "working" })
+            ),
+            (
+                "conversation.started.v1".to_owned(),
+                json!({ "conversation": id })
+            )
+        ]
     );
 
     let (status, list) = call(&h.app(&t, "ann").await, "GET", "/v1/conversations", None).await;
@@ -855,9 +879,15 @@ async fn events_stream_as_sse() {
     );
     h.settle(&t, &id).await;
     assert_eq!(h.state(&t, &id).await, "idle");
+    // The agent works while the turn runs and is idle once it settles (ORY-241).
     assert_eq!(
-        h.outbox_kinds(&t, 2).await,
-        vec!["conversation.started.v1", "conversation.finished.v1"]
+        h.outbox_kinds(&t, 4).await,
+        vec![
+            "agent.state_changed.v1",
+            "conversation.started.v1",
+            "agent.state_changed.v1",
+            "conversation.finished.v1"
+        ]
     );
     assert_eq!(h.state(&t, &id).await, "idle");
 }
@@ -2121,7 +2151,7 @@ async fn a_failed_eve_start_marks_the_conversation_failed() {
         .map(|(k, _)| k)
         .collect();
     assert_eq!(
-        kinds,
+        without_agent_states(kinds),
         vec!["conversation.started.v1", "conversation.finished.v1"]
     );
 }
@@ -2450,7 +2480,7 @@ async fn a_gone_session_ends_the_conversation_once() {
         .map(|(k, _)| k)
         .collect();
     assert_eq!(
-        kinds,
+        without_agent_states(kinds),
         vec!["conversation.started.v1", "conversation.finished.v1"]
     );
 }
@@ -2482,7 +2512,8 @@ async fn other_eve_4xx_on_send_are_503_and_end_nothing() {
         .into_iter()
         .map(|(k, _)| k)
         .collect();
-    assert_eq!(kinds, vec!["conversation.started.v1"]);
+    // Each refused send was working until eve said no, then idle again: only agent states moved.
+    assert_eq!(without_agent_states(kinds), vec!["conversation.started.v1"]);
 }
 
 #[tokio::test]
@@ -3124,7 +3155,7 @@ async fn continue_on_the_web_opens_a_linked_conversation_with_a_guarded_note() {
 
     // Its event in the same transaction: the channel and the link, nothing else.
     assert_eq!(
-        outbox(&h.store, &t).await,
+        conversation_events(&h.store, &t).await,
         vec![(
             "conversation.started.v1".to_owned(),
             json!({ "conversation": id, "channel": "web", "handoff_from": source.to_string() })

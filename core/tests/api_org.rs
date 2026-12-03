@@ -860,12 +860,12 @@ async fn agents_list_shows_my_operator() {
             {
                 "id": "bob-bot", "name": "Atlas", "kind": "personal", "enabled": true,
                 "owner": { "id": "bob", "name": "Bob Ray", "email": "bob@example.com" },
-                "description": null, "paused": false
+                "description": null, "paused": false, "state": "idle", "task": null
             },
             {
                 "id": "eng-bot", "name": "Team bot", "kind": "team", "enabled": true,
                 "owner": { "id": "eng", "name": "eng" },
-                "description": null, "paused": false
+                "description": null, "paused": false, "state": "idle", "task": null
             },
         ])
     );

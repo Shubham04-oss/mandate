@@ -137,6 +137,7 @@ pub async fn fail(tx: &mut Tx, run: Uuid) -> Result<(), StoreError> {
             crate::events::Event::ConversationFinished { conversation },
         )
         .await?;
+        crate::agent_state::settle_conversation(tx, conversation).await?;
     }
     Ok(())
 }

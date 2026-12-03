@@ -260,6 +260,35 @@ impl AgentOff {
     }
 }
 
+/// What an agent is doing now (ORY-241), from its open chats; pause is the agent's own flag
+/// (`agent.disabled.v1`), never this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    Idle,
+    Working,
+    Waiting,
+}
+
+impl AgentState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentState::Idle => "idle",
+            AgentState::Working => "working",
+            AgentState::Waiting => "waiting",
+        }
+    }
+
+    /// The stored form; anything else is idle.
+    pub fn from_stored(s: &str) -> Self {
+        match s {
+            "working" => AgentState::Working,
+            "waiting" => AgentState::Waiting,
+            _ => AgentState::Idle,
+        }
+    }
+}
+
 /// Which setting changed; never its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -989,6 +1018,13 @@ pub enum Event {
         reason: AgentOff,
         actor: Actor,
     },
+    /// The agent started working, began waiting on someone, or went idle (ORY-241); never the task.
+    #[serde(rename = "agent.state_changed.v1")]
+    AgentStateChanged {
+        #[schemars(with = "String")]
+        agent: AgentId,
+        state: AgentState,
+    },
     #[serde(rename = "team.created.v1")]
     TeamCreated {
         #[schemars(with = "String")]
@@ -1152,6 +1188,7 @@ impl Event {
             Event::AgentCreated { .. } => "agent.created.v1",
             Event::AgentUpdated { .. } => "agent.updated.v1",
             Event::AgentDisabled { .. } => "agent.disabled.v1",
+            Event::AgentStateChanged { .. } => "agent.state_changed.v1",
             Event::TeamCreated { .. } => "team.created.v1",
             Event::TeamUpdated { .. } => "team.updated.v1",
             Event::TeamDeleted { .. } => "team.deleted.v1",
@@ -1566,6 +1603,10 @@ pub(crate) fn samples() -> Vec<Event> {
             reason: AgentOff::Removed,
             actor: Actor::Member(m.clone()),
         },
+        Event::AgentStateChanged {
+            agent: AgentId::parse("a1").unwrap(),
+            state: AgentState::Working,
+        },
         Event::TeamCreated {
             team: TeamId::parse("eng").unwrap(),
             source: TeamSource::Manual,
@@ -1623,7 +1664,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 76, "add every new variant to samples()");
+        assert_eq!(all.len(), 77, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
