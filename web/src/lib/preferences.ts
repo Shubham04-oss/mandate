@@ -27,26 +27,35 @@ export const clock: Pref<Clock> = {
 	store: (v) => v,
 };
 
-/** The left rail shows its labels. */
-export const sidebarExpanded: Pref<boolean> = {
-	key: "mandate.sidebar",
+/** The sidebar sits as the 76px strip (⌘B); the wide panel narrows it too, without this. */
+export const sidebarCollapsed: Pref<boolean> = {
+	key: "mandate.sidebar-strip",
 	parse: (v) => v === "1",
 	store: (v) => (v ? "1" : "0"),
 };
 
-/** The left sidebar on the agent page, which has a sidebar on each side: collapsed until opened. */
-export const agentSidebarExpanded: Pref<boolean> = {
-	key: "mandate.agent-sidebar",
-	parse: (v) => v === "1",
-	store: (v) => (v ? "1" : "0"),
-};
+/** What the sidebar lists: the viewer's own things, or their teams'. Changes no access. */
+export type SidebarView = "personal" | "team";
+
+export const sidebarView = (viewer: string): Pref<SidebarView> => ({
+	key: `mandate.sidebar-view.${viewer}`,
+	parse: (v) => (v === "team" ? "team" : "personal"),
+	store: (v) => v,
+});
+
+/** The agent the sidebar shows large, by id; empty until the viewer picks a helper. */
+export const sidebarMainAgent = (viewer: string): Pref<string> => ({
+	key: `mandate.sidebar-agent.${viewer}`,
+	parse: (v) => v ?? "",
+	store: (v) => v,
+});
 
 /**
- * Whether one of the left sidebar's groups (Your teams, Agents) is open: open until closed, then
- * remembered for that person on this device.
+ * Whether one of the sidebar's sections is open: open until closed, then remembered for that
+ * person on this device.
  */
 export const sidebarGroupOpen = (
-	group: "teams" | "agents",
+	group: "projects" | "pins" | "teams" | "team-projects",
 	viewer: string,
 ): Pref<boolean> => ({
 	key: `mandate.sidebar-group.${group}.${viewer}`,
@@ -54,28 +63,26 @@ export const sidebarGroupOpen = (
 	store: (v) => (v ? "1" : "0"),
 });
 
-/** Whether the agent page's right sidebar (its tools) is open; never open with the left one. */
-export const toolsExpanded: Pref<boolean> = {
-	key: "mandate.tools-rail",
-	parse: (v) => v === "1",
-	store: (v) => (v ? "1" : "0"),
-};
-
-/** Whether the right sidebar's Activity list is open: closed until asked for, then remembered. */
-export const activityOpen: Pref<boolean> = {
-	key: "mandate.activity",
-	parse: (v) => v === "1",
-	store: (v) => (v ? "1" : "0"),
-};
-
-/** Whose day Home shows: the person's own, or the whole org's (owners and admins only). */
-export type HomeScope = "me" | "org";
-
-export const homeScope: Pref<HomeScope> = {
-	key: "mandate.home-scope",
-	parse: (v) => (v === "org" ? "org" : "me"),
+/** The team the sidebar's Team view shows, by id; empty until the viewer picks one. */
+export const sidebarTeam = (viewer: string): Pref<string> => ({
+	key: `mandate.sidebar-team.${viewer}`,
+	parse: (v) => v ?? "",
 	store: (v) => v,
+});
+
+/** Whether Atlas sits beside a room or a DM: open until closed. */
+export const roomPanelOpen: Pref<boolean> = {
+	key: "mandate.room-panel",
+	parse: (v) => v !== "0",
+	store: (v) => (v ? "1" : "0"),
 };
+
+/** The chat with your agent beside a room or a DM, by its id; empty before the first ask there. */
+export const threadChat = (viewer: string, thread: string): Pref<string> => ({
+	key: `mandate.thread-chat.${viewer}.${thread}`,
+	parse: (v) => v ?? "",
+	store: (v) => v,
+});
 
 /** When Home was last opened on this device, for "While you were away"; null before the first. */
 export const lastVisit: Pref<string | null> = {

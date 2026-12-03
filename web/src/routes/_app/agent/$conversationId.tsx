@@ -5,10 +5,12 @@ import {
 	notFound,
 } from "@tanstack/react-router";
 import { ConversationView } from "#/components/agent/conversation-view.tsx";
+import { asksInChat } from "#/components/agent/teammate-ask.tsx";
 import {
 	keepOnFailedRefresh,
 	type RefreshCtx,
 } from "#/components/app/keep-on-refresh.ts";
+import { isOwn } from "#/lib/agent-profile.ts";
 import { ApiError, api } from "#/lib/api/index.ts";
 import { botName, chatHead } from "#/lib/conversation.ts";
 
@@ -22,12 +24,9 @@ export const Route = createFileRoute("/_app/agent/$conversationId")({
 	loader: keepOnFailedRefresh(
 		async ({ params }: RefreshCtx<{ conversationId: string }>) => {
 			try {
-				// The conversation itself, and the list for the switcher.
-				const [conversation, list] = await Promise.all([
-					api.conversations.get(params.conversationId),
-					api.conversations.list(),
-				]);
-				return { conversation, conversations: list.items };
+				return {
+					conversation: await api.conversations.get(params.conversationId),
+				};
 			} catch (e) {
 				if (e instanceof ApiError && e.code === "not_found") throw notFound();
 				throw e;
@@ -39,15 +38,22 @@ export const Route = createFileRoute("/_app/agent/$conversationId")({
 });
 
 function Agent() {
-	const { conversation, conversations } = Route.useLoaderData();
-	const { agents } = appRoute.useLoaderData();
+	const { conversation } = Route.useLoaderData();
+	const { agents, asking, me } = appRoute.useLoaderData();
+	const bot = botName(conversation, agents);
+	// the agent it speaks to; a chat that names none is with your own
+	const agent =
+		agents.find((a) => a.id === conversation.agent?.id) ??
+		(bot ? null : agents.find((a) => isOwn(a, me.person.id)));
 	// A new view per conversation, so one's events never mix into another's.
 	return (
 		<ConversationView
 			key={conversation.id}
 			conversation={conversation}
-			conversations={conversations}
-			bot={botName(conversation, agents)}
+			bot={bot}
+			agent={agent}
+			asks={asksInChat(asking, conversation.id)}
+			agents={agents}
 		/>
 	);
 }

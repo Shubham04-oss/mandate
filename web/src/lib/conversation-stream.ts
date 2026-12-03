@@ -75,7 +75,14 @@ export function parseEvent(
 				: null;
 		case "tool":
 			return str(d.name) && str(d.status) && TOOL_STATUSES.has(d.status)
-				? { id, kind, name: d.name, status: d.status as ToolStatus }
+				? {
+						id,
+						kind,
+						name: d.name,
+						status: d.status as ToolStatus,
+						// the browser a step drove: without it the panel can't show or open that browser
+						...(str(d.session) ? { session: d.session } : {}),
+					}
 				: null;
 		case "approval_wait": {
 			const a = d.approval as { id?: unknown } | undefined;

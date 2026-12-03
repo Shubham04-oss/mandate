@@ -1,5 +1,4 @@
 import { getRouteApi, useRouter } from "@tanstack/react-router";
-import { ChevronDownIcon } from "lucide-react";
 import {
 	type FormEvent,
 	useCallback,
@@ -10,7 +9,7 @@ import {
 import { BusyButton, FormField, InlineError } from "#/components/app/form.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
-import { SettingsHeader } from "#/components/settings/parts.tsx";
+import { groupHeading, SettingsHeader } from "#/components/settings/parts.tsx";
 import {
 	AlertDialog,
 	AlertDialogAction,
@@ -196,11 +195,7 @@ export function People({
 
 			<section aria-labelledby="people-h" className="flex flex-col gap-2.5">
 				<div className="flex flex-wrap items-center justify-between gap-2">
-					<h3
-						id="people-h"
-						tabIndex={-1}
-						className="m-0 font-semibold text-read outline-none"
-					>
+					<h3 id="people-h" tabIndex={-1} className={groupHeading}>
 						Members
 					</h3>
 					{admin ? (
@@ -210,10 +205,10 @@ export function People({
 				{error ? (
 					<Failed error={error} onRetry={loadMembers} />
 				) : !members ? (
-					<Skeleton className="h-48 rounded-window" aria-busy="true" />
+					<Skeleton className="h-48 rounded-card" aria-busy="true" />
 				) : (
 					<>
-						<ul className="rim m-0 flex list-none flex-col rounded-window bg-raised p-0">
+						<ul className="rim m-0 flex list-none flex-col rounded-card p-0">
 							{members.map((m) => (
 								<MemberRow
 									key={m.id}
@@ -246,23 +241,19 @@ export function People({
 
 			{invitesHidden ? null : (
 				<section aria-labelledby="invites-h" className="flex flex-col gap-2.5">
-					<h3
-						id="invites-h"
-						tabIndex={-1}
-						className="m-0 font-semibold text-read outline-none"
-					>
+					<h3 id="invites-h" tabIndex={-1} className={groupHeading}>
 						Pending invites
 					</h3>
 					{invitesError ? (
 						<Failed error={invitesError} onRetry={loadInvites} />
 					) : !invites ? (
-						<Skeleton className="h-20 rounded-window" aria-busy="true" />
+						<Skeleton className="h-20 rounded-card" aria-busy="true" />
 					) : invites.length === 0 ? (
-						<p className="rim m-0 rounded-window bg-raised px-4 py-3.5 text-muted-foreground text-ui">
+						<p className="rim m-0 rounded-card px-5 py-3.5 text-muted-foreground text-ui">
 							No one is waiting to join.
 						</p>
 					) : (
-						<ul className="rim m-0 flex list-none flex-col rounded-window bg-raised p-0">
+						<ul className="rim m-0 flex list-none flex-col rounded-card p-0">
 							{invites.map((i) => (
 								<InviteRow
 									key={i.id}
@@ -312,7 +303,7 @@ export function People({
 
 function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
 	return (
-		<div className="rim flex flex-wrap items-center gap-3 rounded-window bg-raised px-5 py-4">
+		<div className="rim flex flex-wrap items-center gap-3 rounded-card px-5 py-4">
 			<StatusMark mark="error" size={18} />
 			<p role="alert" className="m-0 flex-1 text-soft-foreground text-ui">
 				{errorText(error)}
@@ -325,7 +316,7 @@ function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
 }
 
 const row =
-	"flex flex-wrap items-center gap-x-3 gap-y-2 border-border border-t px-4 py-3 outline-none first:border-t-0 focus-visible:ring-3 focus-visible:ring-ring/50";
+	"flex flex-wrap items-center gap-x-3 gap-y-2 border-border border-t-[0.5px] px-5 py-3 outline-none first:border-t-0 focus-visible:ring-3 focus-visible:ring-ring/50";
 
 function Initial({ name }: { name: string }) {
 	return (
@@ -417,7 +408,7 @@ function MemberRow({
 							}
 						>
 							{roleLabel[member.role]}
-							<ChevronDownIcon aria-hidden="true" />
+							<Icon name="chevron-down" aria-hidden="true" />
 						</DropdownMenuTrigger>
 						<DropdownMenuContent align="end" className="w-72">
 							<DropdownMenuGroup>

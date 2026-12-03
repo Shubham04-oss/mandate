@@ -313,3 +313,118 @@ export function DraftReview({
 		</div>
 	);
 }
+
+/**
+ * A teammate's question answered right in the chat (ORY-234): write back, hand it to your agent,
+ * or decline. A draft your agent holds for you shows as in the tray.
+ */
+export function ChatAskReply({
+	request: r,
+	onDone,
+	primary,
+	secondary,
+}: {
+	request: MemberRequest;
+	onDone?: (outcome: string) => void;
+	/** The chat's glass look for the main button, and the hairline for the other. */
+	primary: string;
+	secondary: string;
+}) {
+	const navigate = useNavigate();
+	const asker = nameOf(r.from);
+	const [writing, setWriting] = useState(false);
+	const [text, setText] = useState("");
+	const { busy, error, run } = useAction(onDone);
+	const fieldId = useId();
+	const trimmed = text.trim();
+	if (held(r)) return <DraftReview request={r} onDone={onDone} />;
+	const button =
+		"h-8 cursor-pointer rounded-[10px] border-0 px-3.5 font-medium text-[13px] transition-[background-color,color] duration-120 ease-finish disabled:cursor-default disabled:opacity-60";
+	return (
+		<div className="flex flex-col gap-2">
+			{writing ? (
+				<form
+					className="flex flex-col gap-2"
+					onSubmit={(e) => {
+						e.preventDefault();
+						if (!trimmed || busy) return;
+						void run(async () => {
+							await api.requests.answer(r.id, {
+								action: "self",
+								text: trimmed,
+								audience: "asker",
+							});
+							return `You answered ${asker}.`;
+						});
+					}}
+				>
+					<label htmlFor={fieldId} className="sr-only">
+						Answer {asker}
+					</label>
+					<Textarea
+						id={fieldId}
+						value={text}
+						autoFocus
+						maxLength={MAX_ANSWER}
+						onChange={(e) => setText(e.target.value)}
+						placeholder={`Reply to ${asker}`}
+						className="min-h-16 text-[14px]"
+					/>
+					<div className="flex flex-wrap items-center gap-2">
+						<button
+							type="submit"
+							disabled={busy || !trimmed}
+							className={`${button} ${primary}`}
+						>
+							Send
+						</button>
+						<button
+							type="button"
+							disabled={busy}
+							onClick={() => setWriting(false)}
+							className={`${button} ${secondary}`}
+						>
+							Cancel
+						</button>
+						<span className="text-meta text-muted-foreground">
+							Only {asker} sees it
+						</span>
+					</div>
+				</form>
+			) : (
+				<div className="flex flex-wrap items-center gap-2">
+					<button
+						type="button"
+						disabled={busy}
+						onClick={() => setWriting(true)}
+						className={`${button} ${primary}`}
+					>
+						Reply
+					</button>
+					<button
+						type="button"
+						disabled={busy}
+						onClick={() =>
+							run(async () => {
+								const { conversation } = await api.requests.delegate(r.id);
+								await navigate({
+									to: "/agent/$conversationId",
+									params: { conversationId: conversation },
+								});
+								return "Your agent is drafting an answer.";
+							})
+						}
+						className={`${button} ${secondary}`}
+					>
+						Let my agent draft it
+					</button>
+				</div>
+			)}
+			{error ? (
+				<p role="alert" className="m-0 text-danger-text text-ui">
+					{error}
+				</p>
+			) : null}
+		</div>
+	);
+}

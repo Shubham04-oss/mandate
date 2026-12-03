@@ -81,7 +81,7 @@ export function PhoneSection() {
 	const enabled = kinds.filter((k) => channel(k).enabled);
 
 	return (
-		<div className="flex flex-col gap-8">
+		<div className="flex flex-col gap-6">
 			<SettingsHeader eyebrow="Connections" title="WhatsApp and SMS">
 				Text your agent from your phone, and get asks for your OK there. Your
 				agent's access stays the same as on the web.
@@ -343,7 +343,7 @@ function YourNumber({
 				}
 			/>
 			{open ? (
-				<li className="border-border border-t px-4 py-3.5">
+				<li className="border-border border-t-[0.5px] px-5 py-3.5">
 					{step.at === "code" ? (
 						<form onSubmit={verify} className="flex flex-col gap-3">
 							<div className="flex flex-col gap-2">
@@ -444,7 +444,7 @@ function YourNumber({
 					)}
 				</li>
 			) : messages ? (
-				<li className="border-border border-t px-4 py-3">{messages}</li>
+				<li className="border-border border-t-[0.5px] px-5 py-3">{messages}</li>
 			) : null}
 		</>
 	);

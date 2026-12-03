@@ -1,7 +1,10 @@
 import { isRedirect } from "@tanstack/react-router";
 import { describe, expect, it } from "vitest";
+import { Route as agent } from "./agents/$agentId.tsx";
+import { Route as agents } from "./agents/index.tsx";
 import { Route as approvals } from "./approvals.tsx";
 import { Route as approval } from "./approvals_.$approvalId.tsx";
+import { Route as home } from "./index.tsx";
 import { Route as pending } from "./pending.tsx";
 import { Route as request } from "./requests/$requestId.tsx";
 import { Route as requests } from "./requests/index.tsx";
@@ -52,5 +55,27 @@ describe("the old pages", () => {
 	it("still open a request from its own link (the core's emails)", () => {
 		expect(goesTo(request)).toBeNull();
 		expect(request.options.component).toBeDefined();
+	});
+});
+
+describe("the old agent pages", () => {
+	it("open a chat instead: with the linked agent, or your own", () => {
+		expect(goesTo(agent, { params: { agentId: "agt_ops" } })).toEqual({
+			to: "/agent",
+			search: { with: "agt_ops" },
+			replace: true,
+		});
+		expect(goesTo(agents)).toEqual({
+			to: "/agent",
+			search: undefined,
+			replace: true,
+		});
+	});
+});
+
+describe("Home", () => {
+	it("is the personal dashboard itself, not a redirect", () => {
+		expect(goesTo(home)).toBeNull();
+		expect(home.options.component).toBeDefined();
 	});
 });

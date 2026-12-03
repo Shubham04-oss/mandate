@@ -43,7 +43,7 @@ type Go =
 	| { to: "/" | "/needs-you" | "/agent/chats" | "/activity" | "/agent" }
 	| { to: "/agent/$conversationId"; params: { conversationId: string } }
 	| { to: "/teams/$teamId"; params: { teamId: string } }
-	| { to: "/agents/$agentId"; params: { agentId: string } }
+	| { to: "/agent"; search: { with: string } }
 	| { settings: SettingsSection }
 	| { card: DirectoryNode };
 
@@ -131,11 +131,16 @@ function nodeResult(n: DirectoryNode, viewer: string): Result {
 	if (n.kind === "member")
 		return { ...base, type: "person", icon: "user", go: { card: n } };
 	const own = n.agent_kind === "personal" && n.owner?.id === viewer;
+	// agents have no page: yours and team bots open a chat; someone else's agent shows its card
 	return {
 		...base,
 		type: "agent",
 		icon: own ? "agent" : "bot",
-		go: { to: "/agents/$agentId", params: { agentId: n.id } },
+		go: own
+			? { to: "/agent" }
+			: n.agent_kind === "team"
+				? { to: "/agent", search: { with: n.id } }
+				: { card: n },
 	};
 }
 

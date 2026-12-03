@@ -6,7 +6,7 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { TextLink } from "#/components/auth/auth-layout.tsx";
+import { authButton, TextLink } from "#/components/auth/auth-layout.tsx";
 import { GoogleMark, Icon } from "#/components/icons/icon.tsx";
 import {
 	Avatar,
@@ -39,6 +39,10 @@ import type { Invitation, Org, Person } from "#/lib/api/index.ts";
 import { normalizeOtp, OTP_LENGTH } from "#/lib/otp.ts";
 import { checkPassword } from "#/lib/password.ts";
 
+/** A tile inside an auth form (the invitation, an organization): a hairline well on the black page. */
+export const authTile =
+	"rounded-[16px] dark:bg-white/[0.02] dark:shadow-[inset_0_0_0_0.5px_#ffffff14]";
+
 export function GoogleButton({
 	children,
 	lastUsed,
@@ -51,7 +55,13 @@ export function GoogleButton({
 	title?: string;
 }) {
 	return (
-		<Button variant="secondary" size="lg" disabled={disabled} title={title}>
+		<Button
+			variant="secondary"
+			size="lg"
+			disabled={disabled}
+			title={title}
+			className={authButton.ghost}
+		>
 			<GoogleMark />
 			{children}
 			{lastUsed && (
@@ -121,8 +131,10 @@ export function StrengthMeter({ password }: { password: string }) {
 				<i
 					key={step}
 					className={cn(
-						"h-1 rounded-full",
-						step <= score ? "bg-ok-solid" : "bg-muted",
+						"h-0.5 rounded-full",
+						step <= score
+							? "bg-ok-solid dark:bg-[#ededed]"
+							: "bg-muted dark:bg-white/[0.08]",
 					)}
 				/>
 			))}
@@ -225,7 +237,7 @@ export function OrgMark({
 export function InviteCard({ invitation }: { invitation: Invitation }) {
 	const { org, inviter } = invitation;
 	return (
-		<Card className="gap-3 p-4">
+		<Card className={cn("gap-3 p-4 dark:border-0", authTile)}>
 			<div className="flex items-center gap-3">
 				<OrgMark initial={org.name[0] ?? "?"} brand="var(--sea-deep)" />
 				<div>
@@ -295,7 +307,7 @@ export function OrgChoice({
 		<Item
 			variant="raised"
 			size="sm"
-			className="p-3"
+			className={cn("p-3 dark:hover:bg-white/[0.05]", authTile)}
 			render={<button type="button" disabled={disabled} onClick={onSelect} />}
 		>
 			<ItemMedia>

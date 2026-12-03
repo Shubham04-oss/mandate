@@ -2,8 +2,8 @@
 
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { cn } from "cn";
-import { XIcon } from "lucide-react";
 import type * as React from "react";
+import { Icon } from "#/components/icons/icon.tsx";
 import { Button } from "#/components/ui/button.tsx";
 
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
@@ -68,12 +68,12 @@ function DialogContent({
 						render={
 							<Button
 								variant="ghost"
-								className="absolute top-3 right-3 z-10 in-data-[scene=true]:bg-scene-scrim in-data-[scene=true]:text-on-scene in-data-[scene=true]:backdrop-blur-[6px] in-data-[scene=true]:hover:bg-[var(--shade-99)]"
+								className="absolute top-4 right-4 z-10 size-8 text-muted-foreground hover:bg-state-hover hover:text-foreground in-data-[scene=true]:bg-scene-scrim in-data-[scene=true]:text-on-scene in-data-[scene=true]:backdrop-blur-[6px] in-data-[scene=true]:hover:bg-[var(--shade-99)]"
 								size="icon-sm"
 							/>
 						}
 					>
-						<XIcon />
+						<Icon name="close" />
 						<span className="sr-only">Close</span>
 					</DialogPrimitive.Close>
 				)}

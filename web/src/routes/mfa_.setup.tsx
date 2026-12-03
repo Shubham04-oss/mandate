@@ -1,16 +1,19 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { cn } from "cn";
 import { useEffect, useState } from "react";
 import {
 	Aside,
 	AuthForm,
 	AuthLayout,
+	authButton,
 	FormError,
 	Lead,
 	StatusIcon,
+	SubmitButton,
 	TextLink,
 	Title,
 } from "#/components/auth/auth-layout.tsx";
-import { CodeInput } from "#/components/auth/parts.tsx";
+import { authTile, CodeInput } from "#/components/auth/parts.tsx";
 import { StartAgain } from "#/components/auth/start-again.tsx";
 import { field, useSignIn } from "#/components/auth/use-sign-in.ts";
 import { Badge } from "#/components/ui/badge.tsx";
@@ -79,7 +82,12 @@ function MfaSetup() {
 					Your organization asks for a code from an authenticator app. Scan this
 					with one, then enter the code it shows.
 				</Lead>
-				<div className="flex items-center gap-4 rounded-section bg-raised p-3 shadow-raised">
+				<div
+					className={cn(
+						"flex items-center gap-4 bg-raised p-3 shadow-raised",
+						authTile,
+					)}
+				>
 					{setup ? (
 						<img
 							src={qrSrc(setup.qr_svg)}
@@ -107,14 +115,19 @@ function MfaSetup() {
 				</div>
 				<FormError message={error} />
 				{!setup && error && !busy ? (
-					<Button type="button" variant="secondary" onClick={fetchSetup}>
+					<Button
+						type="button"
+						variant="secondary"
+						onClick={fetchSetup}
+						className={authButton.ghost}
+					>
 						Try again
 					</Button>
 				) : null}
 				<CodeInput id="code" label="Code from your authenticator app" />
-				<Button type="submit" size="lg" disabled={busy || !setup}>
+				<SubmitButton disabled={busy || !setup}>
 					{busy ? "Checking…" : "Turn on two-step sign-in"}
-				</Button>
+				</SubmitButton>
 				<Aside>
 					<TextLink to="/sign-in">Back to sign in</TextLink>
 				</Aside>

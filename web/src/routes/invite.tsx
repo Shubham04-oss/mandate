@@ -6,6 +6,7 @@ import {
 	AuthLayout,
 	FormError,
 	Lead,
+	SubmitButton,
 	TextLink,
 	Title,
 } from "#/components/auth/auth-layout.tsx";
@@ -16,7 +17,6 @@ import {
 } from "#/components/auth/parts.tsx";
 import { StartAgain } from "#/components/auth/start-again.tsx";
 import { field, useSignIn } from "#/components/auth/use-sign-in.ts";
-import { Button } from "#/components/ui/button.tsx";
 import { Field, FieldLabel } from "#/components/ui/field.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { ApiError, api } from "#/lib/api/index.ts";
@@ -134,7 +134,7 @@ function Invite() {
 					</>
 				) : null}
 
-				<Button type="submit" size="lg" disabled={busy}>
+				<SubmitButton disabled={busy}>
 					{step === "start"
 						? busy
 							? "Sending…"
@@ -142,7 +142,7 @@ function Invite() {
 						: busy
 							? "Joining…"
 							: "Accept invitation"}
-				</Button>
+				</SubmitButton>
 				<Aside>
 					{step === "password" ? (
 						<button

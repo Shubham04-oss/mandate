@@ -2,8 +2,8 @@
 
 import { cn } from "cn";
 import { OTPInput, OTPInputContext } from "input-otp";
-import { MinusIcon } from "lucide-react";
 import * as React from "react";
+import { Icon } from "#/components/icons/icon.tsx";
 
 function InputOTP({
 	className,
@@ -51,7 +51,7 @@ function InputOTPSlot({
 			data-slot="input-otp-slot"
 			data-active={isActive}
 			className={cn(
-				"relative flex h-14 flex-1 items-center justify-center rounded-row bg-canvas text-title tabular-nums shadow-field transition-[box-shadow] duration-140 ease-finish outline-none aria-invalid:shadow-field-invalid data-[active=true]:z-10 data-[active=true]:shadow-field-focus",
+				"relative flex g2 h-14 flex-1 items-center justify-center rounded-row bg-canvas text-title tabular-nums shadow-field transition-[box-shadow] duration-140 ease-finish outline-none aria-invalid:shadow-field-invalid data-[active=true]:z-10 data-[active=true]:shadow-field-focus",
 				className,
 			)}
 			{...props}
@@ -74,7 +74,7 @@ function InputOTPSeparator({ ...props }: React.ComponentProps<"div">) {
 			role="separator"
 			{...props}
 		>
-			<MinusIcon />
+			<Icon name="minus" />
 		</div>
 	);
 }

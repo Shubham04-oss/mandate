@@ -1,29 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
-import { filterFeed, foldActivity } from "./activity.ts";
 import {
-	agentApprovals,
-	agentFeed,
 	agentStatus,
-	asksBot,
-	botMandates,
 	directoryAgent,
 	findAgent,
-	lastActive,
-	loadWeek,
+	loadAgentProfile,
 	managesBot,
 	offersRename,
-	ownerLine,
+	type ProfileSources,
 	profileError,
-	readProfileSearch,
-	weekCounts,
 } from "./agent-profile.ts";
 import {
-	type Activity,
 	type Agent,
 	ApiError,
 	type Approval,
 	type Conversation,
-	type Grant,
 	type Person,
 	type Team,
 } from "./api/index.ts";
@@ -44,162 +34,6 @@ const ops: Agent = {
 	owner: { id: "team_eng", name: "Engineering" },
 	enabled: true,
 };
-
-const now = new Date("2026-12-01T12:00:00Z");
-const hoursAgo = (h: number) =>
-	new Date(now.getTime() - h * 3_600_000).toISOString();
-let n = 0;
-const step = (over: Partial<Activity>): Activity => ({
-	id: `act_${++n}`,
-	at: hoursAgo(1),
-	agent: ops,
-	member: rohan,
-	tool: "web.read_page",
-	decision: "run",
-	...over,
-});
-
-describe("weekCounts", () => {
-	// newest first, as the core sends them
-	const feed: Activity[] = [
-		// an ask, approved, then its run: one row, a run, an ask and an approval
-		step({
-			at: hoursAgo(1),
-			approval_id: "apv_1",
-			approved_by: ada,
-		}),
-		step({
-			at: hoursAgo(2),
-			decision: "ask",
-			approval_id: "apv_1",
-			outcome: "approved",
-		}),
-		// a plain run
-		step({ at: hoursAgo(3) }),
-		// refused by policy
-		step({ at: hoursAgo(4), decision: "refuse", reason: "no_grant" }),
-		// asked and denied: an ask and a refusal
-		step({
-			at: hoursAgo(5),
-			decision: "ask",
-			approval_id: "apv_2",
-			outcome: "denied",
-		}),
-		// still waiting: an ask only
-		step({
-			at: hoursAgo(6),
-			decision: "ask",
-			approval_id: "apv_3",
-			outcome: "pending",
-		}),
-		// another agent's run, in the week
-		step({ at: hoursAgo(7), agent: mine, member: ada }),
-		// a run 8 days ago: outside the week
-		step({ at: hoursAgo(8 * 24) }),
-	];
-
-	it("counts one agent's runs, asks, approvals and refusals in the last 7 days", () => {
-		expect(weekCounts(agentFeed(feed, ops.id, now))).toEqual({
-			runs: 2,
-			asks: 3,
-			approvals: 1,
-			refusals: 2,
-		});
-		expect(weekCounts(agentFeed(feed, mine.id, now))).toEqual({
-			runs: 1,
-			asks: 0,
-			approvals: 0,
-			refusals: 0,
-		});
-		expect(weekCounts(agentFeed(feed, "agt_none", now))).toEqual({
-			runs: 0,
-			asks: 0,
-			approvals: 0,
-			refusals: 0,
-		});
-	});
-
-	it("matches the Activity feed's rows for that agent", () => {
-		const week = feed.slice(0, -1);
-		const rows = agentFeed(feed, ops.id, now);
-		const shown = filterFeed(foldActivity(week), { agent: ops.id });
-		// the same rows Activity shows for the agent, one per ask
-		expect(rows.map((e) => e.id)).toEqual(shown.map((e) => e.id));
-		// refusals are what Activity's "Denied or refused" filter shows for it
-		expect(weekCounts(rows).refusals).toBe(
-			filterFeed(foldActivity(week), { agent: ops.id, outcome: "denied" })
-				.length,
-		);
-		// runs are the rows where something ran
-		expect(weekCounts(rows).runs).toBe(
-			shown.filter((e) => e.main.decision === "run").length,
-		);
-	});
-
-	it("counts an approved run whose ask isn't loaded, and an approved ask whose run isn't", () => {
-		const rows = agentFeed(
-			[
-				step({ at: hoursAgo(1), approved_by: ada }),
-				step({
-					at: hoursAgo(2),
-					decision: "ask",
-					approval_id: "apv_9",
-					outcome: "approved",
-				}),
-			],
-			ops.id,
-			now,
-		);
-		expect(weekCounts(rows)).toEqual({
-			runs: 1,
-			asks: 1,
-			approvals: 2,
-			refusals: 0,
-		});
-	});
-});
-
-describe("loadWeek", () => {
-	const page = (items: Activity[], next: string | null) => ({ items, next });
-
-	it("pages back until it passes a week ago", async () => {
-		const pages = vi
-			.fn()
-			.mockResolvedValueOnce(page([step({ at: hoursAgo(1) })], "c1"))
-			.mockResolvedValueOnce(page([step({ at: hoursAgo(9 * 24) })], "c2"));
-		const week = await loadWeek(pages, now);
-		expect(pages.mock.calls).toEqual([[undefined], ["c1"]]);
-		expect(week.items).toHaveLength(2);
-		expect(week.complete).toBe(true);
-	});
-
-	it("stops at the last page", async () => {
-		const pages = vi.fn().mockResolvedValueOnce(page([step({})], null));
-		const week = await loadWeek(pages, now);
-		expect(pages).toHaveBeenCalledTimes(1);
-		expect(week.complete).toBe(true);
-	});
-
-	it("stops after five pages, and says the week may go on", async () => {
-		const pages = vi.fn().mockResolvedValue(page([step({})], "more"));
-		const week = await loadWeek(pages, now);
-		expect(pages).toHaveBeenCalledTimes(5);
-		expect(week.items).toHaveLength(5);
-		expect(week.complete).toBe(false);
-	});
-});
-
-describe("lastActive", () => {
-	it("is the agent's newest step, or null when it has none loaded", () => {
-		const items = [
-			step({ id: "new_mine", agent: mine }),
-			step({ id: "new_ops" }),
-			step({ id: "old_ops" }),
-		];
-		expect(lastActive(items, ops.id)?.id).toBe("new_ops");
-		expect(lastActive(items, "agt_none")).toBeNull();
-	});
-});
 
 describe("agentStatus", () => {
 	const ask = (agent: Agent): Approval =>
@@ -224,17 +58,6 @@ describe("agentStatus", () => {
 			"running",
 		);
 		expect(agentStatus(mine, [], [chat("idle"), chat("failed")])).toBe("idle");
-	});
-});
-
-describe("ownerLine", () => {
-	it("says whose an agent is", () => {
-		expect(ownerLine(mine, ada.id)).toBe("Your agent");
-		expect(ownerLine(mine, rohan.id)).toBe("Ada's agent");
-		expect(ownerLine(ops, ada.id)).toBe("Bot of Engineering");
-		expect(
-			ownerLine({ ...ops, kind: null, owner: null, name: "agt_x" }, ada.id),
-		).toBe("No longer in use");
 	});
 });
 
@@ -307,24 +130,6 @@ describe("profileError", () => {
 	});
 });
 
-describe("readProfileSearch", () => {
-	it("keeps only a known tab from the address", () => {
-		expect(readProfileSearch({ tab: "runs" })).toEqual({ tab: "runs" });
-		expect(readProfileSearch({ tab: "settings" })).toEqual({
-			tab: "settings",
-		});
-		expect(readProfileSearch({ tab: "mandates" })).toEqual({
-			tab: "mandates",
-		});
-		expect(readProfileSearch({ tab: "approvals" })).toEqual({
-			tab: "approvals",
-		});
-		expect(readProfileSearch({ tab: "overview" })).toEqual({});
-		expect(readProfileSearch({ tab: "admin" })).toEqual({});
-		expect(readProfileSearch({})).toEqual({});
-	});
-});
-
 describe("findAgent", () => {
 	const helper = {
 		kind: "agent" as const,
@@ -374,7 +179,7 @@ describe("a paused bot", () => {
 	});
 });
 
-describe("managesBot and asksBot", () => {
+describe("managesBot", () => {
 	const team = (id: string, can_manage: boolean) =>
 		({ id, name: id, can_manage }) as Team;
 
@@ -385,65 +190,44 @@ describe("managesBot and asksBot", () => {
 		expect(managesBot(ops, null)).toBe(false);
 		expect(managesBot(mine, [team("team_eng", true)])).toBe(false);
 	});
-
-	it("lets only the bot's team members ask it", () => {
-		expect(asksBot(ops, { teams: [{ id: "team_eng", name: "Eng" }] })).toBe(
-			true,
-		);
-		expect(asksBot(ops, { teams: [] })).toBe(false);
-		expect(asksBot(mine, { teams: [{ id: "team_eng", name: "Eng" }] })).toBe(
-			false,
-		);
-	});
 });
 
-describe("botMandates", () => {
-	const grant = (over: Partial<Grant>): Grant =>
-		({
-			id: "grt",
-			principal: { kind: "agent", id: "agt_ops" },
-			tool: "web.read_page",
-			standing: true,
-			state: "active",
-			expires_at: "2099-02-01T00:00:00Z",
-			...over,
-		}) as Grant;
-
-	it("puts exactly the agent's own /v1/grants on its three lines", () => {
-		const grants = [
-			grant({ id: "g1" }),
-			grant({ id: "g2", tool: "slack.reply", standing: false }),
-			grant({ id: "g3", tool: "web.submit_form", state: "expired" }),
-			// another bot's, and the team's: not this bot's own
-			grant({ id: "g4", principal: { kind: "agent", id: "agt_x" } }),
-			grant({ id: "g5", principal: { kind: "team", id: "team_eng" } }),
-		];
-		const m = botMandates(grants, ops);
-		expect(m.alone.flatMap((i) => i.ids)).toEqual(["g1"]);
-		expect(m.asks.flatMap((i) => i.ids)).toEqual(["g2"]);
-		expect(m.never.flatMap((i) => i.ids)).toEqual(["g3"]);
-		expect(m.alone[0].until).toBe("2099-02-01T00:00:00Z");
+describe("loadAgentProfile", () => {
+	const sources = (over: Partial<ProfileSources> = {}): ProfileSources => ({
+		agents: async () => ({ items: [mine, ops] }),
+		directory: { byId: async () => ({ status: "none" }) as never },
+		org: { teams: async () => ({ items: [] }) },
+		...over,
 	});
-});
 
-describe("agentApprovals", () => {
-	const ask = (id: string, agent: Agent, minutes: number) =>
-		({
-			id,
-			agent,
-			requested_at: new Date(Date.UTC(2026, 0, 1, 0, minutes)).toISOString(),
-		}) as Approval;
+	it("loads a bot with the org's teams, for whether the viewer manages it", async () => {
+		const p = await loadAgentProfile("agt_ops", sources());
+		expect(p).toEqual({ agent: ops, teams: [] });
+	});
 
-	it("keeps the agent's asks once each, newest first", () => {
-		const list = agentApprovals(
-			[
-				ask("a1", ops, 1),
-				ask("a2", mine, 5),
-				ask("a3", ops, 9),
-				ask("a1", ops, 1),
-			],
+	it("asks a personal agent for no teams", async () => {
+		const teams = vi.fn();
+		const p = await loadAgentProfile("agt_ada", sources({ org: { teams } }));
+		expect(teams).not.toHaveBeenCalled();
+		expect(p.teams).toBeNull();
+	});
+
+	it("still shows a bot when its teams don't load", async () => {
+		const p = await loadAgentProfile(
 			"agt_ops",
+			sources({
+				org: {
+					teams: async () =>
+						Promise.reject(new ApiError("forbidden", "No.", 403)),
+				},
+			}),
 		);
-		expect(list.map((a) => a.id)).toEqual(["a3", "a1"]);
+		expect(p).toEqual({ agent: ops, teams: null });
+	});
+
+	it("fails when the agent can't be found", async () => {
+		await expect(loadAgentProfile("agt_gone", sources())).rejects.toMatchObject(
+			{ status: 404 },
+		);
 	});
 });

@@ -224,13 +224,16 @@ impl TeamSource {
     }
 }
 
-/// What a team or org admin changed about a team bot (ORY-193); never the text itself.
+/// What changed about an agent: a team bot's name, description or pause (ORY-193), or any agent's
+/// character (ORY-234); never the text itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentChange {
     Renamed,
     Described,
     Resumed,
+    // The character it is drawn as (ORY-234); which one never leaves.
+    Avatar,
 }
 
 impl AgentChange {
@@ -239,6 +242,7 @@ impl AgentChange {
             AgentChange::Renamed => "renamed",
             AgentChange::Described => "described",
             AgentChange::Resumed => "resumed",
+            AgentChange::Avatar => "avatar",
         }
     }
 }
@@ -816,6 +820,16 @@ pub enum Event {
         member: MemberId,
         conversation: Uuid,
     },
+    /// An agent linked a chat to one of a member's meetings on their Home timeline (ORY-242).
+    #[serde(rename = "today.prep_linked.v1")]
+    TodayPrepLinked {
+        prep: Uuid,
+        #[schemars(with = "String")]
+        agent: AgentId,
+        #[schemars(with = "String")]
+        member: MemberId,
+        conversation: Uuid,
+    },
     /// The core wrote a screened memory record; `member` or `space` is whose it is.
     #[serde(rename = "memory.written.v1")]
     MemoryWritten {
@@ -1128,6 +1142,7 @@ impl Event {
             Event::EmailBounced { .. } => "email.bounced.v1",
             Event::EmailComplained { .. } => "email.complained.v1",
             Event::DocumentRecorded { .. } => "document.recorded.v1",
+            Event::TodayPrepLinked { .. } => "today.prep_linked.v1",
             Event::MemoryWritten { .. } => "memory.written.v1",
             Event::MemoryRemoved { .. } => "memory.removed.v1",
             Event::MemoryTeamAdded { .. } => "memory.team_added.v1",
@@ -1451,6 +1466,12 @@ pub(crate) fn samples() -> Vec<Event> {
             member: m.clone(),
             conversation: u,
         },
+        Event::TodayPrepLinked {
+            prep: u,
+            agent: AgentId::parse("a1").unwrap(),
+            member: m.clone(),
+            conversation: u,
+        },
         Event::MemoryWritten {
             record: u,
             scope: MemoryScope::Member,
@@ -1623,7 +1644,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 76, "add every new variant to samples()");
+        assert_eq!(all.len(), 77, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1733,6 +1754,8 @@ mod tests {
             "suggestion",
             // team.digest_ready (ORY-218): the digest's id; its counts stay on the row.
             "digest",
+            // today.prep_linked (ORY-242): the link's id; its note stays on the row.
+            "prep",
         ];
         fn walk(v: &Value) {
             match v {

@@ -1481,6 +1481,45 @@
       ]
     },
     {
+      "description": "An agent linked a chat to one of a member's meetings on their Home timeline (ORY-242).",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "today.prep_linked.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "prep": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "member": {
+              "type": "string"
+            },
+            "conversation": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "prep",
+            "agent",
+            "member",
+            "conversation"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
       "description": "The core wrote a screened memory record; `member` or `space` is whose it is.",
       "type": "object",
       "properties": {
@@ -2882,12 +2921,13 @@
       ]
     },
     "AgentChange": {
-      "description": "What a team or org admin changed about a team bot (ORY-193); never the text itself.",
+      "description": "What changed about an agent: a team bot's name, description or pause (ORY-193), or any agent's\ncharacter (ORY-234); never the text itself.",
       "type": "string",
       "enum": [
         "renamed",
         "described",
-        "resumed"
+        "resumed",
+        "avatar"
       ]
     },
     "AgentOff": {

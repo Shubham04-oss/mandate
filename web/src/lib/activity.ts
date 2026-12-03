@@ -1,4 +1,5 @@
 import type { Activity, Approval } from "#/lib/api/index.ts";
+import { appName } from "#/lib/apps.ts";
 import { actionWords, composioApp } from "#/lib/grants.ts";
 import { type Clock, formatTime, formatWhen } from "#/lib/preferences.ts";
 import { runStateWords } from "#/lib/run-state.ts";
@@ -31,12 +32,12 @@ const phrases: Record<
 
 /**
  * A Composio action by its app and action, e.g. "Gmail: Send email".
- * ponytail: the app's slug, capitalised, stands in for its name; these pages don't load the apps.
+ * ponytail: an app we don't curate shows its slug capitalised; these pages don't load the apps.
  */
 function composioTitle(tool: string): string | null {
 	const app = composioApp(tool);
 	if (!app || tool === `composio.${app}`) return null;
-	return `${app[0].toUpperCase()}${app.slice(1)}: ${actionWords(tool)}`;
+	return `${appName(app)}: ${actionWords(tool)}`;
 }
 
 export const phrase = (tool: string) => {

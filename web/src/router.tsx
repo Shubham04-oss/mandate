@@ -3,6 +3,7 @@ import {
 	createIsomorphicFn,
 	getGlobalStartContext,
 } from "@tanstack/react-start";
+import { PageNotFound } from "#/components/app/page-states.tsx";
 import { routeTree } from "./routeTree.gen";
 
 /**
@@ -27,6 +28,8 @@ export function getRouter() {
 		scrollRestoration: true,
 		defaultPreload: "intent",
 		defaultPreloadStaleTime: 0,
+		// any address without a page, rather than the router's bare "Not Found"
+		defaultNotFoundComponent: PageNotFound,
 		ssr: { nonce: scriptNonce() },
 	});
 
