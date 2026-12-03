@@ -601,6 +601,7 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             props.insert("task_id".into(), id(task));
             let kind = match kind {
                 TaskKind::BrowserHandoff => "browser_handoff",
+                TaskKind::Helper => "helper",
             };
             props.insert("task_kind".into(), kind.into());
             props.insert("agent_id".into(), agent.as_str().into());
@@ -616,6 +617,10 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             };
             props.insert("outcome".into(), outcome.into());
             ("tool_task_completed", None)
+        }
+        Event::ToolTaskUpdated { task } => {
+            props.insert("task_id".into(), id(task));
+            ("tool_task_updated", None)
         }
         Event::InviteSent {
             invitation,

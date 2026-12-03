@@ -128,6 +128,10 @@ grant update (answer, answer_audience, answered_by, answered_via, delegated_conv
 -- path, delegation marks that sources are recorded; the sources of
 -- an answer are appended by the gate and never rewritten.
 grant update (draft, draft_audience, drafted_at, answer_path, sources_tracked) on member_requests to :"role";
+-- Helper agents (ORY-229): created once with their task; a changed instruction waits in note until
+-- the helper's session takes it, and the end records the report once.
+grant select, insert on helpers to :"role";
+grant update (note, result, finished_at) on helpers to :"role";
 grant select, insert on member_request_sources to :"role";
 grant usage on sequence member_request_sources_id_seq to :"role";
 -- Composio app tools (docs/tools.md 18.3): admins enable and disable apps and edit allow lists;

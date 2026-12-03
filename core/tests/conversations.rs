@@ -1064,6 +1064,48 @@ async fn cancel_stops_the_turn() {
     assert_eq!(got[1].event, "done");
 }
 
+/// A helper's conversation is its run's alone (ORY-229): its owner's typed turn is refused.
+#[tokio::test]
+#[ignore]
+async fn a_helpers_conversation_takes_no_typed_message() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    turn(&h.fake, 0, "hello", "Hi Ann");
+    let id = start(&h, &t, "hello").await;
+    h.settle(&t, &id).await;
+    let run = Uuid::new_v4();
+    let pool = common::admin_pool().await;
+    sqlx::query(
+        "update conversations set schedule_run = $2 where tenant_id = $1 and id = $3::uuid",
+    )
+    .bind(t.as_str())
+    .bind(run)
+    .bind(&id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into helpers (tenant_id, id, conversation, title, task, run_mode) \
+         values ($1, $2, $3::uuid, 'One', 'x', 'read_only')",
+    )
+    .bind(t.as_str())
+    .bind(run)
+    .bind(&id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = h.app(&t, "ann").await;
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/conversations/{id}/messages"),
+        Some(json!({ "message": "hi" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
 #[tokio::test]
 #[ignore]
 async fn cancel_on_an_idle_or_failed_conversation_is_a_no_op() {
