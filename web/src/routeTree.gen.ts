@@ -26,7 +26,6 @@ import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppActivityRouteImport } from './routes/_app/activity'
 import { Route as AppApprovalsRouteImport } from './routes/_app/approvals'
 import { Route as AppNeedsYouRouteImport } from './routes/_app/needs-you'
-import { Route as AppPendingRouteImport } from './routes/_app/pending'
 import { Route as MfaSetupRouteImport } from './routes/mfa_.setup'
 import { Route as PreviewPopupsRouteImport } from './routes/preview.popups'
 import { Route as SignInCodeRouteImport } from './routes/sign-in_.code'
@@ -39,7 +38,6 @@ import { Route as AppAgentsAgentIdRouteImport } from './routes/_app/agents/$agen
 import { Route as AppApprovalsApprovalIdRouteImport } from './routes/_app/approvals_.$approvalId'
 import { Route as AppBrowserSessionIdRouteImport } from './routes/_app/browser/$sessionId'
 import { Route as AppDmsDmIdRouteImport } from './routes/_app/dms/$dmId'
-import { Route as AppRequestsIndexRouteImport } from './routes/_app/requests/index'
 import { Route as AppRequestsRequestIdRouteImport } from './routes/_app/requests/$requestId'
 import { Route as AppRoomsRoomIdRouteImport } from './routes/_app/rooms/$roomId'
 import { Route as AppSettingsChannelsRouteImport } from './routes/_app/settings/channels'
@@ -130,11 +128,6 @@ const AppNeedsYouRoute = AppNeedsYouRouteImport.update({
   path: '/needs-you',
   getParentRoute: () => AppRoute,
 } as any)
-const AppPendingRoute = AppPendingRouteImport.update({
-  id: '/pending',
-  path: '/pending',
-  getParentRoute: () => AppRoute,
-} as any)
 const MfaSetupRoute = MfaSetupRouteImport.update({
   id: '/mfa_/setup',
   path: '/mfa/setup',
@@ -195,11 +188,6 @@ const AppDmsDmIdRoute = AppDmsDmIdRouteImport.update({
   path: '/dms/$dmId',
   getParentRoute: () => AppRoute,
 } as any)
-const AppRequestsIndexRoute = AppRequestsIndexRouteImport.update({
-  id: '/requests/',
-  path: '/requests/',
-  getParentRoute: () => AppRoute,
-} as any)
 const AppRequestsRequestIdRoute = AppRequestsRequestIdRouteImport.update({
   id: '/requests/$requestId',
   path: '/requests/$requestId',
@@ -243,7 +231,6 @@ export interface FileRoutesByFullPath {
   '/activity': typeof AppActivityRoute
   '/approvals': typeof AppApprovalsRoute
   '/needs-you': typeof AppNeedsYouRoute
-  '/pending': typeof AppPendingRoute
   '/mfa/setup': typeof MfaSetupRoute
   '/preview/popups': typeof PreviewPopupsRoute
   '/sign-in/code': typeof SignInCodeRoute
@@ -260,7 +247,6 @@ export interface FileRoutesByFullPath {
   '/teams/$teamId': typeof AppTeamsTeamIdRoute
   '/agent/': typeof AppAgentIndexRoute
   '/agents/': typeof AppAgentsIndexRoute
-  '/requests/': typeof AppRequestsIndexRoute
   '/teams/': typeof AppTeamsIndexRoute
 }
 export interface FileRoutesByTo {
@@ -279,7 +265,6 @@ export interface FileRoutesByTo {
   '/activity': typeof AppActivityRoute
   '/approvals': typeof AppApprovalsRoute
   '/needs-you': typeof AppNeedsYouRoute
-  '/pending': typeof AppPendingRoute
   '/mfa/setup': typeof MfaSetupRoute
   '/preview/popups': typeof PreviewPopupsRoute
   '/sign-in/code': typeof SignInCodeRoute
@@ -297,7 +282,6 @@ export interface FileRoutesByTo {
   '/teams/$teamId': typeof AppTeamsTeamIdRoute
   '/agent': typeof AppAgentIndexRoute
   '/agents': typeof AppAgentsIndexRoute
-  '/requests': typeof AppRequestsIndexRoute
   '/teams': typeof AppTeamsIndexRoute
 }
 export interface FileRoutesById {
@@ -318,7 +302,6 @@ export interface FileRoutesById {
   '/_app/activity': typeof AppActivityRoute
   '/_app/approvals': typeof AppApprovalsRoute
   '/_app/needs-you': typeof AppNeedsYouRoute
-  '/_app/pending': typeof AppPendingRoute
   '/mfa_/setup': typeof MfaSetupRoute
   '/preview/popups': typeof PreviewPopupsRoute
   '/sign-in_/code': typeof SignInCodeRoute
@@ -336,7 +319,6 @@ export interface FileRoutesById {
   '/_app/teams/$teamId': typeof AppTeamsTeamIdRoute
   '/_app/agent/': typeof AppAgentIndexRoute
   '/_app/agents/': typeof AppAgentsIndexRoute
-  '/_app/requests/': typeof AppRequestsIndexRoute
   '/_app/teams/': typeof AppTeamsIndexRoute
 }
 export interface FileRouteTypes {
@@ -358,7 +340,6 @@ export interface FileRouteTypes {
     | '/activity'
     | '/approvals'
     | '/needs-you'
-    | '/pending'
     | '/mfa/setup'
     | '/preview/popups'
     | '/sign-in/code'
@@ -375,7 +356,6 @@ export interface FileRouteTypes {
     | '/teams/$teamId'
     | '/agent/'
     | '/agents/'
-    | '/requests/'
     | '/teams/'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -394,7 +374,6 @@ export interface FileRouteTypes {
     | '/activity'
     | '/approvals'
     | '/needs-you'
-    | '/pending'
     | '/mfa/setup'
     | '/preview/popups'
     | '/sign-in/code'
@@ -412,7 +391,6 @@ export interface FileRouteTypes {
     | '/teams/$teamId'
     | '/agent'
     | '/agents'
-    | '/requests'
     | '/teams'
   id:
     | '__root__'
@@ -432,7 +410,6 @@ export interface FileRouteTypes {
     | '/_app/activity'
     | '/_app/approvals'
     | '/_app/needs-you'
-    | '/_app/pending'
     | '/mfa_/setup'
     | '/preview/popups'
     | '/sign-in_/code'
@@ -450,7 +427,6 @@ export interface FileRouteTypes {
     | '/_app/teams/$teamId'
     | '/_app/agent/'
     | '/_app/agents/'
-    | '/_app/requests/'
     | '/_app/teams/'
   fileRoutesById: FileRoutesById
 }
@@ -595,13 +571,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppNeedsYouRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/pending': {
-      id: '/_app/pending'
-      path: '/pending'
-      fullPath: '/pending'
-      preLoaderRoute: typeof AppPendingRouteImport
-      parentRoute: typeof AppRoute
-    }
     '/mfa_/setup': {
       id: '/mfa_/setup'
       path: '/mfa/setup'
@@ -686,13 +655,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppDmsDmIdRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/requests/': {
-      id: '/_app/requests/'
-      path: '/requests'
-      fullPath: '/requests/'
-      preLoaderRoute: typeof AppRequestsIndexRouteImport
-      parentRoute: typeof AppRoute
-    }
     '/_app/requests/$requestId': {
       id: '/_app/requests/$requestId'
       path: '/requests/$requestId'
@@ -735,7 +697,6 @@ interface AppRouteChildren {
   AppActivityRoute: typeof AppActivityRoute
   AppApprovalsRoute: typeof AppApprovalsRoute
   AppNeedsYouRoute: typeof AppNeedsYouRoute
-  AppPendingRoute: typeof AppPendingRoute
   AppIndexRoute: typeof AppIndexRoute
   AppAgentConversationIdRoute: typeof AppAgentConversationIdRoute
   AppAgentChatsRoute: typeof AppAgentChatsRoute
@@ -749,7 +710,6 @@ interface AppRouteChildren {
   AppTeamsTeamIdRoute: typeof AppTeamsTeamIdRoute
   AppAgentIndexRoute: typeof AppAgentIndexRoute
   AppAgentsIndexRoute: typeof AppAgentsIndexRoute
-  AppRequestsIndexRoute: typeof AppRequestsIndexRoute
   AppTeamsIndexRoute: typeof AppTeamsIndexRoute
 }
 
@@ -757,7 +717,6 @@ const AppRouteChildren: AppRouteChildren = {
   AppActivityRoute: AppActivityRoute,
   AppApprovalsRoute: AppApprovalsRoute,
   AppNeedsYouRoute: AppNeedsYouRoute,
-  AppPendingRoute: AppPendingRoute,
   AppIndexRoute: AppIndexRoute,
   AppAgentConversationIdRoute: AppAgentConversationIdRoute,
   AppAgentChatsRoute: AppAgentChatsRoute,
@@ -771,7 +730,6 @@ const AppRouteChildren: AppRouteChildren = {
   AppTeamsTeamIdRoute: AppTeamsTeamIdRoute,
   AppAgentIndexRoute: AppAgentIndexRoute,
   AppAgentsIndexRoute: AppAgentsIndexRoute,
-  AppRequestsIndexRoute: AppRequestsIndexRoute,
   AppTeamsIndexRoute: AppTeamsIndexRoute,
 }
 

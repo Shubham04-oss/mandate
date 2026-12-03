@@ -459,18 +459,6 @@ export function AppShell({ children }: { children: ReactNode }) {
 					m.routeId === "/_app/agent/",
 			),
 	});
-	// a room or a DM heads itself, as a chat does (ORY-238)
-	const onRoom = useMatches({
-		select: (matches) =>
-			matches.some(
-				(m) =>
-					m.routeId === "/_app/rooms/$roomId" ||
-					m.routeId === "/_app/dms/$dmId" ||
-					// the team page and Home have their own headers, as on the artboards
-					m.routeId === "/_app/teams/$teamId" ||
-					m.routeId === "/_app/",
-			),
-	});
 	// a chat puts its own title and switcher where the page title would be
 	const inChat = useMatches({
 		select: (matches) =>
@@ -541,7 +529,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 
 				<div className="surface-main flex min-h-0 min-w-0 flex-1 flex-col">
 					<HeaderBar
-						bare={onChat || onRoom}
+						// every page heads itself (components/app/page.tsx), as Home and chats do
+						bare
 						menu={
 							<HeaderMenu
 								me={me}

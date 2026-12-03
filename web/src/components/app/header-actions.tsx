@@ -268,25 +268,11 @@ export function NeedsYouAction({
 					</span>
 				) : null}
 				<Link
-					to="/approvals"
+					to="/needs-you"
 					className="tap-target relative flex items-center gap-1 text-muted-foreground no-underline transition-[color] duration-120 ease-finish hover:text-foreground"
 				>
-					Approvals
+					All in Needs you
 					<Icon name="chevron-right" size={14} />
-				</Link>
-				<Link
-					to="/requests"
-					className="tap-target relative flex items-center gap-1 text-muted-foreground no-underline transition-[color] duration-120 ease-finish hover:text-foreground"
-				>
-					Requests
-					<Icon name="chevron-right" size={14} />
-				</Link>
-				<Link
-					to="/pending"
-					className="tap-target relative flex items-center gap-1 text-muted-foreground no-underline hover:text-foreground"
-				>
-					Pending
-					<Icon name="chevron-right" size={13} />
 				</Link>
 			</div>
 		</HeaderAction>

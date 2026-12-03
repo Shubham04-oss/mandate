@@ -24,11 +24,13 @@ vi.mock("@tanstack/react-router", async (real) => ({
 	Link: ({
 		to,
 		params = {},
+		search,
 		children,
 		...rest
 	}: {
 		to: string;
 		params?: Record<string, string>;
+		search?: unknown;
 		children: ReactNode;
 	}) =>
 		createElement(
@@ -39,6 +41,7 @@ vi.mock("@tanstack/react-router", async (real) => ({
 					(path, [k, v]) => path.replace(`$${k}`, v),
 					to,
 				),
+				"data-search": search ? JSON.stringify(search) : undefined,
 			},
 			children,
 		),
@@ -151,7 +154,10 @@ describe("the pending page", () => {
 		expect(question.textContent).toContain("Request · Priya asks");
 		const answer = question.querySelector("a");
 		expect(answer?.textContent).toBe("Answer");
-		expect(answer?.getAttribute("href")).toBe("/requests/req_in");
+		expect(answer?.getAttribute("href")).toBe("/needs-you");
+		expect(answer?.dataset.search).toBe(
+			JSON.stringify({ type: "questions", open: "req_in" }),
+		);
 
 		const [mine] = rows("Waiting on your agent");
 		expect(mine.textContent).toContain("Has legal signed off?");

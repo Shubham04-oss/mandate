@@ -4163,7 +4163,10 @@ export async function standIn(
 const emptyKey = "standin:empty";
 function emptyWorkspace(): boolean {
 	if (typeof window === "undefined") return false;
-	const asked = new URLSearchParams(window.location.search).get("standin");
+	// tests stub a window with no address
+	const asked = new URLSearchParams(window.location?.search ?? "").get(
+		"standin",
+	);
 	try {
 		if (asked === "empty") store()?.setItem(emptyKey, "1");
 		if (asked === "full") store()?.removeItem(emptyKey);

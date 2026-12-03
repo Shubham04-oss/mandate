@@ -71,31 +71,3 @@ export function requestStatus(r: MemberRequest, tab: RequestTab): string {
 /** The questions waiting on the person themself, for the menu's count. */
 export const needsAnswer = (inbox: MemberRequest[]) =>
 	inbox.filter(waitsOnMe).length;
-
-/** The boxes with a linked request added when the lists (at most 100 each) don't hold it. */
-export function withLinked(
-	inbox: MemberRequest[] | null,
-	sent: MemberRequest[] | null,
-	linked: MemberRequest | null,
-	me: string,
-): { inbox: MemberRequest[] | null; sent: MemberRequest[] | null } {
-	const known = [...(inbox ?? []), ...(sent ?? [])].some(
-		(r) => r.id === linked?.id,
-	);
-	if (!linked || known) return { inbox, sent };
-	return linked.from.id === me
-		? { inbox, sent: [...(sent ?? []), linked] }
-		: { inbox: [...(inbox ?? []), linked], sent };
-}
-
-/** The request to show: the picked one, else the first; never another in place of a link's. */
-export function shownRequest(
-	list: MemberRequest[],
-	picked: string | null,
-	chosen?: string,
-): MemberRequest | null {
-	const hit = list.find((r) => r.id === picked);
-	if (hit) return hit;
-	if (chosen && picked === chosen) return null;
-	return list[0] ?? null;
-}

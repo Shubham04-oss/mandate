@@ -280,7 +280,8 @@ export function AskDetail({
 		<article
 			ref={ref}
 			aria-label={describeApproval(approval)}
-			className="rim flex min-w-0 flex-1 flex-col gap-6 rounded-window bg-raised p-5 sm:p-7"
+			// Home's Needs you card, as every Needs you detail is
+			className="flex min-w-0 flex-1 flex-col gap-6 rounded-[28px] g2 px-5 py-6 shadow-[inset_0_0_0_0.5px_var(--gold-hair)] sm:px-[30px] sm:pt-7 sm:pb-[26px]"
 		>
 			<header className="flex flex-col gap-4">
 				{/* in a narrow detail the time drops below the requester rather than cutting their name */}
@@ -304,7 +305,10 @@ export function AskDetail({
 					</span>
 				</div>
 				{/* focused after a decision brings this ask into the last one's place */}
-				<h3 tabIndex={-1} className="m-0 text-balance text-title">
+				<h3
+					tabIndex={-1}
+					className="m-0 text-balance font-medium text-[22px] text-foreground leading-[1.25] tracking-[-0.025em] outline-none dark:text-white"
+				>
 					{describeApproval(approval)}
 				</h3>
 				{mine && approval.conversation ? (
@@ -335,7 +339,7 @@ export function AskDetail({
 				</section>
 			) : null}
 
-			<section className="flex flex-col gap-3 border-border border-t pt-5">
+			<section className="flex flex-col gap-3">
 				<h4 className={heading}>Details</h4>
 				{pending ? (
 					<Decide approval={approval} onDecided={onDecided} />

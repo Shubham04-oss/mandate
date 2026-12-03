@@ -381,7 +381,7 @@ describe("the Needs you page", () => {
 		const badge = (id: string) =>
 			host.querySelector(`[data-tab="${id}"]`)?.textContent;
 		expect(badge("you")).toBe("Needs you12");
-		expect(badge("fyi")).toBe("For your information4");
+		expect(badge("fyi")).toBe("Waiting on others4");
 		// what settled needs nothing
 		expect(badge("done")).toBe("Done");
 	});
@@ -455,17 +455,36 @@ describe("the Needs you page", () => {
 		expect(link("Renew in Settings")).toBeDefined();
 	});
 
-	it("narrows the list to a type chip, and keeps tab and chip in the address", async () => {
+	it("narrows the list to a linked type, with a way back to everything", async () => {
 		await show({ type: "questions" });
 		expect(titles()).toEqual(["A teammate asked you a question"]);
-		expect(button("Questions")?.getAttribute("aria-pressed")).toBe("true");
-		await act(async () => button("Approvals")?.click());
-		expect(onView).toHaveBeenLastCalledWith({ type: "approvals" });
-		await act(async () => button("All")?.click());
+		expect(host.textContent).toContain("Only questions");
+		await act(async () => button("Show everything")?.click());
 		expect(onView).toHaveBeenLastCalledWith({});
 		const fyi = host.querySelector<HTMLButtonElement>('[data-tab="fyi"]');
 		await act(async () => fyi?.click());
 		expect(onView).toHaveBeenLastCalledWith({ type: "questions", view: "fyi" });
+	});
+
+	it("shows only the tabs with something in them, and the one open", async () => {
+		await show({
+			counts: { needs_you: 3, fyi: 0, done: 0 } as InboxCount,
+		});
+		expect(host.querySelector('[role="tablist"]')).toBeNull();
+		await act(async () => root.unmount());
+		host.remove();
+		await show({
+			counts: { needs_you: 3, fyi: 0, done: 5 } as InboxCount,
+		});
+		const tabs = [...host.querySelectorAll("[role=tab]")].map((t) =>
+			t.getAttribute("data-tab"),
+		);
+		expect(tabs).toEqual(["you", "done"]);
+	});
+
+	it("opens a question an email links to", async () => {
+		await show({ type: "questions", open: "req_in" });
+		expect(mocks.getRequest).toHaveBeenCalledWith("req_in");
 	});
 
 	it("approves from the page and says so", async () => {
@@ -577,11 +596,6 @@ describe("the Needs you page", () => {
 		expect(mocks.toast).toHaveBeenLastCalledWith(
 			"Your agent is drafting an answer.",
 		);
-		// the request's own page still opens, for an answer to the whole thread
-		const full = [...(detail()?.querySelectorAll("a") ?? [])].find(
-			(a) => a.textContent === "Open the full request",
-		);
-		expect(full?.getAttribute("href")).toBe("/requests/req_in");
 	});
 
 	it("shows a draft held for you, what it used, and sends it from the page", async () => {
@@ -601,26 +615,20 @@ describe("the Needs you page", () => {
 			expect(button(label, d)).toBeDefined();
 		// it waits on you, not on your agent's chat
 		expect(d.textContent).not.toContain("Your agent is drafting");
-		const full = [...d.querySelectorAll("a")].find(
-			(a) => a.textContent === "Open the full request",
-		);
-		expect(full?.getAttribute("href")).toBe("/requests/req_held");
 		await act(async () => button("Send as is", d)?.click());
 		expect(mocks.answer).toHaveBeenCalledWith("req_held", { action: "send" });
 		expect(mocks.toast).toHaveBeenLastCalledWith("You answered Priya.");
 	});
 
-	it("tells you your agent answered on its own, what went, and links the request", async () => {
+	it("tells you your agent answered on its own, and what went", async () => {
 		await show({ items: [autoItem], tab: "fyi" });
 		const d = detail() ?? host;
 		expect(d.querySelector("h3")?.textContent).toBe("Where is the Q4 deck?");
 		expect(d.textContent).toContain("In the shared drive.");
 		expect(d.textContent).toContain("Your agent answered at once");
 		expect(button("Send as is", d)).toBeUndefined();
-		const open = [...d.querySelectorAll("a")].find(
-			(a) => a.textContent === "Open the request",
-		);
-		expect(open?.getAttribute("href")).toBe("/requests/req_auto");
+		// the answer is here; there's no other page to send you to
+		expect(d.querySelector("a")).toBeNull();
 	});
 
 	it("never shows the asker a draft or what it used", async () => {

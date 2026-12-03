@@ -195,8 +195,8 @@ export function RowAction({
 		case "request":
 			return (
 				<Link
-					to="/requests/$requestId"
-					params={{ requestId: a.request }}
+					to="/needs-you"
+					search={{ type: "questions", open: a.request }}
 					aria-label={`Answer ${row.name}`}
 					className={strong}
 				>
