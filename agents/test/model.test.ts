@@ -84,6 +84,8 @@ test("a streamed turn goes to the gateway's chat completions with only the gatew
   assert.equal(req.headers.get("authorization"), null);
   // Prompts and replies are never stored in the gateway's logs.
   assert.equal(req.headers.get("cf-aig-collect-log-payload"), "false");
+  // Never a cached reply from an identical earlier request.
+  assert.equal(req.headers.get("cf-aig-skip-cache"), "true");
   assert.equal(req.body.model, "dynamic/route");
   assert.equal(req.body.stream, true);
   assert.deepEqual(req.body.stream_options, { include_usage: true });
