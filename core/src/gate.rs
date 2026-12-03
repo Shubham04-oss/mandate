@@ -227,7 +227,7 @@ async fn grant_state(
     memo: &mut Option<Access>,
 ) -> Result<GrantState, StoreError> {
     match rule {
-        GrantRule::Composio(app) => {
+        GrantRule::Composio { app, .. } => {
             // The rule's app must be the tool's own, so a tool cannot borrow another app's grants.
             if composio::app_of(tool).as_ref() != Some(app) {
                 return Ok(GrantState::default());
@@ -293,6 +293,19 @@ async fn subject(
     Ok(Ok(Subject { parents, guest }))
 }
 
+/// A Composio action tagged read is a `Read` once a person made it standing (ticked, or a standing
+/// grant), so a read-only schedule may run it; the tag alone never decides (tools.md 18.2).
+fn settled(effect: Effect, rule: &GrantRule, g: &GrantState) -> Effect {
+    match rule {
+        GrantRule::Composio { read: true, .. }
+            if effect == Effect::Write && g.granted && g.standing =>
+        {
+            Effect::Read
+        }
+        _ => effect,
+    }
+}
+
 /// Everything the audit row needs, decided inside the transaction, for the accountable member.
 #[allow(clippy::too_many_arguments)]
 async fn decide(
@@ -312,7 +325,7 @@ async fn decide(
         // A member's turn is not narrowed by a mode it does not have.
         None => (false, RunMode::ReadWrite),
     };
-    let input = |parents, granted, standing, guest| PolicyInput {
+    let input = |parents, effect, granted, standing, guest| PolicyInput {
         tenant: who.tenant.clone(),
         agent: who.agent.clone(),
         agent_parents: parents,
@@ -331,12 +344,13 @@ async fn decide(
             return Ok((
                 Decision::Refuse,
                 Some(*reason),
-                input(parents.clone(), false, false, false),
+                input(parents.clone(), effect, false, false, false),
             ));
         }
     };
     let g = grant_state(tx, &who.agent, &s.parents, tool, rule, now, memo).await?;
-    let input = input(s.parents.clone(), g.granted, g.standing, s.guest);
+    let effect = settled(effect, rule, &g);
+    let input = input(s.parents.clone(), effect, g.granted, g.standing, s.guest);
     let d = policy.decide(&input);
     let reason = match (d, scheduled, g.granted) {
         (Decision::Refuse, true, true) => Some("run_mode"),
@@ -401,11 +415,13 @@ async fn run_in_tx(
         Ok(s) => &s.parents,
         Err((_, parents)) => parents,
     };
-    let mut called = Called::new(who, tool, effect, parents);
     let (mut d, reason, mut input) = decide(
         tx, policy, who, &c, &subject, tool, rule, effect, now, &mut None,
     )
     .await?;
+    // The effect the gate decided on, which may be narrower than the tool's own.
+    let effect = input.effect;
+    let mut called = Called::new(who, tool, effect, parents);
     let mut spent = None;
     if d == Decision::Ask {
         // Spent in this transaction, so the run and the spend commit together or not at all.
@@ -693,6 +709,41 @@ mod tests {
         assert_eq!(
             failure(&Err(ToolError::Backend("x".into()))),
             Some("backend")
+        );
+    }
+    #[test]
+    fn a_composio_read_is_a_read_only_once_a_person_made_it_standing() {
+        let app = composio::App::parse("gmail").unwrap();
+        let rule = |read| GrantRule::Composio {
+            app: app.clone(),
+            read,
+        };
+        let g = |granted, standing| GrantState { granted, standing };
+        assert_eq!(
+            settled(Effect::Write, &rule(true), &g(true, true)),
+            Effect::Read
+        );
+        // The tag alone, a grant without standing, or a standing write never makes a read.
+        assert_eq!(
+            settled(Effect::Write, &rule(true), &g(true, false)),
+            Effect::Write
+        );
+        assert_eq!(
+            settled(Effect::Write, &rule(true), &g(false, true)),
+            Effect::Write
+        );
+        assert_eq!(
+            settled(Effect::Write, &rule(false), &g(true, true)),
+            Effect::Write
+        );
+        // Never loosens a delete, and other rules keep their effect.
+        assert_eq!(
+            settled(Effect::Delete, &rule(true), &g(true, true)),
+            Effect::Delete
+        );
+        assert_eq!(
+            settled(Effect::Write, &GrantRule::Own, &g(true, true)),
+            Effect::Write
         );
     }
 }

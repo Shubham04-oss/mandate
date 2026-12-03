@@ -315,6 +315,82 @@ async fn a_run_acts_for_its_agent_and_is_audited_to_its_creator() {
 
 #[tokio::test]
 #[ignore]
+async fn a_read_only_run_reads_a_ticked_composio_read_and_nothing_else() {
+    let s = app_store().await;
+    let t = tenant();
+    seed(&t).await;
+    admin(
+        "insert into tool_apps (tenant_id, app, mode, enabled_by) values ($1, 'gmail', 'member', 'ann')",
+        &t,
+        &[],
+    )
+    .await;
+    admin(
+        "insert into tool_connections (tenant_id, id, app, owner_kind, owner_id, account, status, created_by) \
+         values ($1, gen_random_uuid(), 'gmail', 'member', 'ann', 'ca_ann', 'active', 'ann')",
+        &t,
+        &[],
+    )
+    .await;
+    let (fetch, send, labels) = (
+        "composio.gmail.fetch_emails",
+        "composio.gmail.send_email",
+        "composio.gmail.list_labels",
+    );
+    for ticked in [fetch, send] {
+        admin(
+            "insert into tool_app_allowed (tenant_id, app, tool, allowed_by) values ($1, 'gmail', $2, 'ann')",
+            &t,
+            &[ticked],
+        )
+        .await;
+    }
+    let go = |who: Assertion, name: &'static str, read: bool| {
+        let s = s.clone();
+        async move {
+            let rule = GrantRule::Composio {
+                app: mandate::composio::App::parse("gmail").unwrap(),
+                read,
+            };
+            let now = OffsetDateTime::now_utc();
+            authorize_tool(
+                &s,
+                &policy(),
+                &who,
+                &tool(name),
+                &rule,
+                Effect::Write,
+                &json!({}),
+                now,
+            )
+            .await
+        }
+    };
+    let sched = schedule(&t, "ann-op", "ann", "read_only", None, None).await;
+    let (run, conv) = started(&s, &t, sched).await;
+    let w = run_who(&t, "ann-op", run, Some(conv));
+    let mode_refused = Outcome::Refuse { reason: "run_mode" };
+    // Tagged read and ticked: a read, so a read-only run may run it.
+    assert_eq!(go(w.clone(), fetch, true).await, Outcome::Run);
+    // Ticked but a write, or tagged read but not ticked: still refused.
+    assert_eq!(go(w.clone(), send, false).await, mode_refused);
+    assert_eq!(go(w.clone(), labels, true).await, mode_refused);
+    // The audit and the event carry the effect the gate decided on.
+    let ran: Vec<(String,)> = query(
+        &s,
+        &t,
+        "select data->>'effect' from outbox where type = 'tool.called.v1' \
+           and data->>'outcome' = 'ran'",
+    )
+    .await;
+    assert_eq!(ran, vec![("read".to_owned(),)]);
+    // In ann's own turn a tagged read she never ticked still asks: the tag alone decides nothing.
+    let ann = member_who(&t, "ann", "ann-op", None);
+    assert!(matches!(go(ann, labels, true).await, Outcome::Ask { .. }));
+}
+
+#[tokio::test]
+#[ignore]
 async fn each_run_mode_runs_asks_or_refuses_as_specified() {
     use Effect::*;
     let s = app_store().await;

@@ -37,8 +37,9 @@ pub enum GrantRule {
     /// Granted while the org setting is `on`, or when a `grants` row names the tool.
     Builtin(settings::Name, Standing),
     /// A Composio action of this app (docs/tools.md 18.2): its app must be enabled; a grant
-    /// naming the action or the app, or the owner's own connection, grants it.
-    Composio(App),
+    /// naming the action or the app, or the owner's own connection, grants it. `read` is
+    /// Composio's `readOnlyHint`, which makes it a `Read` only once a person made it standing.
+    Composio { app: App, read: bool },
 }
 
 /// When a `Via` or `Builtin` grant is standing; a standing `grants` row also counts.
