@@ -124,7 +124,7 @@ memory.recall        { query? (<= 400), limit? (1..10, default 5) }
 memory.save          { text (<= 2000), scope?: "member" | "space" }
                                                      -> { id, scope, duplicate: bool }
 memory.forget        { id }                          -> { forgotten: true }
-directory.resolve    { mention (1..64), kind?: "member" | "agent" | "team", choose?: { kind, id } }
+directory.resolve    { mention (1..64), kind?: "member" | "agent" | "team", choose?: candidate id or its unique name (1..64) }
                                                      -> { status: "resolved", pick, confidence: "exact" | "high" | "medium", alternates }
                                                       | { status: "ambiguous", candidates (<= 5) } | { status: "none" }
 directory.expand     { kind, id }                    -> { node, teams?, agents?, owner?, parent?, sub_agents?, shared_with?, members? }

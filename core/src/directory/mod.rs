@@ -208,10 +208,6 @@ pub struct Node {
 }
 
 impl Node {
-    fn is(&self, r: &NodeRef) -> bool {
-        self.kind == r.kind && self.id == r.id
-    }
-
     fn is_same(&self, other: &Node) -> bool {
         self.kind == other.kind && self.id == other.id
     }
@@ -838,21 +834,35 @@ pub async fn record(
 
 /// The asker says `mention` means `chosen` (design 5.3): learned for this asker, their open picks
 /// of it confirmed, and `directory.pick_confirmed.v1` published, in the caller's transaction.
-/// `None` when `chosen` is not one of the mention's matches for this asker.
+/// `NotACandidate` when `chosen` is not one of the mention's matches for this asker.
 pub async fn choose(
     tx: &mut Tx,
     asker: &Asker,
     mention: &Mention,
     kind: Option<Kind>,
-    chosen: &NodeRef,
-) -> Result<Option<Resolution>, StoreError> {
+    chosen: &str,
+) -> Result<Chosen, StoreError> {
     if mention.by_id().is_some() {
-        return Ok(None);
+        return Ok(Chosen::NotACandidate(vec![]));
     }
-    let ranked = rank(tx, asker, mention, kind, false).await?;
-    if !ranked.iter().any(|c| c.node.is(chosen)) {
-        return Ok(None);
-    }
+    let ranked: Vec<Node> = rank(tx, asker, mention, kind, false)
+        .await?
+        .into_iter()
+        .map(|c| c.node)
+        .collect();
+    let Some(node) = pick_named(&ranked, mention, chosen) else {
+        // List who `resolve` offers (exact matches first), not every prefix match.
+        let offered = rank(tx, asker, mention, kind, true)
+            .await?
+            .into_iter()
+            .map(|c| c.node)
+            .collect();
+        return Ok(Chosen::NotACandidate(offered));
+    };
+    let chosen = NodeRef {
+        kind: node.kind,
+        id: node.id.clone(),
+    };
     let me = asker.member.as_str();
     // One statement on a unique index: a concurrent choose for this mention waits, then replaces it.
     sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -885,7 +895,42 @@ pub async fn choose(
         },
     )
     .await?;
-    resolve(tx, asker, mention, kind).await.map(Some)
+    resolve(tx, asker, mention, kind)
+        .await
+        .map(Chosen::Resolved)
+}
+
+/// What `choose` made of the person's answer.
+#[derive(Debug)]
+pub enum Chosen {
+    Resolved(Resolution),
+    /// Not one of these candidates for the mention (empty for a mention by id).
+    NotACandidate(Vec<Node>),
+}
+
+/// The candidate a model's `choose` names: its id, else its whole name when only one has it.
+/// Names are accepted because some models copy the name they showed the person; only the
+/// mention's own candidates can match, so a name never teaches the graph someone new.
+/// A name no more specific than the mention itself ("Ana" for "Ana") is refused: it is the
+/// question repeated, not an answer.
+fn pick_named<'a>(candidates: &'a [Node], mention: &Mention, chosen: &str) -> Option<&'a Node> {
+    let chosen = chosen.trim();
+    let by_id: Vec<&Node> = candidates.iter().filter(|n| n.id == chosen).collect();
+    if let [one] = by_id[..] {
+        return Some(one);
+    }
+    if !by_id.is_empty() {
+        return None;
+    }
+    let wanted = Mention::parse(chosen).filter(|w| w != mention)?;
+    let by_name: Vec<&Node> = candidates
+        .iter()
+        .filter(|n| Mention::parse(&n.name).as_ref() == Some(&wanted))
+        .collect();
+    match by_name[..] {
+        [one] => Some(one),
+        _ => None,
+    }
 }
 
 /// Before a call that is not a read: an unconfirmed medium pick, in this conversation, of one
@@ -935,8 +980,9 @@ pub async fn confirm_recipient(
         "mention": label,
         "recipient": recipient,
         "alternates": alternates,
-        "next": "Ask the person whether they mean this recipient. Then call directory.resolve \
-                 with this mention and `choose` set to who they mean, and retry.",
+        "next": "Ask the person whether they mean this recipient. After they answer, call \
+                 directory.resolve with this mention and `choose` set to the `id` of the one \
+                 they mean, then retry.",
     })))
 }
 
@@ -1042,6 +1088,53 @@ mod tests {
 
     fn m(s: &str) -> Mention {
         Mention::parse(s).unwrap()
+    }
+
+    fn node(kind: Kind, id: &str, name: &str) -> Node {
+        Node {
+            kind,
+            id: id.into(),
+            name: name.into(),
+            role: None,
+            teams: None,
+            agent_kind: None,
+            owner: None,
+        }
+    }
+
+    #[test]
+    fn choose_takes_an_id_or_a_name_only_one_candidate_has() {
+        let shah = node(Kind::Member, "ana-shah", "Ana Shah");
+        let rao = node(Kind::Member, "ana-rao", "Ana Rao");
+        let bot = node(Kind::Agent, "ana-rao", "Ana Rao");
+        let twin = node(Kind::Member, "ana-rao-2", "Ana Rao");
+        let ana = m("Ana");
+        let pick = |cs: &[Node], c: &str| pick_named(cs, &ana, c).map(|n| (n.kind, n.id.clone()));
+        let two = [shah.clone(), rao.clone()];
+        assert_eq!(
+            pick(&two, "ana-rao"),
+            Some((Kind::Member, "ana-rao".into()))
+        );
+        assert_eq!(
+            pick(&two, " ana-shah "),
+            Some((Kind::Member, "ana-shah".into()))
+        );
+        assert_eq!(
+            pick(&two, "ana  SHAH"),
+            Some((Kind::Member, "ana-shah".into()))
+        );
+        // Not a candidate, a guess, or a garbled id: nothing.
+        for bad in ["sam", "?", "ana.shah", "Ana", ""] {
+            assert_eq!(pick(&two, bad), None, "{bad:?}");
+        }
+        // An id two kinds share, or a name two candidates share, is not a choice.
+        assert_eq!(pick(&[rao.clone(), bot], "ana-rao"), None);
+        assert_eq!(pick(&[rao, twin], "Ana Rao"), None);
+        // Someone named just "Ana": repeating the mention is not choosing her; her id is.
+        let plain = node(Kind::Member, "ana", "Ana");
+        let both = [plain, shah];
+        assert_eq!(pick(&both, " ANA "), None);
+        assert_eq!(pick(&both, "ana"), Some((Kind::Member, "ana".into())));
     }
 
     #[test]
