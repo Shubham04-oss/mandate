@@ -842,9 +842,9 @@ run "each_consumer_has_a_fifo_queue_with_a_dead_letter_queue" {
     # trusted aws:DetailType system field instead.
     condition = awscc_eventsv2_subscriber.consumer["agent-resume"].filter_configuration.filters[0].scope == "SYSTEM_METADATA" && jsondecode(awscc_eventsv2_subscriber.consumer["agent-resume"].filter_configuration.filters[0].pattern) == { "aws:DetailType" = [
       "approval.decided.v1", "approval.expired.v1", "member_request.answered.v1", "member_request.declined.v1",
-      "member_request.expired.v1", "tool_task.completed.v1",
+      "member_request.expired.v1", "tool_task.completed.v1", "inbox_item.handed.v1",
     ] }
-    error_message = "agent-resume receives approval decisions and expiries (it answers eve deny on expiry), and the ends of member requests and tool tasks (docs/tools.md 9), matched on the trusted detail type"
+    error_message = "agent-resume receives approval decisions and expiries (it answers eve deny on expiry), the ends of member requests and tool tasks (docs/tools.md 9), and handed inbox items (ORY-243), matched on the trusted detail type"
   }
   assert {
     condition     = jsondecode(aws_sqs_queue.consumer["agent-resume"].redrive_policy).maxReceiveCount == 5 && jsondecode(aws_sqs_queue.consumer["posthog"].redrive_policy).maxReceiveCount == 50

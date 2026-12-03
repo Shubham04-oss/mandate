@@ -10,6 +10,7 @@ pub mod events;
 pub mod exceptions;
 pub mod gate;
 pub mod guard;
+pub mod home_inbox;
 pub mod identity;
 pub mod ids;
 pub mod mcp;

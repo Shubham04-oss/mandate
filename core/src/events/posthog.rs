@@ -463,6 +463,46 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             props.insert("conversation_id".into(), id(conversation));
             ("today_prep_linked", Some(member.as_str()))
         }
+        Event::InboxItemAdded {
+            item,
+            app,
+            agent,
+            member,
+        }
+        | Event::InboxItemUpdated {
+            item,
+            app,
+            agent,
+            member,
+        } => {
+            props.insert("item_id".into(), id(item));
+            props.insert("app".into(), app.as_str().into());
+            props.insert("agent_id".into(), agent.as_str().into());
+            let name = if matches!(event, Event::InboxItemAdded { .. }) {
+                "inbox_item_added"
+            } else {
+                "inbox_item_updated"
+            };
+            (name, Some(member.as_str()))
+        }
+        Event::InboxItemDone { item, app, member } => {
+            props.insert("item_id".into(), id(item));
+            props.insert("app".into(), app.as_str().into());
+            ("inbox_item_done", Some(member.as_str()))
+        }
+        Event::InboxItemHanded {
+            item,
+            app,
+            agent,
+            member,
+            conversation,
+        } => {
+            props.insert("item_id".into(), id(item));
+            props.insert("app".into(), app.as_str().into());
+            props.insert("agent_id".into(), agent.as_str().into());
+            props.insert("conversation_id".into(), id(conversation));
+            ("inbox_item_handed", Some(member.as_str()))
+        }
         Event::MemoryWritten {
             record,
             scope,

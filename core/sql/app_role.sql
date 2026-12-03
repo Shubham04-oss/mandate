@@ -153,3 +153,8 @@ grant select, insert, delete on tool_trigger_routes to :"role";
 -- expired links are deleted. Calendar events themselves are never stored.
 grant select, insert, delete on today_preps to :"role";
 grant update (conversation, note, created_at, expires_at) on today_preps to :"role";
+-- Home's inbox (ORY-243): an agent files and re-triages an open item; its person settles it; the
+-- retention sweep deletes it 7 days after it was filed.
+grant select, insert, delete on home_inbox_items to :"role";
+grant update (agent, sender, subject, body, note, url, received_at, updated_at, state, settled_at,
+  conversation) on home_inbox_items to :"role";
