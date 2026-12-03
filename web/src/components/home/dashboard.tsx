@@ -372,6 +372,8 @@ function NeedsYou({ data }: { data: DashboardData }) {
 			)
 		: null;
 	const count = data.needsCount ?? data.needs.length;
+	// nothing waiting: the header's line says so, and the section isn't there
+	if (!card) return null;
 	return (
 		<section aria-label="Needs you">
 			<SectionHead
@@ -379,80 +381,62 @@ function NeedsYou({ data }: { data: DashboardData }) {
 				count={count ? String(count) : undefined}
 				className="text-gold-text"
 			/>
-			{card ? (
-				<div
-					data-item={card.item.id}
-					className="flex flex-col gap-4 rounded-[28px] px-5 py-6 g2 shadow-[inset_0_0_0_0.5px_var(--gold-hair)] sm:flex-row sm:gap-6 sm:px-[30px] sm:pt-7 sm:pb-[26px]"
-				>
-					<div className="flex w-[72px] flex-none justify-center">
-						<Face card={card} size={"person" in card.face ? 60 : 72} />
-					</div>
-					<div className="min-w-0 flex-1">
-						<span className="flex items-center gap-1.5 font-medium text-[12.5px] text-gold-text">
-							<StatusMark mark="needs-you" size={12} />
-							{card.eyebrow}
-						</span>
-						<h3 className="m-0 mt-1.5 text-pretty break-words font-medium text-[22px] text-foreground leading-[1.25] tracking-[-0.025em] dark:text-white">
-							{card.title}
-						</h3>
-						{card.sub ? (
-							<p className="m-0 mt-[7px] text-[14px] text-muted-foreground dark:text-[#7c7c82]">
-								{card.sub}
-							</p>
-						) : null}
-						<div className="mt-6 flex flex-wrap items-center gap-2">
-							{card.request ? (
-								<div className="min-w-0 flex-1">
-									<ChatAskReply
-										key={card.request.id}
-										request={card.request}
-										primary={bigPrimary}
-										secondary={bigSecondary}
-									/>
-								</div>
-							) : (
-								<>
-									<Link
-										{...card.open}
-										className={buttonVariants({
-											className: "h-10 px-[18px] font-semibold text-[14px]",
-										})}
-									>
-										Open
-									</Link>
-									<span className="flex-1" />
-								</>
-							)}
-							{later ? (
-								<button
-									type="button"
-									onClick={() => setPicked(later)}
-									className={`${quietLink} self-start pt-2.5`}
-								>
-									Ask me later
-									<Icon name="chevron-right" size={14} />
-								</button>
-							) : null}
-						</div>
-					</div>
+			<div
+				data-item={card.item.id}
+				className="flex flex-col gap-4 rounded-[28px] px-5 py-6 g2 shadow-[inset_0_0_0_0.5px_var(--gold-hair)] sm:flex-row sm:gap-6 sm:px-[30px] sm:pt-7 sm:pb-[26px]"
+			>
+				<div className="flex w-[72px] flex-none justify-center">
+					<Face card={card} size={"person" in card.face ? 60 : 72} />
 				</div>
-			) : (
-				<div
-					className={`flex items-center gap-4 rounded-[28px] px-7 py-6 g2 ${hairline}`}
-				>
-					<span className="grid size-[38px] flex-none place-items-center rounded-full bg-foreground text-background">
-						<Icon name="check" size={13} strokeWidth={2.4} />
+				<div className="min-w-0 flex-1">
+					<span className="flex items-center gap-1.5 font-medium text-[12.5px] text-gold-text">
+						<StatusMark mark="needs-you" size={12} />
+						{card.eyebrow}
 					</span>
-					<div>
-						<h3 className="m-0 font-medium text-[17px] text-foreground tracking-[-0.025em] dark:text-white">
-							You're all caught up
-						</h3>
-						<p className="m-0 mt-[3px] text-[14px] text-muted-foreground dark:text-[#7c7c82]">
-							Your agents will ask here when they need you.
+					<h3 className="m-0 mt-1.5 text-pretty break-words font-medium text-[22px] text-foreground leading-[1.25] tracking-[-0.025em] dark:text-white">
+						{card.title}
+					</h3>
+					{card.sub ? (
+						<p className="m-0 mt-[7px] text-[14px] text-muted-foreground dark:text-[#7c7c82]">
+							{card.sub}
 						</p>
+					) : null}
+					<div className="mt-6 flex flex-wrap items-center gap-2">
+						{card.request ? (
+							<div className="min-w-0 flex-1">
+								<ChatAskReply
+									key={card.request.id}
+									request={card.request}
+									primary={bigPrimary}
+									secondary={bigSecondary}
+								/>
+							</div>
+						) : (
+							<>
+								<Link
+									{...card.open}
+									className={buttonVariants({
+										className: "h-10 px-[18px] font-semibold text-[14px]",
+									})}
+								>
+									Open
+								</Link>
+								<span className="flex-1" />
+							</>
+						)}
+						{later ? (
+							<button
+								type="button"
+								onClick={() => setPicked(later)}
+								className={`${quietLink} self-start pt-2.5`}
+							>
+								Ask me later
+								<Icon name="chevron-right" size={14} />
+							</button>
+						) : null}
 					</div>
 				</div>
-			)}
+			</div>
 			{queue.length ? (
 				<ul className="m-0 mt-2.5 flex list-none flex-col gap-2 p-0 sm:flex-row">
 					{queue.slice(0, QUEUE).map((c) => (
@@ -493,7 +477,7 @@ type Tab = "away" | "chats";
  * ponytail: no cross-app Inbox tab or Slack/Gmail/Linear/GitHub filters: no API reads those inboxes.
  */
 function Feed({ data }: { data: DashboardData }) {
-	const [tab, setTab] = useState<Tab>("away");
+	const [picked, setTab] = useState<Tab>("away");
 	const timeFormat = usePref(clock);
 	const away = data.activity
 		? awayRows(data.activity, {
@@ -504,11 +488,16 @@ function Feed({ data }: { data: DashboardData }) {
 			})
 		: null;
 	const chats = recentChats(data.chats);
+	// a tab with nothing in it (or that didn't load) isn't there, nor the feed with neither
 	const tabs: { id: Tab; label: string; n: number }[] = [
-		{ id: "away", label: "While you were away", n: away?.length ?? 0 },
-		{ id: "chats", label: "Chats", n: 0 },
+		...(away?.length
+			? [{ id: "away" as const, label: "While you were away", n: away.length }]
+			: []),
+		...(chats.length ? [{ id: "chats" as const, label: "Chats", n: 0 }] : []),
 	];
 	const panelId = useId();
+	const tab = tabs.some((t) => t.id === picked) ? picked : tabs[0]?.id;
+	if (!tab) return null;
 	return (
 		<section aria-label="Feed">
 			<div role="tablist" className="mb-[18px] flex items-center">
@@ -544,50 +533,44 @@ function Feed({ data }: { data: DashboardData }) {
 				aria-labelledby={`${panelId}-${tab}`}
 				className={`rounded-[24px] px-4 py-1 g2 sm:px-6 ${hairline}`}
 			>
-				{tab === "away" ? (
-					away === null ? (
-						<Empty>Activity couldn't load.</Empty>
-					) : away.length ? (
-						<>
-							<ul className="m-0 list-none p-0">
-								{awayShown(away).map((w) => (
-									<li
-										key={w.id}
-										className={`flex min-h-14 items-center gap-3 ${rowRule}`}
-									>
-										<AgentAvatar character={avatarFor(w.agent)} size={28} />
-										<p className="m-0 min-w-0 flex-1 truncate text-[13.5px] text-muted-foreground dark:text-[#8a8a90]">
-											{w.who ? (
-												<>
-													<b className="font-medium text-foreground">
-														{w.who}
-													</b>{" "}
-												</>
-											) : null}
-											{w.what}
-										</p>
-										{w.app ? (
-											<span className="hidden flex-none text-[12px] text-faint-foreground sm:inline dark:text-[#5c5c61]">
-												{w.app}
-											</span>
+				{tab === "away" && away ? (
+					<>
+						<ul className="m-0 list-none p-0">
+							{awayShown(away).map((w) => (
+								<li
+									key={w.id}
+									className={`flex min-h-14 items-center gap-3 ${rowRule}`}
+								>
+									<AgentAvatar character={avatarFor(w.agent)} size={28} />
+									<p className="m-0 min-w-0 flex-1 truncate text-[13.5px] text-muted-foreground dark:text-[#8a8a90]">
+										{w.who ? (
+											<>
+												<b className="font-medium text-foreground">
+													{w.who}
+												</b>{" "}
+											</>
 										) : null}
-										<Time>{w.when}</Time>
-									</li>
-								))}
-							</ul>
-							{away.length > awayShown(away).length ? (
-								<div className={`flex justify-center py-3 ${rowRule}`}>
-									<Link to="/activity" className={quietLink}>
-										See all in Activity
-										<Icon name="chevron-right" size={14} />
-									</Link>
-								</div>
-							) : null}
-						</>
-					) : (
-						<Empty>Nothing new since you were last here.</Empty>
-					)
-				) : chats.length ? (
+										{w.what}
+									</p>
+									{w.app ? (
+										<span className="hidden flex-none text-[12px] text-faint-foreground sm:inline dark:text-[#5c5c61]">
+											{w.app}
+										</span>
+									) : null}
+									<Time>{w.when}</Time>
+								</li>
+							))}
+						</ul>
+						{away.length > awayShown(away).length ? (
+							<div className={`flex justify-center py-3 ${rowRule}`}>
+								<Link to="/activity" className={quietLink}>
+									See all in Activity
+									<Icon name="chevron-right" size={14} />
+								</Link>
+							</div>
+						) : null}
+					</>
+				) : (
 					<ul className="m-0 list-none py-1.5">
 						{chats.map((c) => {
 							const agent =
@@ -620,8 +603,6 @@ function Feed({ data }: { data: DashboardData }) {
 							);
 						})}
 					</ul>
-				) : (
-					<Empty>No chats yet. Ask an agent above to start one.</Empty>
 				)}
 			</div>
 		</section>
@@ -633,13 +614,5 @@ function Time({ children }: { children: string }) {
 		<span className="min-w-[38px] flex-none text-right text-[12px] text-faint-foreground tabular-nums dark:text-[#4e4e53]">
 			{children}
 		</span>
-	);
-}
-
-function Empty({ children }: { children: string }) {
-	return (
-		<p className="m-0 flex items-center justify-center gap-2.5 py-10 text-center text-faint-foreground text-ui dark:text-[#6e6e74]">
-			{children}
-		</p>
 	);
 }

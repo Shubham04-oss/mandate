@@ -262,6 +262,22 @@ function TeamPicker({
 }) {
 	const teams = all.filter((s) => s.id !== "personal");
 	const elsewhere = teams.some((t) => t.needsYou && t.id !== current?.id);
+	// no team yet: the one thing to do here is make or join one
+	if (!teams.length)
+		return (
+			<Link
+				to="/teams"
+				className={`relative -mt-1 flex h-11 w-full flex-none items-center gap-2.5 rounded-[8px] g2 px-2 font-semibold text-body text-foreground no-underline transition-[background-color] duration-140 ease-finish hover:bg-state-hover ${focusRing}`}
+			>
+				<span
+					aria-hidden="true"
+					className="grid size-[26px] flex-none place-items-center rounded-[7px] g2 bg-glass-on text-muted-foreground"
+				>
+					<Icon name="plus" size={15} strokeWidth={1.8} />
+				</span>
+				Create or join a team
+			</Link>
+		);
 	return (
 		<DropdownMenu>
 			<DropdownMenuTrigger
@@ -343,11 +359,6 @@ function Group({
 		</section>
 	);
 }
-
-/** One quiet line where a section has nothing to list. */
-const Quiet = ({ children }: { children: ReactNode }) => (
-	<p className="m-0 px-2 py-1 text-[13px] text-faint-foreground">{children}</p>
-);
 
 const chipClass = `lift-icon flex w-[43px] flex-none flex-col items-center gap-1 rounded-[12px] g2 px-0 pt-1.5 pb-1 text-faint-foreground no-underline transition-[background-color,color] duration-140 ease-finish hover:bg-state-hover hover:text-foreground ${focusRing}`;
 
@@ -563,11 +574,12 @@ export function TeamSidebar({
 						</div>
 					</Group>
 				) : null}
-				<span aria-hidden="true" className="hairline-fade mx-4 flex-none" />
-				<Group label="Rooms">
-					{v.rooms === null ? (
-						<Quiet>Rooms are on their way</Quiet>
-					) : v.rooms.length ? (
+				{/* rooms and DMs only when there are some; none yet is no news */}
+				{v.rooms?.length || v.dms?.length ? (
+					<span aria-hidden="true" className="hairline-fade mx-4 flex-none" />
+				) : null}
+				{v.rooms?.length ? (
+					<Group label="Rooms">
 						<ul className="m-0 flex list-none flex-col gap-px p-0">
 							{v.rooms.map((r) => (
 								<li key={r.id}>
@@ -585,14 +597,10 @@ export function TeamSidebar({
 								</li>
 							))}
 						</ul>
-					) : (
-						<Quiet>No rooms in this team yet</Quiet>
-					)}
-				</Group>
-				<Group label="Direct messages">
-					{v.dms === null ? (
-						<Quiet>Direct messages are on their way</Quiet>
-					) : v.dms.length ? (
+					</Group>
+				) : null}
+				{v.dms?.length ? (
+					<Group label="Direct messages">
 						<ul className="m-0 flex list-none flex-col gap-px p-0">
 							{v.dms.map((d) => {
 								const inner = (
@@ -633,10 +641,8 @@ export function TeamSidebar({
 								);
 							})}
 						</ul>
-					) : (
-						<Quiet>No one else in this team yet</Quiet>
-					)}
-				</Group>
+					</Group>
+				) : null}
 			</div>
 			<div className="relative">{account}</div>
 		</nav>

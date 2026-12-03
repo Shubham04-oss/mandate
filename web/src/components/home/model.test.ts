@@ -132,9 +132,9 @@ describe("the header", () => {
 		expect(summaryLine(1, 1)).toBe(
 			"Your agents handled 1 thing today. 1 needs you.",
 		);
-		expect(summaryLine(0, 0)).toBe(
-			"Your agents handled 0 things today. Nothing needs you.",
-		);
+		// nothing handled yet says nothing about it
+		expect(summaryLine(0, 0)).toBe("Nothing needs you.");
+		expect(summaryLine(0, 3)).toBe("3 need you.");
 		expect(summaryLine(null, 2)).toBe("2 need you.");
 		expect(summaryLine(5, null)).toBe("Your agents handled 5 things today.");
 		expect(summaryLine(null, null)).toBeNull();

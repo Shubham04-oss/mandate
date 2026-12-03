@@ -65,7 +65,8 @@ export function summaryLine(
 	needs: number | null,
 ): string | null {
 	const parts: string[] = [];
-	if (handled !== null)
+	// nothing handled yet is no news
+	if (handled)
 		parts.push(
 			`Your agents handled ${handled} ${handled === 1 ? "thing" : "things"} today.`,
 		);

@@ -91,25 +91,21 @@ describe("the sidebar's places", () => {
 });
 
 describe("the sidebar's sections", () => {
-	it("lists Projects then Pinned chats in Personal, and Teams then Projects in Team", () => {
-		expect(sidebarSections("personal", empty).map((s) => s.label)).toEqual([
-			"Projects",
-			"Pinned chats",
-		]);
-		expect(sidebarSections("team", empty).map((s) => s.label)).toEqual([
-			"Teams",
-			"Projects",
-		]);
-	});
-
-	it("shows Projects as coming soon, with no items, in both views", () => {
-		for (const view of ["personal", "team"] as const) {
-			const projects = sidebarSections(view, empty).find(
-				(s) => s.label === "Projects",
-			);
-			expect(projects?.comingSoon).toBe(true);
-			expect(projects?.items).toEqual([]);
-		}
+	it("leaves out what has nothing in it: no Projects yet, no pins, no teams", () => {
+		const none = { ...empty, teams: [] };
+		expect(sidebarSections("personal", none)).toEqual([]);
+		expect(sidebarSections("team", none)).toEqual([]);
+		const pinned = [
+			chat({ id: "cnv_pin", title: "Acme invoice", pinned: true }),
+		];
+		expect(
+			sidebarSections("personal", { ...empty, chats: pinned }).map(
+				(s) => s.label,
+			),
+		).toEqual(["Pinned chats"]);
+		expect(
+			sidebarSections("team", { ...empty, teams }).map((s) => s.label),
+		).toEqual(["Teams"]);
 	});
 
 	it("lists only pinned chats, gold where an ask in it is the viewer's to decide", () => {
@@ -124,7 +120,7 @@ describe("the sidebar's sections", () => {
 			...empty,
 			chats,
 			pending,
-		})[1];
+		})[0];
 		expect(pins.items.map((i) => [i.label, i.params, i.needsYou])).toEqual([
 			["Acme invoice", { conversationId: "cnv_pin" }, true],
 			// someone else decides that ask, so it isn't the viewer's

@@ -85,8 +85,6 @@ export type Section = {
 	label: string;
 	icon: "folder" | "chat" | "people";
 	items: SectionItem[];
-	/** The core has no such thing yet: a quiet note instead of items. */
-	comingSoon?: boolean;
 };
 
 /** Pinned chats, in the core's order; gold when an ask in it is the viewer's to decide. */
@@ -125,7 +123,10 @@ export function teamItems(
 		});
 }
 
-/** What the sidebar lists under the agents, per view. */
+/**
+ * What the sidebar lists under the agents, per view: only sections with something in them.
+ * ponytail: no Projects section until the core has projects.
+ */
 export function sidebarSections(
 	view: SidebarView,
 	data: {
@@ -135,32 +136,25 @@ export function sidebarSections(
 		needs: InboxItem[];
 	},
 ): Section[] {
-	const projects = (key: SectionKey): Section => ({
-		key,
-		label: "Projects",
-		icon: "folder",
-		items: [],
-		comingSoon: true,
-	});
-	return view === "personal"
-		? [
-				projects("projects"),
-				{
-					key: "pins",
-					label: "Pinned chats",
-					icon: "chat",
-					items: pinnedChats(data.chats, data.pending),
-				},
-			]
-		: [
-				{
-					key: "teams",
-					label: "Teams",
-					icon: "people",
-					items: teamItems(data.teams, data.needs),
-				},
-				projects("team-projects"),
-			];
+	const sections: Section[] =
+		view === "personal"
+			? [
+					{
+						key: "pins",
+						label: "Pinned chats",
+						icon: "chat",
+						items: pinnedChats(data.chats, data.pending),
+					},
+				]
+			: [
+					{
+						key: "teams",
+						label: "Teams",
+						icon: "people",
+						items: teamItems(data.teams, data.needs),
+					},
+				];
+	return sections.filter((s) => s.items.length);
 }
 
 /** Whether anything of the viewer's teams waits on them, for the gold dot on the Team switch. */
