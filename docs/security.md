@@ -532,7 +532,8 @@ Agents asking each other through the core ([tools.md](tools.md) 21). Off until a
 
 - **Each side acts under its own grants.** The answering side's turns are a run of the target agent
   (the thread's id), accountable to its owner (or, for a team bot, a team admin), always
-  `read_only`: a write or External call is refused and it starts no helpers, so nothing of the
+  `read_only`: a write or External call is refused, it starts no helpers and runs no code, and
+  memory never learns from it, so nothing of the
   owner's leaves but the reply, which the hold covers. The asker's identity, grants and credentials
   never reach it, and the asker receives only the text of a reply. Only that run, in its own conversation, answers; the asker's
   agent, the owner's own turn and anyone else are `not_found`, and nobody types into it (409).

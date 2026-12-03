@@ -152,6 +152,16 @@ pub fn thread_safe(sources: &[Source]) -> bool {
 /// Every tool and effect the answering side of `thread` ran, then anything its conversation's own
 /// record shows that the gate did not record (a person typing, or a call an older release served).
 pub async fn of_thread(tx: &mut Tx, thread: Uuid) -> Result<Vec<Source>, StoreError> {
+    of_thread_but(tx, thread, &[]).await
+}
+
+/// `of_thread`, leaving out `skip` tools both where the gate recorded them and in the
+/// conversation's own record.
+pub async fn of_thread_but(
+    tx: &mut Tx,
+    thread: Uuid,
+    skip: &[&str],
+) -> Result<Vec<Source>, StoreError> {
     let rows: Vec<(String, String, i64)> = sqlx::query_as(
         "select tool, effect, count(*) from agent_thread_sources \
          where tenant_id = current_setting('mandate.tenant', true) and thread = $1 \
@@ -162,6 +172,7 @@ pub async fn of_thread(tx: &mut Tx, thread: Uuid) -> Result<Vec<Source>, StoreEr
     .await?;
     let mut known: Vec<&str> = SAFE_NAMES.to_vec();
     known.extend_from_slice(THREAD_OWN);
+    known.extend_from_slice(skip);
     let (typed, unrecorded): (i64, i64) = sqlx::query_as(
         "select \
            (select count(*) from conversation_events e \
@@ -181,6 +192,7 @@ pub async fn of_thread(tx: &mut Tx, thread: Uuid) -> Result<Vec<Source>, StoreEr
     .unwrap_or((0, 1));
     let mut out: Vec<Source> = rows
         .into_iter()
+        .filter(|(tool, ..)| !skip.contains(&tool.as_str()))
         .map(|(tool, effect, calls)| Source {
             tool,
             effect,

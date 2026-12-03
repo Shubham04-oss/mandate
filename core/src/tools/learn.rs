@@ -231,6 +231,10 @@ pub async fn request(tx: &mut Tx, now: OffsetDateTime) -> Result<Vec<Uuid>, Stor
            where l.tenant_id = c.tenant_id and l.conversation = c.id) l on true \
          where c.tenant_id = current_setting('mandate.tenant', true) and c.channel = 'web' \
          and c.state = 'idle' and c.updated_at > $2 and e.last_at <= $1 \
+         and not exists (select 1 from agent_threads a \
+           where a.tenant_id = c.tenant_id and a.id = c.schedule_run) \
+         and not exists (select 1 from helpers h \
+           where h.tenant_id = c.tenant_id and h.conversation = c.id) \
          and exists (select 1 from conversation_events m where m.tenant_id = c.tenant_id \
            and m.conversation = c.id and m.kind = 'message' and m.seq > coalesce(l.through, 0)) \
          order by c.updated_at, c.id limit $3",

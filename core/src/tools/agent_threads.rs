@@ -300,7 +300,11 @@ async fn chain_of(
     member: &MemberId,
 ) -> Result<Chain, ToolError> {
     if let Some(t) = threads::answering_in(tx, conversation).await.map_err(db)? {
-        if !sources::thread_safe(&sources::of_thread(tx, t.id).await.map_err(db)?) {
+        // Asking on (this call, recorded before it runs, or an earlier one) brings nothing in.
+        let used = sources::of_thread_but(tx, t.id, &["agents.ask"])
+            .await
+            .map_err(db)?;
+        if !sources::thread_safe(&used) {
             return Err(ToolError::Refused("private_context"));
         }
         return Ok(Chain {

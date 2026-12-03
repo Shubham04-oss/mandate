@@ -537,7 +537,10 @@ pub async fn close_run(tx: &mut Tx, run: Uuid, wakes: bool) -> Result<bool, Stor
              or ($2 and p.state in ('done', 'failed', 'expired') and p.resumed_at is null))) \
          and not exists (select 1 from agent_threads a \
            where a.tenant_id = r.tenant_id and a.asker_run = r.id \
-           and a.state = 'open' and a.expires_at > now())",
+           and a.state = 'open' and a.expires_at > now() \
+           and not exists (select 1 from agent_messages m \
+             where m.tenant_id = a.tenant_id and m.thread = a.id and m.side = 'target' \
+             and m.delivered_at is not null))",
     )
     .bind(run)
     .bind(wakes)

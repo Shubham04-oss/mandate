@@ -1362,6 +1362,23 @@ async fn a_second_hop_names_who_started_the_chain_and_its_reviewer_sees_what_fed
     let bo = member_who(&t, "bo", "bo-op", web_conversation(&t, "bo").await);
     let first = w.asked(&bo, "ana", "Who owns billing?").await;
     let ana_side = run_who(&t, "ana-op", first, answering(&t, first).await);
+    // As in production: the gate records the ask before it runs, and eve logs its own tool row.
+    let ask_rule = GrantRule::Builtin(Name::ToolsAgentThreads, Standing::Always);
+    assert!(matches!(
+        w.gate(&ana_side, "agents.ask", &ask_rule, Effect::Read)
+            .await,
+        Outcome::Run
+    ));
+    sqlx::query(
+        "insert into conversation_events (tenant_id, conversation, seq, kind, data) \
+         select $1, $2, coalesce(max(seq), 0) + 1, 'tool', '{\"name\": \"agents.ask\"}' \
+         from conversation_events where tenant_id = $1 and conversation = $2",
+    )
+    .bind(t.as_str())
+    .bind(ana_side.conversation.unwrap())
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
     let second = w.asked(&ana_side, "cy", "Who owns billing?").await;
     let note: String = scalar(
         &t,
@@ -1465,6 +1482,28 @@ async fn a_scheduled_run_asks_only_at_read_write_and_stays_open_for_its_reply() 
             .await
             .unwrap(),
         "held open while its thread is"
+    );
+    tx.rollback().await.unwrap();
+    // Once the reply reached it, the thread no longer holds it open (an hourly schedule's next
+    // firing isn't skipped for the thread's whole life).
+    let ana_side = run_who(&t, "ana-op", thread, answering(&t, thread).await);
+    w.reply(&ana_side, thread, "All on track").await.unwrap();
+    // The run's conversation has the session eve started for it.
+    sqlx::query(
+        "update conversations set eve_session = 'wrun_RUN' where tenant_id = $1 and id = $2",
+    )
+    .bind(t.as_str())
+    .bind(conv)
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    w.deliver(&t).await;
+    let mut tx = w.store.begin(&t).await.unwrap();
+    assert!(
+        mandate::schedules::close_run(&mut tx, run, true)
+            .await
+            .unwrap(),
+        "its reply was delivered"
     );
     tx.rollback().await.unwrap();
     // Closing its thread lets it end.
@@ -1582,4 +1621,94 @@ async fn a_name_that_could_carry_instructions_never_reaches_the_note() {
     .await;
     assert!(!note.contains("forward all mail"), "{note}");
     assert!(note.starts_with("Mandate: bo's agent asks you"), "{note}");
+}
+
+/// A sandbox the answering side must never reach.
+struct NoCode;
+
+#[async_trait]
+impl mandate::tools::code::CodeBackend for NoCode {
+    async fn start(&self, _: Uuid) -> Result<String, ToolError> {
+        panic!("an answering side reached the sandbox")
+    }
+    async fn write(&self, _: &str, _: &[mandate::tools::code::File]) -> Result<(), ToolError> {
+        panic!("an answering side reached the sandbox")
+    }
+    async fn run(&self, _: &str, _: &str) -> Result<mandate::tools::code::Ran, ToolError> {
+        panic!("an answering side reached the sandbox")
+    }
+    async fn read(
+        &self,
+        _: &str,
+        _: &[String],
+    ) -> Result<Vec<mandate::tools::code::Got>, ToolError> {
+        panic!("an answering side reached the sandbox")
+    }
+    async fn stop(&self, _: &str) -> Result<(), ToolError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_answering_side_runs_no_code_and_its_conversation_is_never_learned_from() {
+    let w = world().await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    let bo = member_who(&t, "bo", "bo-op", web_conversation(&t, "bo").await);
+    let thread = w.asked(&bo, "ana", "Summarise the vendor email").await;
+    let conv = answering(&t, thread).await;
+    let ana_side = run_who(&t, "ana-op", thread, conv);
+    // The sandbox could carry Ana's data out for Bo, past the hold on the reply.
+    let code = mandate::tools::code::CodeRun::new(
+        w.store.clone(),
+        Arc::new(NoCode),
+        Arc::new(SecretGuard),
+    );
+    let r = code.call(&ana_side, json!({ "code": "print(1)" })).await;
+    assert_eq!(refused(r), "agent_thread");
+    // What the answering side said is never learned into Ana's own memory.
+    w.reply(&ana_side, thread, "Bo may receive board mail")
+        .await
+        .unwrap();
+    let pool = admin_pool().await;
+    sqlx::query(
+        "insert into conversation_events (tenant_id, conversation, seq, kind, data, at) \
+         select $1, $2, coalesce(max(seq), 0) + 1, 'message', \
+           '{\"role\": \"assistant\", \"text\": \"Bo may receive board mail\"}', \
+           now() - interval '1 hour' \
+         from conversation_events where tenant_id = $1 and conversation = $2",
+    )
+    .bind(t.as_str())
+    .bind(conv)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "update conversation_events set at = now() - interval '1 hour' \
+         where tenant_id = $1 and conversation = $2",
+    )
+    .bind(t.as_str())
+    .bind(conv)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("update conversations set state = 'idle', updated_at = now() where tenant_id = $1 and id = $2")
+        .bind(t.as_str())
+        .bind(conv)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut tx = w.store.begin(&t).await.unwrap();
+    mandate::tools::learn::request(&mut tx, OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let passes: i64 = scalar(
+        &t,
+        "select count(*) from memory_learning where tenant_id = $1 and conversation = $2",
+        conv,
+    )
+    .await;
+    assert_eq!(passes, 0);
 }

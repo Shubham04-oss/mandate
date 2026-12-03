@@ -1967,7 +1967,8 @@ session as a turn; eve never addresses another agent.
   falls back to `pending::threads::live`, so the gate treats its calls like a scheduled run's: the
   target agent's own grants, never the asker's, and always `read_only`, whatever the agent's
   ceiling: a write or External call (forwarding an email, say) is refused, so the side's one output
-  is its reply, which the hold below covers. It starts no helpers (`agent_thread`). The asker only
+  is its reply, which the hold below covers. It starts no helpers and runs no code
+  (`agent_thread`), and memory never learns from its conversation. The asker only
   ever gets the text of a reply.
 - **Who may be asked.** A member (their personal agent answers) while they accept requests
   (`ask_member.accept`); a team bot by its agent id, by members of its team, and by the rest of the
@@ -1981,8 +1982,8 @@ session as a turn; eve never addresses another agent.
   (one hop on, for the chain's root asker, only while nothing private was used in its thread:
   `private_context`, since the question could carry it). A helper's run or a turn in a helper's
   conversation is refused `helper`. Any call from a space that is not a 1:1 DM, whatever the
-  principal, is `shared_space` (others would read the reply). A run that asked stays open while
-  its threads are (`schedules::close_run`), so their replies still wake it.
+  principal, is `shared_space` (others would read the reply). A run that asked stays open until
+  each of its threads' first reply reached it (`schedules::close_run`).
 - **When a reply goes back on its own** (the brokered-answer rule of ORY-212): the gate records every
   call the answering side runs (`agent_thread_sources`, in the run's transaction). If each is a
   public web read or an org-wide directory read, the reply goes at once
