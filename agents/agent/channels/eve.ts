@@ -18,6 +18,20 @@ export function mandateRouteAuth(request: Request, key: KeyObject, nowSecs: numb
   return sessionAuth(a, token, "web");
 }
 
+/**
+ * What `eve eval` may do on top of a verified caller: replace tools with fixed answers and read the
+ * agent's info. Only when eve's own local eval runner (`EVE_EVALUATION`) runs with the harness's
+ * switch, both set by `evals/evals.config.ts`; a deployed eve refuses to start with either (env.ts).
+ */
+export function evalGrants(env: NodeJS.ProcessEnv): {
+  allowToolStubs?: true;
+  allowAgentInfo?: true;
+} {
+  return env.EVE_EVALUATION === "1" && env.MANDATE_EVAL_TOOL_STUBS === "1"
+    ? { allowToolStubs: true, allowAgentInfo: true }
+    : {};
+}
+
 /** A message needs a `turn` token: an `answer` token only answers (answers skip `onMessage`). */
 export function mandateOnMessage(ctx: EveMessageContext) {
   if (ctx.eve.caller?.attributes.purpose !== "turn") throw new UnauthenticatedError();
@@ -29,7 +43,8 @@ export default eveChannel({
     (request: Request) => {
       // A missing or bad key throws, and a throwing walk rejects the request: fail closed.
       const key: KeyObject = coreKey();
-      return mandateRouteAuth(request, key, Math.floor(Date.now() / 1000));
+      const auth = mandateRouteAuth(request, key, Math.floor(Date.now() / 1000));
+      return auth && { ...auth, ...evalGrants(process.env) };
     },
   ],
   onMessage: mandateOnMessage,
