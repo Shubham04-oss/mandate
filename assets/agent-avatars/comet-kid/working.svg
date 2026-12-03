@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" class="working" role="img" aria-label="Comet Kid">
+<style>.bob,.eo,.ec,.sc,.fa,.fb,.fx,.wv,.sp,.pl,.fl,.bm,.sw,.tc,.tw,.hop,.pf,.zz{transform-box:fill-box;transform-origin:center}
+.orbit{transform-box:view-box;transform-origin:0 0}
+.eo,.ec,.zz,.dim{transition:opacity .35s}
+.ec,.zz{opacity:0}
+.tw{animation:tw 2.4s ease-in-out infinite}
+.idle .bob{animation:float 3.2s ease-in-out infinite}
+.idle .eo,.working .eo{animation:blink 4.5s infinite}
+.sleeping .eo{opacity:0}.sleeping .ec,.sleeping .zz{opacity:1}.sleeping .dim{opacity:.2}
+.sleeping .bob{animation:breathe 4s ease-in-out infinite}
+.sleeping .zz{animation:zz 2.6s ease-out infinite}
+.working .bob{animation:float 1.2s ease-in-out infinite}
+.working .tw{animation-duration:.7s}
+.working .fa{animation:fa .22s ease-in-out infinite}.working .fb{animation:fb .22s ease-in-out infinite}
+.working .fx{animation:fx .3s ease-in-out infinite}
+.working .wv{animation:wv .6s ease-in-out infinite}
+.working .sp{animation:sp 3s linear infinite}
+.working .pl{animation:pl .8s ease-in-out infinite}
+.working .fl{animation:fl .3s ease-in-out infinite}
+.working .bm{animation:bm .6s ease-in-out infinite}
+.working .sw{animation:sw .9s ease-in-out infinite}
+.working .tc{animation:tc 1.6s infinite}
+.working .sc{animation:sc 1.8s ease-in-out infinite}
+.working .hop{animation:float .5s ease-in-out infinite}
+.working .pf{animation:pf 1s ease-out infinite}
+.working .orbit{animation:orbit 2.4s ease-in-out infinite}
+@keyframes float{50%{transform:translateY(-4px)}}
+@keyframes blink{0%,92%,100%{transform:scaleY(1)}95%{transform:scaleY(.1)}}
+@keyframes breathe{50%{transform:scale(1.04)}}
+@keyframes zz{0%{opacity:0;transform:translate(0,3px)}30%{opacity:1}100%{opacity:0;transform:translate(3px,-6px)}}
+@keyframes tw{50%{opacity:.3;transform:scale(.7)}}
+@keyframes fa{50%{transform:rotate(22deg)}}@keyframes fb{50%{transform:rotate(-22deg)}}
+@keyframes fx{50%{transform:scaleX(.55)}}
+@keyframes wv{0%,100%{transform:rotate(-14deg)}50%{transform:rotate(14deg)}}
+@keyframes sp{to{transform:rotate(360deg)}}
+@keyframes pl{50%{transform:scale(1.25)}}
+@keyframes fl{0%,100%{transform:scale(1,1)}50%{transform:scale(.8,1.2)}}
+@keyframes bm{50%{opacity:.5}}
+@keyframes sw{0%,100%{transform:skewX(-10deg)}50%{transform:skewX(10deg)}}
+@keyframes tc{0%,78%,100%{transform:rotate(0)}84%{transform:rotate(-14deg)}90%{transform:rotate(6deg)}}
+@keyframes sc{0%,100%{transform:translateX(-5px)}50%{transform:translateX(5px)}}
+@keyframes pf{0%{transform:scale(.4);opacity:0}30%{opacity:1}100%{transform:scale(1.15);opacity:0}}
+@keyframes orbit{0%,100%{transform:rotate(-40deg)}50%{transform:rotate(30deg)}}
+@keyframes rock{0%,100%{transform:rotate(5deg)}50%{transform:rotate(-5deg)}}
+@keyframes wig{0%,100%{transform:rotate(-9deg)}50%{transform:rotate(9deg)}}
+@keyframes shake{0%,100%{transform:translate(0,0)}25%{transform:translate(-1.5px,1px)}75%{transform:translate(1.5px,-1px)}}
+@keyframes tilt{0%,100%{transform:rotate(8deg)}50%{transform:rotate(-8deg)}}
+@keyframes squish{0%,100%{transform:scale(1,1)}50%{transform:scale(1.08,.9)}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+.working .bob{animation:shake .22s linear infinite}</style>
+<defs><path id="S" d="M0-8L2-2.75L7.61-2.47L3.23 1.05L4.7 6.47L0 3.4L-4.7 6.47L-3.23 1.05L-7.61-2.47L-2-2.75Z" stroke-linejoin="round"/></defs>
+<g transform="translate(32 32) scale(1.09) translate(-33.05 -32.25)"><g transform="translate(28 36) scale(0.42)"><g class="bob">
+<g class="fl dim" style="transform-origin:0% 100%"><line x1="4" y1="-24" x2="36" y2="-66" stroke="#ffcf4a" stroke-width="10" stroke-linecap="round" opacity="0.6"/><line x1="14" y1="-14" x2="60" y2="-58" stroke="#7fe3ff" stroke-width="15" stroke-linecap="round" opacity="0.5"/><line x1="24" y1="-4" x2="66" y2="-32" stroke="#b48cff" stroke-width="10" stroke-linecap="round" opacity="0.6"/></g>
+<circle cx="-4" cy="10" r="38" fill="#ffb347"/>
+<circle cx="-6" cy="8" r="34" fill="#ffd166"/>
+<path d="M-28 -12Q-24 -20 -16 -22" stroke="#fff3c4" stroke-width="3.5" fill="none" stroke-linecap="round"/>
+<g class="eo"><path d="M-24 -4L-11 0M10 -4L-3 0" stroke="#3a2410" stroke-width="3.5" stroke-linecap="round"/><circle cx="-16" cy="8" r="5" fill="#3a2410"/><circle cx="4" cy="8" r="5" fill="#3a2410"/><circle cx="-14.5" cy="6.5" r="1.7" fill="#fff"/><circle cx="5.5" cy="6.5" r="1.7" fill="#fff"/></g>
+<g class="ec"><path d="M-21 8q5 4 10 0M-1 8q5 4 10 0" stroke="#3a2410" stroke-width="3.5" fill="none" stroke-linecap="round"/></g>
+<path d="M-14 20Q-6 28 2 20" stroke="#3a2410" stroke-width="3" fill="none" stroke-linecap="round"/>
+</g></g></g>
+<g class="zz" fill="#a9b8ff" font-family="system-ui,sans-serif" font-weight="600"><text x="8" y="12" font-size="10">z</text><text x="2" y="5" font-size="7">z</text></g>
+</svg>
