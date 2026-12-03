@@ -266,6 +266,14 @@ override_resource {
   values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-trigger-run-dlq.fifo" }
 }
 override_resource {
+  target = aws_sqs_queue.consumer["helper-run"]
+  values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-helper-run.fifo", url = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-helper-run.fifo" }
+}
+override_resource {
+  target = aws_sqs_queue.dead_letter["helper-run"]
+  values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-helper-run-dlq.fifo" }
+}
+override_resource {
   target = aws_sqs_queue.dead_letter["schedule-run"]
   values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-schedule-run-dlq.fifo" }
 }
@@ -1916,8 +1924,8 @@ run "agent_tools_are_off_by_default_and_change_nothing" {
       && length(aws_sqs_queue.schedule_fire) == 0 && length(aws_sqs_queue.schedule_fire_dead_letter) == 0
       && length(aws_sqs_queue.schedule_deliver_dead_letter) == 0 && length(aws_sqs_queue_policy.schedule_fire) == 0
       && length(aws_cloudwatch_metric_alarm.schedule_dlq) == 0 && !contains(keys(aws_cloudwatch_metric_alarm.consumer_stuck), "schedule-fire")
-      && length(setintersection(toset(keys(aws_sqs_queue.consumer)), toset(["memory-purge", "schedule-sync", "schedule-run", "trigger-run"]))) == 0
-      && length(setintersection(toset(keys(awscc_eventsv2_subscriber.consumer)), toset(["memory-purge", "schedule-sync", "schedule-run", "trigger-run"]))) == 0
+      && length(setintersection(toset(keys(aws_sqs_queue.consumer)), toset(["memory-purge", "schedule-sync", "schedule-run", "trigger-run", "helper-run"]))) == 0
+      && length(setintersection(toset(keys(awscc_eventsv2_subscriber.consumer)), toset(["memory-purge", "schedule-sync", "schedule-run", "trigger-run", "helper-run"]))) == 0
     )
     error_message = "with memory, web search, the code sandbox and schedules off there is no memory, interpreter, scheduler, fire queue, tool consumer or tool permission"
   }
@@ -2137,6 +2145,32 @@ run "composio_wires_only_the_cores_key" {
       "aws:DetailType" = ["tool_trigger.fired.v1"]
     }
     error_message = "trigger-run takes only tool_trigger.fired.v1"
+  }
+}
+
+run "helpers_get_their_own_queue" {
+  command = apply
+  variables {
+    helpers_enabled = true
+  }
+
+  assert {
+    condition = [
+      for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment : e.value if e.name == "MANDATE_QUEUE_HELPER_RUN"
+    ] == ["https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-helper-run.fifo"]
+    error_message = "the core gets the helper-run queue while helpers_enabled is on"
+  }
+  assert {
+    condition = jsondecode(awscc_eventsv2_subscriber.consumer["helper-run"].filter_configuration.filters[0].pattern) == {
+      "aws:DetailType" = ["tool_task.created.v1", "tool_task.updated.v1", "tool_task.completed.v1"]
+    }
+    error_message = "helper-run takes only the tool task events"
+  }
+  assert {
+    condition = !contains([
+      for e in jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].environment : e.name
+    ], "MANDATE_QUEUE_HELPER_RUN")
+    error_message = "eve never gets the helper queue"
   }
 }
 

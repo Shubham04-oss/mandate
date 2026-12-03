@@ -10,6 +10,7 @@ use std::sync::Arc;
 pub mod agentcore;
 pub mod ask_member;
 pub mod browser;
+pub mod helpers;
 pub mod inbox;
 pub mod memory;
 pub mod pending;
