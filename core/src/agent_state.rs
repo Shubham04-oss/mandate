@@ -24,8 +24,9 @@ pub async fn current(tx: &mut Tx, agent: &AgentId) -> Result<AgentState, StoreEr
 }
 
 /// Publishes `agent.state_changed.v1` when the agent's state differs from the last one published.
-/// Call after writing its chat, in the same transaction. The agent's `agent_states` row is locked
-/// last and the state read after the lock, so two chats changing at once publish each change once.
+/// Call after writing its chat, in the same transaction. The state is read after the agent's
+/// `agent_states` row is locked, so two chats changing at once publish each change once.
+// ponytail: the row is held to commit, so one agent's concurrent chat writes queue behind it.
 pub async fn settle(tx: &mut Tx, agent: &AgentId) -> Result<(), StoreError> {
     sqlx::query(
         "insert into agent_states (tenant_id, agent, state) \

@@ -104,23 +104,27 @@ type LiveRow = (
 
 /// Each agent's live state and current task (ORY-241), as `viewer` sees them. The state is
 /// `paused` for a paused team bot, else `working` or `waiting` from its busiest open chat, else
-/// `idle`. The task is that chat's id and title, only when the viewer may read the chat (`READER`),
-/// else null: someone who may not see the work sees only the state.
+/// `idle`. The task is the busiest open chat the viewer may read (`READER`), else null: someone
+/// who may not see the work sees only the state, and a team bot busy with someone else's chat
+/// still shows the viewer's own.
 // ponytail: no run reports step progress (n of m) yet, so a task carries none (ORY-263).
 pub(crate) async fn live(
     tx: &mut Tx,
     agents: &[String],
     viewer: &MemberId,
 ) -> Result<HashMap<String, (String, Value)>, StoreError> {
-    // `$2` is the viewer and `c` the busy chat, as `READER` expects.
+    // `b` sets the state from all open chats; `r` the task from those the viewer reads. `$2` is
+    // the viewer and `c` the chat, as `READER` expects.
     let rows: Vec<LiveRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "select a.id, coalesce(g.disabled_reason = 'paused', false), c.state, \
-               case when {READER} then c.id end, case when {READER} then c.title end \
+            "select a.id, coalesce(g.disabled_reason = 'paused', false), b.state, r.id, r.title \
              from unnest($1::text[]) a(id) \
              left join agents g on g.tenant_id = current_setting('mandate.tenant', true) and g.id = a.id \
-             left join lateral (select c.* from conversations c \
+             left join lateral (select c.state from conversations c \
                where c.tenant_id = current_setting('mandate.tenant', true) and c.agent = a.id \
-               and {BUSY}) c on true"
+               and {BUSY}) b on true \
+             left join lateral (select c.id, c.title from conversations c \
+               where c.tenant_id = current_setting('mandate.tenant', true) and c.agent = a.id \
+               and {READER} and {BUSY}) r on true"
         )))
         .bind(agents)
         .bind(viewer.as_str())

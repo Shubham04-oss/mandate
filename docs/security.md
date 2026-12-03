@@ -574,7 +574,7 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   `paused` from the bot's own flag. Nothing a browser or eve sends sets it.
 - **Ids only on the bus.** `agent.state_changed.v1` carries the agent's id and state, never the
   task or its title. It is published in the transaction that moved the chat, once per change
-  (the `agent_states` row is locked last). It decides nothing.
+  (the state is read after the agent's `agent_states` row is locked). It decides nothing.
 
 ## Team activity (ORY-219)
 

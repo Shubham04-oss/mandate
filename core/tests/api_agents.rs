@@ -369,6 +369,20 @@ async fn a_task_title_shows_only_to_those_who_may_read_the_chat() {
         live(&app, &t, "cy", "eng-bot").await.1,
         json!({ "conversation": private, "title": "Cy's payroll question" })
     );
+    // Bob's own waiting chat with the bot is his task, though Cy's working one sets the state.
+    let mine = chat(&t, "eng-bot", "bob", "Bob's expenses", "waiting").await;
+    assert_eq!(
+        live(&app, &t, "bob", "eng-bot").await,
+        (
+            json!("working"),
+            json!({ "conversation": mine, "title": "Bob's expenses" })
+        )
+    );
+    admin_exec(
+        "update conversations set finished_at = now() where id = $1::uuid",
+        &[&mine],
+    )
+    .await;
     // Shared into the team, Bob reads it, so he sees the task.
     exec(
         &s,
