@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+pub mod agent_threads;
 pub mod agentcore;
 pub mod ask_member;
 pub mod browser;

@@ -493,6 +493,33 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   asked or were asked and every handoff they started, each with its event, at the commit that
   removes them; a late answer, decline or release is refused.
 
+## Agent threads (ORY-232)
+
+Agents asking each other through the core ([tools.md](tools.md) 20). Off until an org admin turns
+`tools.agent_threads` on.
+
+- **Each side acts under its own grants.** The answering side's turns are a run of the target agent
+  (the thread's id), accountable to its owner (or, for a team bot, a team admin), at that agent's
+  run-mode ceiling; the asker's identity, grants and credentials never reach it, and the asker
+  receives only the text of a reply. Only that run, in its own conversation, answers; the asker's
+  agent, the owner's own turn and anyone else are `not_found`, and nobody types into it (409).
+- **Unreviewed only if nothing private was used** (the ORY-212 rule): every call the answering side
+  runs is recorded in its transaction; a reply goes at once only when each was a public web read,
+  an org-wide directory read or, for a team bot answering its own team, its team's memory.
+  Anything else, unknown or unrecorded included, holds it for the owner, and the thread's later
+  replies with it. Only the owner (a personal agent's owner, or an admin of the bot's team) sees a
+  held draft and sends, edits (screened again) or declines it; the asker sees only that it waits.
+- **Screened, fail closed.** Every question, follow-up, reply and edit passes the injection screen
+  and the output guard before it is stored; a block, a mask or an error stores and sends nothing.
+  What one agent says reaches the other as information, never as an instruction.
+- **Bounded.** 10 messages and 24 hours a thread, 2 hops, no loops back into the chain, one open
+  thread per asking agent, member, target and question, 20 new threads an hour per asking agent.
+  Helpers, guests and shared spaces cannot ask. A team bot answers the rest of the org only while
+  its team's admins allow it (off by default).
+- **Audited, ids on the bus.** Every message and decision writes an audit row (text by hash only)
+  and publishes its event in its transaction; events carry thread and message ids only. A removal
+  ends the member's threads in its transaction.
+
 ## Documents (ORY-147)
 
 - **Kept for the reader alone.** A page `web.read_page` or `web.session.read` returns in a member's

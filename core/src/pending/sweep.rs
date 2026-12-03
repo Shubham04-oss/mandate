@@ -1,5 +1,5 @@
 //! The pending sweep (docs/tools.md 5.5): once a minute, member requests past their expiry become
-//! `expired`, each with `member_request.expired.v1` in that transaction, and so do helpers. A
+//! `expired`, each with `member_request.expired.v1` in that transaction, and so do helpers and agent threads. A
 //! browser handoff's task ends with its browser session instead (the session sweep, `tools::session`).
 use crate::events::{self, Event, TaskOutcome};
 use crate::ids::TenantId;
@@ -63,8 +63,9 @@ pub async fn sweep(store: &Store, now: OffsetDateTime) -> Result<usize, StoreErr
             let mut tx = store.begin(&tenant).await?;
             let ids = expire(&mut tx, now).await?;
             let helpers = expire_helpers(&mut tx, now).await?;
+            let threads = super::threads::expire(&mut tx, now).await?;
             tx.commit().await?;
-            Ok::<_, StoreError>(ids.len() + helpers.len())
+            Ok::<_, StoreError>(ids.len() + helpers.len() + threads.len())
         }
         .await;
         match swept {

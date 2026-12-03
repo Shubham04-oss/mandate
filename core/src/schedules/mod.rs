@@ -490,10 +490,14 @@ pub async fn live_run(
     run: Uuid,
     now: OffsetDateTime,
 ) -> Result<Result<LiveRun, RunRefusal>, StoreError> {
-    match source_run(tx, agent, run, now).await? {
+    if let Some(live) = source_run(tx, agent, run, now).await? {
+        return Ok(live);
+    }
+    // Not a schedule's or a trigger's run: a helper's, whose id is its run (ORY-229), or an agent
+    // thread's answering side, whose id is its run (ORY-232).
+    match live_helper(tx, agent, run, now).await? {
         Some(live) => Ok(live),
-        // Not a schedule's or a trigger's run: a helper's, whose id is its run (ORY-229).
-        None => live_helper(tx, agent, run, now).await,
+        None => crate::pending::threads::live(tx, agent, run, now).await,
     }
 }
 
@@ -662,13 +666,14 @@ type HelperRow = (
 );
 
 /// Helper `run` of `agent`, if it may still act now: its task open and not finished, under two
-/// hours old, helpers not turned off, and its accountable member still may use the agent.
+/// hours old, helpers not turned off, and its accountable member still may use the agent. `None`
+/// when no helper has this id.
 async fn live_helper(
     tx: &mut Tx,
     agent: &AgentId,
     run: Uuid,
     now: OffsetDateTime,
-) -> Result<Result<LiveRun, RunRefusal>, StoreError> {
+) -> Result<Option<Result<LiveRun, RunRefusal>>, StoreError> {
     let row: Option<HelperRow> = sqlx::query_as(
         "select p.agent, p.requested_by, h.run_mode, h.conversation, p.state, \
                h.finished_at is null, h.started_at, h.parent_run \
@@ -680,17 +685,14 @@ async fn live_helper(
     .await?;
     let Some((owner_agent, creator, mode, conversation, state, open, started_at, parent)) = row
     else {
-        return Ok(Err(RunRefusal {
-            reason: "agent_principal",
-            creator: None,
-        }));
+        return Ok(None);
     };
     let creator = MemberId::parse(&creator)?;
     let refuse = |reason| {
-        Ok(Err(RunRefusal {
+        Ok(Some(Err(RunRefusal {
             reason,
             creator: (owner_agent == agent.as_str()).then(|| creator.clone()),
-        }))
+        })))
     };
     let working = matches!(state.as_str(), "waiting" | "working");
     if owner_agent != agent.as_str() || !working || !open || now - started_at >= RUN_TTL {
@@ -710,13 +712,13 @@ async fn live_helper(
             _ => return refuse("agent_principal"),
         }
     }
-    Ok(Ok(LiveRun {
+    Ok(Some(Ok(LiveRun {
         run,
         schedule: None,
         creator,
         conversation,
         run_mode,
-    }))
+    })))
 }
 
 /// The mode a run's call is decided under: the strictest of the schedule's own and the

@@ -206,6 +206,7 @@ async fn detail_view(tx: &mut Tx, session: &Session, id: &TeamId) -> Result<Valu
     Ok(json!({
         "id": team.id, "name": team.name.unwrap_or_else(|| team.id.to_string()),
         "source": team.source.as_str(), "approvals": team.approvals.as_str(),
+        "bots_answer_org": teams::bots_answer_org(tx, id).await?,
         "is_admin": rights.team_admin, "can_manage": rights.manage(), "members": members,
     }))
 }
@@ -274,10 +275,14 @@ struct TeamPatch {
     name: Option<String>,
     #[serde(default)]
     approvals: Option<Approvals>,
+    /// Whether the team's bots answer agents of members outside the team (ORY-232).
+    #[serde(default)]
+    bots_answer_org: Option<bool>,
 }
 
 /// `PATCH /v1/org/teams/{id}`: 200 with the team. Renames a team made in Mandate (409 for a
-/// directory team) and/or sets who decides its bots' approvals.
+/// directory team), sets who decides its bots' approvals and/or whether its bots answer agents
+/// from the rest of the org (ORY-232).
 #[tracing::instrument(name = "teams.update", skip_all, fields(member = %session.member, team = %id))]
 async fn update(
     State(s): State<Arc<ApiState>>,
@@ -287,7 +292,7 @@ async fn update(
 ) -> Result<Json<Value>, ApiError> {
     let id = team_id(&id)?;
     let name = body.name.as_deref().map(team_name).transpose()?;
-    if name.is_none() && body.approvals.is_none() {
+    if name.is_none() && body.approvals.is_none() && body.bots_answer_org.is_none() {
         return Err(ApiError::invalid_input());
     }
     limited(&s, &session).await?;
@@ -301,6 +306,7 @@ async fn update(
         &team,
         name.as_deref(),
         body.approvals,
+        body.bots_answer_org,
         actor(&session),
     )
     .await

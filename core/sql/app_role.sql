@@ -157,3 +157,11 @@ grant select, insert, delete on tool_trigger_routes to :"role";
 -- expired links are deleted. Calendar events themselves are never stored.
 grant select, insert, delete on today_preps to :"role";
 grant update (conversation, note, created_at, expires_at) on today_preps to :"role";
+-- Agent threads (ORY-232): a thread is opened once and only closes; a message is posted once, and
+-- a held reply is decided once and delivered once. Sources are appended by the gate, never rewritten.
+grant select, insert on agent_threads to :"role";
+grant update (state, closed_at) on agent_threads to :"role";
+grant select, insert on agent_messages to :"role";
+grant update (text, draft, state, path, decided_by, decided_at, delivered_at) on agent_messages to :"role";
+grant select, insert on agent_thread_sources to :"role";
+grant usage on sequence agent_thread_sources_id_seq to :"role";

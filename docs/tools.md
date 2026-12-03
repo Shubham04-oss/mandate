@@ -1817,3 +1817,72 @@ caps and stops them; eve only runs their turns.
   (`MANDATE_QUEUE_HELPER_RUN`); without it the core does not offer the tools.
 - **Limit.** ponytail: a run's parent is woken only on the web; a Slack run's report waits in
   `helpers.list`.
+
+## 20. Agent threads (ORY-232)
+
+An agent asks a teammate's personal agent or a team bot, and they go back and forth. The core
+opens one **thread** per exchange, screens every message, and delivers each to the other agent's
+session as a turn; eve never addresses another agent.
+
+- **A thread is the answering side's run.** `agents.ask` opens, in one transaction, the thread,
+  its first message (the question), and a conversation of the target agent whose turns act as the
+  agent principal for that run (`conversations.schedule_run` = the thread's id), accountable to the
+  target's owner: a personal agent's owner, or for a team bot the team admin it was opened under
+  (`ponytail:` the first admin by id; a team with no admin takes no questions). `schedules::live_run`
+  falls back to `pending::threads::live`, so the gate treats its calls like a scheduled run's: the
+  target agent's own grants, at the target agent's `schedules.run_mode` ceiling, never the asker's.
+  The asker only ever gets the text of a reply.
+- **Who may be asked.** A member (their personal agent answers) while they accept requests
+  (`ask_member.accept`); a team bot by its agent id, by members of its team, and by the rest of the
+  org only while the team's admins turn `bots_answer_org` on (`PATCH /v1/org/teams/{id}`, default
+  off). Anyone else, another tenant's, a removed member, or a disabled bot is `not_found` or
+  `not_accepting`.
+- **Who may ask.** A member's turn (not a guest: `guest`), a scheduled or trigger run (for its
+  creator, under its policy), or a thread's answering side (one hop on). A helper's run or a turn
+  in a helper's conversation is refused `helper`; a turn in a shared space `shared_space` (others
+  would read the reply).
+- **When a reply goes back on its own** (the brokered-answer rule of ORY-212): the gate records every
+  call the answering side runs (`agent_thread_sources`, in the run's transaction). If each is a
+  public web read or an org-wide directory read, or, for a team bot answering its own team, its
+  team's memory, the reply goes at once (`agent_message.posted.v1`). Anything else (mail, memory,
+  files, any connected app, browser, other threads, a tool the core does not know, a line nobody
+  recorded) holds it for the owner (`agent_message.held.v1`), and every later reply in that thread
+  is held too. The answering agent's opening note tells it to answer with only the essential
+  answer, never raw private data, so the held draft is already minimal; the owner sends it, edits
+  it or declines it (`POST /v1/agent-threads/{id}/messages/{message}`). One draft at a time
+  (`held`).
+- **Limits.** 10 messages a thread (`thread_full`); 24 hours (a run's thread never outlives the
+  run, nor one asked from inside another thread its parent); 2 hops (A asks B, B asks C, C asks no
+  one: `hop_limit`); no thread routes back into an agent already in its chain (`loop`); the same
+  asking agent, member, target and question reuse the open thread (`reused: true`); 20 new threads
+  an hour per asking agent (`limit`).
+- **Tools.** All need `tools.agent_threads` (org, default off).
+
+| Tool | Effect | Does |
+|---|---|---|
+| `agents.ask {target, question}` | Write, standing (as `ask_member`) | Opens or reuses a thread; returns `Pending` with `kind: agent_thread` and the thread id. A reply wakes this conversation. |
+| `agents.reply {thread, text}` | Read | A follow-up from the asking side, or the answer from the answering side; the answer goes or is held as above. |
+| `agents.threads {}` | Read | The threads asked from this conversation, and the one it answers. |
+| `agents.thread {thread}` | Read | One of those: its state and the messages that reached the other side (never a held draft). |
+| `agents.close {thread}` | Read | Ends it; a held draft is dropped. |
+
+- **Delivery.** The `agent-thread` consumer takes `agent_message.posted.v1`, `.released.v1`,
+  `.declined.v1` and `agent_thread.closed.v1`: the question starts the answering conversation
+  (`start_internal`), a follow-up is a turn of the thread's run, a reply or a decline wakes the
+  asking conversation as its member (or its run), with the reply marked as information, once per
+  message (`delivered_at`, eve's key `agent-thread:<message>`). A close stops the answering session.
+  `ponytail:` WhatsApp, SMS and a Slack run's thread are not woken; the reply waits in
+  `agents.thread`.
+- **Visibility.** `GET /v1/agent-threads` lists the threads asked for the caller, answered by their
+  agent, or by a bot of a team they are in; `GET /v1/agent-threads/{id}` shows its messages (a held
+  draft only to its reviewer). A held reply is a Needs you item (`agent_reply`) for its reviewer.
+  Every message and decision writes an audit row (`agents.thread`: `thread_opened`,
+  `message_posted`, `message_auto`, `message_held`, `message_send`, `message_edit`,
+  `message_declined`, `thread_closed`, `thread_expired`, `thread_cancelled`; text by hash only), and
+  each side's calls are in Activity as that agent's.
+- **Ends.** `agents.close` (either side), the pending sweep at expiry, eve refusing to start the
+  answering side, and a member's removal (theirs, asked or answered) end a thread with
+  `agent_thread.closed.v1`; its run's authority ends in that transaction. Nobody types into the
+  answering conversation (409).
+- **Infra.** The `agent-thread` queue exists only while `agent_threads_enabled` is on in tofu
+  (`MANDATE_QUEUE_AGENT_THREAD`); without it the core does not offer the tools.

@@ -2,6 +2,7 @@
 //! the web app decides nothing and never talks to WorkOS.
 pub mod activity;
 pub mod admin_access;
+pub mod agent_threads;
 pub mod agents;
 pub mod approvals;
 pub mod audit;

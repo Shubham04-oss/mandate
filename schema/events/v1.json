@@ -2115,6 +2115,215 @@
       ]
     },
     {
+      "description": "An agent asked another through the core (ORY-232); `hop` 1 when asked from inside a thread.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "agent_thread.opened.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "thread": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            },
+            "hop": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            }
+          },
+          "required": [
+            "thread",
+            "agent",
+            "target",
+            "hop"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "A message went to the other side; its text stays in the store.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "agent_message.posted.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "thread": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "message": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "side": {
+              "$ref": "#/$defs/ThreadSide"
+            }
+          },
+          "required": [
+            "thread",
+            "message",
+            "side"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "A reply used something private to its owner, so it waits for them.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "agent_message.held.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "thread": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "message": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "thread",
+            "message"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "The owner sent a held reply as drafted (`send`) or edited (`edit`).",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "agent_message.released.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "thread": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "message": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "by": {
+              "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/AnswerPath"
+            }
+          },
+          "required": [
+            "thread",
+            "message",
+            "by",
+            "path"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "agent_message.declined.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "thread": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "message": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "by": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "thread",
+            "message",
+            "by"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "agent_thread.closed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "thread": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "reason": {
+              "$ref": "#/$defs/ThreadEnd"
+            }
+          },
+          "required": [
+            "thread",
+            "reason"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
       "description": "A WorkOS invitation to the organization was sent, for `role` on joining.",
       "type": "object",
       "properties": {
@@ -2863,6 +3072,11 @@
           "description": "`agents.helpers_max`.",
           "type": "string",
           "const": "helpers_max"
+        },
+        {
+          "description": "`tools.agent_threads`.",
+          "type": "string",
+          "const": "agent_threads"
         }
       ]
     },
@@ -2942,6 +3156,23 @@
         "cancelled",
         "expired",
         "failed"
+      ]
+    },
+    "ThreadSide": {
+      "description": "Which side of an agent thread a message came from (ORY-232).",
+      "type": "string",
+      "enum": [
+        "asker",
+        "target"
+      ]
+    },
+    "ThreadEnd": {
+      "description": "How an agent thread ended: a side closed it, it ran out of time, or a removal ended it.",
+      "type": "string",
+      "enum": [
+        "closed",
+        "expired",
+        "cancelled"
       ]
     },
     "Kind": {

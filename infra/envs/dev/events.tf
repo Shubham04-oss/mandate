@@ -27,6 +27,8 @@ locals {
       "tool_connection.created.v1", "tool_connection.removed.v1",
       "tool_trigger.created.v1", "tool_trigger.removed.v1", "tool_trigger.fired.v1",
       "directory.pick_confirmed.v1", "tool.called.v1", "tool.failed.v1",
+      "agent_thread.opened.v1", "agent_message.held.v1", "agent_message.released.v1",
+      "agent_message.declined.v1", "agent_thread.closed.v1",
     ]
     # Tells the asked member, and the asker, as a request moves (docs/tools.md 5.2). ask_member has no switch.
     "member-request-notify" = concat(["member_request.created.v1", "member_request.delegated.v1", "member_request.held.v1"], local.member_request_ends, ["member_request.cancelled.v1"])
@@ -50,6 +52,10 @@ locals {
     # Starts, steers and stops each helper agent's session (docs/tools.md 19).
     var.helpers_enabled ? {
       "helper-run" = ["tool_task.created.v1", "tool_task.updated.v1", "tool_task.completed.v1"]
+    } : {},
+    # Delivers each agent-thread message to the other agent and stops an ended thread (docs/tools.md 20).
+    var.agent_threads_enabled ? {
+      "agent-thread" = ["agent_message.posted.v1", "agent_message.released.v1", "agent_message.declined.v1", "agent_thread.closed.v1"]
   } : {})
   # Receives before the dead-letter queue: PostHog, SES, Slack, Twilio, Scheduler and AgentCore are
   # outside services, so ride out about 50 and 20 minutes of outage (60 s visibility each) instead of 5.
