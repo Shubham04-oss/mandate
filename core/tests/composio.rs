@@ -623,6 +623,72 @@ async fn the_allow_list_refuses_destructive_and_unknown_actions() {
 
 #[tokio::test]
 #[ignore]
+async fn a_preset_ticks_the_actions_it_covers_and_never_a_destructive_one() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let fake = Arc::new(Fake::default());
+    let w = web(&s, &fake);
+    let (w, t) = (&w, &t);
+    let put = |who: &'static str, access: &'static str| async move {
+        api_support::call(
+            w,
+            "PUT",
+            "/v1/tools/apps/gmail/access",
+            Some((t, who)),
+            Some(json!({ "access": access })),
+        )
+        .await
+    };
+    // Not enabled yet.
+    assert_eq!(put("ann", "read").await.0, StatusCode::NOT_FOUND);
+    enable(t, "member").await;
+    allow(t, SEND).await;
+    let (st, v) = put("ann", "read").await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    // The preset replaces earlier ticks: only the read-tagged action.
+    assert_eq!(v["allowed"], json!([FETCH]));
+    let (st, v) = put("ann", "read_write").await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], json!([FETCH, SEND]));
+    let (_, v) = api_support::call(w, "GET", "/v1/tools/apps/gmail", Some((t, "bob")), None).await;
+    assert_eq!(v["access"], "read_write");
+    assert_eq!(v["allowed"], json!([FETCH, SEND]));
+    let (st, v) = put("ann", "ask").await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], json!([]));
+    assert_eq!(put("ann", "write").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(put("bob", "read").await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_read_preset_runs_reads_unasked_and_writes_still_ask() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let fake = Arc::new(Fake::default());
+    let w = web(&s, &fake);
+    let app = mcp(&s, &fake);
+    enable(&t, "member").await;
+    connected(&t, "member", Some("ann"), "ca_ann").await;
+    let (st, v) = api_support::call(
+        &w,
+        "PUT",
+        "/v1/tools/apps/gmail/access",
+        Some((&t, "ann")),
+        Some(json!({ "access": "read" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let ann = token(&t, "ann", "ann-bot");
+    assert!(!needs_approval(&call(&app, &ann, FETCH).await));
+    assert_eq!(fake.executed.lock().unwrap().len(), 1);
+    assert!(needs_approval(&call(&app, &ann, SEND).await));
+    assert!(needs_approval(&call(&app, &ann, DELETE).await));
+    assert_eq!(fake.executed.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+#[ignore]
 async fn a_member_connects_confirms_and_disconnects_their_own_account() {
     let s = app_store().await;
     let t = org(&s).await;

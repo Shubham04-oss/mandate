@@ -1,7 +1,7 @@
 //! What the gate needs to decide a Composio call, read in its transaction (docs/tools.md 18.2):
 //! the tenant's enabled apps, the agent's Composio grants, the allow lists, and which
 //! connections apply. Loaded once per listing, so a large app costs no query per action.
-use super::{App, PREFIX};
+use super::{App, Column, PREFIX};
 use crate::ids::{AgentId, MemberId, ToolId};
 use crate::policy::Parent;
 use crate::store::{GrantState, StoreError, Tx, principals};
@@ -35,6 +35,70 @@ impl Mode {
             _ => None,
         }
     }
+}
+
+/// An app's access preset (ORY-233): the last preset an admin chose. Choosing one ticks the
+/// actions it covers on the allow list then, so an action Composio adds later still asks until
+/// the preset is chosen again (a person sees every tick, tools.md 18.2).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    /// Every action asks unless ticked on the allow list.
+    #[default]
+    Ask,
+    /// Actions Composio tags read-only run unasked; the rest ask.
+    Read,
+    /// Every action runs unasked.
+    ReadWrite,
+}
+
+impl Level {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Level::Ask => "ask",
+            Level::Read => "read",
+            Level::ReadWrite => "read_write",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Level> {
+        match s {
+            "ask" => Some(Level::Ask),
+            "read" => Some(Level::Read),
+            "read_write" => Some(Level::ReadWrite),
+            _ => None,
+        }
+    }
+
+    /// Whether choosing the preset ticks an action in this column; a destructive one never.
+    pub fn ticks(self, column: Column) -> bool {
+        matches!(
+            (self, column),
+            (Level::Read, Column::Read) | (Level::ReadWrite, Column::Read | Column::Write)
+        )
+    }
+}
+
+/// The app's access preset; `Ask` for an app that is not enabled.
+pub async fn app_level(tx: &mut Tx, app: &App) -> Result<Level, StoreError> {
+    let l: Option<String> = sqlx::query_scalar(
+        "select access from tool_apps where tenant_id = current_setting('mandate.tenant', true) and app = $1",
+    )
+    .bind(app.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+    // An unknown stored value is the strictest preset.
+    Ok(l.as_deref().and_then(Level::parse).unwrap_or_default())
 }
 
 /// The app's mode if it is enabled in this tenant.
@@ -124,6 +188,7 @@ impl Access {
                 Some((r.get("app"), Mode::parse(&mode)?))
             })
             .collect();
+
         if apps.is_empty() {
             return Ok(Access::default());
         }
@@ -303,5 +368,24 @@ mod tests {
         a.grants.insert("composio.gmailx".into(), true);
         a.grants.insert("composio.github".into(), true);
         assert_eq!(a.grant(&app(), &send()), gs(false, false));
+    }
+
+    #[test]
+    fn levels_round_trip_and_an_unknown_one_is_refused() {
+        for l in [Level::Ask, Level::Read, Level::ReadWrite] {
+            assert_eq!(Level::parse(l.as_str()), Some(l));
+            assert_eq!(serde_json::to_value(l).unwrap(), l.as_str());
+        }
+        assert_eq!(Level::parse("write"), None);
+        assert_eq!(Level::default(), Level::Ask);
+    }
+
+    #[test]
+    fn a_preset_ticks_its_columns_and_never_a_destructive_action() {
+        use Column::*;
+        let ticked = |l: Level| [Read, Write, Destructive].map(|c| l.ticks(c));
+        assert_eq!(ticked(Level::Ask), [false, false, false]);
+        assert_eq!(ticked(Level::Read), [true, false, false]);
+        assert_eq!(ticked(Level::ReadWrite), [true, true, false]);
     }
 }
