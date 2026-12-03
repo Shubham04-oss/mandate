@@ -5,9 +5,9 @@ const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /** What a run mode lets a scheduled run do, in a few words. */
 export const runModeLabel: Record<RunMode, string> = {
-	read_only: "Only reads",
-	writes_ask: "Asks before changes",
-	read_write: "Makes changes",
+	read_only: "Read only",
+	writes_ask: "Read, ask before changes",
+	read_write: "Read and write",
 };
 
 const hhmm = (h: string, m: string) =>

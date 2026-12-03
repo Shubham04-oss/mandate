@@ -5,7 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolApp, ToolAppDetail } from "#/lib/api/index.ts";
 import { curatedApps } from "#/lib/apps.ts";
 
-const tools = vi.hoisted(() => ({ apps: vi.fn(), app: vi.fn() }));
+const tools = vi.hoisted(() => ({
+	apps: vi.fn(),
+	app: vi.fn(),
+	setAccess: vi.fn(),
+	setAllowed: vi.fn(),
+}));
 
 vi.mock("#/lib/api/index.ts", async (real) => {
 	const mod = await real<typeof import("#/lib/api/index.ts")>();
@@ -42,6 +47,8 @@ let root: Root;
 beforeEach(() => {
 	tools.apps.mockReset();
 	tools.app.mockReset();
+	tools.setAccess.mockReset();
+	tools.setAllowed.mockReset();
 	tools.apps.mockImplementation(async (search?: string) => ({
 		enabled: [],
 		items: search
@@ -61,6 +68,7 @@ beforeEach(() => {
 				connectable: true,
 			},
 			mode: null,
+			access: null,
 			actions: [],
 			allowed: [],
 			connection: null,
@@ -79,14 +87,12 @@ const wait = (ms: number) =>
 		await new Promise((r) => setTimeout(r, ms));
 	});
 
-async function render() {
+async function render(admin = false) {
 	host = document.createElement("div");
 	document.body.append(host);
 	root = createRoot(host);
 	await act(async () => {
-		root.render(
-			createElement(AppsSection, { admin: false, whoCanUse: () => null }),
-		);
+		root.render(createElement(AppsSection, { admin, whoCanUse: () => null }));
 	});
 	await wait(50);
 }
@@ -154,5 +160,93 @@ describe("the apps catalogue", () => {
 		// Choosing it again closes it.
 		await act(async () => tile?.click());
 		expect(item?.nextElementSibling?.querySelector("h4")).toBeNull();
+	});
+});
+
+describe("an app's access presets", () => {
+	const on = (access: ToolAppDetail["access"]) =>
+		tools.app.mockImplementation(
+			async (slug: string): Promise<ToolAppDetail> => ({
+				app: {
+					slug,
+					name: "Gmail",
+					logo: null,
+					description: null,
+					actions: 2,
+					connectable: true,
+				},
+				mode: "member",
+				access,
+				actions: [
+					{
+						id: "composio.gmail.fetch_emails",
+						name: "Fetch emails",
+						description: "",
+						column: "read",
+					},
+					{
+						id: "composio.gmail.send_email",
+						name: "Send email",
+						description: "",
+						column: "write",
+					},
+				],
+				allowed: [],
+				connection: null,
+				org_connection: null,
+			}),
+		);
+	const open = async (admin: boolean) => {
+		await render(admin);
+		await act(async () => tileNamed("Gmail")?.click());
+		await wait(50);
+	};
+	const preset = (title: string) =>
+		[...host.querySelectorAll("label")].find((l) =>
+			l.textContent?.startsWith(title),
+		);
+
+	it("shows admins three presets, the current one chosen, and saves a pick", async () => {
+		on("read");
+		tools.setAccess.mockResolvedValue({ access: "read_write", allowed: [] });
+		await open(true);
+		const group = host.querySelector(
+			"[aria-label='What agents can do on their own']",
+		);
+		expect(group?.querySelectorAll("label")).toHaveLength(3);
+		expect(preset("Read")?.querySelector("[data-checked]")).not.toBeNull();
+		// The single actions stay folded until asked for.
+		expect(host.textContent).not.toContain("Runs without asking");
+		await act(async () =>
+			preset("Read and write")
+				?.querySelector<HTMLElement>("[role=radio]")
+				?.click(),
+		);
+		await wait(50);
+		expect(tools.setAccess).toHaveBeenCalledWith("gmail", "read_write");
+	});
+
+	it("asks before a preset replaces hand-picked ticks", async () => {
+		on("custom");
+		await open(true);
+		expect(host.textContent).toContain("Custom");
+		// Custom opens with the single actions showing.
+		expect(host.textContent).toContain("Runs without asking");
+		await act(async () =>
+			preset("Read")?.querySelector<HTMLElement>("[role=radio]")?.click(),
+		);
+		await wait(50);
+		expect(tools.setAccess).not.toHaveBeenCalled();
+		expect(document.body.textContent).toContain("Replace your custom choices?");
+	});
+
+	it("tells a member the level in words, with no controls", async () => {
+		on("read");
+		await open(false);
+		expect(
+			host.querySelector("[aria-label='What agents can do on their own']"),
+		).toBeNull();
+		expect(host.textContent).toContain("Reading runs on its own.");
+		expect(host.textContent).not.toContain("Customize single actions");
 	});
 });

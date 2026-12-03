@@ -627,6 +627,8 @@ function AllowDialog({
 		prefill ? { ...prefill, name: principalName(prefill, names) } : null,
 	);
 	const [what, setWhat] = useState(prefillTool ?? subject.id);
+	// The whole app by default; one action only for who asks for it (ORY-233).
+	const [single, setSingle] = useState(what !== subject.id);
 	const [whatQuery, setWhatQuery] = useState("");
 	const whatShown = (subject.options ?? []).filter(
 		(o, i) =>
@@ -715,7 +717,20 @@ function AllowDialog({
 							error={whoError}
 						/>
 
-						{subject.options ? (
+						{subject.options && !single ? (
+							<p className="m-0 text-meta text-muted-foreground">
+								All of {subject.title}.{" "}
+								<button
+									type="button"
+									onClick={() => setSingle(true)}
+									className="cursor-pointer border-0 bg-transparent p-0 font-label text-meta text-soft-foreground"
+								>
+									Only one action instead
+								</button>
+							</p>
+						) : null}
+
+						{subject.options && single ? (
 							<FormField id="grant-what" label="What">
 								{(control) => (
 									<>
