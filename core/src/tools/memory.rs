@@ -481,7 +481,8 @@ impl Memory {
         let n = sqlx::query(
             "update memory_records set retired_at = null, retired_reason = null \
              where tenant_id = current_setting('mandate.tenant', true) and id = $1 \
-             and removed_at is null and retired_at is not null",
+             and removed_at is null and retired_at is not null \
+             and retired_at > now() - interval '30 days'",
         )
         .bind(id)
         .execute(&mut **tx)
@@ -508,11 +509,16 @@ impl Memory {
         let mut tx = self.store.begin(tenant).await?;
         let agent = match Self::owner_of(&mut tx, id).await? {
             Some((Owner::Member(m), by)) if m == *member && by == member.as_str() => {
+                // A record from before agents were stored is audited to the member's own agent.
                 sqlx::query_scalar::<_, Option<String>>(
-                    "select agent from memory_records \
-                     where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+                    "select coalesce(r.agent, (select a.id from agents a \
+                       where a.tenant_id = r.tenant_id and a.kind = 'personal' \
+                       and a.owner_member = $2 order by a.id limit 1)) \
+                     from memory_records r \
+                     where r.tenant_id = current_setting('mandate.tenant', true) and r.id = $1",
                 )
                 .bind(id)
+                .bind(member.as_str())
                 .fetch_one(&mut *tx)
                 .await?
             }
@@ -1150,10 +1156,11 @@ impl Save {
         hash: &[u8],
         by: &Actor,
     ) -> Result<Option<Uuid>, StoreError> {
+        // Locked, so the 30-day purge can't forget it between this read and the restore.
         let sql = format!(
             "select id, retired_at is not null from memory_records \
              where tenant_id = current_setting('mandate.tenant', true) \
-             and scope = $1 and {} = $2 and content_hash = $3 and removed_at is null",
+             and scope = $1 and {} = $2 and content_hash = $3 and removed_at is null for update",
             owner.column()
         );
         let found: Option<(Uuid, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -1162,10 +1169,19 @@ impl Save {
             .bind(hash)
             .fetch_optional(&mut **tx)
             .await?;
-        if let Some((id, true)) = found {
-            Memory::restore(tx, id, by).await?;
+        match found {
+            // A person saying it again means it holds again; the learner never brings back what
+            // was hidden, so its `add` of a hidden text is a no-op, unaudited because nothing changed.
+            Some((id, true)) if !matches!(by, Actor::System) => {
+                if Memory::restore(tx, id, by).await? {
+                    Ok(Some(id))
+                } else {
+                    Ok(None)
+                }
+            }
+            Some((id, _)) => Ok(Some(id)),
+            None => Ok(None),
         }
-        Ok(found.map(|(id, _)| id))
     }
 
     /// `limit` when the owner is full or the writer saved too much this hour.

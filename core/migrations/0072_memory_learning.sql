@@ -42,3 +42,7 @@ alter table memory_learning force row level security;
 create policy tenant_isolation on memory_learning
   using (tenant_id = current_setting('mandate.tenant', true))
   with check (tenant_id = current_setting('mandate.tenant', true));
+
+-- The 30-day purge of hidden records reads only these, every minute.
+create index memory_records_retired on memory_records (tenant_id, retired_at)
+  where retired_at is not null and removed_at is null;

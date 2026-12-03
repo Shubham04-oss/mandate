@@ -441,7 +441,7 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   text is screened like a save, fail closed, and written to the speaker's own namespace only, never
   a space's or a team's, and never for a team bot or a guest. A pass runs, and a web turn starts
   with recalled memory, only where the Cedar policy runs `memory.save` (or `memory.recall`) for that
-  agent and member. A handoff's opening note (which can quote a team bot) is never learned from.
+  agent and member. A handoff's opening note (which can quote a team bot) is never learned from (ponytail: the agent's later replies that restate it still are). The learner never restores a record it or anyone hid, and a hidden record can be restored only within its 30 days.
   Learned removals hide, never purge: a merged, superseded or retired record leaves recall but stays
   restorable by its member until 30 days pass or the member forgets it. Each operation writes an
   audit row and ids-only events. `memory.learning` turns it off per org or per member.

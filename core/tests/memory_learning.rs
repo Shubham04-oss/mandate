@@ -637,6 +637,17 @@ async fn a_hidden_record_is_restored_or_forgotten_by_its_member_and_purged_after
         .execute(&pool)
         .await
         .unwrap();
+    // The learner adding the same text never brings it back: hidden, nothing published.
+    let mut tx = w.store.begin(&w.t).await.unwrap();
+    let learned = w
+        .memory
+        .write_member(&mut tx, &w.t, &ann(), &bot(), None, "Has a dog", "learned")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(learned, mem::TeamAdd::Duplicate(a));
+    assert!(!w.live().await.iter().any(|r| r.0 == a));
+    assert_eq!(w.of_type("memory.restored.v1").await.len(), 1);
     let mut tx = w.store.begin(&w.t).await.unwrap();
     let again = w
         .memory
@@ -668,6 +679,17 @@ async fn a_hidden_record_is_restored_or_forgotten_by_its_member_and_purged_after
         w.of_type("memory.removed.v1").await,
         vec![json!({ "record": b, "actor": { "kind": "system" } })]
     );
+    // Past its 30 days it can no longer be restored, even before the sweep reaches it.
+    sqlx::query("update memory_records set retired_at = now() - interval '31 days', retired_reason = 'retired' where tenant_id = $1 and id = $2")
+        .bind(w.t.as_str())
+        .bind(c)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        w.memory.restore_on_web(&w.t, c, &ann()).await.unwrap(),
+        Forget::NotFound
+    ));
     // Its member may forget a hidden record at once instead.
     sqlx::query("update memory_records set retired_at = now(), retired_reason = 'retired' where tenant_id = $1 and id = $2")
         .bind(w.t.as_str())
