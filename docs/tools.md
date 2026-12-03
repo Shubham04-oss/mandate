@@ -1513,13 +1513,14 @@ characters of the slug's SHA-256, so every id is unique and stable.
 | Composio tags | Column | Effect | Runs unasked when |
 |---|---|---|---|
 | `destructiveHint` | Write | `Delete` | never |
-| `readOnlyHint` (and not destructive) | Read | `Write`; `Read` once standing | ticked, or a standing grant |
+| `readOnlyHint` (and not destructive) | Read | `Write`; `Read` once ticked as a read | ticked, or a standing grant |
 | anything else | Write | `Write` | ticked, or a standing grant |
 
 No Composio action is `Read` on its tag alone: under Cedar a granted `Read` runs unasked, and a tag
-must not decide that. A Read-column action a person made standing (ticked, or a standing grant) is
-decided as `Read` (ORY-228), so a `read_only` schedule may run it and a `writes_ask` one runs it
-unasked; it already ran unasked in a member's turn. `tool.called.v1` and a drafting run's sources
+must not decide that. A Read-column action an admin ticked while it was tagged read
+(`tool_app_allowed.read`, recorded at tick time) is decided as `Read` while it stays tagged read
+(ORY-228); a standing grant or a re-tag never makes one. So a `read_only` schedule may run it, and
+a `writes_ask` one runs it unasked; it already ran unasked in a member's turn. `tool.called.v1` and a drafting run's sources
 carry the effect the gate decided on.
 
 **Grant rule `GrantRule::Composio { app, read }`**, decided in the gate's transaction:
