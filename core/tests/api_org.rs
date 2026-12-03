@@ -471,21 +471,58 @@ async fn team_activity_shows_its_bots_and_its_shared_chats() {
 
 #[tokio::test]
 #[ignore]
-async fn team_activity_finds_a_chats_rows_by_index() {
+async fn team_activity_finds_its_rows_by_index() {
     app_store().await;
-    // Built concurrently (a no-transaction migration), so check it finished valid.
-    let (def, valid): (String, bool) = sqlx::query_as(
-        "select pg_get_indexdef(i.indexrelid), i.indisvalid from pg_index i \
-         join pg_class c on c.oid = i.indexrelid where c.relname = 'audit_conversation'",
+    let pool = common::admin_pool().await;
+    // A team's chats, and its bots (ORY-222). Built concurrently (a no-transaction migration), so
+    // check each finished valid.
+    for (name, cols) in [
+        ("audit_conversation", "(tenant_id, conversation)"),
+        ("audit_agent", "(tenant_id, agent)"),
+    ] {
+        let (def, valid): (String, bool) = sqlx::query_as(
+            "select pg_get_indexdef(i.indexrelid), i.indisvalid from pg_index i \
+             join pg_class c on c.oid = i.indexrelid where c.relname = $1",
+        )
+        .bind(name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(valid, "{name}");
+        assert_eq!(
+            def.split_once(" USING ").unwrap().1,
+            format!("btree {cols}")
+        );
+    }
+}
+
+/// Runs migration 0061 again, as on RDS: as a role the tenant policy binds, not a superuser, and
+/// one that may change only `audit.conversation`.
+async fn backfill() {
+    use sqlx::Connection;
+    let url = std::env::var("DATABASE_URL").unwrap();
+    let mut c = sqlx::PgConnection::connect(&url).await.unwrap();
+    sqlx::raw_sql(
+        "begin; select pg_advisory_xact_lock(4242); \
+         do $$ begin if not exists (select from pg_roles where rolname = 'mandate_migrate_test') \
+         then create role mandate_migrate_test; end if; end $$; \
+         grant select, update (conversation) on audit to mandate_migrate_test; \
+         grant select on approvals, schedule_runs, tenants to mandate_migrate_test; commit;",
     )
-    .fetch_one(&common::admin_pool().await)
+    .execute(&mut c)
     .await
     .unwrap();
-    assert!(valid);
-    assert_eq!(
-        def.split_once(" USING ").unwrap().1,
-        "btree (tenant_id, conversation)"
-    );
+    sqlx::raw_sql("set role mandate_migrate_test")
+        .execute(&mut c)
+        .await
+        .unwrap();
+    // Alone, as sqlx runs a no-transaction migration, so it may commit between batches.
+    sqlx::raw_sql(include_str!(
+        "../migrations/0061_audit_conversation_backfill.sql"
+    ))
+    .execute(&mut c)
+    .await
+    .unwrap();
 }
 
 /// An ask in `conversation` (or in none), approved by `by`: its approval names the conversation.
@@ -513,9 +550,15 @@ async fn approval_in(s: &Store, t: &TenantId, by: &str, conversation: Option<Uui
 
 #[tokio::test]
 #[ignore]
-async fn team_activity_finds_older_rows_by_their_approval_or_run() {
+async fn team_activity_finds_older_rows_once_filled_from_their_approval_or_run() {
     let s = app_store().await;
     let t = org(&s).await;
+    // The backfill visits the tenants listed here, as every real tenant is.
+    admin_exec(
+        "insert into tenants (id, workos_org_id) values ($1, $1)",
+        &[t.as_str()],
+    )
+    .await;
     let app = app(s.clone());
     let shared = conversation(&t, "bob", "bob-bot").await;
     admin_exec(
@@ -588,6 +631,34 @@ async fn team_activity_finds_older_rows_by_their_approval_or_run() {
     tx.commit().await.unwrap();
     // Bob's call outside any chat stays his.
     audit(&s, &t, "bob-bot", "bob", "run", None).await;
+    // An approval's decision row is no call: it keeps no chat.
+    audit(&s, &t, "bob-bot", "bob", "approve", Some((approval, "bob"))).await;
+
+    // Each row gets the chat its approval or run names, the opaque reference none; a rerun (a
+    // migrate retried after a failure) changes nothing.
+    let filled = || async {
+        let mut tx = s.begin(&t).await.unwrap();
+        let rows: Vec<(String, Option<Uuid>)> =
+            sqlx::query_as("select decision, conversation from audit order by id")
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap();
+        rows
+    };
+    let row = |d: &str, c: Option<Uuid>| (d.to_owned(), c);
+    let want = [
+        row("run", Some(shared)),
+        row("run", Some(elsewhere)),
+        row("run", None),
+        row("run", Some(shared)),
+        row("run", None),
+        row("approve", None),
+    ];
+    assert!(filled().await.iter().all(|(_, c)| c.is_none()));
+    backfill().await;
+    assert_eq!(filled().await, want);
+    backfill().await;
+    assert_eq!(filled().await, want);
     let (shared, elsewhere) = (json!(shared.to_string()), json!(elsewhere.to_string()));
     let rows = |v: &Value| -> Vec<(Value, Value)> {
         v["items"]

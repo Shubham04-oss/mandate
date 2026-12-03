@@ -546,8 +546,9 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   org's team, a missing team or a malformed id gets 404. Membership, role and shares are read in
   the request's transaction, so an unshare or a removal from the team applies at once.
 - **Where a call was made** is the turn's conversation from the core's own assertion, recorded on
-  its audit row by the gate (`audit.conversation`); older rows fall back to their approval's or
-  scheduled run's conversation. A row links its chat only for someone who may read it (`READER`).
+  its audit row by the gate (`audit.conversation`); older rows were filled from their approval's or
+  scheduled run's conversation by migration `0061` (ORY-222). The feed matches a team's chats on
+  that column only. A row links its chat only for someone who may read it (`READER`).
 
 ## Composio app tools (ORY-102)
 
