@@ -56,7 +56,7 @@ impl Screen for InjectionScreen {
     }
 }
 
-/// Blocks "SECRET"; masks the name Priya.
+/// Blocks "SECRET"; masks the name Priya; lengthens "Bob" past any field's limit.
 struct Masks;
 
 #[async_trait]
@@ -64,6 +64,8 @@ impl Guard for Masks {
     async fn check(&self, text: &str) -> Result<Verdict, GuardError> {
         Ok(if text.contains("SECRET") {
             Verdict::Block
+        } else if text.contains("Bob") {
+            Verdict::Mask(text.replace("Bob", &"{NAME}".repeat(30)))
         } else if text.contains("Priya") {
             Verdict::Mask(text.replace("Priya", "{NAME}"))
         } else {
@@ -665,4 +667,109 @@ async fn items_past_seven_days_are_hidden_and_swept() {
     .await;
     assert!(sweep(&w.store, OffsetDateTime::now_utc()).await.unwrap() >= 1);
     assert_eq!(w.items().await, 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_mask_that_lengthens_a_field_is_clipped_to_its_limit() {
+    let w = world().await;
+    let ann = member_who(&w.t, "ann", "ann-op");
+    let args = json!({ "app": "gmail", "ref": "m1", "text": "Bob says hi", "from": "Bob" });
+    assert_eq!(w.add(&ann, args).await.unwrap()["status"], "added");
+    let it = &w.list("ann", "").await["items"][0];
+    assert_eq!(it["from"].as_str().unwrap().chars().count(), 80);
+    assert!(it["text"].as_str().unwrap().starts_with("{NAME}"));
+    assert!(!it.to_string().contains("Bob"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn a_full_inbox_refuses_new_items_until_some_are_settled() {
+    let w = world().await;
+    let ann = member_who(&w.t, "ann", "ann-op");
+    admin_exec(
+        "insert into home_inbox_items (tenant_id, id, member, app, ref, agent, body, received_at, expires_at) \
+         select $1, gen_random_uuid(), 'ann', 'gmail', 'f' || g, 'ann-op', 'x', now(), now() + interval '1 day' \
+         from generate_series(1, 500) g",
+        &[w.t.as_str()],
+    )
+    .await;
+    assert_eq!(refused(w.add(&ann, mail("new", "hi")).await), "inbox_full");
+    // Filing one it already holds again still updates it.
+    let again = json!({ "app": "gmail", "ref": "f1", "text": "newer" });
+    assert_eq!(w.add(&ann, again).await.unwrap()["status"], "updated");
+    // Settled items no longer count.
+    admin_exec(
+        "update home_inbox_items set state = 'done', settled_at = now() where tenant_id = $1 and ref = 'f2'",
+        &[w.t.as_str()],
+    )
+    .await;
+    assert_eq!(
+        w.add(&ann, mail("new", "hi")).await.unwrap()["status"],
+        "added"
+    );
+    // With one place left, parallel filings take it once.
+    admin_exec(
+        "update home_inbox_items set state = 'done', settled_at = now() where tenant_id = $1 and ref = 'f3'",
+        &[w.t.as_str()],
+    )
+    .await;
+    let calls = (0..10).map(|i| {
+        let (tool, ann) = (w.tool.clone(), ann.clone());
+        tokio::spawn(async move { tool.call(&ann, mail(&format!("p{i}"), "hi")).await })
+    });
+    let out: Vec<_> = futures::future::join_all(calls)
+        .await
+        .into_iter()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(out.iter().filter(|r| r.is_ok()).count(), 1, "{out:?}");
+    assert!(
+        out.iter()
+            .filter(|r| r.is_err())
+            .all(|r| matches!(r, Err(ToolError::Refused("inbox_full")))),
+        "{out:?}"
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_item_past_its_days_is_filed_anew_not_updated_unseen() {
+    let w = world().await;
+    let ann = member_who(&w.t, "ann", "ann-op");
+    w.add(&ann, mail("e1", "first")).await.unwrap();
+    admin_exec(
+        "update home_inbox_items set expires_at = now() - interval '1 minute', state = 'done', \
+         settled_at = now() where tenant_id = $1",
+        &[w.t.as_str()],
+    )
+    .await;
+    let out = w.add(&ann, mail("e1", "second")).await.unwrap();
+    assert_eq!(out["status"], "added", "{out}");
+    let v = w.list("ann", "").await;
+    assert_eq!(v["items"][0]["text"], "second");
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_org_connection_files_into_no_ones_inbox() {
+    let w = world().await;
+    admin_exec(
+        "insert into tool_apps (tenant_id, app, mode, enabled_by) values ($1, 'linear', 'org', 'ann')",
+        &[w.t.as_str()],
+    )
+    .await;
+    admin_exec(
+        "insert into tool_connections (tenant_id, id, app, owner_kind, owner_id, account, status, created_by) \
+         values ($1, gen_random_uuid(), 'linear', 'org', null, 'ca_org', 'active', 'ann')",
+        &[w.t.as_str()],
+    )
+    .await;
+    let r = w
+        .add(
+            &member_who(&w.t, "ann", "ann-op"),
+            json!({ "app": "linear", "ref": "ORY-1", "text": "hi" }),
+        )
+        .await;
+    assert_eq!(refused(r), "not_connected");
 }

@@ -184,17 +184,26 @@ impl InboxAdd {
             .await
             .map_err(|_| "screened_out")?;
         let g = &*self.guard;
-        let one = |t: String| async move {
+        // A mask can lengthen a field: its masked copy is clipped to the field's limit and checked
+        // again, so what is stored always fits.
+        let one = |t: String, max: usize, multiline: bool| async move {
             match guard::screen(g, &t).await {
                 Ok(None) => Ok(t),
-                Ok(Some(masked)) => Ok(masked),
+                Ok(Some(masked)) => {
+                    let clipped: String = masked.chars().take(max).collect();
+                    home_inbox::text(&clipped, max, multiline).ok_or("guard_blocked")
+                }
                 Err(_) => Err("guard_blocked"),
             }
         };
-        it.body = one(it.body).await?;
-        for f in [&mut it.sender, &mut it.subject, &mut it.note] {
+        it.body = one(it.body, MAX_BODY, true).await?;
+        for (f, max) in [
+            (&mut it.sender, MAX_SENDER),
+            (&mut it.subject, MAX_SUBJECT),
+            (&mut it.note, MAX_NOTE),
+        ] {
             if let Some(t) = f.take() {
-                *f = Some(one(t).await?);
+                *f = Some(one(t, max, false).await?);
             }
         }
         Ok(it)
@@ -256,6 +265,24 @@ impl Tool for InboxAdd {
         tx.commit().await.map_err(db)?;
         let it = self.screened(it).await.map_err(ToolError::Refused)?;
         let mut tx = self.store.begin(&who.tenant).await.map_err(db)?;
+        // One filing per person at a time, so parallel runs can't pass the cap together.
+        sqlx::query("select pg_advisory_xact_lock(hashtextextended($1, 243))")
+            .bind(format!("{}:{}", who.tenant, member))
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        // An item past its days is gone, swept or not: filing it again starts a new one.
+        sqlx::query(
+            "delete from home_inbox_items where tenant_id = current_setting('mandate.tenant', true) \
+             and member = $1 and app = $2 and ref = $3 and expires_at <= $4",
+        )
+        .bind(member.as_str())
+        .bind(it.app.as_str())
+        .bind(&it.item)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         let existing: Option<(Uuid, String)> = sqlx::query_as(
             "select id, state from home_inbox_items where tenant_id = current_setting('mandate.tenant', true) \
              and member = $1 and app = $2 and ref = $3 for update",
@@ -275,7 +302,7 @@ impl Tool for InboxAdd {
         if existing.is_none() {
             let held: i64 = sqlx::query_scalar(
                 "select count(*) from home_inbox_items where tenant_id = current_setting('mandate.tenant', true) \
-                 and member = $1 and expires_at > $2",
+                 and member = $1 and state = 'open' and expires_at > $2",
             )
             .bind(member.as_str())
             .bind(now)

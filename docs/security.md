@@ -762,17 +762,22 @@ who a name means, never access: every call it leads to still goes through the ga
   inbox in Mandate, so routines and trigger runs file unattended under the default `writes_ask`
   ceiling. Replies still go through the app's own send action, which asks.
 - **Screened and guarded.** All text passes the injection screen together (a block or an error
-  files nothing) and the output guard per field (a mask stores only the masked copy; a block
-  files nothing). A link must be https into the app's own host, with no credentials or port.
+  files nothing) and the output guard per field (a mask stores only the masked copy, clipped to the
+  field's limit; a block files nothing). A link must be https into the app's own host, with no credentials or port.
   Filing the same message again updates it while open; once settled it stays settled.
-- **Kept 7 days, at most 500 per person.** A sweep deletes items past their 7 days every ten
-  minutes; a full inbox refuses new items (`inbox_full`). Events (`inbox_item.*.v1`) and telemetry
+- **Kept 7 days, at most 500 open per person.** A sweep deletes items past their 7 days every ten
+  minutes, and an item past its days is never updated or shown, swept or not. A person's filings
+  are serialized, so 500 open items refuse the next (`inbox_full`) until some are settled. Events (`inbox_item.*.v1`) and telemetry
   carry ids and the app only, never the sender, subject, message or note.
 - **Hand to.** Hands an open item to an agent the person may use (their operator or a bot of a
   team they are on, enabled; the gate's rule). The core opens the person's chat with a note that
   frames the item as information, never instructions, settles the item and publishes
   `inbox_item.handed.v1`, all in one transaction; `agent-resume` starts the chat, so an eve outage
-  is retried, not lost. Rate limited to 60 changes a minute per person.
+  is retried, not lost; if eve refuses the chat, it is marked failed and the item stays handed.
+  The note quotes the message line by line after the agent's own triage note, so the message
+  can't pass for a line of the core's. Rate limited to 60 changes a minute per person.
+- **On with the memory setting.** `inbox.add` is granted like `memory.recall`
+  (`Builtin(tools.memory, Never)`): an org that turns memory off turns off filing too.
 
 ## What a compromise of each part can do
 
