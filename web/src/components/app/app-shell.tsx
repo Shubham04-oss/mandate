@@ -71,6 +71,8 @@ declare module "@tanstack/react-router" {
 	interface StaticDataRouteOption {
 		/** The page name shown in the header. */
 		title?: string;
+		/** The page shows its own large title (Page), so a phone's header bar leaves it out. */
+		headsItself?: boolean;
 	}
 }
 
@@ -89,6 +91,7 @@ function PageTitle({
 	chat: boolean;
 	slot: (node: HTMLElement | null) => void;
 }) {
+	if (title === undefined) return null;
 	if (!chat)
 		return (
 			<h1 className="m-0 truncate font-label text-body text-foreground">
@@ -435,7 +438,14 @@ export function AppShell({ children }: { children: ReactNode }) {
 		select: (matches) =>
 			[...matches].reverse().find((m) => m.staticData.title)?.staticData.title,
 	});
-	const title = chat ? chatPageTitle(chat, agents) : pageTitle;
+	const headsItself = useMatches({
+		select: (matches) => matches.some((m) => m.staticData.headsItself),
+	});
+	const title = chat
+		? chatPageTitle(chat, agents)
+		: headsItself
+			? undefined
+			: pageTitle;
 	// Settings is a pop-up kept in the address (?settings=appearance), so it survives a reload and
 	// Back closes it.
 	const settings = useSearch({ strict: false, select: (s) => s.settings });

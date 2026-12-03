@@ -1,6 +1,7 @@
 import { createFileRoute, getRouteApi } from "@tanstack/react-router";
 import { useId } from "react";
 import { keepOnFailedRefresh } from "#/components/app/keep-on-refresh.ts";
+import { Page } from "#/components/app/page.tsx";
 import { PageError, PageLoading } from "#/components/app/page-states.tsx";
 import { RowItem } from "#/components/app/row-item.tsx";
 import { Button } from "#/components/ui/button.tsx";
@@ -32,7 +33,7 @@ const appRoute = getRouteApi("/_app");
 
 export const Route = createFileRoute("/_app/activity")({
 	head: () => ({ meta: [{ title: `Activity · ${brand.name}` }] }),
-	staticData: { title: "Activity" },
+	staticData: { title: "Activity", headsItself: true },
 	// The session cookie belongs to the API host, so only the browser can load this.
 	ssr: false,
 	// the filters live in the address, so a reload or a shared link keeps them
@@ -53,8 +54,7 @@ const outcomes = [
 	{ value: "denied", label: "Denied or refused" },
 ];
 
-const section =
-	"rim flex w-full max-w-[620px] flex-col gap-0.5 rounded-window bg-raised";
+const section = "flex w-full flex-col gap-0.5";
 
 /** What agents did, one row per ask, by day; the core shows each person only what they may see. */
 function Activity() {
@@ -89,54 +89,57 @@ function Activity() {
 	const filtered = !!(search.agent || search.outcome || search.person);
 
 	return (
-		<div className="flex flex-1 flex-col items-center gap-4 px-3 pt-6 pb-10 sm:px-4 sm:pt-10">
-			<fieldset className="m-0 flex w-full min-w-0 max-w-[620px] flex-wrap items-center gap-2 border-0 p-0">
-				<legend className="sr-only">Filter activity</legend>
-				<Filter
-					label="Agent"
-					value={search.agent ?? "all"}
-					options={[{ value: "all", label: "Every agent" }, ...agents]}
-					onChange={(v) => set({ agent: v === "all" ? undefined : v })}
-				/>
-				<Filter
-					label="Outcome"
-					value={search.outcome ?? "all"}
-					options={outcomes}
-					onChange={(v) =>
-						set({
-							outcome:
-								v === "all" ? undefined : (v as ActivitySearch["outcome"]),
-						})
-					}
-				/>
-				{byPerson ? (
+		<Page
+			title="Activity"
+			line={
+				activity.length
+					? "What your agents did, newest first."
+					: "Nothing yet. What your agents do shows up here."
+			}
+		>
+			{activity.length ? (
+				<fieldset className="m-0 flex w-full min-w-0 flex-wrap items-center gap-2 border-0 p-0">
+					<legend className="sr-only">Filter activity</legend>
 					<Filter
-						label="Person"
-						value={search.person ?? "all"}
-						options={[{ value: "all", label: "Everyone" }, ...people]}
-						onChange={(v) => set({ person: v === "all" ? undefined : v })}
+						label="Agent"
+						value={search.agent ?? "all"}
+						options={[{ value: "all", label: "Every agent" }, ...agents]}
+						onChange={(v) => set({ agent: v === "all" ? undefined : v })}
 					/>
-				) : null}
-				{/* biome-ignore lint/a11y/noLabelWithoutControl: the Switch renders its input inside the label */}
-				<label className="tap-target ml-auto flex cursor-pointer items-center gap-2 text-meta text-muted-foreground">
-					<Switch
-						size="sm"
-						checked={!!search.steps}
-						onCheckedChange={(on) => set({ steps: on ? true : undefined })}
+					<Filter
+						label="Outcome"
+						value={search.outcome ?? "all"}
+						options={outcomes}
+						onChange={(v) =>
+							set({
+								outcome:
+									v === "all" ? undefined : (v as ActivitySearch["outcome"]),
+							})
+						}
 					/>
-					Show every step
-				</label>
-			</fieldset>
-			{activity.length === 0 ? (
-				<section aria-label="What agents did" className={`${section} p-1.5`}>
-					<p className="m-0 px-3 py-4 text-muted-foreground text-ui">
-						Nothing yet. What your agents do shows up here.
-					</p>
-				</section>
-			) : days.length === 0 ? (
+					{byPerson ? (
+						<Filter
+							label="Person"
+							value={search.person ?? "all"}
+							options={[{ value: "all", label: "Everyone" }, ...people]}
+							onChange={(v) => set({ person: v === "all" ? undefined : v })}
+						/>
+					) : null}
+					{/* biome-ignore lint/a11y/noLabelWithoutControl: the Switch renders its input inside the label */}
+					<label className="tap-target ml-auto flex cursor-pointer items-center gap-2 text-meta text-muted-foreground">
+						<Switch
+							size="sm"
+							checked={!!search.steps}
+							onCheckedChange={(on) => set({ steps: on ? true : undefined })}
+						/>
+						Show every step
+					</label>
+				</fieldset>
+			) : null}
+			{activity.length === 0 ? null : days.length === 0 ? (
 				<section
 					aria-label="What agents did"
-					className={`${section} items-start gap-2 px-4 py-4`}
+					className={`${section} items-start gap-3`}
 				>
 					<p className="m-0 text-muted-foreground text-ui">
 						{filtered
@@ -164,14 +167,15 @@ function Activity() {
 					<section
 						key={day.key}
 						aria-labelledby={`${ids}-${i}`}
-						className={`${section} px-1.5 pt-2 pb-1.5`}
+						className={section}
 					>
-						<div className="flex h-9 items-center px-2.5">
-							<h2 id={`${ids}-${i}`} className="eyebrow">
-								{day.label}
-							</h2>
-						</div>
-						<ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+						<h2
+							id={`${ids}-${i}`}
+							className="m-0 mb-2 font-medium text-[14px] text-foreground tracking-[-0.01em]"
+						>
+							{day.label}
+						</h2>
+						<ul className="-mx-3 m-0 flex list-none flex-col gap-0.5 p-0">
 							{day.entries.map((e) => (
 								<li key={e.id}>
 									<RowItem row={feedRow(e, me.person.id, timeFormat)} />
@@ -181,7 +185,7 @@ function Activity() {
 					</section>
 				))
 			)}
-		</div>
+		</Page>
 	);
 }
 

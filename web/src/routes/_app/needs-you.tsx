@@ -27,7 +27,7 @@ export const loadNeedsYou = ({
 
 export const Route = createFileRoute("/_app/needs-you")({
 	head: () => ({ meta: [{ title: `Needs you · ${brand.name}` }] }),
-	staticData: { title: "Needs you" },
+	staticData: { title: "Needs you", headsItself: true },
 	// The session cookie belongs to the API host, so only the browser can load this.
 	ssr: false,
 	validateSearch: readNeedsYouSearch,
