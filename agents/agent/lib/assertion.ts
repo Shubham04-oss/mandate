@@ -1,6 +1,7 @@
 // Verifies the core's signed assertion (`core/src/assertion.rs`): base64url(json).base64url(ed25519 sig).
 import { createHash, createPublicKey, type KeyObject, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
+import type { Tier } from "./model.ts";
 
 /** Each purpose has exactly one kind of acceptor (docs/channels.md §5). */
 export type Purpose = "turn" | "forward" | "answer";
@@ -19,6 +20,8 @@ export interface Assertion {
   /** base64url SHA-256 of the forwarded body; forward tokens only. */
   body?: string;
   purpose: Purpose;
+  /** The model tier the core chose for this session (ORY-235); absent means default. */
+  tier?: Tier;
   expires_at: number;
 }
 
@@ -28,6 +31,7 @@ const ID = /^[a-z0-9_-]{1,64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SHA256_B64URL = /^[A-Za-z0-9_-]{43}$/;
 const PURPOSES: readonly string[] = ["turn", "forward", "answer"];
+const TIERS: readonly string[] = ["default", "fast"] satisfies Tier[];
 
 /** The core's Ed25519 public key: PEM text, or a path to a PEM file. */
 export function loadPublicKey(value: string | undefined): KeyObject {
@@ -89,7 +93,7 @@ function optional(v: unknown, re: RegExp): v is string | undefined {
 }
 
 function parse(r: Record<string, unknown>): Assertion | null {
-  const { tenant, member, agent, run, space, conversation, thread, body, expires_at } = r;
+  const { tenant, member, agent, run, space, conversation, thread, body, tier, expires_at } = r;
   const principal = r.principal ?? "member";
   const purpose = r.purpose ?? "turn";
   if (typeof tenant !== "string" || !ID.test(tenant)) return null;
@@ -115,6 +119,8 @@ function parse(r: Record<string, unknown>): Assertion | null {
     ...(thread !== undefined && { thread }),
     ...(body !== undefined && { body }),
     purpose: purpose as Purpose,
+    // An unknown tier is dropped, not refused: a newer core's tier runs as the default here.
+    ...(typeof tier === "string" && TIERS.includes(tier) && { tier: tier as Tier }),
     expires_at,
   };
 }

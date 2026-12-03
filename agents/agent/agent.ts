@@ -15,10 +15,10 @@ export default defineAgent({
     // Model-call events carry only the session id; this is where its caller's ids are known.
     rememberCaller(session.id, caller ?? {});
     return {
-      // ponytail: every session runs the default tier until the core signs a tier (ORY-235).
+      // The core picks the session's tier (helpers run fast); eve only maps it to a model id.
       model:
         testModel(process.env) ??
-        tierModel(process.env, "default", withMetadata(fetch, ids), (t) =>
+        tierModel(process.env, caller?.tier ?? "default", withMetadata(fetch, ids), (t) =>
           rememberFirstToken(session.id, t),
         ),
       modelContextWindowTokens: Number(process.env.MANDATE_MODEL_CONTEXT_TOKENS ?? 128000),
