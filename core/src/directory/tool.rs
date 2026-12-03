@@ -34,6 +34,12 @@ struct ResolveArgs {
 }
 
 fn resolve_args(args: &Value) -> Result<(Mention, Option<Kind>, Option<String>), ToolError> {
+    // The old `{kind, id}` form, from older history: say what to send instead.
+    if args.get("choose").is_some_and(Value::is_object) {
+        return Err(ToolError::InvalidArgs(
+            "choose is the candidate's id as a string, for example \"ana-rao\"".into(),
+        ));
+    }
     let a: ResolveArgs = parse(args)?;
     let mention = Mention::parse(&a.mention)
         .ok_or_else(|| ToolError::InvalidArgs("mention must be 1 to 64 characters".into()))?;
@@ -84,7 +90,11 @@ fn node_schema() -> Value {
         "type": "object",
         "properties": {
             "kind": { "type": "string", "enum": ["member", "agent", "team"] },
-            "id": { "type": "string", "minLength": 1, "maxLength": 64 }
+            "id": {
+                "type": "string", "minLength": 1, "maxLength": 64,
+                // Some models put the name here; the schema says plainly it is the node's id.
+                "description": "The `id` of a person, agent or team from directory.resolve, copied exactly. Never a name."
+            }
         },
         "required": ["kind", "id"],
         "additionalProperties": false

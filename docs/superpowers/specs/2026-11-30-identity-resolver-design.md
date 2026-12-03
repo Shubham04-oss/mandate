@@ -182,7 +182,7 @@ agent, conversation and space. `kind` (`member`, `agent`, `team`) narrows the ca
 
 ### 5.3 Confirming a pick
 
-`resolve` with `choose: <node>` records that, for this asker, this mention means that node: a
+`resolve` with `choose: <candidate id>` records that, for this asker, this mention means that node: a
 `confirmed` edge (its weight is the 100 of section 4.2), every open pick of that node by this
 asker marked confirmed, and `directory.pick_confirmed.v1` published, in one transaction. The chosen
 node must be one of the mention's current candidates for this asker, so an agent cannot teach the

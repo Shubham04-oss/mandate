@@ -310,6 +310,14 @@ async fn two_anas_in_the_same_team_ask_once_then_learn() {
     let text = r["content"][0]["text"].as_str().unwrap_or_default();
     assert!(text.contains("\"ana-shah\" (Ana Shah)"), "{r}");
 
+    // The old object form is refused with what to send instead.
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "directory.resolve",
+        "arguments": { "mention": "Ana", "choose": { "kind": "member", "id": "ana-li" } } } });
+    let r = rpc(&app, &ivy, body).await;
+    let text = r["error"]["message"].as_str().unwrap_or_default();
+    assert!(text.contains("as a string"), "{r}");
+
     // The name the person was shown works too, when only one candidate has it.
     let r = resolve(&app, &bo, json!({ "mention": "Ana", "choose": "Ana Shah" })).await;
     assert_eq!(

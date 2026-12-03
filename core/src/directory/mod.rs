@@ -834,7 +834,7 @@ pub async fn record(
 
 /// The asker says `mention` means `chosen` (design 5.3): learned for this asker, their open picks
 /// of it confirmed, and `directory.pick_confirmed.v1` published, in the caller's transaction.
-/// `None` when `chosen` is not one of the mention's matches for this asker.
+/// `NotACandidate` when `chosen` is not one of the mention's matches for this asker.
 pub async fn choose(
     tx: &mut Tx,
     asker: &Asker,
@@ -850,8 +850,14 @@ pub async fn choose(
         .into_iter()
         .map(|c| c.node)
         .collect();
-    let Some(node) = pick_named(&ranked, chosen) else {
-        return Ok(Chosen::NotACandidate(ranked));
+    let Some(node) = pick_named(&ranked, mention, chosen) else {
+        // List who `resolve` offers (exact matches first), not every prefix match.
+        let offered = rank(tx, asker, mention, kind, true)
+            .await?
+            .into_iter()
+            .map(|c| c.node)
+            .collect();
+        return Ok(Chosen::NotACandidate(offered));
     };
     let chosen = NodeRef {
         kind: node.kind,
@@ -905,7 +911,9 @@ pub enum Chosen {
 /// The candidate a model's `choose` names: its id, else its whole name when only one has it.
 /// Names are accepted because some models copy the name they showed the person; only the
 /// mention's own candidates can match, so a name never teaches the graph someone new.
-fn pick_named<'a>(candidates: &'a [Node], chosen: &str) -> Option<&'a Node> {
+/// A name no more specific than the mention itself ("Ana" for "Ana") is refused: it is the
+/// question repeated, not an answer.
+fn pick_named<'a>(candidates: &'a [Node], mention: &Mention, chosen: &str) -> Option<&'a Node> {
     let chosen = chosen.trim();
     let by_id: Vec<&Node> = candidates.iter().filter(|n| n.id == chosen).collect();
     if let [one] = by_id[..] {
@@ -914,7 +922,7 @@ fn pick_named<'a>(candidates: &'a [Node], chosen: &str) -> Option<&'a Node> {
     if !by_id.is_empty() {
         return None;
     }
-    let wanted = Mention::parse(chosen)?;
+    let wanted = Mention::parse(chosen).filter(|w| w != mention)?;
     let by_name: Vec<&Node> = candidates
         .iter()
         .filter(|n| Mention::parse(&n.name).as_ref() == Some(&wanted))
@@ -1100,7 +1108,8 @@ mod tests {
         let rao = node(Kind::Member, "ana-rao", "Ana Rao");
         let bot = node(Kind::Agent, "ana-rao", "Ana Rao");
         let twin = node(Kind::Member, "ana-rao-2", "Ana Rao");
-        let pick = |cs: &[Node], c: &str| pick_named(cs, c).map(|n| (n.kind, n.id.clone()));
+        let ana = m("Ana");
+        let pick = |cs: &[Node], c: &str| pick_named(cs, &ana, c).map(|n| (n.kind, n.id.clone()));
         let two = [shah.clone(), rao.clone()];
         assert_eq!(
             pick(&two, "ana-rao"),
@@ -1121,6 +1130,11 @@ mod tests {
         // An id two kinds share, or a name two candidates share, is not a choice.
         assert_eq!(pick(&[rao.clone(), bot], "ana-rao"), None);
         assert_eq!(pick(&[rao, twin], "Ana Rao"), None);
+        // Someone named just "Ana": repeating the mention is not choosing her; her id is.
+        let plain = node(Kind::Member, "ana", "Ana");
+        let both = [plain, shah];
+        assert_eq!(pick(&both, " ANA "), None);
+        assert_eq!(pick(&both, "ana"), Some((Kind::Member, "ana".into())));
     }
 
     #[test]
