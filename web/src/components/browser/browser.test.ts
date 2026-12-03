@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { slackOutcome } from "#/lib/slack.ts";
-import { browserLine, retryDelay } from "./browser-page.tsx";
+import { browserLine } from "./browser-page.tsx";
 import { fitScreen } from "./live-view.tsx";
+import { retryDelay } from "./use-live-view.ts";
 
 describe("the live browser view", () => {
 	it("fits the remote screen inside its box without stretching it, centred", () => {

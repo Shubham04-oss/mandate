@@ -34,3 +34,7 @@ export function modelMissing(): string | undefined {
     ? "MANDATE_AI_GATEWAY_URL or MANDATE_MODEL_DEFAULT not set"
     : undefined;
 }
+
+// What the core puts beside a `resolved` answer (core/src/directory/tool.rs, RESOLVED_NEXT).
+export const resolvedNext =
+  "Act on `pick` now without asking the person which one they mean, and say who you understood. If an action needs the recipient confirmed, it will answer `confirm_recipient`.";

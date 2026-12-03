@@ -5,16 +5,31 @@ import {
 	ApiError,
 	type ErrorCode,
 	type Grant,
+	type InboxItem,
 } from "#/lib/api/index.ts";
 import {
-	askableBots,
+	appLine,
+	appsError,
+	botAvatarState,
 	botChangeError,
 	botStatus,
 	botsError,
-	mandateCounts,
+	filterAgents,
+	findTeammates,
+	firstName,
+	litTab,
 	mandatesFor,
+	needSearch,
+	needWords,
+	otherTeams,
 	readTeamSearch,
+	teamAgents,
 	teamFeed,
+	teamMeta,
+	teammates,
+	teamNeeds,
+	teamScene,
+	teamScenes,
 } from "#/lib/team-space.ts";
 
 const ann = { id: "mem_ann", name: "Ann", email: "ann@example.com" };
@@ -64,9 +79,175 @@ describe("readTeamSearch", () => {
 		expect(readTeamSearch({ tab: "mandates" })).toEqual({ tab: "mandates" });
 		expect(readTeamSearch({ tab: "members" })).toEqual({ tab: "members" });
 		expect(readTeamSearch({ tab: "bots" })).toEqual({ tab: "bots" });
+		expect(readTeamSearch({ tab: "agents" })).toEqual({ tab: "agents" });
+		expect(readTeamSearch({ tab: "apps" })).toEqual({ tab: "apps" });
+		expect(readTeamSearch({ tab: "activity" })).toEqual({ tab: "activity" });
 		expect(readTeamSearch({ tab: "overview" })).toEqual({});
 		expect(readTeamSearch({ tab: "knowledge" })).toEqual({});
 		expect(readTeamSearch({})).toEqual({});
+	});
+});
+
+describe("the team page's words and pictures", () => {
+	it("lights Team bots while Mandates is open", () => {
+		expect(litTab("mandates")).toBe("bots");
+		expect(litTab("members")).toBe("members");
+	});
+
+	it("says the team's size in people, agents and bots, leaving out what isn't known", () => {
+		expect(teamMeta(1, 1, 1)).toBe("1 person · 1 agent · 1 bot");
+		expect(teamMeta(6, 8, 4)).toBe("6 people · 8 agents · 4 bots");
+		expect(teamMeta(6, 8, null)).toBe("6 people · 8 agents");
+		expect(teamMeta(0, null, null)).toBe("0 people");
+	});
+
+	it("asks for someone by their first name", () => {
+		expect(firstName("  Kabir Shah ")).toBe("Kabir");
+		expect(firstName("Ann")).toBe("Ann");
+	});
+
+	it("paints each team with one scene, the same every time", () => {
+		expect(teamScene("team_eng")).toBe(teamScene("team_eng"));
+		expect(teamScenes).toContain(teamScene("team_ops"));
+		const seen = new Set(
+			["a", "b", "c", "d", "e", "f", "g", "h"].map((id) => teamScene(id)),
+		);
+		expect(seen.size).toBeGreaterThan(1);
+	});
+
+	it("draws a bot asleep while it's off", () => {
+		expect(botAvatarState({ enabled: true })).toBe("idle");
+		expect(botAvatarState({ enabled: false, paused: true })).toBe("sleeping");
+		expect(botAvatarState({ enabled: false, paused: false })).toBe("sleeping");
+	});
+});
+
+describe("teammates and their agents", () => {
+	const team = {
+		id: "team_eng",
+		name: "Engineering",
+		source: "manual" as const,
+		approvals: "any_member" as const,
+		is_admin: false,
+		can_manage: false,
+		members: [
+			{ ...ann, role: "admin" as const, approver: true },
+			{ ...bob, name: "Bob Stone", role: "member" as const, approver: false },
+		],
+	};
+	const annsAgent = agent("agt_ann", {
+		name: "Atlas",
+		kind: "personal",
+		owner: ann,
+		avatar: "rocket",
+	});
+
+	it("shows the viewer's own agent as it is, and anyone else's by owner, idle", () => {
+		const [me, other] = teammates(team, ann.id, [opsBot, annsAgent]);
+		expect(me.you).toBe(true);
+		expect(me.agent).toEqual({
+			id: "agt_ann",
+			name: "Atlas",
+			character: "rocket",
+			state: "idle",
+		});
+		expect(other.you).toBe(false);
+		expect(other.agent.id).toBeNull();
+		expect(other.agent.name).toBe("Bob's agent");
+		expect(other.agent.state).toBe("idle");
+		// the default character is chosen by the member, so it doesn't move
+		expect(other.agent.character).toBe(
+			teammates(team, ann.id, []).at(1)?.agent.character,
+		);
+	});
+
+	it("never takes a teammate's agent or a bot for the viewer's own", () => {
+		const [me] = teammates(team, ann.id, [opsBot, zedsAgent]);
+		expect(me.agent.id).toBeNull();
+		expect(me.agent.name).toBe("Your agent");
+	});
+
+	it("finds a teammate by a word of their name, email or agent", () => {
+		const list = teammates(team, ann.id, [annsAgent]);
+		const names = (q: string) =>
+			findTeammates(list, q).map((t) => t.member.name);
+		expect(names("sto")).toEqual(["Bob Stone"]);
+		expect(names("ATL")).toEqual(["Ann"]);
+		expect(names("example")).toEqual(["Ann", "Bob Stone"]);
+		expect(names(" ")).toEqual(["Ann", "Bob Stone"]);
+		expect(names("tone")).toEqual([]);
+	});
+
+	it("lists teammates' agents by owner, then each of the viewer's own", () => {
+		const scout = agent("agt_scout", {
+			name: "Scout",
+			kind: "personal",
+			owner: ann,
+			enabled: false,
+		});
+		const cards = teamAgents(teammates(team, ann.id, [annsAgent]), ann.id, [
+			opsBot,
+			zedsAgent,
+			annsAgent,
+			scout,
+		]);
+		expect(cards.map((c) => [c.name, c.owner, c.state, c.yours])).toEqual([
+			["Bob's agent", "Bob Stone", "idle", false],
+			["Atlas", "Yours", "idle", true],
+			["Scout", "Yours", "sleeping", true],
+		]);
+	});
+
+	it("shows the viewer's agent by name alone when the core lists none, and none outside the team", () => {
+		const mine = teamAgents(teammates(team, ann.id, []), ann.id, []);
+		expect(mine.at(-1)).toMatchObject({ name: "Your agent", yours: true });
+		const outsider = teamAgents(teammates(team, zed.id, []), zed.id, [
+			zedsAgent,
+		]);
+		expect(outsider.every((c) => !c.yours)).toBe(true);
+	});
+
+	it("filters agents by whose they are", () => {
+		const list = [
+			{ id: "a", yours: false },
+			{ id: "b", yours: true },
+		];
+		expect(filterAgents(list, "all")).toHaveLength(2);
+		expect(filterAgents(list, "theirs").map((a) => a.id)).toEqual(["a"]);
+		expect(filterAgents(list, "yours").map((a) => a.id)).toEqual(["b"]);
+	});
+});
+
+describe("the org's apps on a team page", () => {
+	const app = (
+		state: { mode: "org" | "member"; connected: boolean } | null,
+	) => ({
+		slug: "github",
+		name: "GitHub",
+		logo: null,
+		description: null,
+		actions: 3,
+		connectable: true,
+		state,
+	});
+
+	it("says how each app reaches the team", () => {
+		expect(appLine(app({ mode: "org", connected: true }))).toBe(
+			"Shared account · Connected",
+		);
+		expect(appLine(app({ mode: "member", connected: false }))).toBe(
+			"Each member connects their own",
+		);
+		expect(appLine(app(null))).toBe("Off");
+	});
+
+	it("explains apps that aren't set up or are refused", () => {
+		expect(appsError(new ApiError("unavailable", "Down.", 503))).toBe(
+			"Apps aren't set up here yet.",
+		);
+		expect(appsError(new ApiError("forbidden", "Forbidden.", 403))).toBe(
+			"Only admins can see this org's apps.",
+		);
 	});
 });
 
@@ -82,13 +263,49 @@ describe("a team bot's status", () => {
 	});
 });
 
-describe("the bots the team composer offers", () => {
-	it("leaves out paused and turned-off bots, keeping the team's order", () => {
-		const paused = agent("agt_night", { enabled: false, paused: true });
-		const off = agent("agt_old", { enabled: false, paused: false });
-		const docs = agent("agt_docs");
-		expect(askableBots([paused, opsBot, off, docs])).toEqual([opsBot, docs]);
-		expect(askableBots([paused])).toEqual([]);
+describe("what in a team waits on the viewer", () => {
+	const item = (over: Partial<InboxItem>): InboxItem => ({
+		id: "question:req_1",
+		type: "question",
+		tab: "needs_you",
+		created_at: "2026-12-01T10:00:00Z",
+		expires_at: null,
+		agent: { id: "agt_tally", name: "Tally" },
+		owner: { id: "mem_kabir", name: "Kabir" },
+		team: { id: "team_eng", name: "Engineering" },
+		summary: "Tally wants the Q3 actuals",
+		tool: null,
+		grant: null,
+		link: null,
+		resolution: null,
+		...over,
+	});
+
+	it("keeps only this team's items that wait on the viewer", () => {
+		const here = item({});
+		const fyi = item({ id: "question:req_2", tab: "fyi" });
+		const other = item({
+			id: "question:req_3",
+			team: { id: "team_ops", name: "Ops" },
+		});
+		const none = item({ id: "question:req_4", team: null });
+		expect(teamNeeds([here, fyi, other, none], "team_eng")).toEqual([here]);
+	});
+
+	it("says what it wants, whose agent asks and for whom", () => {
+		expect(needWords(item({}))).toEqual({
+			title: "Tally wants the Q3 actuals",
+			line: "Tally · For Kabir",
+		});
+		expect(needWords(item({ agent: null, owner: null })).line).toBe("");
+	});
+
+	it("opens an approval itself in Needs you, and anything else under its type", () => {
+		expect(
+			needSearch(item({ id: "approval:apr_1", type: "approval" })),
+		).toEqual({ type: "approvals", open: "apr_1" });
+		expect(needSearch(item({}))).toEqual({ type: "questions" });
+		expect(needSearch(item({ type: "run_blocked" }))).toEqual({});
 	});
 });
 
@@ -206,13 +423,67 @@ describe("mandatesFor", () => {
 		expect(m.alone).toEqual([]);
 		expect(m.never).toEqual([]);
 	});
+});
 
-	it("counts each line across the team and its bots", () => {
-		expect(
-			mandateCounts(grants, [
-				{ kind: "team", id: "team_eng" },
-				{ kind: "agent", id: "agt_ops" },
-			]),
-		).toEqual({ alone: 1, asks: 3, never: 2 });
+describe("a teammate's agent the directory found", () => {
+	it("shows its real name, and falls back to theirs when none was found", () => {
+		const team = {
+			id: "t",
+			name: "T",
+			source: "manual",
+			approvals: "any_member",
+			is_admin: false,
+			can_manage: false,
+			members: [
+				{
+					id: "me",
+					name: "Ada Brennan",
+					email: null,
+					role: "member",
+					approver: false,
+				},
+				{
+					id: "kabir",
+					name: "Kabir Rao",
+					email: null,
+					role: "member",
+					approver: false,
+				},
+				{
+					id: "ash",
+					name: "Ash Kapoor",
+					email: null,
+					role: "member",
+					approver: false,
+				},
+			],
+		} as const;
+		const list = teammates(team as never, "me", [], {
+			kabir: { id: "agt_tally", name: "Tally" },
+		});
+		expect(list.map((t) => [t.member.id, t.agent.name, t.agent.id])).toEqual([
+			["me", "Your agent", null],
+			["kabir", "Tally", "agt_tally"],
+			["ash", "Ash's agent", null],
+		]);
+	});
+});
+
+describe("the Overview's other teams", () => {
+	const teams = ["eng", "a", "b", "c", "d"].map((id) => ({ id }));
+
+	it("leaves out the open team and keeps the join tile while there's room", () => {
+		expect(otherTeams(teams.slice(0, 3), "eng")).toEqual({
+			tiles: [{ id: "a" }, { id: "b" }],
+			more: false,
+			joinTile: true,
+		});
+	});
+
+	it("shows at most three, then the join tile becomes a heading button", () => {
+		const got = otherTeams(teams, "eng");
+		expect(got.tiles.map((t) => t.id)).toEqual(["a", "b", "c"]);
+		expect(got.joinTile).toBe(false);
+		expect(got.more).toBe(true);
 	});
 });

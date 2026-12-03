@@ -269,7 +269,7 @@ export function AppsSection({
 				</output>
 			) : null}
 			{error && !page ? (
-				<div className="rim flex flex-wrap items-center gap-3 rounded-window bg-raised px-5 py-4">
+				<div className="rim flex flex-wrap items-center gap-3 rounded-card px-5 py-4">
 					<StatusMark mark="error" size={18} />
 					<p role="alert" className="m-0 flex-1 text-soft-foreground text-ui">
 						{errorText(error)}
@@ -300,7 +300,7 @@ export function AppsSection({
 									type="button"
 									aria-pressed={on}
 									onClick={() => setChosen(on ? null : app.slug)}
-									className={`flex min-h-[104px] w-full cursor-pointer flex-col justify-between gap-3 rounded-section border-0 bg-raised p-3.5 text-left transition-[box-shadow] duration-140 ease-finish ${on ? "shadow-[inset_0_0_0_1.5px_var(--text)]" : "shadow-ring hover:shadow-ring-strong"}`}
+									className={`flex min-h-[104px] w-full cursor-pointer flex-col justify-between gap-3 rounded-section border-0 bg-raised p-3.5 text-left transition-[box-shadow] duration-140 ease-finish ${on ? "shadow-ring-on" : "shadow-ring hover:shadow-ring-strong"}`}
 								>
 									<span className="flex items-center gap-3">
 										<AppLogo slug={app.slug} name={app.name} />
@@ -420,11 +420,7 @@ function AppPanel({
 
 	if (!detail) {
 		return (
-			<section
-				ref={box}
-				className="rim rounded-window bg-raised p-4"
-				aria-busy={!error}
-			>
+			<section ref={box} className="rim rounded-card p-5" aria-busy={!error}>
 				{error ? (
 					<p role="alert" className="m-0 text-soft-foreground text-ui">
 						{error}
@@ -440,7 +436,7 @@ function AppPanel({
 	const headingId = `app-${slug}-h`;
 	const connection = mode === "org" ? detail.org_connection : detail.connection;
 	const mayConnect = mode === "member" || (mode === "org" && admin);
-	const divider = "border-border border-t px-4 py-4";
+	const divider = "border-border border-t-[0.5px] px-5 py-4";
 	// What the core holds, so the summary lines match the ticks below them.
 	const unasked = unaskedSummary(detail.actions, detail.allowed);
 
@@ -448,7 +444,7 @@ function AppPanel({
 		<section
 			ref={box}
 			aria-labelledby={headingId}
-			className="rim overflow-hidden rounded-window bg-raised"
+			className="rim overflow-hidden rounded-card"
 		>
 			<div className="flex flex-wrap items-center gap-3 p-4">
 				<AppLogo slug={app.slug} name={app.name} />
@@ -473,7 +469,7 @@ function AppPanel({
 				</span>
 			</div>
 
-			<InlineError className="border-border border-t px-4 py-3">
+			<InlineError className="border-border border-t-[0.5px] px-5 py-3">
 				{error}
 			</InlineError>
 
@@ -530,7 +526,7 @@ function AppPanel({
 								// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
 								<label
 									key={value}
-									className="flex cursor-pointer items-start gap-2.5 rounded-row p-3 shadow-ring transition-[box-shadow] duration-140 ease-finish has-data-checked:shadow-[inset_0_0_0_1.5px_var(--text)]"
+									className="flex cursor-pointer items-start gap-2.5 rounded-row p-3 shadow-ring transition-[box-shadow] duration-140 ease-finish has-data-checked:shadow-ring-on"
 								>
 									<RadioGroupItem
 										value={value}
@@ -628,7 +624,7 @@ function AppPanel({
 			) : null}
 
 			{mode ? (
-				<p className="m-0 border-border border-t px-4 py-3 text-meta text-muted-foreground leading-normal">
+				<p className="m-0 border-border border-t-[0.5px] px-5 py-3 text-meta text-muted-foreground leading-normal">
 					Agents can look up Composio's skills for {app.name}: tested plans with
 					their steps and pitfalls. Each step is still one of the actions above.
 				</p>

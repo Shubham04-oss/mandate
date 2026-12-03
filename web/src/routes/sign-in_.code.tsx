@@ -8,13 +8,13 @@ import {
 	FormNote,
 	Lead,
 	StatusIcon,
+	SubmitButton,
 	TextLink,
 	Title,
 } from "#/components/auth/auth-layout.tsx";
 import { CodeInput } from "#/components/auth/parts.tsx";
 import { field, useSignIn } from "#/components/auth/use-sign-in.ts";
 import { Badge } from "#/components/ui/badge.tsx";
-import { Button } from "#/components/ui/button.tsx";
 import { api } from "#/lib/api/index.ts";
 import { brand } from "#/lib/brand.ts";
 import { readFlow } from "#/lib/sign-in-flow.ts";
@@ -64,9 +64,9 @@ function SignInCode() {
 				<FormNote>{sent ? "We sent a new code." : null}</FormNote>
 				<FormError message={error} />
 				<CodeInput id="code" label="Sign-in code" autoFocus />
-				<Button type="submit" size="lg" disabled={busy}>
+				<SubmitButton disabled={busy}>
 					{busy ? "Checking…" : "Sign in"}
-				</Button>
+				</SubmitButton>
 				<Aside>
 					No email after a minute?{" "}
 					<button

@@ -1,14 +1,8 @@
 "use client";
 
 import { cn } from "cn";
-import {
-	CircleCheckIcon,
-	InfoIcon,
-	Loader2Icon,
-	OctagonXIcon,
-	TriangleAlertIcon,
-} from "lucide-react";
 import { Toaster as Sonner, type ToasterProps } from "sonner";
+import { Icon } from "#/components/icons/icon.tsx";
 
 // Colours come from the theme variables, so the toasts follow `.light` without a theme prop.
 const Toaster = ({ ...props }: ToasterProps) => {
@@ -16,11 +10,11 @@ const Toaster = ({ ...props }: ToasterProps) => {
 		<Sonner
 			className="toaster group"
 			icons={{
-				success: <CircleCheckIcon className="size-3.5" />,
-				info: <InfoIcon className="size-3.5" />,
-				warning: <TriangleAlertIcon className="size-3.5" />,
-				error: <OctagonXIcon className="size-3.5" />,
-				loading: <Loader2Icon className="size-3.5 animate-spin" />,
+				success: <Icon name="check-circle" className="size-3.5" />,
+				info: <Icon name="info" className="size-3.5" />,
+				warning: <Icon name="warning" className="size-3.5" />,
+				error: <Icon name="cross-circle" className="size-3.5" />,
+				loading: <Icon name="spinner" className="size-3.5 animate-spin" />,
 			}}
 			style={
 				{

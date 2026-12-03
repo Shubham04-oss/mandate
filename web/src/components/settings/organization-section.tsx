@@ -4,6 +4,7 @@ import {
 	SettingsCard,
 	SettingsGroup,
 	SettingsHeader,
+	Toggle,
 } from "#/components/settings/parts.tsx";
 import { useSettings } from "#/components/settings/use-settings.ts";
 import {
@@ -13,7 +14,6 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "#/components/ui/select.tsx";
-import { Switch } from "#/components/ui/switch.tsx";
 import type { RunMode } from "#/lib/api/index.ts";
 import { runModeLabel } from "#/lib/schedules.ts";
 
@@ -74,7 +74,7 @@ export function OrganizationSection() {
 	const locked = values === null || !me.is_admin;
 	const on = (name: string) => values?.[name] !== "off";
 	return (
-		<div className="flex flex-col gap-8">
+		<div className="flex flex-col gap-6">
 			<SettingsHeader eyebrow={me.org.name} title="Organization">
 				{me.is_admin
 					? "What every agent in your organization may use. A change applies to everyone at once."
@@ -89,7 +89,7 @@ export function OrganizationSection() {
 							description={t.description}
 							note={t.note}
 							control={
-								<Switch
+								<Toggle
 									aria-label={t.title}
 									checked={on(t.name)}
 									disabled={locked}

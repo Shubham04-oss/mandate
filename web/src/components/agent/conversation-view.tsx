@@ -1,60 +1,45 @@
-import { Link, useRouter } from "@tanstack/react-router";
-import { cn } from "cn";
-import { Fragment, useEffect, useReducer, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
 import { StreamedText } from "#/components/agent/agent-text.tsx";
 import {
 	appsUsed,
-	SourcesLine,
+	codeOf,
 	useShareActivity,
 } from "#/components/agent/chat-activity.tsx";
+import { ChatHeader } from "#/components/agent/chat-header.tsx";
 import { Composer } from "#/components/agent/composer.tsx";
 import {
 	ContinuedFrom,
 	ContinueHere,
 } from "#/components/agent/continue-here.tsx";
-import { DocumentCard } from "#/components/agent/document-card.tsx";
-import { StateMark } from "#/components/agent/marks.tsx";
-import { Thinking, useTurnStart } from "#/components/agent/thinking.tsx";
-import { TitleField } from "#/components/agent/title-field.tsx";
+import { TeammateAsk } from "#/components/agent/teammate-ask.tsx";
 import { useStartConversation } from "#/components/agent/use-start-conversation.ts";
-import {
-	Confirmation,
-	decidedNote,
-} from "#/components/ai-elements/confirmation.tsx";
+import { Confirmation } from "#/components/ai-elements/confirmation.tsx";
 import {
 	Conversation as ChatScroll,
 	ConversationContent,
 	ConversationScrollButton,
 } from "#/components/ai-elements/conversation.tsx";
 import { Message, MessageContent } from "#/components/ai-elements/message.tsx";
-import { isOpenPart, Tool, ToolRun } from "#/components/ai-elements/tool.tsx";
-import { InHeader } from "#/components/app/header-slot.tsx";
-import { RunStateBadge } from "#/components/app/run-state-badge.tsx";
-import { AgentMark } from "#/components/icons/agent-mark.tsx";
-import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
+import { AskCard } from "#/components/rooms/agent-cards.tsx";
 import {
 	Alert,
 	AlertDescription,
 	AlertTitle,
 	alertVariants,
 } from "#/components/ui/alert.tsx";
-import { Button, buttonVariants } from "#/components/ui/button.tsx";
-import {
-	DropdownMenu,
-	DropdownMenuContent,
-	DropdownMenuItem,
-	DropdownMenuSeparator,
-	DropdownMenuTrigger,
-} from "#/components/ui/dropdown-menu.tsx";
+import { Button } from "#/components/ui/button.tsx";
 import { lengthBucket, track } from "#/lib/analytics.ts";
 import {
+	type Agent,
 	ApiError,
 	type Approval,
 	api,
 	type Conversation,
+	type MemberRequest,
 } from "#/lib/api/index.ts";
+import { avatarFor } from "#/lib/avatars.ts";
 import {
 	approvalsById,
 	type ChatMessage,
@@ -66,25 +51,17 @@ import {
 import {
 	applyEvent,
 	approvalState,
-	type BrowserLink,
-	browserLinks,
-	chatChangeError,
 	continueReason,
 	currentAsks,
 	emptyView,
 	replyEnded,
 	seenLive,
 	shownState,
+	toolTitle,
 	turnGoing,
 } from "#/lib/conversation.ts";
 import { type Listening, listen } from "#/lib/conversation-stream.ts";
-import {
-	activityOpen,
-	agentSidebarExpanded,
-	toolsExpanded,
-	writePref,
-} from "#/lib/preferences.ts";
-import { type RunStatus, runState } from "#/lib/run-state.ts";
+import { runState } from "#/lib/run-state.ts";
 import { sourcesOf } from "#/lib/sources.ts";
 
 /**
@@ -94,13 +71,20 @@ import { sourcesOf } from "#/lib/sources.ts";
  */
 export function ConversationView({
 	conversation,
-	conversations,
 	bot = null,
+	agent = null,
+	asks = [],
+	agents = [],
 }: {
 	conversation: Conversation;
-	conversations: Conversation[];
 	/** The team bot this chat speaks to, by name; null for your own agent. */
 	bot?: string | null;
+	/** The agent this chat speaks to, for its name and character in the head. */
+	agent?: Pick<Agent, "id" | "name" | "avatar"> | null;
+	/** Teammates' questions waiting on you that belong in this chat (see asksInChat). */
+	asks?: MemberRequest[];
+	/** The agents you can see, for an asking teammate's agent's character. */
+	agents?: Pick<Agent, "id" | "avatar">[];
 }) {
 	const [view, dispatch] = useReducer(applyEvent, emptyView);
 	const [lost, setLost] = useState(false);
@@ -153,22 +137,29 @@ export function ConversationView({
 		return () => clearTimeout(t);
 	}, [view]);
 	const isLive = (key: string) => seenLive(live.current, key, settled.current);
-	const turnBegan = useTurnStart(conversation, view.lines, settled.current);
 	// the core's log in the AI SDK's shape, which the chat's elements render
 	const messages = toMessages(view);
 	const approvals = approvalsById(view.steps);
 	// what the agent did here, for the right sidebar's view of this chat
+	const replies = messages
+		.filter((m) => m.role === "assistant")
+		.map(replyText)
+		.join("\n");
 	useShareActivity({
-		steps: view.steps.map(({ key, tool, status }) => ({ key, tool, status })),
-		sources: sourcesOf(
-			messages
-				.filter((m) => m.role === "assistant")
-				.map(replyText)
-				.join("\n"),
-		),
+		steps: view.steps.map(({ key, tool, status, session }) => ({
+			key,
+			tool,
+			status,
+			session,
+		})),
+		sources: sourcesOf(replies),
+		code: codeOf(replies),
 		apps: appsUsed(view.steps.map((st) => st.tool)),
 	});
-	const browser = browserLinks(view.steps);
+	const status = runState(state, {
+		steps: view.steps,
+		asks: currentAsks(view),
+	});
 
 	const start = useStartConversation();
 	const firstAsk =
@@ -209,40 +200,35 @@ export function ConversationView({
 	};
 
 	return (
-		<div className="flex min-h-0 flex-1 p-2">
+		<div className="flex min-h-0 flex-1">
 			<section
 				aria-label={conversation.title}
 				className="flex min-h-0 min-w-0 flex-1 flex-col"
 			>
-				{/* the chat's title and switcher sit in the app's header, so the chat is only the chat */}
-				<InHeader>
-					<Switcher
-						current={conversation}
-						conversations={conversations}
-						bot={bot}
-						status={runState(state, {
-							steps: view.steps,
-							asks: currentAsks(view),
-						})}
+				<header className="flex h-[84px] flex-none items-center justify-center px-5">
+					<ChatHeader
+						name={agent?.name ?? bot ?? "Your agent"}
+						character={avatarFor(
+							agent ?? { id: conversation.agent?.id ?? conversation.id },
+						)}
+						status={status}
 					/>
-				</InHeader>
-				{/* only the messages scroll; the switcher and the composer stay put */}
+				</header>
+				{/* only the messages scroll; the head and the composer stay put */}
 				<ChatScroll>
-					<ConversationContent className="mx-auto max-w-[620px] px-3 pt-8 pb-7 sm:box-content sm:px-7 sm:pt-10">
+					<ConversationContent className="mx-auto box-content max-w-[680px] px-4 pt-4 pb-6 sm:px-10">
 						{conversation.continued_from ? (
 							<ContinuedFrom from={conversation.continued_from} />
 						) : null}
 						<ChatMessages
 							messages={messages}
-							going={turnGoing(state)}
 							failed={failed}
 							isLive={isLive}
 							approvals={approvals}
-							browser={browser}
 						/>
-						{state === "working" ? (
-							<Thinking steps={view.steps} since={turnBegan} />
-						) : null}
+						{asks.map((r) => (
+							<TeammateAsk key={r.id} request={r} agents={agents} />
+						))}
 						{state === "expired" ? (
 							<p className="m-0 text-muted-foreground text-ui">
 								No one gave the OK in time. Stop this, then ask again.
@@ -261,8 +247,8 @@ export function ConversationView({
 					</ConversationContent>
 					<ConversationScrollButton />
 				</ChatScroll>
-				<div className="relative -mt-6 flex-none bg-linear-to-t from-60% from-canvas to-transparent px-3 pt-6 pb-3.5 sm:px-7">
-					<div className="mx-auto max-w-[620px]">
+				<div className="relative flex-none px-4 pt-2 pb-6 sm:px-10">
+					<div className="mx-auto max-w-[680px]">
 						{failed ? (
 							<div className="rim-lift flex flex-wrap items-center gap-3 rounded-window bg-raised py-3 pr-3 pl-[18px]">
 								<span className="flex-1 text-soft-foreground text-ui">
@@ -281,8 +267,8 @@ export function ConversationView({
 							/>
 						) : (
 							<Composer
-								label="Reply to your agent"
-								placeholder="Reply to your agent"
+								label={`Reply to ${agent?.name ?? bot ?? "your agent"}`}
+								placeholder={`Reply to ${agent?.name ?? bot ?? "your agent"}`}
 								onSend={send}
 								working={
 									state === "working" ||
@@ -302,49 +288,23 @@ export function ConversationView({
 /** The chat's messages, each with its parts. */
 export function ChatMessages({
 	messages,
-	going,
 	failed,
 	isLive,
 	approvals,
-	browser,
+	decideHere = true,
 }: {
 	messages: ChatMessage[];
-	/** The current turn is still going. */
-	going: boolean;
 	failed: boolean;
 	isLive: (key: string) => boolean;
 	approvals: Map<string, Approval>;
-	/** Each browser step's link to its session's page, by the step's key. */
-	browser: Map<string, BrowserLink>;
+	/** False beside a room or DM: an ask for your OK opens on Needs you instead. */
+	decideHere?: boolean;
 }) {
-	return messages.map((m, n) => (
+	return messages.map((m) => (
 		<Message key={m.id} from={m.role === "user" ? "user" : "assistant"}>
 			{groupParts(m.parts).map((g) => {
-				// only the last message is the current turn; an earlier turn's open step really died
-				const now = going && n === messages.length - 1;
-				if ("type" in g) {
-					// a step under way is said by the thinking line; one left open when the turn ended shows
-					const shown = now ? g.parts.filter((p) => !isOpenPart(p)) : g.parts;
-					return (
-						// keyed where the run starts, so a new call swaps into the same line
-						<Fragment key={`${m.id}:${g.at}`}>
-							<ToolRun
-								parts={shown}
-								unfinished={!now}
-								linkFor={(p) => browser.get(p.toolCallId)}
-								noteFor={(p) =>
-									p.approval && approvals.has(p.approval.id)
-										? decidedNote(p)
-										: undefined
-								}
-							/>
-							{/* the pages the run's calls read, as cards under its line */}
-							{g.documents.map((d) => (
-								<DocumentCard key={d.id} document={d} />
-							))}
-						</Fragment>
-					);
-				}
+				// as the artboard: steps, pages and documents live in the panel, not between the words
+				if ("type" in g) return null;
 				return (
 					<MessagePart
 						key={`${m.id}:${g.at}`}
@@ -352,25 +312,13 @@ export function ChatMessages({
 						from={m.role}
 						failed={failed}
 						live={isLive(`${m.id}:${g.at}`)}
-						going={now}
 						approvals={approvals}
-						browser={browser}
+						decideHere={decideHere}
 					/>
 				);
 			})}
-			{/* a finished reply's pages in one short line; the right sidebar lists them */}
-			{m.role === "assistant" && !(going && n === messages.length - 1) ? (
-				<SourcesLine sources={sourcesOf(replyText(m))} onOpen={showActivity} />
-			) : null}
 		</Message>
 	));
-}
-
-/** Opens the right sidebar, where this chat's sources, steps and apps are listed. */
-function showActivity() {
-	writePref(toolsExpanded, true);
-	writePref(agentSidebarExpanded, false);
-	writePref(activityOpen, true);
 }
 
 /** One part of a message: words, something your agent did, an ask for your OK, or a failure. */
@@ -379,19 +327,16 @@ function MessagePart({
 	from,
 	failed,
 	live,
-	going,
 	approvals,
-	browser,
+	decideHere,
 }: {
 	part: ChatPart;
 	from: "user" | "assistant" | "system";
 	failed: boolean;
 	/** A reply that just arrived, rather than one replayed from before. */
 	live: boolean;
-	/** The turn is still going, so its open step is said by the thinking line instead. */
-	going: boolean;
 	approvals: Map<string, Approval>;
-	browser: Map<string, BrowserLink>;
+	decideHere: boolean;
 }) {
 	if (part.type === "text")
 		return from === "user" ? (
@@ -420,150 +365,21 @@ function MessagePart({
 				</AlertDescription>
 			</div>
 		);
-	if (part.type === "data-document")
-		return <DocumentCard document={part.data} />;
 	if (part.type !== "dynamic-tool") return null;
+	// an ask for your OK stays in the chat; every other step lives in the panel, as the artboard
 	const approval = part.approval ? approvals.get(part.approval.id) : undefined;
 	if (approval && part.state === "approval-requested")
-		return <Confirmation part={part} approval={approval} />;
-	// a step under way is said by the thinking line; one left open when the turn ended still shows
-	if (going && isOpenPart(part)) return null;
-	return (
-		<Tool
-			part={part}
-			unfinished={!going}
-			note={approval ? decidedNote(part) : undefined}
-			link={browser.get(part.toolCallId)}
-		/>
-	);
-}
-
-/**
- * The conversation's title opens the others, and Rename, which edits the title in place; the
- * pencil starts a new one.
- */
-export function Switcher({
-	current,
-	conversations,
-	bot = null,
-	status,
-}: {
-	current: Conversation;
-	conversations: Conversation[];
-	/** The team bot this chat speaks to, named before the title; null for your own agent. */
-	bot?: string | null;
-	/** How this chat's run stands, in the words Home and Activity use. */
-	status?: RunStatus;
-}) {
-	const router = useRouter();
-	const [renaming, setRenaming] = useState(false);
-	// the new title while it saves, so the old one doesn't come back until the page reloads
-	const [saving, setSaving] = useState<string | null>(null);
-	const field = useRef<HTMLInputElement>(null);
-	const rename = async (title: string | null) => {
-		setRenaming(false);
-		if (!title) return;
-		setSaving(title);
-		try {
-			await api.conversations.update(current.id, { title });
-			await router.invalidate();
-		} catch (e) {
-			// only the owner may rename it; anyone else keeps the title it had
-			toast(chatChangeError(e));
-		} finally {
-			setSaving(null);
-		}
-	};
-	return (
-		<div className="flex h-9 min-w-0 items-center gap-1">
-			{renaming ? (
-				<TitleField
-					inputRef={field}
-					title={current.title}
-					label="Chat title"
-					onDone={(t) => void rename(t)}
-					className="w-[420px] min-w-0 shrink font-label text-body"
-				/>
-			) : (
-				<DropdownMenu>
-					<DropdownMenuTrigger
-						render={
-							// shrinks, so a long title truncates instead of pushing the pencil off a phone
-							<Button
-								variant="ghost"
-								className="h-8 min-w-0 max-w-[min(420px,100%)] shrink gap-1.5 rounded-item px-2.5 font-label text-body text-foreground hover:bg-hover"
-							/>
-						}
-					>
-						<AgentMark size={18} />
-						{/* a phone has room for one name: the bot's; the title is in this menu */}
-						{bot ? (
-							<span className="min-w-0 truncate sm:max-w-[50%] sm:shrink-0 sm:text-muted-foreground">
-								{bot}
-								<span className="max-sm:hidden"> ·</span>
-							</span>
-						) : null}
-						<span className={cn("truncate", bot && "max-sm:hidden")}>
-							{saving ?? current.title}
-						</span>
-						<Icon
-							name="chevron-right"
-							size={14}
-							className="rotate-90 text-muted-foreground"
-						/>
-					</DropdownMenuTrigger>
-					<DropdownMenuContent
-						align="center"
-						className="w-80"
-						// Rename puts a field where the title was; focus goes there, not back to the title
-						finalFocus={() => field.current ?? true}
-					>
-						<DropdownMenuItem onClick={() => setRenaming(true)}>
-							<Icon name="pencil" size={14} strokeWidth={1.8} />
-							Rename
-						</DropdownMenuItem>
-						<DropdownMenuSeparator />
-						{conversations.map((c) => (
-							<DropdownMenuItem
-								key={c.id}
-								render={
-									<Link
-										to="/agent/$conversationId"
-										params={{ conversationId: c.id }}
-									/>
-								}
-								className={
-									c.id === current.id
-										? "bg-state-selected text-foreground"
-										: undefined
-								}
-							>
-								<span className="flex-1 truncate">{c.title}</span>
-								<StateMark state={c.state} />
-							</DropdownMenuItem>
-						))}
-					</DropdownMenuContent>
-				</DropdownMenu>
-			)}
-			{status ? <RunStateBadge status={status} className="px-1" /> : null}
-			{current.started_by ? (
-				<span className="truncate text-meta text-muted-foreground">
-					{current.started_by === "trigger"
-						? "Started by a trigger"
-						: "Started by a schedule"}
-				</span>
-			) : null}
-			{/* A link, not a button: it goes somewhere. */}
-			<Link
-				to="/agent"
-				aria-label="New conversation"
-				className={cn(
-					buttonVariants({ variant: "ghost", size: "icon" }),
-					"size-8 rounded-full text-muted-foreground hover:bg-hover hover:text-foreground",
-				)}
-			>
-				<Icon name="pencil" size={18} strokeWidth={1.8} />
-			</Link>
-		</div>
-	);
+		return decideHere ? (
+			<Confirmation part={part} approval={approval} />
+		) : (
+			<AskCard
+				ask={{
+					approval: approval.id,
+					title: toolTitle(approval.tool),
+					detail: "Needs your OK",
+					answered: null,
+				}}
+			/>
+		);
+	return null;
 }

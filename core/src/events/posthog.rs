@@ -452,6 +452,17 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             props.insert("conversation_id".into(), id(conversation));
             ("document_recorded", Some(member.as_str()))
         }
+        Event::TodayPrepLinked {
+            prep,
+            agent,
+            member,
+            conversation,
+        } => {
+            props.insert("prep_id".into(), id(prep));
+            props.insert("agent_id".into(), agent.as_str().into());
+            props.insert("conversation_id".into(), id(conversation));
+            ("today_prep_linked", Some(member.as_str()))
+        }
         Event::MemoryWritten {
             record,
             scope,
@@ -590,6 +601,7 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             props.insert("task_id".into(), id(task));
             let kind = match kind {
                 TaskKind::BrowserHandoff => "browser_handoff",
+                TaskKind::Helper => "helper",
             };
             props.insert("task_kind".into(), kind.into());
             props.insert("agent_id".into(), agent.as_str().into());
@@ -605,6 +617,10 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             };
             props.insert("outcome".into(), outcome.into());
             ("tool_task_completed", None)
+        }
+        Event::ToolTaskUpdated { task } => {
+            props.insert("task_id".into(), id(task));
+            ("tool_task_updated", None)
         }
         Event::InviteSent {
             invitation,

@@ -22,4 +22,5 @@ pub mod store;
 pub mod team_digest;
 pub mod teams;
 pub mod telemetry;
+pub mod today;
 pub mod tools;

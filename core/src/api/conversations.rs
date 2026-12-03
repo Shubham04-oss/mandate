@@ -18,6 +18,7 @@ use crate::mcp::AppState;
 use crate::pending::{self, wake};
 use crate::policy::Decision;
 use crate::store::{self, AuditEntry, StoreError, Tx};
+use crate::tools::helpers;
 use async_trait::async_trait;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
@@ -94,6 +95,8 @@ const HANDOFF_UNAVAILABLE: ApiError = ApiError::new(
 );
 const NOT_STARTED: ApiError = ApiError::conflict("This conversation could not start.");
 const WAITING: ApiError = ApiError::conflict("Waiting for an OK first.");
+const HELPER: ApiError =
+    ApiError::conflict("A helper is working here. Talk to the agent that started it.");
 
 /// A session eve says is over: 409. Anything else (a busy turn's 409, a transport error, an eve
 /// fault) may pass: 503.
@@ -861,9 +864,61 @@ async fn apply(
             }
             push(tx, id, "done", json!({})).await?;
             set_state(tx, id, "idle").await?;
+            helper_settled(tx, id, d["outcome"] == "failed").await?;
         }
         _ => {}
     }
+    Ok(())
+}
+
+/// A helper's turn settling ends the helper (ORY-229), its authority with it: its last guarded
+/// message is its report. Not while changed instructions wait: they are handed out again now the
+/// helper is idle, and the turn they start ends it.
+pub async fn helper_settled(tx: &mut Tx, id: Uuid, failed: bool) -> Result<(), StoreError> {
+    // The item's lock orders this against `helpers.update`, which takes it before writing a note.
+    let helper: Option<Uuid> = sqlx::query_scalar(
+        "select h.id from helpers h join conversations c \
+           on c.tenant_id = h.tenant_id and c.schedule_run = h.id and c.id = h.conversation \
+         join pending_items p on p.tenant_id = h.tenant_id and p.id = h.id \
+         where h.tenant_id = current_setting('mandate.tenant', true) and c.id = $1 \
+         and h.finished_at is null and p.state in ('waiting', 'working') and p.expires_at > now() \
+         for update of p",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(helper) = helper else {
+        return Ok(());
+    };
+    // Read after the lock, so a note committed while this waited is seen.
+    let waiting: bool = sqlx::query_scalar(
+        "select note is not null from helpers \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+    )
+    .bind(helper)
+    .fetch_one(&mut **tx)
+    .await?;
+    if waiting {
+        events::publish(tx, events::Event::ToolTaskUpdated { task: helper }).await?;
+        return Ok(());
+    }
+    let report: Option<String> = sqlx::query_scalar(
+        "select data->>'text' from conversation_events \
+         where tenant_id = current_setting('mandate.tenant', true) and conversation = $1 \
+         and kind = 'message' and data->>'role' = 'assistant' order by seq desc limit 1",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .flatten();
+    let report: Option<String> =
+        report.map(|r| r.chars().take(helpers::MAX_RESULT_CHARS).collect());
+    let outcome = if failed {
+        events::TaskOutcome::Failed
+    } else {
+        events::TaskOutcome::Done
+    };
+    pending::end_helper(tx, helper, outcome, report.as_deref()).await?;
     Ok(())
 }
 
@@ -1074,6 +1129,25 @@ async fn state_in(tx: &mut Tx, id: Uuid) -> Result<Option<String>, sqlx::Error> 
     .await
 }
 
+/// A helper's wake that will never reach its parent run no longer holds that run open.
+async fn release_run(tx: &mut Tx, event: &events::Event) -> Result<(), StoreError> {
+    let events::Event::ToolTaskCompleted { task, .. } = event else {
+        return Ok(());
+    };
+    let run: Option<Uuid> = sqlx::query_scalar(
+        "select parent_run from helpers \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+    )
+    .bind(task)
+    .fetch_optional(&mut **tx)
+    .await?
+    .flatten();
+    if let Some(run) = run {
+        crate::schedules::close_run(tx, run, false).await?;
+    }
+    Ok(())
+}
+
 /// Marks the conversation finished; `conversation.finished.v1` is published only the first time.
 async fn finish(tx: &mut Tx, id: Uuid) -> Result<(), StoreError> {
     let first: Option<Uuid> = sqlx::query_scalar(
@@ -1085,6 +1159,8 @@ async fn finish(tx: &mut Tx, id: Uuid) -> Result<(), StoreError> {
     .fetch_optional(&mut **tx)
     .await?;
     if first.is_some() {
+        pending::cancel_helpers(tx, Some(id), None).await?;
+        crate::schedules::finish_run(tx, id).await?;
         events::publish(tx, events::Event::ConversationFinished { conversation: id }).await?;
     }
     Ok(())
@@ -1378,6 +1454,166 @@ impl Handler for Resume {
     }
 }
 
+/// The `helper-run` consumer (ORY-229): starts a new helper's session, hands it changed
+/// instructions, and stops the session of one that was cancelled or ran out. Idempotent: a start
+/// runs once per conversation, a note once per event, a stop on an ended session does nothing.
+pub struct HelperRun(pub Arc<Conversations>);
+
+#[async_trait]
+impl Handler for HelperRun {
+    async fn handle(&self, tx: &mut Tx, env: &Envelope) -> Result<(), HandlerError> {
+        if env.source != Source::core() {
+            return Ok(());
+        }
+        let (task, op) = match events::Event::from_envelope(env) {
+            Ok(events::Event::ToolTaskCreated {
+                task,
+                kind: events::TaskKind::Helper,
+                ..
+            }) => (task, "start"),
+            Ok(events::Event::ToolTaskUpdated { task }) => (task, "note"),
+            Ok(events::Event::ToolTaskCompleted { task, outcome })
+                if outcome != events::TaskOutcome::Done =>
+            {
+                (task, "stop")
+            }
+            _ => return Ok(()),
+        };
+        let conversation: Option<Option<Uuid>> = sqlx::query_scalar(
+            "select conversation from helpers \
+             where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+        )
+        .bind(task)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(StoreError::from)?;
+        // Not a helper (a browser handoff's end), or one without a conversation.
+        let Some(Some(conversation)) = conversation else {
+            return Ok(());
+        };
+        let span = tracing::info_span!("helper.run", op, outcome = tracing::field::Empty);
+        let c = &self.0;
+        let out = match op {
+            "start" => c.helper_start(tx, &env.tenant, task, conversation).await,
+            "note" => {
+                let key = format!("note:{}", env.id);
+                c.helper_note(&env.tenant, task, conversation, &key).await
+            }
+            _ => c.helper_stop(&env.tenant, task, conversation).await,
+        };
+        span.record("outcome", if out.is_ok() { "ok" } else { "retry" });
+        out
+    }
+}
+
+impl Conversations {
+    /// Starts the helper's conversation unless it already started; a refused start fails it.
+    async fn helper_start(
+        self: &Arc<Self>,
+        tx: &mut Tx,
+        tenant: &TenantId,
+        helper: Uuid,
+        conversation: Uuid,
+    ) -> Result<(), HandlerError> {
+        let Some(opened) = Conversations::opened(tx, conversation).await? else {
+            return Ok(());
+        };
+        match self.start_internal(tenant, &opened).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.status().is_server_error() => Err(HandlerError::Retry(e.code().to_owned())),
+            Err(_) => {
+                pending::end_helper(tx, helper, events::TaskOutcome::Failed, None).await?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Hands a running helper its parent's changed instructions as a new turn of its run.
+    async fn helper_note(
+        self: &Arc<Self>,
+        tenant: &TenantId,
+        helper: Uuid,
+        conversation: Uuid,
+        key: &str,
+    ) -> Result<(), HandlerError> {
+        let mut tx = self.app.store.begin(tenant).await?;
+        let note: Option<Option<String>> = sqlx::query_scalar(
+            "select h.note from helpers h join pending_items p \
+               on p.tenant_id = h.tenant_id and p.id = h.id \
+             where h.tenant_id = current_setting('mandate.tenant', true) and h.id = $1 \
+             and h.finished_at is null and p.state in ('waiting', 'working')",
+        )
+        .bind(helper)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(StoreError::from)?;
+        drop(tx);
+        let Some(Some(note)) = note else {
+            return Ok(());
+        };
+        let Some(c) = load(&self.app.store, tenant, conversation, None).await? else {
+            return Ok(());
+        };
+        let text = format!("Mandate: changed instructions from the agent you help: {note}");
+        let token = sign(
+            &self.run_who(tenant, &c, helper, Purpose::Turn),
+            &self.app.assertion_signing_key,
+        );
+        match self.eve.send(&token, &c.eve, &text, key).await {
+            Ok(()) => {}
+            // Mid-turn: the note stays, and that turn's settling hands it out again.
+            Err(EveError::Status(409)) => return Ok(()),
+            Err(e) => return wake_failed(e),
+        }
+        let mut tx = self.app.store.begin(tenant).await?;
+        lock(&mut tx, conversation)
+            .await
+            .map_err(StoreError::from)?;
+        // Cleared only if unchanged, so a newer update still goes out.
+        let taken = sqlx::query(
+            "update helpers set note = null \
+             where tenant_id = current_setting('mandate.tenant', true) and id = $1 and note = $2",
+        )
+        .bind(helper)
+        .bind(&note)
+        .execute(&mut *tx)
+        .await
+        .map_err(StoreError::from)?
+        .rows_affected();
+        if taken == 1 {
+            push(&mut tx, conversation, "notice", json!({ "text": text }))
+                .await
+                .map_err(StoreError::from)?;
+            set_state(&mut tx, conversation, "working").await?;
+        }
+        tx.commit().await.map_err(StoreError::from)?;
+        self.kick(tenant, conversation);
+        Ok(())
+    }
+
+    /// Stops an ended helper's session; its authority already ended with the task.
+    async fn helper_stop(
+        self: &Arc<Self>,
+        tenant: &TenantId,
+        helper: Uuid,
+        conversation: Uuid,
+    ) -> Result<(), HandlerError> {
+        let Some(c) = load(&self.app.store, tenant, conversation, None).await? else {
+            return Ok(());
+        };
+        let token = sign(
+            &self.run_who(tenant, &c, helper, Purpose::Turn),
+            &self.app.assertion_signing_key,
+        );
+        match self.eve.cancel(&token, &c.eve).await {
+            Ok(()) | Err(EveError::Gone) => {}
+            Err(e) => return wake_failed(e),
+        }
+        self.give_up(tenant, conversation, GiveUp::Ended).await?;
+        Ok(())
+    }
+}
+
 /// How an eve failure on a wake is handled: transport errors, faults and a busy turn come back.
 fn wake_failed(e: EveError) -> Result<(), HandlerError> {
     match e {
@@ -1412,6 +1648,7 @@ impl Conversations {
             Ok(w) => w,
             Err(skip) => {
                 span.record("outcome", skip.as_str());
+                release_run(tx, event).await?;
                 return Ok(());
             }
         };
@@ -1431,7 +1668,8 @@ impl Conversations {
                     .instrument(span.clone())
                     .await?
             }
-            Some((channel, Some(thread), Some(space))) if channel == "slack" => {
+            // ponytail: a run's helper wakes its run on the web only; a Slack run's waits in helpers.list.
+            Some((channel, Some(thread), Some(space))) if channel == "slack" && w.run.is_none() => {
                 self.wake_slack(tx, &env.tenant, &w, thread, &space, &key)
                     .instrument(span.clone())
                     .await?
@@ -1441,6 +1679,8 @@ impl Conversations {
         };
         if delivered {
             pending::mark_resumed(tx, w.item).await?;
+        } else {
+            release_run(tx, event).await?;
         }
         span.record("outcome", if delivered { "woken" } else { "skipped" });
         Ok(())
@@ -1457,7 +1697,10 @@ impl Conversations {
         let Some(c) = load(&self.app.store, tenant, w.conversation, None).await? else {
             return Ok(false);
         };
-        let who = self.who(tenant, &w.requester, &c.agent, c.at(), Purpose::Turn);
+        let who = match w.run {
+            Some(run) => self.run_who(tenant, &c, run, Purpose::Turn),
+            None => self.who(tenant, &w.requester, &c.agent, c.at(), Purpose::Turn),
+        };
         let token = sign(&who, &self.app.assertion_signing_key);
         if let Err(e) = self.eve.send(&token, &c.eve, &w.text, key).await {
             if matches!(e, EveError::Gone) {
@@ -2389,6 +2632,21 @@ async fn send(
     let text = message(&body.message)?;
     let id = conversation_id(&raw)?;
     let c = mine(&api.store, &session, id, true).await?;
+    // A helper's conversation is its run's alone (ORY-229): a typed turn would end it as the member.
+    if let Some(run) = c.run {
+        let mut tx = api.store.begin(&session.tenant).await?;
+        let helper: bool = sqlx::query_scalar(
+            "select exists (select 1 from helpers \
+             where tenant_id = current_setting('mandate.tenant', true) and id = $1)",
+        )
+        .bind(run)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(StoreError::from)?;
+        if helper {
+            return Err(HELPER);
+        }
+    }
     let key = format!("conversation-send:{}:{}", session.tenant, session.member);
     if let Some(secs) = ratelimit::hit(
         &api.store,
@@ -2433,6 +2691,12 @@ async fn cancel(
 ) -> Result<StatusCode, ApiError> {
     let id = conversation_id(&raw)?;
     let c = mine(&api.store, &session, id, false).await?;
+    // Stopping the agent stops the helpers it started here too (ORY-229), idle or not.
+    let mut tx = s.app.store.begin(&session.tenant).await?;
+    pending::cancel_helpers(&mut tx, Some(id), None).await?;
+    // A run held open only for those helpers ends with them, once no turn of it is going.
+    crate::schedules::finish_run(&mut tx, id).await?;
+    tx.commit().await?;
     // Nothing is running: cancelling must not restart the relay or mark the conversation working.
     if !matches!(
         s.state(&session.tenant, id).await?.as_deref(),

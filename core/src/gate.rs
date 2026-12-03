@@ -389,6 +389,7 @@ async fn run_in_tx(
     effect: Effect,
     args: &serde_json::Value,
     now: OffsetDateTime,
+    asks: Asks,
 ) -> Result<(Outcome, Option<Called>), StoreError> {
     let hash = args_hash(args);
     let c = match caller(tx, who, now).await? {
@@ -426,7 +427,7 @@ async fn run_in_tx(
     let effect = input.effect;
     let mut called = Called::new(who, tool, effect, parents);
     let mut spent = None;
-    if d == Decision::Ask {
+    if d == Decision::Ask && asks == Asks::Yes {
         // Spent in this transaction, so the run and the spend commit together or not at all.
         let call = call(who, member, tool, args);
         spent = store::consume_approval_as(tx, &call, run, now).await?;
@@ -439,6 +440,12 @@ async fn run_in_tx(
     let mut approval = spent.map(|(id, by)| (id, Some(by)));
     let (outcome, decision) = match d {
         Decision::Run => (Outcome::Run, "run"),
+        Decision::Ask if asks == Asks::No => (
+            Outcome::Refuse {
+                reason: "would_ask",
+            },
+            "refuse",
+        ),
         Decision::Ask => {
             let call = call(who, member, tool, args);
             let id = store::request_approval_as(tx, &call, run, now).await?;
@@ -554,10 +561,49 @@ pub async fn authorize_call(
     args: &serde_json::Value,
     now: OffsetDateTime,
 ) -> (Outcome, Option<Called>) {
+    decided(store, policy, who, tool, rule, effect, args, now, Asks::Yes).await
+}
+
+/// `authorize_call` for a read nobody is waiting to approve (Home's Today, ORY-242): a call that
+/// would ask is refused as `would_ask`, and no approval is opened or spent.
+#[allow(clippy::too_many_arguments)]
+#[tracing::instrument(name = "gate.authorize", skip_all, fields(tool = %tool))]
+pub async fn authorize_unasked(
+    store: &Store,
+    policy: &Policy,
+    who: &Assertion,
+    tool: &ToolId,
+    rule: &GrantRule,
+    effect: Effect,
+    args: &serde_json::Value,
+    now: OffsetDateTime,
+) -> (Outcome, Option<Called>) {
+    decided(store, policy, who, tool, rule, effect, args, now, Asks::No).await
+}
+
+/// Whether a call the policy would ask about opens (or spends) an approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asks {
+    Yes,
+    No,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn decided(
+    store: &Store,
+    policy: &Policy,
+    who: &Assertion,
+    tool: &ToolId,
+    rule: &GrantRule,
+    effect: Effect,
+    args: &serde_json::Value,
+    now: OffsetDateTime,
+    asks: Asks,
+) -> (Outcome, Option<Called>) {
     let hash = args_hash(args);
     let attempt = async {
         let mut tx = store.begin(&who.tenant).await?;
-        let out = run_in_tx(&mut tx, policy, who, tool, rule, effect, args, now).await?;
+        let out = run_in_tx(&mut tx, policy, who, tool, rule, effect, args, now, asks).await?;
         tx.commit().await?;
         Ok::<_, StoreError>(out)
     }

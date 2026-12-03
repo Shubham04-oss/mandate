@@ -97,6 +97,7 @@ in `settings::Name` and changed through `/v1/settings`; what enforces each lands
 | `schedules.creation` | org, overridable per agent | `ask`: `schedule.create` waits for a decider of the agent; `run`: it runs (a standing built-in grant) | `ask` | org admins (org and agent) | `gate` (the `standing` of `schedule.create`'s built-in grant) | `setting.changed.v1` (`schedule_creation`, optional `agent`) |
 | `schedules.run_mode` | org, overridable per agent | a ceiling: `read_only`, `writes_ask`, `read_write` | `writes_ask` | org admins (org and agent) | `gate` (Cedar `run_mode` = the strictest of the schedule's own mode, the agent's value and the org's value) | `setting.changed.v1` (`schedule_run_mode`, optional `agent`) |
 | `tools.composio_skills` | org | `on`, `off` | `on` | org admins | `gate` (the built-in grant of `skills.find`, tools.md 18.9) | `setting.changed.v1` (`composio_skills`) |
+| `agents.helpers_max` | org | a whole number, 0 to 10; 0 turns helpers off | `3` | org admins | `gate` (the built-in grant of `helpers.*`); `helpers.create` (helpers running at once for one conversation, tools.md 19) | `setting.changed.v1` (`helpers_max`) |
 
 `schedules.run_mode` is a ceiling at both scopes: an agent value narrows the org's and never widens
 it (unlike other settings, where the most specific value wins). The modes, strictest first:

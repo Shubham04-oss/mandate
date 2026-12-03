@@ -190,6 +190,9 @@ async fn finish(tx: &mut Tx, id: Uuid) -> Result<(), Refusal> {
     .await?;
     agent_state::settle_conversation(tx, id).await?;
     if first.is_some() {
+        // Its helpers end with it, and a run held open for them with them (ORY-229).
+        crate::pending::cancel_helpers(tx, Some(id), None).await?;
+        crate::schedules::finish_run(tx, id).await?;
         events::publish(tx, Event::ConversationFinished { conversation: id }).await?;
     }
     Ok(())
@@ -633,7 +636,8 @@ async fn turn_started(
     Ok(())
 }
 
-/// Settles a turn; a run's own turn settling ends the run (`schedule_runs.finished_at`).
+/// Settles a turn; a run's own turn settling ends the run (`schedule_runs.finished_at`), unless
+/// it still has helpers working: their end wakes it, and that turn settling ends it.
 async fn turn_settled(tx: &mut Tx, conv: Uuid, turn: &EveSessionId) -> Result<(), Refusal> {
     let kind: Option<String> = sqlx::query_scalar(
         "update conversation_turns set settled_at = now() \
@@ -645,15 +649,7 @@ async fn turn_settled(tx: &mut Tx, conv: Uuid, turn: &EveSessionId) -> Result<()
     .fetch_optional(&mut **tx)
     .await?;
     if kind.as_deref() == Some("agent") {
-        sqlx::query(
-            "update schedule_runs set finished_at = now() \
-             where tenant_id = current_setting('mandate.tenant', true) and finished_at is null \
-             and id = (select schedule_run from conversations \
-               where tenant_id = current_setting('mandate.tenant', true) and id = $1)",
-        )
-        .bind(conv)
-        .execute(&mut **tx)
-        .await?;
+        crate::schedules::finish_run(tx, conv).await?;
     }
     Ok(())
 }

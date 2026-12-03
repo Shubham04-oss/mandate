@@ -90,7 +90,7 @@ export function SlackSection() {
 		});
 
 	return (
-		<div className="flex flex-col gap-8">
+		<div className="flex flex-col gap-6">
 			<SettingsHeader eyebrow="Connections" title="Slack">
 				Talk to your agent in Slack, and get asks for your OK there. Your
 				agent's access stays the same as on the web.

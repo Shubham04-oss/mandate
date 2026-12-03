@@ -167,7 +167,7 @@ export function ToolsSection() {
 					<AppsSection admin={false} whoCanUse={() => null} />
 				</>
 			) : error ? (
-				<div className="rim flex flex-wrap items-center gap-3 rounded-window bg-raised px-5 py-4">
+				<div className="rim flex flex-wrap items-center gap-3 rounded-card px-5 py-4">
 					<StatusMark mark="error" size={18} />
 					<p role="alert" className="m-0 flex-1 text-soft-foreground text-ui">
 						{errorText(error)}
@@ -178,8 +178,8 @@ export function ToolsSection() {
 				</div>
 			) : !data ? (
 				<div className="flex flex-col gap-4" aria-busy="true">
-					<Skeleton className="h-36 rounded-window" />
-					<Skeleton className="h-36 rounded-window" />
+					<Skeleton className="h-36 rounded-card" />
+					<Skeleton className="h-36 rounded-card" />
 				</div>
 			) : (
 				<>
@@ -274,7 +274,7 @@ function Catalog({
 									type="button"
 									aria-pressed={on}
 									onClick={() => onChoose(tool)}
-									className={`${card} w-full cursor-pointer border-0 transition-[box-shadow] duration-140 ease-finish ${on ? "shadow-[inset_0_0_0_1.5px_var(--text)]" : "shadow-ring hover:shadow-ring-strong"}`}
+									className={`${card} w-full cursor-pointer border-0 transition-[box-shadow] duration-140 ease-finish ${on ? "shadow-ring-on" : "shadow-ring hover:shadow-ring-strong"}`}
 								>
 									<span className="flex items-center gap-3">
 										<ToolTile tool={tool} />
@@ -304,7 +304,7 @@ function Catalog({
 
 function NotAdmin({ org }: { org: string }) {
 	return (
-		<section className="rim flex items-start gap-3.5 rounded-window bg-raised p-[22px]">
+		<section className="rim flex items-start gap-3.5 rounded-card p-[22px]">
 			<span className="grid size-6 flex-none place-items-center text-muted-foreground">
 				<Icon name="lock" size={18} strokeWidth={1.8} />
 			</span>
@@ -347,7 +347,7 @@ function ToolCard({
 		<section
 			ref={box}
 			aria-labelledby={headingId}
-			className="rim overflow-hidden rounded-window bg-raised"
+			className="rim overflow-hidden rounded-card"
 		>
 			<GrantList
 				subject={toolSubject(tool)}
@@ -459,7 +459,7 @@ function GrantList({
 		<>
 			{header(() => setAllowing({}))}
 			{rows.length === 0 ? (
-				<p className="m-0 border-border border-t px-4 py-3.5 text-muted-foreground text-ui">
+				<p className="m-0 border-border border-t-[0.5px] px-5 py-3.5 text-muted-foreground text-ui">
 					{empty}
 				</p>
 			) : (
@@ -551,7 +551,7 @@ function GrantRow({
 }) {
 	const expired = grant.state === "expired";
 	return (
-		<li className="flex flex-wrap items-center gap-x-3 gap-y-1 border-border border-t px-4 py-[11px]">
+		<li className="flex flex-wrap items-center gap-x-3 gap-y-1 border-border border-t-[0.5px] px-5 py-[11px]">
 			<span
 				aria-hidden="true"
 				className={

@@ -1,93 +1,155 @@
 import { describe, expect, it } from "vitest";
 import {
-	browserIds,
-	closeAll,
-	closeTab,
-	documentIds,
-	frontTab,
-	openBrowser,
+	closeTeam,
+	frontView,
 	openDocument,
+	openedIds,
+	openTeam,
+	openView,
+	type PanelSearch,
 	parseTab,
 	readPanelSearch,
+	setWide,
+	tabKey,
 	togglePanel,
 } from "./panels.ts";
 
-describe("the tabs beside the chat, in the address", () => {
-	it("keeps known panels and well-formed tab keys, each once, and a front tab that's open", () => {
+/** What the address keeps: TanStack writes search values as JSON, so `true` comes back as is. */
+const roundTrip = (s: PanelSearch) =>
+	readPanelSearch(JSON.parse(JSON.stringify(s)) as Record<string, unknown>);
+
+describe("the tools panel in the address", () => {
+	it("keeps open, wide, the front view, opened tabs and the teammate, and drops the malformed", () => {
 		expect(
 			readPanelSearch({
-				panel: "browser",
-				tabs: ["b:a1", "b:a1", "d:../x", 7, "d:d2", "x:zz"],
-				tab: "d:d2",
+				panel: "tools",
+				wide: "true",
+				tabs: ["b:a1", "b:a1", "d:../x", 7, "d:d2", "c:0", "x:zz"],
+				view: "c:0",
+				mate: "mem_1",
 			}),
-		).toEqual({ panel: "browser", tabs: ["b:a1", "d:d2"], tab: "d:d2" });
-		expect(readPanelSearch({ panel: "nope", tab: "b:zz" })).toEqual({});
+		).toEqual({
+			panel: "tools",
+			wide: true,
+			tabs: ["b:a1", "d:d2"],
+			view: "c:0",
+			mate: "mem_1",
+		});
+		expect(
+			readPanelSearch({ panel: "nope", wide: true, mate: "../x" }),
+		).toEqual({});
 	});
 
-	it("reads an older link: a bare id is a browser, a document panel becomes its tab", () => {
+	it("comes back the same from the address after each change", () => {
+		const steps: PanelSearch[] = [];
+		let s: PanelSearch = {};
+		s = togglePanel(s);
+		steps.push(s);
+		s = openView(s, { kind: "browser", id: "s1" });
+		steps.push(s);
+		s = openTeam(s, "mem_2");
+		steps.push(s);
+		s = setWide(s, false);
+		steps.push(s);
+		for (const step of steps) expect(roundTrip(step)).toEqual(roundTrip(step));
+		expect(roundTrip(s)).toEqual({
+			panel: "tools",
+			view: "t",
+			tabs: ["b:s1"],
+			mate: "mem_2",
+		});
+	});
+
+	it("still opens older links: the browser panel and a document wide, Apps as the tools", () => {
 		expect(parseTab("a1")).toEqual({ kind: "browser", id: "a1" });
 		expect(readPanelSearch({ panel: "document", doc: "d1" })).toEqual({
-			panel: "browser",
+			panel: "tools",
+			wide: true,
 			tabs: ["d:d1"],
-			tab: "d:d1",
+			view: "d:d1",
 		});
-	});
-
-	it("opens browsers and documents as tabs, each once, the asked one in front", () => {
-		const a = openBrowser({}, ["s1"]);
-		expect(a).toEqual({ panel: "browser", tabs: ["b:s1"], tab: "b:s1" });
-		const b = openDocument(a, "d1");
-		expect(b).toEqual({
-			panel: "browser",
-			tabs: ["b:s1", "d:d1"],
-			tab: "d:d1",
-		});
-		// opening it again only brings it forward
-		expect(openDocument({ ...b, tab: "b:s1" }, "d1").tabs).toEqual([
-			"b:s1",
-			"d:d1",
-		]);
-		expect(frontTab(b)).toEqual({ kind: "document", id: "d1" });
-		expect(browserIds(b)).toEqual(["s1"]);
-		expect(documentIds(b)).toEqual(["d1"]);
-	});
-
-	it("keeps at most ten tabs, dropping the oldest", () => {
-		let s = {};
-		for (let i = 0; i < 12; i++) s = openDocument(s, `d${i}`);
-		expect(readPanelSearch(s as Record<string, unknown>).tabs).toHaveLength(10);
-		expect((s as { tabs: string[] }).tabs[0]).toBe("d:d2");
-	});
-
-	it("closes a tab to its neighbour, the panel with the last one, and all at once", () => {
-		const s = {
-			panel: "browser" as const,
-			tabs: ["b:a", "d:b", "d:c"],
-			tab: "d:b",
-		};
-		expect(closeTab(s, "d:b")).toMatchObject({
-			tabs: ["b:a", "d:c"],
-			tab: "d:c",
-		});
-		expect(closeTab(s, "b:a")).toMatchObject({
-			tabs: ["d:b", "d:c"],
-			tab: "d:b",
-		});
-		const none = { panel: undefined, tab: undefined, tabs: undefined };
 		expect(
-			closeTab({ panel: "browser", tabs: ["d:a"], tab: "d:a" }, "d:a"),
-		).toEqual(none);
-		expect(closeAll(s)).toEqual(none);
+			readPanelSearch({ panel: "browser", tabs: ["b:s1"], view: "b:s1" }),
+		).toEqual({ panel: "tools", wide: true, tabs: ["b:s1"], view: "b:s1" });
+		expect(readPanelSearch({ panel: "apps" })).toEqual({ panel: "tools" });
+		// a browser panel with nothing in front opens the tools at their normal width
+		expect(readPanelSearch({ panel: "browser" })).toEqual({ panel: "tools" });
 	});
 
-	it("toggles a panel, keeping the tabs for next time", () => {
-		const s = { panel: "browser" as const, tabs: ["b:a"], tab: "b:a" };
-		expect(togglePanel(s, "browser")).toEqual({
-			panel: undefined,
-			tabs: ["b:a"],
-			tab: "b:a",
+	it("names every kind of view by a key that reads back", () => {
+		for (const v of [
+			{ kind: "browser", id: "s1" },
+			{ kind: "document", id: "d1" },
+			{ kind: "team" },
+			{ kind: "code", id: "2" },
+			{ kind: "agent" },
+		] as const)
+			expect(parseTab(tabKey(v))).toEqual(v);
+	});
+
+	it("opens a view wide in front, keeping only browsers and documents as opened tabs", () => {
+		const a = openDocument({}, "d1");
+		expect(a).toEqual({
+			panel: "tools",
+			wide: true,
+			view: "d:d1",
+			tabs: ["d:d1"],
 		});
-		expect(togglePanel(s, "apps").panel).toBe("apps");
-		expect(frontTab(togglePanel(s, "apps"))).toBeNull();
+		const b = openView(a, { kind: "code", id: "0" });
+		expect(b.tabs).toEqual(["d:d1"]);
+		expect(frontView(b)).toEqual({ kind: "code", id: "0" });
+		// opening it again only brings it forward
+		expect(openDocument(b, "d1").tabs).toEqual(["d:d1"]);
+		expect(
+			openedIds(openView(b, { kind: "browser", id: "s1" }), "browser"),
+		).toEqual(["s1"]);
+	});
+
+	it("closes everything with the panel, and goes back from the threads at normal width", () => {
+		const wide = openTeam(openView({}, { kind: "browser", id: "s1" }), "m1");
+		expect(togglePanel(wide)).toEqual({
+			panel: undefined,
+			wide: undefined,
+			view: undefined,
+			tabs: undefined,
+			mate: undefined,
+		});
+		const back = closeTeam(wide);
+		expect(back.wide).toBeUndefined();
+		expect(back.view).toBeUndefined();
+		expect(back.panel).toBe("tools");
+		expect(setWide({}, true)).toEqual({ panel: "tools", wide: true });
+	});
+
+	it("opens the agent's settings wide, and closes them when the panel narrows", () => {
+		const open = openView(
+			{ panel: "tools", tabs: ["b:s1"] },
+			{ kind: "agent" },
+		);
+		expect(open).toEqual({
+			panel: "tools",
+			wide: true,
+			view: "a",
+			tabs: ["b:s1"],
+		});
+		expect(roundTrip(open)).toEqual(open);
+		const back = setWide(open, false);
+		expect(back.wide).toBeUndefined();
+		expect(back.view).toBeUndefined();
+		expect(back.tabs).toEqual(["b:s1"]);
+		// another view in front stays when the panel narrows
+		expect(setWide({ ...open, view: "b:s1" }, false).view).toBe("b:s1");
+	});
+});
+
+describe("the panel's address next to a page's own tabs", () => {
+	it("keeps its view under its own key, leaving a page's `tab` alone", () => {
+		expect(readPanelSearch({ tab: "members" })).toEqual({});
+		expect(
+			readPanelSearch({ tab: "members", panel: "tools", view: "t" }),
+		).toEqual({
+			panel: "tools",
+			view: "t",
+		});
 	});
 });

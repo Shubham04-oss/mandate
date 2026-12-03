@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
 	forget: vi.fn(),
 	agents: vi.fn(),
 	rename: vi.fn(),
+	setAvatar: vi.fn(),
 }));
 const viewer = vi.hoisted(() => ({ is_admin: false }));
 const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
@@ -27,7 +28,7 @@ vi.mock("#/lib/api/index.ts", async (real) => {
 			settings: { list: api.settings },
 			memory: { list: api.memory, forget: api.forget },
 			agents: api.agents,
-			agent: { rename: api.rename },
+			agent: { rename: api.rename, setAvatar: api.setAvatar },
 		},
 	};
 });
@@ -390,5 +391,79 @@ describe("naming your agent", () => {
 		await settle();
 		expect(field()).toBeNull();
 		expect(host.textContent).toContain("Your agent couldn't be loaded.");
+	});
+});
+
+describe("picking your agent's character", () => {
+	const atlas = {
+		id: "op-ann",
+		name: "Atlas",
+		kind: "personal",
+		owner: { id: "ann", name: "Ann", email: "ann@example.com" },
+		enabled: true,
+		avatar: "rocket",
+	};
+	const radios = () => [
+		...host.querySelectorAll<HTMLElement>(
+			"[aria-labelledby=character-h] [role=radio]",
+		),
+	];
+	const radio = (name: string) =>
+		radios().find((r) => r.getAttribute("aria-label") === name);
+	const save = () =>
+		act(async () => {
+			host
+				.querySelector<HTMLFormElement>("[aria-labelledby=character-h] form")
+				?.requestSubmit();
+		});
+	const said = () =>
+		host.querySelector("[aria-labelledby=character-h] output")?.textContent;
+
+	beforeEach(async () => {
+		api.agents.mockResolvedValue({ items: [atlas] });
+		await act(async () => root.unmount());
+		root = createRoot(host);
+		await act(async () =>
+			root.render(createElement(AgentName, { viewer: "ann" })),
+		);
+		await settle();
+	});
+
+	it("offers all 30 as one radio group, with the current one checked", () => {
+		expect(
+			host.querySelector("[aria-labelledby=character-h] [role=radiogroup]"),
+		).not.toBeNull();
+		expect(radios()).toHaveLength(30);
+		const checked = radios().filter(
+			(r) => r.getAttribute("aria-checked") === "true",
+		);
+		expect(checked.map((r) => r.getAttribute("aria-label"))).toEqual([
+			"Rocket",
+		]);
+	});
+
+	it("saves the picked character", async () => {
+		api.setAvatar.mockResolvedValue({ ...atlas, avatar: "moon-fox" });
+		await act(async () => radio("Moon Fox")?.click());
+		expect(radio("Moon Fox")?.getAttribute("aria-checked")).toBe("true");
+		await save();
+		await settle();
+		expect(api.setAvatar).toHaveBeenCalledExactlyOnceWith("op-ann", "moon-fox");
+		expect(said()).toBe("Saved. Atlas is drawn as Moon Fox.");
+	});
+
+	it("says why when the core refuses, and keeps the pick", async () => {
+		api.setAvatar.mockRejectedValue(new ApiError("forbidden", "", 403));
+		await act(async () => radio("Moon Fox")?.click());
+		await save();
+		await settle();
+		expect(
+			host.querySelector("[aria-labelledby=character-h] [role=alert]")
+				?.textContent,
+		).toBe(
+			"Only its owner, or an org owner or admin, can change this agent's character.",
+		);
+		expect(said()).toBe("");
+		expect(radio("Moon Fox")?.getAttribute("aria-checked")).toBe("true");
 	});
 });

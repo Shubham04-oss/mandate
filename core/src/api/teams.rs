@@ -213,7 +213,7 @@ async fn detail_view(tx: &mut Tx, session: &Session, id: &TeamId) -> Result<Valu
     }))
 }
 
-/// Sets each member's `agent` (ORY-241): their personal agent's id, name, live state and task as
+/// Sets each member's `agent` (ORY-241): their personal agent's id, name, avatar, live state and task as
 /// the caller sees them (`agents::live`), or null when they have none.
 async fn personal_agents(
     tx: &mut Tx,
@@ -225,23 +225,24 @@ async fn personal_agents(
         .filter_map(|m| m["id"].as_str().map(str::to_owned))
         .collect();
     // One per member: `ensure_personal_agent` makes at most one; the lowest id if ever more.
-    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
-        "select distinct on (owner_member) owner_member, id, name from agents \
+    let rows: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "select distinct on (owner_member) owner_member, id, name, avatar from agents \
          where tenant_id = current_setting('mandate.tenant', true) and kind = 'personal' \
          and owner_member = any($1) and not disabled order by owner_member, id",
     )
     .bind(&ids)
     .fetch_all(&mut **tx)
     .await?;
-    let agents: Vec<String> = rows.iter().map(|(_, a, _)| a.clone()).collect();
+    let agents: Vec<String> = rows.iter().map(|(_, a, _, _)| a.clone()).collect();
     let mut now = agents::live(tx, &agents, &session.member).await?;
     let mut by_owner: HashMap<String, Value> = HashMap::new();
-    for (owner, id, name) in rows {
+    for (owner, id, name, avatar) in rows {
         let (state, task) = now
             .remove(&id)
             .unwrap_or_else(|| ("idle".into(), Value::Null));
         let v = json!({
-            "id": id, "name": agents::display_name(name), "state": state, "task": task,
+            "id": id, "name": agents::display_name(name), "avatar": avatar,
+            "state": state, "task": task,
         });
         by_owner.insert(owner, v);
     }
