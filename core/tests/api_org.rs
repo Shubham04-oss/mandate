@@ -230,7 +230,7 @@ async fn conversation(t: &TenantId, member: &str, agent: &str) -> Uuid {
 
 #[tokio::test]
 #[ignore]
-async fn activity_links_the_conversation_its_viewer_can_open() {
+async fn activity_links_the_conversation_recorded_on_the_row_for_its_viewer() {
     let s = app_store().await;
     let t = org(&s).await;
     let app = app(s.clone());
@@ -314,6 +314,18 @@ async fn activity_links_the_conversation_its_viewer_can_open() {
             .collect()
     };
 
+    // These rows predate `audit.conversation`: a row links only the chat recorded on it, never
+    // its approval's or run's (ORY-223).
+    let (st, v) = call(&app, "GET", "/v1/activity", Some((&t, "bob")), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(convs(&v), vec![Value::Null; 4], "{v}");
+    // Once 0061 has filled them, each links its approval's or run's chat.
+    admin_exec(
+        "insert into tenants (id, workos_org_id) values ($1, $1)",
+        &[t.as_str()],
+    )
+    .await;
+    backfill().await;
     let (st, v) = call(&app, "GET", "/v1/activity", Some((&t, "bob")), None).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     let (bobs, ran) = (json!(bobs.to_string()), json!(ran.to_string()));

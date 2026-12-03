@@ -33,13 +33,6 @@ struct ListQuery {
     team: Option<String>,
 }
 
-// The conversation a row's call was made in: its own (ORY-219), else its approval's or its
-// scheduled run's. As a uuid; `approvals.conversation` is text, and one from before conversations
-// holds an opaque reference, which names no chat. 0061 filled older rows' own from the same, so
-// the fallback goes once that has run everywhere (ORY-223).
-const CONVERSATION: &str = "coalesce(u.conversation, case when pg_input_is_valid(a.conversation, 'uuid') \
-     then a.conversation::uuid end, sr.conversation)";
-
 fn item(r: &PgRow) -> Result<Value, sqlx::Error> {
     let agent: String = r.try_get("agent")?;
     let member: String = r.try_get("member")?;
@@ -68,7 +61,8 @@ fn item(r: &PgRow) -> Result<Value, sqlx::Error> {
 
 /// `GET /v1/activity`: newest first; the cursor is the last audit id shown. An ask carries how its
 /// approval ended (`outcome`); an approval approved but never used still reads as approved. A row
-/// names its conversation only for a participant in it.
+/// names the conversation recorded on it (`audit.conversation`; 0061 filled older rows from their
+/// approval or run, ORY-223) only for a participant in it.
 ///
 /// `?team=`: the team's bots' calls and every call in a chat shared into the team, nothing else of
 /// a member's own agent; for the team's members and org admins only (404 for anyone else), read in
@@ -124,7 +118,7 @@ async fn list(
            when a.expires_at <= now() then 'expired' else 'pending' end end as outcome, \
          case when sr.trigger is not null then 'trigger' when sr.schedule is not null then 'schedule' end as started_by, \
          (select c.id::text from conversations c where c.tenant_id = u.tenant_id \
-           and c.id = {CONVERSATION} and {link}) as conversation \
+           and c.id = u.conversation and {link}) as conversation \
          from audit u \
          left join schedule_runs sr on sr.tenant_id = u.tenant_id and sr.id = u.run \
          left join agents g on g.tenant_id = u.tenant_id and g.id = u.agent {AGENT_JOINS} \
