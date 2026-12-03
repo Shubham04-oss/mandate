@@ -25,6 +25,7 @@ pub mod standing;
 pub mod team_agents;
 pub mod team_memory;
 pub mod teams;
+pub mod today;
 pub mod tools;
 pub mod triggers;
 

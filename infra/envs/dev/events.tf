@@ -50,7 +50,11 @@ locals {
       "schedule-run"  = ["schedule.fired.v1"]
     } : {},
     # Starts each Composio trigger's run (docs/tools.md 18.8).
-  var.composio_enabled ? { "trigger-run" = ["tool_trigger.fired.v1"] } : {})
+    var.composio_enabled ? { "trigger-run" = ["tool_trigger.fired.v1"] } : {},
+    # Starts, steers and stops each helper agent's session (docs/tools.md 19).
+    var.helpers_enabled ? {
+      "helper-run" = ["tool_task.created.v1", "tool_task.updated.v1", "tool_task.completed.v1"]
+  } : {})
   # Receives before the dead-letter queue: PostHog, SES, Slack, Twilio, Scheduler and AgentCore are
   # outside services, so ride out about 50 and 20 minutes of outage (60 s visibility each) instead of 5.
   receive_limits = merge(

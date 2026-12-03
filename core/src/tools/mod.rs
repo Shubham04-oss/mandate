@@ -10,12 +10,14 @@ use std::sync::Arc;
 pub mod agentcore;
 pub mod ask_member;
 pub mod browser;
+pub mod helpers;
 pub mod learn;
 pub mod memory;
 pub mod pending;
 pub mod schedule;
 pub mod search;
 pub mod session;
+pub mod today;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ToolError {

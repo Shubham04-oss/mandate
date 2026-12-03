@@ -108,6 +108,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `notification.sent.v1` | `kind`, `cause`, + optional `member`, `approval` | `channels::notify` and `pending::notify` (member-request cards, no `approval`), once the provider accepts a card or its edit (`cause` is the event that asked; no `member` is a thread card) | `posthog` |
 | `message.withheld.v1` | `agent`, `kind`, `reason`, + optional `member`, `conversation` | `channels::proxy`; `api::conversations` (relay) | `posthog` |
 | `document.recorded.v1` | `document`, `agent`, `member`, `conversation` | `documents` (a page `web.read_page` or `web.session.read` returned) | `posthog` |
+| `today.prep_linked.v1` | `prep`, `agent`, `member`, `conversation` | `today_preps` (`today.prepare` linked a chat to a member's meeting, ORY-242) | `posthog` |
 | `memory.written.v1` | `record`, `scope`, `agent`, + optional `member`, `space` | `tools::memory` (save), `tools::learn` (an `add`, `merge` or `supersede`) | `posthog` |
 | `memory.removed.v1` | `record`, `actor` | `tools::memory` (forget), `api::memory` (delete), `api::team_memory` (forget), `teams::delete` (its team's entries), `pending::sweep` (a record a learning pass hid 30 days ago; actor `system`) | `memory-purge`, `posthog` |
 | `memory.team_added.v1` | `record`, `team`, `actor`, + optional `from` | `api::team_memory` (add, save to team) | `posthog` |
@@ -128,8 +129,9 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `member_request.declined.v1` | `request`, `by` | `api::requests` (decline) | `agent-resume`, `member-request-notify`, `posthog` |
 | `member_request.expired.v1` | `request` | the pending sweep (`pending::sweep`) | `agent-resume`, `member-request-notify`, `posthog` |
 | `member_request.cancelled.v1` | `request`, `actor` | `tools::pending` (cancel), `api::requests`, directory sync (member removed) | `member-request-notify`, `posthog` |
-| `tool_task.created.v1` | `task`, `kind`, `agent` | `tools::session` (handoff) | `posthog` |
-| `tool_task.completed.v1` | `task`, `outcome` | `api::browser` (release), `tools::session` (close, the session sweep), directory sync (member removed) | `agent-resume`, `posthog` |
+| `tool_task.created.v1` | `task`, `kind`, `agent` | `tools::session` (handoff), `tools::helpers` (create; `kind` is `helper`) | `helper-run`, `posthog` |
+| `tool_task.updated.v1` | `task` | `tools::helpers` (update: new instructions for a running helper) | `helper-run` |
+| `tool_task.completed.v1` | `task`, `outcome` | `api::browser` (release), `tools::session` (close, the session sweep), `tools::helpers` (delete), `api::conversations` (a helper's turn settles), directory sync (member removed) | `agent-resume`, `helper-run`, `posthog` |
 
 `tool.called.v1` (ORY-142) is the busiest type, one per gated call, so most of the `posthog`
 queue's volume. It is published in the gate's transaction with the call's audit row, so every

@@ -1,8 +1,9 @@
 //! The pending sweep (docs/tools.md 5.5): once a minute, member requests past their expiry become
-//! `expired`, each with `member_request.expired.v1` in that transaction. A tool task ends with its
-//! browser session instead (the session sweep, `tools::session`). The same pass forgets memory
-//! records a learning pass hid 30 days ago (ORY-230, `tools::memory::purge_retired`).
-use crate::events::{self, Event};
+//! `expired`, each with `member_request.expired.v1` in that transaction, and so do helpers. A
+//! browser handoff's task ends with its browser session instead (the session sweep, `tools::session`).
+//! The same pass forgets memory records a learning pass hid 30 days ago (ORY-230,
+//! `tools::memory::purge_retired`).
+use crate::events::{self, Event, TaskOutcome};
 use crate::ids::TenantId;
 use crate::store::{Store, StoreError, Tx};
 use time::OffsetDateTime;
@@ -27,6 +28,27 @@ pub async fn expire(tx: &mut Tx, now: OffsetDateTime) -> Result<Vec<Uuid>, Store
     Ok(ids)
 }
 
+/// Ends this tenant's helpers past their expiry (ORY-229): each with `tool_task.completed.v1`,
+/// which stops its session and tells the parent it ran out of time.
+pub async fn expire_helpers(tx: &mut Tx, now: OffsetDateTime) -> Result<Vec<Uuid>, StoreError> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "select p.id from pending_items p join helpers h on h.tenant_id = p.tenant_id and h.id = p.id \
+         where p.tenant_id = current_setting('mandate.tenant', true) \
+         and p.state in ('waiting', 'working') and p.expires_at <= $1 \
+         for update of p skip locked",
+    )
+    .bind(now)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut ended = Vec::new();
+    for id in ids {
+        if super::end_helper(tx, id, TaskOutcome::Expired, None).await? {
+            ended.push(id);
+        }
+    }
+    Ok(ended)
+}
+
 /// One pass over every tenant, each in its own transaction, so one tenant's failure leaves the
 /// others swept.
 pub async fn sweep(store: &Store, now: OffsetDateTime) -> Result<usize, StoreError> {
@@ -42,9 +64,10 @@ pub async fn sweep(store: &Store, now: OffsetDateTime) -> Result<usize, StoreErr
             let tenant = TenantId::parse(&t)?;
             let mut tx = store.begin(&tenant).await?;
             let ids = expire(&mut tx, now).await?;
+            let helpers = expire_helpers(&mut tx, now).await?;
             let purged = crate::tools::memory::purge_retired(&mut tx, now).await?;
             tx.commit().await?;
-            Ok::<_, StoreError>(ids.len() + purged.len())
+            Ok::<_, StoreError>(ids.len() + helpers.len() + purged.len())
         }
         .await;
         match swept {

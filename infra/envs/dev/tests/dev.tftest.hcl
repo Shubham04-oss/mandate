@@ -35,6 +35,9 @@ mock_provider "aws" {
   mock_resource "aws_bedrockagentcore_memory" {
     defaults = { arn = "arn:aws:bedrock-agentcore:ap-south-1:000000000000:memory/mandate_dev-mock", id = "mandate_dev-mock" }
   }
+  mock_resource "aws_bedrockagentcore_code_interpreter" {
+    defaults = { code_interpreter_arn = "arn:aws:bedrock-agentcore:ap-south-1:000000000000:code-interpreter-custom/mandate_code_dev-mock", code_interpreter_id = "mandate_code_dev-mock" }
+  }
   mock_resource "aws_scheduler_schedule_group" {
     defaults = { arn = "arn:aws:scheduler:ap-south-1:000000000000:schedule-group/mandate-dev" }
   }
@@ -269,6 +272,14 @@ override_resource {
 override_resource {
   target = aws_sqs_queue.dead_letter["trigger-run"]
   values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-trigger-run-dlq.fifo" }
+}
+override_resource {
+  target = aws_sqs_queue.consumer["helper-run"]
+  values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-helper-run.fifo", url = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-helper-run.fifo" }
+}
+override_resource {
+  target = aws_sqs_queue.dead_letter["helper-run"]
+  values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-helper-run-dlq.fifo" }
 }
 override_resource {
   target = aws_sqs_queue.dead_letter["schedule-run"]
@@ -1915,22 +1926,23 @@ run "agent_tools_are_off_by_default_and_change_nothing" {
     condition = (
       length(aws_bedrockagentcore_memory.main) == 0 && length(aws_iam_role_policy.core_memory) == 0
       && length(aws_iam_role_policy.core_web_search) == 0
+      && length(aws_bedrockagentcore_code_interpreter.main) == 0 && length(aws_iam_role_policy.core_code) == 0
       && length(aws_scheduler_schedule_group.main) == 0 && length(aws_iam_role.scheduler) == 0
       && length(aws_iam_role_policy.scheduler) == 0 && length(aws_iam_role_policy.core_schedules) == 0
       && length(aws_sqs_queue.schedule_fire) == 0 && length(aws_sqs_queue.schedule_fire_dead_letter) == 0
       && length(aws_sqs_queue.schedule_deliver_dead_letter) == 0 && length(aws_sqs_queue_policy.schedule_fire) == 0
       && length(aws_cloudwatch_metric_alarm.schedule_dlq) == 0 && !contains(keys(aws_cloudwatch_metric_alarm.consumer_stuck), "schedule-fire")
-      && length(setintersection(toset(keys(aws_sqs_queue.consumer)), toset(["memory-purge", "memory-learn", "schedule-sync", "schedule-run", "trigger-run"]))) == 0
-      && length(setintersection(toset(keys(awscc_eventsv2_subscriber.consumer)), toset(["memory-purge", "memory-learn", "schedule-sync", "schedule-run", "trigger-run"]))) == 0
+      && length(setintersection(toset(keys(aws_sqs_queue.consumer)), toset(["memory-purge", "memory-learn", "schedule-sync", "schedule-run", "trigger-run", "helper-run"]))) == 0
+      && length(setintersection(toset(keys(awscc_eventsv2_subscriber.consumer)), toset(["memory-purge", "memory-learn", "schedule-sync", "schedule-run", "trigger-run", "helper-run"]))) == 0
     )
-    error_message = "with memory, web search and schedules off there is no memory, scheduler, fire queue, tool consumer or tool permission"
+    error_message = "with memory, web search, the code sandbox and schedules off there is no memory, interpreter, scheduler, fire queue, tool consumer or tool permission"
   }
   assert {
     condition = !anytrue([
       for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment :
-      can(regex("^MANDATE_(MEMORY_|WEB_SEARCH_|SCHEDULE_|AI_GATEWAY_|MODEL_|QUEUE_(MEMORY_PURGE|MEMORY_LEARN|SCHEDULE_SYNC|SCHEDULE_RUN)$)", e.name))
+      can(regex("^MANDATE_(MEMORY_|WEB_SEARCH_|CODE_|SCHEDULE_|AI_GATEWAY_|MODEL_|QUEUE_(MEMORY_PURGE|MEMORY_LEARN|SCHEDULE_SYNC|SCHEDULE_RUN)$)", e.name))
     ])
-    error_message = "no memory, search, schedule or model env on the core while they are off, so the core lists none of their tools"
+    error_message = "no memory, search, code, schedule or model env on the core while they are off, so the core lists none of their tools"
   }
 }
 
@@ -2128,6 +2140,54 @@ run "web_search_reaches_one_tool_in_us_east_1_only" {
   }
 }
 
+run "the_code_sandbox_has_no_network_and_no_credentials_and_only_the_core_reaches_it" {
+  command = apply
+  variables {
+    code_enabled = true
+  }
+
+  assert {
+    condition = (
+      aws_bedrockagentcore_code_interpreter.main[0].name == "mandate_code_dev"
+      && aws_bedrockagentcore_code_interpreter.main[0].network_configuration[0].network_mode == "SANDBOX"
+      && length(aws_bedrockagentcore_code_interpreter.main[0].network_configuration[0].vpc_config) == 0
+      && aws_bedrockagentcore_code_interpreter.main[0].execution_role_arn == null
+      && length(aws_bedrockagentcore_code_interpreter.main[0].certificate) == 0
+    )
+    error_message = "one interpreter in SANDBOX mode (no internet, no VPC) with no execution role, so code inside holds no AWS credentials"
+  }
+  assert {
+    condition = jsondecode(aws_iam_role_policy.core_code[0].policy).Statement == [{
+      Effect = "Allow"
+      Action = [
+        "bedrock-agentcore:StartCodeInterpreterSession", "bedrock-agentcore:InvokeCodeInterpreter",
+        "bedrock-agentcore:GetCodeInterpreterSession", "bedrock-agentcore:StopCodeInterpreterSession",
+      ]
+      Resource = "arn:aws:bedrock-agentcore:ap-south-1:000000000000:code-interpreter-custom/mandate_code_dev-mock"
+    }] && aws_iam_role_policy.core_code[0].role == aws_iam_role.core_task.name
+    error_message = "the core runs sessions on this interpreter only (no control plane, no AWS-owned interpreter)"
+  }
+  assert {
+    condition = [
+      for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment : e.value if e.name == "MANDATE_CODE_INTERPRETER_ID"
+    ] == ["mandate_code_dev-mock"]
+    error_message = "the core gets the interpreter id"
+  }
+  assert {
+    condition = !anytrue([
+      for e in jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].environment : startswith(e.name, "MANDATE_CODE_")
+    ]) && aws_ecs_task_definition.eve.task_role_arn == null
+    error_message = "eve gets no code env and no AWS role: it runs code only through the core's code.run"
+  }
+  assert {
+    condition = length(aws_bedrockagentcore_memory.main) == 0 && length(aws_iam_role_policy.core_web_search) == 0 && length(aws_scheduler_schedule_group.main) == 0 && !anytrue([
+      for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment :
+      can(regex("^MANDATE_(MEMORY_|WEB_SEARCH_|SCHEDULE_|COMPOSIO_|QUEUE_(MEMORY_PURGE|SCHEDULE_SYNC|SCHEDULE_RUN|TRIGGER_RUN)$)", e.name))
+    ])
+    error_message = "the code sandbox turns on nothing else: no other tool's resources, permission or env"
+  }
+}
+
 run "composio_wires_only_the_cores_key" {
   command = apply
   variables {
@@ -2161,6 +2221,32 @@ run "composio_wires_only_the_cores_key" {
       "aws:DetailType" = ["tool_trigger.fired.v1"]
     }
     error_message = "trigger-run takes only tool_trigger.fired.v1"
+  }
+}
+
+run "helpers_get_their_own_queue" {
+  command = apply
+  variables {
+    helpers_enabled = true
+  }
+
+  assert {
+    condition = [
+      for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment : e.value if e.name == "MANDATE_QUEUE_HELPER_RUN"
+    ] == ["https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-helper-run.fifo"]
+    error_message = "the core gets the helper-run queue while helpers_enabled is on"
+  }
+  assert {
+    condition = jsondecode(awscc_eventsv2_subscriber.consumer["helper-run"].filter_configuration.filters[0].pattern) == {
+      "aws:DetailType" = ["tool_task.created.v1", "tool_task.updated.v1", "tool_task.completed.v1"]
+    }
+    error_message = "helper-run takes only the tool task events"
+  }
+  assert {
+    condition = !contains([
+      for e in jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].environment : e.name
+    ], "MANDATE_QUEUE_HELPER_RUN")
+    error_message = "eve never gets the helper queue"
   }
 }
 
@@ -2291,6 +2377,7 @@ run "all_agent_tools_on_add_exactly_the_consumers_of_the_contract" {
   variables {
     memory_enabled     = true
     web_search_enabled = true
+    code_enabled       = true
     schedules_enabled  = true
   }
 
@@ -2305,9 +2392,9 @@ run "all_agent_tools_on_add_exactly_the_consumers_of_the_contract" {
   assert {
     condition = !anytrue([
       for e in jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].environment :
-      can(regex("^MANDATE_(MEMORY_|WEB_SEARCH_|SCHEDULE_|SCREEN_|QUEUE_)", e.name))
+      can(regex("^MANDATE_(MEMORY_|WEB_SEARCH_|CODE_|SCHEDULE_|SCREEN_|QUEUE_)", e.name))
     ]) && aws_ecs_task_definition.eve.task_role_arn == null
-    error_message = "eve gets no tool env and no AWS role: it reaches memory, search and schedules only through the core"
+    error_message = "eve gets no tool env and no AWS role: it reaches memory, search, code and schedules only through the core"
   }
 }
 

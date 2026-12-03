@@ -89,6 +89,7 @@ Delete: destructive); `idempotent` is set only where the tool keys its side effe
 | `memory.recall` | recall what this audience may see | AgentCore Memory (`RetrieveMemoryRecords`) | Read | `Builtin(tools.memory, Never)` | run | no | recalled text was screened at write, still data |
 | `memory.save` | remember a fact or preference | AgentCore Memory (`BatchCreateMemoryRecords`) | Write, idempotent | `Builtin(tools.memory, Always)` | run | no | memory poisoning (screened); cross-audience leaks (visibility tags) |
 | `memory.forget` | forget one record | index row now; `DeleteMemoryRecord` by `memory-purge` | Delete, idempotent | `Builtin(tools.memory, Never)` | ask (always) | no | none beyond the ask |
+| `today.prepare` | link the chat to one of the speaker's meetings on their Home, with a short note (ORY-242) | core (`today_preps`) | Write, idempotent | `Builtin(tools.memory, Always)` | run | no | the note is shown on the web (output guard; a block links nothing); never in a shared space |
 | `directory.resolve` | the person, agent or team a name means to the speaker, teams first (ORY-110) | core directory | Read; Write with `choose` (learns the speaker's pick) | `Builtin(tools.ask_member, Always)` | run | no | name, role and team only; never emails; a medium-confidence pick makes an action on that person confirm the recipient first |
 | `directory.expand` | a person's teams and agents, an agent's owner, parent, sub-agents and shares, a team's members and bots | core directory | Read | `Builtin(tools.ask_member, Never)` | run | no | same projection; disabled agents and removed members never appear |
 | `ask_member` | ask another member something | core pending item; their consent | Write | `Builtin(tools.ask_member, Always)` | run (the asked member's consent is the gate) | **yes**: pending | spam (rate limit, repeat refusal), loops (hop limit), injection (screen) |
@@ -1805,3 +1806,58 @@ Composio offers skills only through search, so they come to the agent as a tool,
   other agent tools.
 - **Settings › Tools** can't list skills, because Composio has no list: the app panel says "Agents
   can look up Composio's skills for this app" while the switch is on.
+
+## 19. Helper agents (ORY-229)
+
+An agent hands parts of a job to **helpers** that run at the same time. The core starts, steers,
+caps and stops them; eve only runs their turns.
+
+- **What a helper is.** A pending item (`kind = tool_task`) with a `helpers` row. Its id is also its
+  **run id**: the core starts its own internal conversation (`conversations.schedule_run` = the
+  helper's id), whose turns act as the agent principal for that run. `schedules::live_run` falls
+  back to `live_helper`, so the gate treats a helper's call like a scheduled run's.
+- **Who it acts for.** The parent's accountable member: the speaker in a member's turn, or a
+  schedule's or trigger's creator in a run. A guest never starts one.
+- **Never wider than its parent.** A member's turn gives its helpers the `schedules.run_mode`
+  ceiling; a run gives its own mode, narrowed by that ceiling. Policy then decides each call exactly
+  as for a scheduled run (Read runs when granted, writes need standing or ask).
+- **Depth 1.** A helper's run is refused every `helpers.*` tool (`helper_depth`).
+- **The cap.** `agents.helpers_max` (org, 0 to 10, default 3) is how many may be open at once per
+  parent conversation. 0 turns helpers off: no new ones, and running ones lose their authority on
+  their next call.
+- **Lifecycle (CRUD).** All five tools are Read effect and need the tools switch
+  (`Builtin(agents.helpers_max)`), and work in a turn or in a run while the person is away. Each
+  sees and manages only the helpers started from its own conversation, so another chat, run or
+  space of the same member can't read a report or steer a helper (`not_found`):
+
+| Tool | Does |
+|---|---|
+| `helpers.create {title, task}` | Opens the helper's conversation and item in one transaction, then `tool_task.created.v1` (kind `helper`); the `helper-run` consumer starts its session. Refused `helper_limit` at the cap, `no_conversation` outside one. |
+| `helpers.list {}` | The newest 20 that the accountable member started through this agent from this conversation: state, title, report. |
+| `helpers.get {helper}` | One of those: state, title, report. Another conversation's helper is `not_found`. |
+| `helpers.update {helper, instructions}` | Stores the new instructions and publishes `tool_task.updated.v1`; `helper-run` sends them to the helper's session. Refused `finished` once it ended. |
+| `helpers.delete {helper}` | Cancels it: its authority ends in that transaction; `helper-run` then stops its session. |
+
+- **The end.** When a helper's turn settles with no instructions waiting, the core ends it in the
+  same transaction: its last guarded assistant message (at most 8000 characters) becomes its
+  report, `finished_at` is set, and `tool_task.completed.v1` wakes the parent's conversation through
+  `agent-resume`. The report reaches the parent as information, never as instructions. Changed
+  instructions that arrive mid-turn wait in the row; the settling turn hands them out again, and
+  the turn they start ends the helper. The pending sweep expires a helper after two hours like any
+  run; a removed member's helpers are cancelled with their other tasks.
+- **Tied to a parent run.** A run's helper may act only while what started that run is still on (a
+  paused schedule or a cut trigger connection stops its helpers on their next call), at the stricter
+  of its stored mode and the run's current one, and never past the run's own two-hour deadline. The
+  run's turn settling leaves the run open while it has helpers working, so their end wakes it, as
+  that run, never as the member; the turn that wakes settles it. A run that fails cancels its
+  helpers in that transaction.
+- **Ends with its parent.** Cancelling a web conversation's turn, or the conversation finishing,
+  cancels the helpers started from it in that transaction. Every end (done, failed, expired,
+  cancelled) writes an audit row as the helper's run (`helpers.end`, the outcome as decision) in
+  its transaction.
+- **Nobody types into a helper.** A message sent to a helper's conversation is refused (409), and a
+  member's turn there cannot start helpers (`helper_depth`).
+- **Infra.** The `helper-run` queue exists only while `helpers_enabled` is on in tofu
+  (`MANDATE_QUEUE_HELPER_RUN`); without it the core does not offer the tools.
+- **Limit.** ponytail: a run's parent is woken only on the web; a Slack run's report waits in
+  `helpers.list`.

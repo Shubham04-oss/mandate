@@ -205,6 +205,12 @@ variable "twilio_approval_template" {
 
 # Agent tools (docs/tools.md 10), each off until the owner turns it on (docs/deploy.md, Agent tools).
 # AgentCore Memory in the region, the memory-purge consumer, and the core's memory env and IAM.
+# Helper agents (docs/tools.md 19): the core starts, steers and stops them from the helper-run queue.
+variable "helpers_enabled" {
+  type    = bool
+  default = false
+}
+
 variable "memory_enabled" {
   type    = bool
   default = false
@@ -219,6 +225,12 @@ variable "memory_learning_enabled" {
 
 # web.search on AgentCore Web Search, which runs only in us-east-1: query text leaves India.
 variable "web_search_enabled" {
+  type    = bool
+  default = false
+}
+
+# code.run on AgentCore Code Interpreter in ap-south-1: SANDBOX network mode, no execution role.
+variable "code_enabled" {
   type    = bool
   default = false
 }

@@ -77,3 +77,7 @@ output "memory_id" {
 output "schedule_fire_queue" {
   value = one(aws_sqs_queue.schedule_fire[*].url)
 }
+
+output "code_interpreter_id" {
+  value = one(aws_bedrockagentcore_code_interpreter.main[*].code_interpreter_id)
+}
