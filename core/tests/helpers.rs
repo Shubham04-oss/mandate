@@ -10,6 +10,7 @@ use mandate::ids::{AgentId, MemberId, TenantId, ToolId};
 use mandate::pending::{self, sweep, wake};
 use mandate::policy::{Effect, Policy};
 use mandate::schedules::fire::{Fired, Firing, apply};
+use mandate::schedules::{self, run as sched_run};
 use mandate::store::Store;
 use mandate::tools::helpers::tools;
 use mandate::tools::{GrantRule, Tool, ToolError};
@@ -422,16 +423,32 @@ async fn a_scheduled_runs_helper_takes_the_runs_mode_and_its_creator() {
     let wake = wake::plan(&mut tx, &t, &done).await.unwrap().unwrap();
     assert_eq!(wake.run, Some(run));
     tx.rollback().await.unwrap();
-    // The parent's turn ending ends its run, not its helpers: they work on, unwoken parent aside.
-    sqlx::query("update schedule_runs set finished_at = now() where id = $1")
-        .bind(run)
-        .execute(&admin_pool().await)
+    // It never outlives the run's own deadline.
+    let (expires, started): (OffsetDateTime, OffsetDateTime) = w
+        .rows(
+            &t,
+            "select p.expires_at, r.started_at from pending_items p, schedule_runs r",
+        )
         .await
-        .unwrap();
+        .remove(0);
+    assert!(expires <= started + time::Duration::hours(2));
+    // The run's turn settling leaves the run open while its helper works, so the helper's end
+    // can still wake it; once no helper works, it ends.
+    let rc = run_conv.expect("the run's conversation");
+    let mut tx = w.store.begin(&t).await.unwrap();
+    assert!(!schedules::finish_run(&mut tx, rc).await.unwrap());
+    tx.commit().await.unwrap();
     assert_eq!(
         w.gate(&helper, "docs.read", Effect::Read).await,
         Outcome::Run
     );
+    let mut tx = w.store.begin(&t).await.unwrap();
+    pending::end_helper(&mut tx, id, TaskOutcome::Done, Some("done"))
+        .await
+        .unwrap();
+    assert!(wake::plan(&mut tx, &t, &done).await.unwrap().is_ok());
+    assert!(schedules::finish_run(&mut tx, rc).await.unwrap());
+    tx.rollback().await.unwrap();
     // Pausing the schedule stops its helpers at once, and its run is no longer woken.
     sqlx::query("update schedules set state = 'paused' where id = $1")
         .bind(sched)
@@ -642,4 +659,125 @@ async fn a_settled_turn_ends_the_helper_with_its_last_message() {
             .await,
         REFUSE_RUN
     );
+}
+
+#[tokio::test]
+#[ignore]
+async fn only_the_conversation_that_started_a_helper_sees_or_steers_it() {
+    let w = World::new().await;
+    let t = tenant();
+    seed(&t).await;
+    let ann = member_who(&t, "ann", "ann-op", Uuid::new_v4());
+    let (id, _) = w.create(&ann, "Private").await;
+    let got = w
+        .call("helpers.get", &ann, json!({ "helper": id }))
+        .await
+        .unwrap();
+    assert_eq!(got["title"], "Private");
+    // Ann's other conversation (another chat, a run, a shared space) through the same agent.
+    let elsewhere = member_who(&t, "ann", "ann-op", Uuid::new_v4());
+    assert_eq!(
+        w.call("helpers.list", &elsewhere, json!({})).await.unwrap()["helpers"],
+        json!([])
+    );
+    for (tool, args) in [
+        ("helpers.get", json!({ "helper": id })),
+        (
+            "helpers.update",
+            json!({ "helper": id, "instructions": "x" }),
+        ),
+        ("helpers.delete", json!({ "helper": id })),
+    ] {
+        assert_eq!(refused(w.call(tool, &elsewhere, args).await), "not_found");
+    }
+    let none = Assertion {
+        conversation: None,
+        ..ann.clone()
+    };
+    assert_eq!(
+        refused(w.call("helpers.list", &none, json!({})).await),
+        "no_conversation"
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_failed_or_finished_parent_ends_its_helpers_audited() {
+    let w = World::new().await;
+    let t = tenant();
+    seed(&t).await;
+    let ann = member_who(&t, "ann", "ann-op", Uuid::new_v4());
+    let (a, aconv) = w.create(&ann, "One").await;
+    let (b, _) = w.create(&ann, "Two").await;
+    let mut tx = w.store.begin(&t).await.unwrap();
+    pending::cancel_helpers(&mut tx, ann.conversation, None)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let states: Vec<(String,)> = w
+        .rows(&t, "select state from pending_items order by id")
+        .await;
+    assert!(states.iter().all(|(s,)| s == "cancelled"), "{states:?}");
+    assert_eq!(
+        w.gate(&run_who(&t, "ann-op", a, aconv), "docs.read", Effect::Read)
+            .await,
+        REFUSE_RUN
+    );
+    // Each end is audited as the helper's own run, in its parent's conversation.
+    let audited: Vec<(Option<Uuid>, String, Option<Uuid>)> = w
+        .rows(
+            &t,
+            "select run, decision, conversation from audit where tool = 'helpers.end' order by run",
+        )
+        .await;
+    let mut want = vec![a, b];
+    want.sort();
+    assert_eq!(
+        audited.iter().map(|r| r.0.unwrap()).collect::<Vec<_>>(),
+        want
+    );
+    assert!(
+        audited
+            .iter()
+            .all(|r| r.1 == "cancelled" && r.2 == ann.conversation)
+    );
+    // A scheduled run that fails takes its helpers with it.
+    let sched = Uuid::new_v4();
+    sqlx::query(
+        "insert into schedules (tenant_id, id, agent, created_by, title, prompt, cron, timezone, \
+           target, run_mode, state) \
+         values ($1, $2, 'ann-op', 'ann', 'Digest', 'Summarize', '0 * * * *', 'UTC', 'web', 'read_only', 'active')",
+    )
+    .bind(t.as_str())
+    .bind(sched)
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    let now = OffsetDateTime::now_utc();
+    let firing = Firing {
+        tenant: t.clone(),
+        schedule: sched,
+        generation: 1,
+        scheduled_for: now.replace_time(time::Time::from_hms(now.hour(), 0, 0).unwrap()),
+    };
+    let Fired::Started(run) = apply(&w.store, &firing, now).await.unwrap() else {
+        panic!("not started");
+    };
+    let (rc,): (Option<Uuid>,) = w
+        .rows(&t, "select conversation from schedule_runs")
+        .await
+        .remove(0);
+    let (c, _) = w
+        .create(&run_who(&t, "ann-op", run, rc.unwrap()), "Three")
+        .await;
+    let mut tx = w.store.begin(&t).await.unwrap();
+    sched_run::fail(&mut tx, run).await.unwrap();
+    tx.commit().await.unwrap();
+    let mut tx = w.store.begin(&t).await.unwrap();
+    let (state,): (String,) = sqlx::query_as("select state from pending_items where id = $1")
+        .bind(c)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(state, "cancelled");
 }

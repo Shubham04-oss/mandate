@@ -1780,13 +1780,16 @@ caps and stops them; eve only runs their turns.
 - **The cap.** `agents.helpers_max` (org, 0 to 10, default 3) is how many may be open at once per
   parent conversation. 0 turns helpers off: no new ones, and running ones lose their authority on
   their next call.
-- **Lifecycle (CRUD).** All four tools are Read effect and need the tools switch
-  (`Builtin(agents.helpers_max)`), and work in a turn or in a run while the person is away:
+- **Lifecycle (CRUD).** All five tools are Read effect and need the tools switch
+  (`Builtin(agents.helpers_max)`), and work in a turn or in a run while the person is away. Each
+  sees and manages only the helpers started from its own conversation, so another chat, run or
+  space of the same member can't read a report or steer a helper (`not_found`):
 
 | Tool | Does |
 |---|---|
 | `helpers.create {title, task}` | Opens the helper's conversation and item in one transaction, then `tool_task.created.v1` (kind `helper`); the `helper-run` consumer starts its session. Refused `helper_limit` at the cap, `no_conversation` outside one. |
-| `helpers.list {}` | The newest 20 that the accountable member started through this agent: state, title, report. |
+| `helpers.list {}` | The newest 20 that the accountable member started through this agent from this conversation: state, title, report. |
+| `helpers.get {helper}` | One of those: state, title, report. Another conversation's helper is `not_found`. |
 | `helpers.update {helper, instructions}` | Stores the new instructions and publishes `tool_task.updated.v1`; `helper-run` sends them to the helper's session. Refused `finished` once it ended. |
 | `helpers.delete {helper}` | Cancels it: its authority ends in that transaction; `helper-run` then stops its session. |
 
@@ -1799,11 +1802,17 @@ caps and stops them; eve only runs their turns.
   run; a removed member's helpers are cancelled with their other tasks.
 - **Tied to a parent run.** A run's helper may act only while what started that run is still on (a
   paused schedule or a cut trigger connection stops its helpers on their next call), at the stricter
-  of its stored mode and the run's current one; it outlives the run's own turn. Its end wakes the
-  parent as that run, never as the member, and only while that run may still act.
+  of its stored mode and the run's current one, and never past the run's own two-hour deadline. The
+  run's turn settling leaves the run open while it has helpers working, so their end wakes it, as
+  that run, never as the member; the turn that wakes settles it. A run that fails cancels its
+  helpers in that transaction.
+- **Ends with its parent.** Cancelling a web conversation's turn, or the conversation finishing,
+  cancels the helpers started from it in that transaction. Every end (done, failed, expired,
+  cancelled) writes an audit row as the helper's run (`helpers.end`, the outcome as decision) in
+  its transaction.
 - **Nobody types into a helper.** A message sent to a helper's conversation is refused (409), and a
   member's turn there cannot start helpers (`helper_depth`).
 - **Infra.** The `helper-run` queue exists only while `helpers_enabled` is on in tofu
   (`MANDATE_QUEUE_HELPER_RUN`); without it the core does not offer the tools.
-- **Limit.** ponytail: a run's parent is woken only while its run may still act and only on the
-  web; otherwise the report waits in `helpers.list`.
+- **Limit.** ponytail: a run's parent is woken only on the web; a Slack run's report waits in
+  `helpers.list`.

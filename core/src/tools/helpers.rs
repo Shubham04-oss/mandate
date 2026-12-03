@@ -1,4 +1,5 @@
-//! `helpers.create`, `helpers.list`, `helpers.update` and `helpers.delete` (docs/tools.md 19,
+//! `helpers.create`, `helpers.list`, `helpers.get`, `helpers.update` and `helpers.delete`
+//! (docs/tools.md 19,
 //! ORY-229): an agent hands work to helpers that run at the same time, each its own run in its
 //! own conversation, acting for the same accountable member at the parent's run mode or
 //! stricter. The core caps how many run at once (`agents.helpers_max`); a helper never starts
@@ -151,6 +152,7 @@ struct Empty {}
 enum Op {
     Create,
     List,
+    Get,
     Update,
     Delete,
 }
@@ -161,7 +163,8 @@ pub struct HelperTool {
     store: Store,
 }
 
-/// A helper this caller may manage: one the accountable member started through this agent.
+/// A helper this caller may manage: one the accountable member started through this agent, from
+/// this same conversation, so another run or space of theirs can't read or steer it.
 #[derive(sqlx::FromRow)]
 struct Row {
     id: Uuid,
@@ -175,7 +178,7 @@ struct Row {
 const ROW: &str = "select h.id, h.title, p.state, h.result, p.created_at, p.expires_at \
      from helpers h join pending_items p on p.tenant_id = h.tenant_id and p.id = h.id \
      where h.tenant_id = current_setting('mandate.tenant', true) and p.agent = $1 \
-     and p.requested_by = $2";
+     and p.requested_by = $2 and p.conversation = $3";
 
 fn shown(r: &Row, now: OffsetDateTime) -> Value {
     let state = State::parse(&r.state)
@@ -194,17 +197,24 @@ fn shown(r: &Row, now: OffsetDateTime) -> Value {
     })
 }
 
+/// The conversation a helper call manages helpers of: the one they were started from.
+fn here(who: &Assertion) -> Result<Uuid, ToolError> {
+    who.conversation
+        .ok_or(ToolError::Refused("no_conversation"))
+}
+
 async fn mine(tx: &mut Tx, who: &Assertion, member: &MemberId, id: Uuid) -> Result<Row, ToolError> {
     let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{ROW} and h.id = $3 for update of p"
+        "{ROW} and h.id = $4 for update of p"
     )))
     .bind(who.agent.as_str())
     .bind(member.as_str())
+    .bind(here(who)?)
     .bind(id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
-    // Another member's or another agent's is reported as absent.
+    // Another member's, another agent's or another conversation's is reported as absent.
     row.ok_or(ToolError::Refused("not_found"))
 }
 
@@ -212,6 +222,7 @@ fn check(op: Op, args: &Value) -> Result<(), ToolError> {
     match op {
         Op::Create => parse::<CreateArgs>(args).map(drop),
         Op::List => parse::<Empty>(args).map(drop),
+        Op::Get => parse::<IdArgs>(args).map(drop),
         Op::Update => parse::<UpdateArgs>(args).map(drop),
         Op::Delete => parse::<IdArgs>(args).map(drop),
     }
@@ -222,13 +233,12 @@ impl HelperTool {
         let title = text(&a.title, MAX_TITLE_CHARS, "title")?;
         let task = text(&a.task, MAX_TASK_CHARS, "task")?;
         // Its end wakes this conversation; without one nothing would hear back.
-        let parent_conv = who
-            .conversation
-            .ok_or(ToolError::Refused("no_conversation"))?;
+        let parent_conv = here(who)?;
         let mut tx = self.store.begin(&who.tenant).await.map_err(db)?;
         let (member, parent_run, mode) = parent(&mut tx, who).await?;
         let max = settings::helpers_max(&mut tx).await.map_err(db)?;
-        // One create per conversation at a time, so two at once cannot both pass the cap.
+        // One create per conversation at a time, so two at once cannot both pass the cap. The cap
+        // is per conversation, which is per run: a run's turns all speak in its own conversation.
         sqlx::query("select pg_advisory_xact_lock(hashtextextended('helpers:' || $1, 0))")
             .bind(parent_conv.to_string())
             .execute(&mut *tx)
@@ -249,7 +259,17 @@ impl HelperTool {
         }
         let now = OffsetDateTime::now_utc();
         let id = Uuid::new_v4();
-        let expires_at = now + RUN_TTL;
+        // A run's helper never outlives the run's own deadline.
+        let expires_at = match parent_run {
+            Some(run) => schedules::run_deadline(&mut tx, run)
+                .await
+                .map_err(db)?
+                .map_or(now + RUN_TTL, |d| d.min(now + RUN_TTL)),
+            None => now + RUN_TTL,
+        };
+        if expires_at <= now {
+            return Err(ToolError::Refused("agent_principal"));
+        }
         let body = note(&title, mode, &task);
         // The helper's conversation is its own run's: its turns act as the agent principal.
         let opened = Conversations::open_internal(
@@ -299,11 +319,19 @@ impl HelperTool {
         )))
         .bind(who.agent.as_str())
         .bind(member.as_str())
+        .bind(here(who)?)
         .fetch_all(&mut *tx)
         .await
         .map_err(db)?;
         let now = OffsetDateTime::now_utc();
         Ok(json!({ "helpers": rows.iter().map(|r| shown(r, now)).collect::<Vec<_>>() }))
+    }
+
+    async fn get(&self, who: &Assertion, a: IdArgs) -> Result<Value, ToolError> {
+        let mut tx = self.store.begin(&who.tenant).await.map_err(db)?;
+        let (member, ..) = parent(&mut tx, who).await?;
+        let r = mine(&mut tx, who, &member, a.helper).await?;
+        Ok(shown(&r, OffsetDateTime::now_utc()))
     }
 
     async fn update(&self, who: &Assertion, a: UpdateArgs) -> Result<Value, ToolError> {
@@ -363,6 +391,7 @@ impl Tool for HelperTool {
                 "List the helpers you started through this agent, newest first, with their state \
                  and, once finished, their report."
             }
+            Op::Get => "Read one of your helpers: its state and, once finished, its report.",
             Op::Update => "Send changed instructions to one of your running helpers.",
             Op::Delete => "Stop one of your helpers; it can do nothing more.",
         }
@@ -397,7 +426,7 @@ impl Tool for HelperTool {
                 "required": ["helper", "instructions"],
                 "additionalProperties": false
             }),
-            Op::Delete => json!({
+            Op::Get | Op::Delete => json!({
                 "type": "object",
                 "properties": { "helper": id },
                 "required": ["helper"],
@@ -412,7 +441,7 @@ impl Tool for HelperTool {
     }
 
     fn idempotent(&self) -> bool {
-        matches!(self.op, Op::List | Op::Delete)
+        matches!(self.op, Op::List | Op::Get | Op::Delete)
     }
 
     fn validate(&self, args: &Value) -> Result<(), ToolError> {
@@ -423,6 +452,7 @@ impl Tool for HelperTool {
         match self.op {
             Op::Create => self.create(who, parse(&args)?).await,
             Op::List => self.list(who).await,
+            Op::Get => self.get(who, parse(&args)?).await,
             Op::Update => self.update(who, parse(&args)?).await,
             Op::Delete => self.delete(who, parse(&args)?).await,
         }
@@ -433,6 +463,7 @@ pub fn tools(store: Store) -> Vec<Arc<dyn Tool>> {
     [
         ("helpers.create", Op::Create),
         ("helpers.list", Op::List),
+        ("helpers.get", Op::Get),
         ("helpers.update", Op::Update),
         ("helpers.delete", Op::Delete),
     ]
@@ -467,6 +498,7 @@ mod tests {
         assert!(text("  ", MAX_TITLE_CHARS, "title").is_err());
         assert!(check(Op::Delete, &json!({ "helper": "nope" })).is_err());
         assert!(check(Op::List, &json!({ "x": 1 })).is_err());
+        assert!(check(Op::Get, &json!({ "helper": "nope" })).is_err());
     }
 
     #[test]

@@ -1139,6 +1139,7 @@ async fn finish(tx: &mut Tx, id: Uuid) -> Result<(), StoreError> {
     .fetch_optional(&mut **tx)
     .await?;
     if first.is_some() {
+        pending::cancel_helpers(tx, Some(id), None).await?;
         events::publish(tx, events::Event::ConversationFinished { conversation: id }).await?;
     }
     Ok(())
@@ -2666,6 +2667,10 @@ async fn cancel(
 ) -> Result<StatusCode, ApiError> {
     let id = conversation_id(&raw)?;
     let c = mine(&api.store, &session, id, false).await?;
+    // Stopping the agent stops the helpers it started here too (ORY-229), idle or not.
+    let mut tx = s.app.store.begin(&session.tenant).await?;
+    pending::cancel_helpers(&mut tx, Some(id), None).await?;
+    tx.commit().await?;
     // Nothing is running: cancelling must not restart the relay or mark the conversation working.
     if !matches!(
         s.state(&session.tenant, id).await?.as_deref(),

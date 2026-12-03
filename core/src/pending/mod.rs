@@ -268,8 +268,8 @@ pub struct NewHelper<'a> {
 }
 
 /// Ends helper `id` with `outcome` and its `result` (the last guarded message, if any): the item,
-/// the helper's authority (`finished_at`) and `tool_task.completed.v1` in one transaction. False
-/// when it had already ended.
+/// the helper's authority (`finished_at`), its audit row and `tool_task.completed.v1` in one
+/// transaction. False when it had already ended.
 pub async fn end_helper(
     tx: &mut Tx,
     id: Uuid,
@@ -287,8 +287,50 @@ pub async fn end_helper(
     .bind(result)
     .execute(&mut **tx)
     .await?;
+    let (agent, member, conversation): (String, String, Option<Uuid>) = sqlx::query_as(
+        "select agent, requested_by, conversation from pending_items \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+    )
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?;
+    // Audited as the helper's own run, in its parent's conversation; the result by hash only.
+    let entry = crate::store::AuditEntry {
+        agent: AgentId::parse(&agent)?,
+        member: MemberId::parse(&member)?,
+        tool: crate::ids::ToolId::parse("helpers.end")?,
+        args_hash: crate::gate::args_hash(&json!({ "helper": id.to_string() })),
+        decision: outcome_state(outcome).as_str().into(),
+        reason: None,
+        approval_id: None,
+        approved_by: None,
+    };
+    crate::store::audit_as(tx, &entry, None, Some(id), conversation).await?;
     events::publish(tx, Event::ToolTaskCompleted { task: id, outcome }).await?;
     Ok(true)
+}
+
+/// Cancels every open helper started from `conversation`, or by run `run`: a parent that is
+/// cancelled, finished or failed takes its helpers' authority with it, in its transaction.
+pub async fn cancel_helpers(
+    tx: &mut Tx,
+    conversation: Option<Uuid>,
+    run: Option<Uuid>,
+) -> Result<(), StoreError> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "select p.id from helpers h join pending_items p on p.tenant_id = h.tenant_id and p.id = h.id \
+         where h.tenant_id = current_setting('mandate.tenant', true) \
+         and (p.conversation = $1 or h.parent_run = $2) and p.state in ('waiting', 'working') \
+         order by p.id for update of p",
+    )
+    .bind(conversation)
+    .bind(run)
+    .fetch_all(&mut **tx)
+    .await?;
+    for id in ids {
+        end_helper(tx, id, TaskOutcome::Cancelled, None).await?;
+    }
+    Ok(())
 }
 
 fn outcome_state(o: TaskOutcome) -> State {

@@ -490,22 +490,52 @@ pub async fn live_run(
     run: Uuid,
     now: OffsetDateTime,
 ) -> Result<Result<LiveRun, RunRefusal>, StoreError> {
-    match source_run(tx, agent, run, now, false).await? {
+    match source_run(tx, agent, run, now).await? {
         Some(live) => Ok(live),
         // Not a schedule's or a trigger's run: a helper's, whose id is its run (ORY-229).
         None => live_helper(tx, agent, run, now).await,
     }
 }
 
+/// Ends the run whose conversation `conv` is, when its turn settles; not while it still has
+/// helpers working, whose end wakes it (ORY-229). True when it ended.
+pub async fn finish_run(tx: &mut Tx, conv: Uuid) -> Result<bool, StoreError> {
+    let n = sqlx::query(
+        "update schedule_runs set finished_at = now() \
+         where tenant_id = current_setting('mandate.tenant', true) and finished_at is null \
+         and id = (select schedule_run from conversations \
+           where tenant_id = current_setting('mandate.tenant', true) and id = $1) \
+         and not exists (select 1 from helpers h join pending_items p \
+           on p.tenant_id = h.tenant_id and p.id = h.id \
+           where h.tenant_id = current_setting('mandate.tenant', true) \
+           and h.parent_run = schedule_runs.id and p.state in ('waiting', 'working') \
+           and p.expires_at > now())",
+    )
+    .bind(conv)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    Ok(n == 1)
+}
+
+/// When a schedule's or a trigger's `run` stops being able to act, whatever else happens.
+pub async fn run_deadline(tx: &mut Tx, run: Uuid) -> Result<Option<OffsetDateTime>, StoreError> {
+    let started: Option<OffsetDateTime> = sqlx::query_scalar(
+        "select started_at from schedule_runs \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+    )
+    .bind(run)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(started.map(|s| s + RUN_TTL))
+}
+
 /// A schedule's or a trigger's `run`, as `live_run` decides it; None when no such run exists.
-/// `source_only` checks only what the run came from (for its helpers, which outlive its turn):
-/// the schedule or trigger still on, its creator, and its mode, not the run's own end or age.
 async fn source_run(
     tx: &mut Tx,
     agent: &AgentId,
     run: Uuid,
     now: OffsetDateTime,
-    source_only: bool,
 ) -> Result<Option<Result<LiveRun, RunRefusal>>, StoreError> {
     let row = sqlx::query(
         "select r.trigger, r.conversation, r.outcome, r.finished_at is null as open, r.started_at, \
@@ -560,8 +590,8 @@ async fn source_run(
     let started_at: OffsetDateTime = row.try_get("started_at")?;
     let outcome: String = row.try_get("outcome")?;
     let open: bool = row.try_get("open")?;
-    let ended = !open || now - started_at >= RUN_TTL;
-    if owner_agent != agent.as_str() || outcome != "started" || (ended && !source_only) {
+    if owner_agent != agent.as_str() || outcome != "started" || !open || now - started_at >= RUN_TTL
+    {
         return refuse("agent_principal");
     }
     if scheduled {
@@ -649,10 +679,11 @@ async fn live_helper(
         return refuse("agent_principal");
     }
     let mut run_mode = self::mode(&mode).unwrap_or(RunMode::ReadOnly);
-    // A run's helper lives only while what started that run is still on, and never wider than it
-    // is now: pausing the schedule or cutting the trigger's connection stops its helpers too.
+    // A run's helper lives only while that run may act (it stays open while it has helpers), and
+    // never wider than it is now: pausing the schedule or cutting the trigger's connection stops
+    // its helpers too.
     if let Some(parent) = parent {
-        match source_run(tx, agent, parent, now, true).await? {
+        match source_run(tx, agent, parent, now).await? {
             Some(Ok(p)) if p.creator == creator => run_mode = run_mode.min(p.run_mode),
             Some(Err(r)) => return refuse(r.reason),
             _ => return refuse("agent_principal"),
