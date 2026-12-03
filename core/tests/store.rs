@@ -403,6 +403,24 @@ async fn superuser_role_is_refused() {
 
 #[tokio::test]
 #[ignore]
+async fn members_is_admin_and_its_trigger_are_gone() {
+    // ORY-97: the contract step of ORY-93's roles; `role` alone says who is an admin.
+    let _ = app_store().await;
+    let pool = admin_pool().await;
+    let left: i64 = sqlx::query_scalar(
+        "select (select count(*) from information_schema.columns \
+           where table_schema = current_schema() and table_name = 'members' and column_name = 'is_admin') \
+         + (select count(*) from pg_trigger where tgname = 'members_role_sets_is_admin') \
+         + (select count(*) from pg_proc where proname = 'members_role_sets_is_admin')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+#[ignore]
 async fn audit_is_append_only_for_the_app_role() {
     let s = app_store().await;
     let t = tenant();

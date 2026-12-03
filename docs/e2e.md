@@ -70,8 +70,8 @@ cargo run --bin mandate -- migrate
 psql "$MANDATE_MIGRATION_DATABASE_URL" --single-transaction -v role=mandate_e2e -f core/sql/app_role.sql
 psql "$MANDATE_MIGRATION_DATABASE_URL" <<'SQL'
 insert into tenants (id, workos_org_id) values ('t-e2e', 'org_e2e');
-insert into members (tenant_id, id, name, email, is_admin) values
-  ('t-e2e', 'ann', 'Ann', 'ann@example.com', true), ('t-e2e', 'bob', 'Bob', 'bob@example.com', false);
+insert into members (tenant_id, id, name, email, role) values
+  ('t-e2e', 'ann', 'Ann', 'ann@example.com', 'admin'), ('t-e2e', 'bob', 'Bob', 'bob@example.com', 'member');
 insert into agents (tenant_id, id, kind, owner_member, name) values
   ('t-e2e', 'ann-op', 'personal', 'ann', 'Ann''s agent'), ('t-e2e', 'bob-op', 'personal', 'bob', 'Bob''s agent');
 SQL
