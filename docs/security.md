@@ -590,6 +590,9 @@ mediates every call; eve holds no AWS credentials and calls none of these.
 
 ## Team activity (ORY-219)
 
+- **A member's own feed** (`GET /v1/activity`) shows calls by their own agents and their teams'
+  bots, read in the request's transaction, so leaving a team applies at once; never another
+  member's own agent. Org owners and admins see every call.
 - **A team's feed** (`GET /v1/activity?team={id}`, owner's decision 2026-12-02) shows calls made
   by the team's bots and calls made in chats shared into the team, by any agent; nothing else a
   member's own agent did. Its members and org owners and admins read it; anyone else, another
