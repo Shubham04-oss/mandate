@@ -1481,6 +1481,45 @@
       ]
     },
     {
+      "description": "An agent linked a chat to one of a member's meetings on their Home timeline (ORY-242).",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "today.prep_linked.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "prep": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "member": {
+              "type": "string"
+            },
+            "conversation": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "prep",
+            "agent",
+            "member",
+            "conversation"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
       "description": "The core wrote a screened memory record; `member` or `space` is whose it is.",
       "type": "object",
       "properties": {
