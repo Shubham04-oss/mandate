@@ -73,7 +73,7 @@ resource "aws_cloudwatch_metric_alarm" "schedule_dlq" {
 }
 
 # A consumer that stopped reading: its oldest message is older than its retries would leave it
-# (receive limit x 60 s visibility, plus 5 minutes), and never under 15 minutes. The posthog queue
+# (receive limit x its visibility, 60 s by default, plus 5 minutes), and never under 15 minutes. The posthog queue
 # retries for 50 minutes, email and the channel queues for 20, by design (events.tf). Only posthog may go unread on
 # purpose (its consumer runs once telemetry is on). The SES feedback and schedule fire queues are read too.
 resource "aws_cloudwatch_metric_alarm" "consumer_stuck" {
@@ -91,7 +91,7 @@ resource "aws_cloudwatch_metric_alarm" "consumer_stuck" {
   period              = 300
   evaluation_periods  = 1
   comparison_operator = "GreaterThanThreshold"
-  threshold           = max(900, lookup(local.receive_limits, each.key, 5) * 60 + 300)
+  threshold           = max(900, lookup(local.receive_limits, each.key, 5) * lookup(local.visibility, each.key, 60) + 300)
   # An idle queue reports nothing, and an idle queue is healthy.
   treat_missing_data = "notBreaching"
   alarm_actions      = [aws_sns_topic.alarms.arn]

@@ -8,6 +8,16 @@ alter table memory_records add constraint memory_records_source_check
   check (source in ('saved', 'learned')) not valid;
 alter table memory_records validate constraint memory_records_source_check;
 
+-- A record the learning pass retired, superseded or merged away: hidden from every recall but
+-- kept, so its member can restore it, until the sweep forgets it 30 days on. `removed_at` stays
+-- null meanwhile, so it keeps its place in `memory_records_live` and a restore never collides.
+alter table memory_records add column retired_at timestamptz;
+alter table memory_records add column retired_reason text;
+alter table memory_records add constraint memory_records_retired_check
+  check ((retired_at is null) = (retired_reason is null)
+    and (retired_reason is null or retired_reason in ('retired', 'superseded', 'merged'))) not valid;
+alter table memory_records validate constraint memory_records_retired_check;
+
 -- One learning pass over a quiet web conversation: the messages after `after_seq` up to and
 -- including `through_seq`. The next pass starts after this one's `through_seq`.
 create table memory_learning (

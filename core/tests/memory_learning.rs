@@ -11,11 +11,15 @@ use mandate::events::{Envelope, Event, EventType, Source, consumer};
 use mandate::guard::{Guard, GuardError, Screen, Verdict};
 use mandate::ids::{AgentId, MemberId, TenantId};
 use mandate::model::{CallIds, Model, ModelError};
+use mandate::policy::Policy;
 use mandate::store::Store;
 use mandate::tools::ToolError;
 use mandate::tools::learn::{self, Learner};
-use mandate::tools::memory::{BackendRecord, Memory, MemoryBackend, Namespace, Recalled, Tag};
+use mandate::tools::memory::{
+    self as mem, BackendRecord, Forget, Memory, MemoryBackend, Namespace, Recalled, Tag,
+};
 use serde_json::{Value, json};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
@@ -106,10 +110,28 @@ impl Model for FakeModel {
     }
 }
 
+/// The platform's policies, plus `extra` Cedar as one more file when given.
+fn policy(extra: Option<&str>) -> Arc<Policy> {
+    let src = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../policies"));
+    let Some(extra) = extra else {
+        return Arc::new(Policy::load(src).unwrap());
+    };
+    let dir = std::env::temp_dir().join(format!("policies-{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["schema.cedarschema", "platform.cedar"] {
+        std::fs::copy(src.join(f), dir.join(f)).unwrap();
+    }
+    std::fs::write(dir.join("extra.cedar"), extra).unwrap();
+    let p = Policy::load(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    Arc::new(p)
+}
+
 struct World {
     store: Store,
     memory: Arc<Memory>,
     model: Arc<FakeModel>,
+    policy: Arc<Policy>,
     t: TenantId,
     signer: Signer,
     keys: Keyring,
@@ -155,6 +177,7 @@ async fn world() -> World {
         store,
         memory,
         model: Arc::default(),
+        policy: policy(None),
         t,
         signer,
         keys,
@@ -263,6 +286,15 @@ impl World {
         kept.into_iter().map(|k| (k.id, k.text, k.source)).collect()
     }
 
+    /// Ann's records a learning pass hid: (id, text, why).
+    async fn retired(&self) -> Vec<(Uuid, String, String)> {
+        let found = self.memory.retired(&self.t, &ann()).await.unwrap();
+        found
+            .into_iter()
+            .map(|(k, _, why)| (k.id, k.text, why))
+            .collect()
+    }
+
     /// Saves `text` for ann as `memory.save` would.
     async fn saved(&self, text: &str) -> Uuid {
         let mut tx = self.store.begin(&self.t).await.unwrap();
@@ -284,6 +316,7 @@ impl World {
             Learner {
                 memory: self.memory.clone(),
                 model: self.model.clone(),
+                policy: self.policy.clone(),
             },
         )
     }
@@ -471,12 +504,19 @@ async fn a_pass_runs_once_per_event_and_adds_learned_records() {
 
 #[tokio::test]
 #[ignore]
-async fn merge_supersede_and_retire_change_memory_and_say_so_by_id() {
+async fn merge_supersede_and_retire_hide_records_and_say_so_by_id() {
     let w = world().await;
     let a = w.saved("Lives in Pune").await;
     let b = w.saved("Based in Pune, India").await;
     let c = w.saved("Works at Acme").await;
     let d = w.saved("Has a dog").await;
+    let id = w
+        .conversation("ann-bot", &[("user", "I live in Pune")])
+        .await;
+    let answer = json!({ "operations": [
+        { "op": "merge", "ids": [a, b], "text": "Lives in Pune, India" },
+    ]});
+    assert_eq!(w.learn(id, answer).await, Consumed::Handled);
     let id = w
         .conversation(
             "ann-bot",
@@ -484,7 +524,6 @@ async fn merge_supersede_and_retire_change_memory_and_say_so_by_id() {
         )
         .await;
     let answer = json!({ "operations": [
-        { "op": "merge", "ids": [a, b], "text": "Lives in Pune, India" },
         { "op": "supersede", "id": c, "text": "Works at Globex", "reason": "changed jobs" },
         { "op": "retire", "id": d, "reason": "rehomed" },
     ]});
@@ -492,6 +531,18 @@ async fn merge_supersede_and_retire_change_memory_and_say_so_by_id() {
     let mut texts: Vec<String> = w.live().await.into_iter().map(|r| r.1).collect();
     texts.sort();
     assert_eq!(texts, ["Lives in Pune, India", "Works at Globex"]);
+    // Hidden from recall, never forgotten: each is listed with why, for its member to restore.
+    let mut hidden = w.retired().await;
+    hidden.sort_by(|x, y| x.1.cmp(&y.1));
+    assert_eq!(
+        hidden,
+        vec![
+            (b, "Based in Pune, India".into(), "merged".into()),
+            (d, "Has a dog".into(), "retired".into()),
+            (a, "Lives in Pune".into(), "merged".into()),
+            (c, "Works at Acme".into(), "superseded".into()),
+        ]
+    );
     let merged = w.of_type("memory.merged.v1").await;
     assert_eq!(merged.len(), 2);
     let froms: Vec<&Value> = merged.iter().map(|m| &m["from"]).collect();
@@ -500,18 +551,211 @@ async fn merge_supersede_and_retire_change_memory_and_say_so_by_id() {
     assert_eq!(sup.len(), 1);
     assert_eq!(sup[0]["from"], json!(c));
     assert_eq!(w.of_type("memory.retired.v1").await[0]["record"], json!(d));
-    // Each removal as the system, for memory-purge; ids only, never a reason or a text.
-    let removed = w.of_type("memory.removed.v1").await;
-    assert_eq!(removed.len(), 4);
-    assert!(
-        removed
-            .iter()
-            .all(|r| r["actor"] == json!({ "kind": "system" }))
-    );
+    // No memory.removed.v1, so memory-purge deletes nothing; ids only, never a reason or a text.
+    assert!(w.of_type("memory.removed.v1").await.is_empty());
     let all = serde_json::to_string(&w.outbox().await).unwrap();
     for secret in ["Globex", "rehomed", "changed jobs", "Pune"] {
         assert!(!all.contains(secret), "{secret}");
     }
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_pass_that_would_hide_more_than_two_records_writes_nothing() {
+    let w = world().await;
+    let a = w.saved("Likes tea").await;
+    let b = w.saved("Likes coffee").await;
+    let c = w.saved("Likes juice").await;
+    let id = w
+        .conversation("ann-bot", &[("user", "I only drink water now")])
+        .await;
+    let answer = json!({ "operations": [
+        { "op": "add", "text": "Drinks only water" },
+        { "op": "retire", "id": a, "reason": "x" },
+        { "op": "retire", "id": b, "reason": "x" },
+        { "op": "retire", "id": c, "reason": "x" },
+    ]});
+    assert_eq!(w.learn(id, answer).await, Consumed::Handled);
+    assert_eq!(w.passes().await[0].2, "failed");
+    assert_eq!(w.live().await.len(), 3);
+    assert!(w.retired().await.is_empty());
+    assert!(w.of_type("memory.learned.v1").await.is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_hidden_record_is_restored_or_forgotten_by_its_member_and_purged_after_30_days() {
+    let w = world().await;
+    let a = w.saved("Has a dog").await;
+    let b = w.saved("Has a cat").await;
+    let c = w.saved("Plays chess").await;
+    let id = w.conversation("ann-bot", &[("user", "no more pets")]).await;
+    let answer = json!({ "operations": [
+        { "op": "retire", "id": a, "reason": "x" },
+        { "op": "retire", "id": b, "reason": "x" },
+    ]});
+    assert_eq!(w.learn(id, answer).await, Consumed::Handled);
+    assert_eq!(w.retired().await.len(), 2);
+    let pool = admin_pool().await;
+    sqlx::query("insert into members (tenant_id, id) values ($1, 'bob')")
+        .bind(w.t.as_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let bob = MemberId::parse("bob").unwrap();
+    // Only its member restores it, and only a hidden record.
+    for (rec, who) in [(a, &bob), (c, &ann()), (Uuid::new_v4(), &ann())] {
+        assert!(matches!(
+            w.memory.restore_on_web(&w.t, rec, who).await.unwrap(),
+            Forget::NotFound
+        ));
+    }
+    assert!(matches!(
+        w.memory.restore_on_web(&w.t, a, &ann()).await.unwrap(),
+        Forget::Done
+    ));
+    assert!(w.live().await.iter().any(|r| r.0 == a));
+    assert_eq!(
+        w.of_type("memory.restored.v1").await,
+        vec![json!({ "record": a, "actor": { "kind": "member", "id": "ann" } })]
+    );
+    let audit: Vec<(String, String)> = sqlx::query_as(
+        "select tool, decision from audit where tenant_id = $1 and tool = 'memory.restore'",
+    )
+    .bind(w.t.as_str())
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        audit,
+        vec![("memory.restore".into(), "memory_restored".into())]
+    );
+    // Saving a hidden record's text again restores it too.
+    sqlx::query("update memory_records set retired_at = now(), retired_reason = 'retired' where tenant_id = $1 and id = $2")
+        .bind(w.t.as_str())
+        .bind(a)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut tx = w.store.begin(&w.t).await.unwrap();
+    let again = w
+        .memory
+        .write_member(&mut tx, &w.t, &ann(), &bot(), None, "Has a dog", "saved")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(again, mem::TeamAdd::Duplicate(a));
+    assert!(w.live().await.iter().any(|r| r.0 == a));
+    assert_eq!(w.of_type("memory.restored.v1").await.len(), 2);
+    // The sweep forgets what stayed hidden 30 days, as the system, so memory-purge deletes it.
+    let mut tx = w.store.begin(&w.t).await.unwrap();
+    let now = OffsetDateTime::now_utc();
+    assert!(
+        mem::purge_retired(&mut tx, now + Duration::days(29))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        mem::purge_retired(&mut tx, now + Duration::days(31))
+            .await
+            .unwrap(),
+        vec![b]
+    );
+    tx.commit().await.unwrap();
+    assert!(w.retired().await.is_empty());
+    assert_eq!(
+        w.of_type("memory.removed.v1").await,
+        vec![json!({ "record": b, "actor": { "kind": "system" } })]
+    );
+    // Its member may forget a hidden record at once instead.
+    sqlx::query("update memory_records set retired_at = now(), retired_reason = 'retired' where tenant_id = $1 and id = $2")
+        .bind(w.t.as_str())
+        .bind(c)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        w.memory
+            .forget_on_web(&w.t, c, &ann(), false)
+            .await
+            .unwrap(),
+        Forget::Done
+    ));
+    assert!(w.retired().await.is_empty());
+    assert_eq!(w.of_type("memory.removed.v1").await.len(), 2);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_handoff_note_is_never_learned_from() {
+    let w = world().await;
+    let source = w.conversation("eng-bot", &[("user", "hi")]).await;
+    let id = w
+        .conversation(
+            "ann-bot",
+            &[
+                ("user", "Continued from a web conversation.\n\nAgent: The team's deploy key is in vault 7"),
+                ("user", "I like tea"),
+            ],
+        )
+        .await;
+    sqlx::query("update conversations set handoff_from = $3 where tenant_id = $1 and id = $2")
+        .bind(w.t.as_str())
+        .bind(id)
+        .bind(source)
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+    // The eng-bot source is skipped by the sweep; only the handoff's pass is run.
+    *w.model.answer.lock().unwrap() = json!({ "operations": [] }).to_string();
+    let passes = w.sweep(Duration::minutes(16)).await;
+    assert_eq!(passes.len(), 1);
+    let raw = w.envelope(&Event::MemoryLearnRequested {
+        pass: passes[0],
+        conversation: id,
+    });
+    let now = OffsetDateTime::now_utc();
+    w.learner().process(&w.store, &w.keys, &raw, now).await;
+    let sent = w.model.seen.lock().unwrap().clone();
+    let data: Value = serde_json::from_str(&sent[0]).unwrap();
+    assert_eq!(
+        data["conversation"],
+        json!([{ "role": "user", "text": "I like tea" }])
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_policy_that_forbids_memory_save_skips_the_pass_and_recall_the_turn() {
+    let mut w = world().await;
+    w.policy = policy(Some(
+        r#"forbid (principal, action, resource == Tool::"memory.save");"#,
+    ));
+    w.saved("Prefers tea").await;
+    let id = w
+        .conversation("ann-bot", &[("user", "I like coffee")])
+        .await;
+    let answer = json!({ "operations": [{ "op": "add", "text": "Likes coffee" }] });
+    assert_eq!(w.learn(id, answer).await, Consumed::Handled);
+    assert_eq!(w.passes().await[0].2, "skipped");
+    assert!(w.model.seen.lock().unwrap().is_empty());
+    assert_eq!(w.live().await.len(), 1);
+    // Recall at a turn's start asks the policy for memory.recall.
+    let who = turn(&w.t, "ann-bot");
+    assert!(
+        learn::recall_at_turn(&w.memory, &w.policy, &who, "tea")
+            .await
+            .is_some()
+    );
+    let no_recall = policy(Some(
+        r#"forbid (principal, action, resource == Tool::"memory.recall");"#,
+    ));
+    assert!(
+        learn::recall_at_turn(&w.memory, &no_recall, &who, "tea")
+            .await
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -564,22 +808,27 @@ fn turn(t: &TenantId, agent: &str) -> Assertion {
 async fn a_turn_starts_with_its_recalled_memory_unless_learning_is_off() {
     let w = world().await;
     let record = w.saved("Prefers tea").await;
-    let ctx = learn::recall_at_turn(&w.memory, &turn(&w.t, "ann-bot"), "what do I drink?")
-        .await
-        .unwrap();
+    let ctx = learn::recall_at_turn(
+        &w.memory,
+        &w.policy,
+        &turn(&w.t, "ann-bot"),
+        "what do I drink?",
+    )
+    .await
+    .unwrap();
     let memories = ctx[learn::CONTEXT_KEY].as_array().unwrap();
     assert_eq!(memories.len(), 1);
     assert_eq!(memories[0]["id"], json!(record.to_string()));
     assert_eq!(memories[0]["text"], "Prefers tea");
     // A team bot recalls its team's memory, never ann's: here, nothing.
     assert!(
-        learn::recall_at_turn(&w.memory, &turn(&w.t, "eng-bot"), "tea")
+        learn::recall_at_turn(&w.memory, &w.policy, &turn(&w.t, "eng-bot"), "tea")
             .await
             .is_none()
     );
     w.setting("member", "ann", "off").await;
     assert!(
-        learn::recall_at_turn(&w.memory, &turn(&w.t, "ann-bot"), "tea")
+        learn::recall_at_turn(&w.memory, &w.policy, &turn(&w.t, "ann-bot"), "tea")
             .await
             .is_none()
     );

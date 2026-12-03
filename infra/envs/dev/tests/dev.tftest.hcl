@@ -2059,9 +2059,11 @@ run "memory_learning_gives_the_core_a_queue_and_eves_gateway" {
   assert {
     condition = (
       jsondecode(aws_sqs_queue.consumer["memory-learn"].redrive_policy) == { deadLetterTargetArn = aws_sqs_queue.dead_letter["memory-learn"].arn, maxReceiveCount = 20 }
-      && aws_cloudwatch_metric_alarm.consumer_stuck["memory-learn"].threshold == 1500 && contains(keys(aws_cloudwatch_metric_alarm.dlq), "memory-learn")
+      && aws_sqs_queue.consumer["memory-learn"].visibility_timeout_seconds == 180
+      && aws_cloudwatch_metric_alarm.consumer_stuck["memory-learn"].threshold == 3900 && contains(keys(aws_cloudwatch_metric_alarm.dlq), "memory-learn")
+      && aws_sqs_queue.consumer["memory-purge"].visibility_timeout_seconds == 60
     )
-    error_message = "memory-learn keeps 20 receives (the gateway is outside), alarms stuck after 1500 s, and its DLQ alarms"
+    error_message = "memory-learn keeps 20 receives of 180 s each (a pass outlasts the model's 60 s), alarms stuck after 3900 s, and its DLQ alarms"
   }
   assert {
     condition = {

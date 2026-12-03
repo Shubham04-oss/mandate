@@ -319,7 +319,7 @@ async fn serve() -> Result<()> {
             .map(|m| mandate::events::consumer("memory-purge", Purge(m.backend.clone()))),
     );
     // Memory that learns (ORY-230): the sweep, its consumer, and the recall at each web turn.
-    let learning = learner(memory.as_ref())?;
+    let learning = learner(memory.as_ref(), &state.policy)?;
     if let Some(l) = &learning {
         if let Some(c) = &conv {
             c.recall_with(l.memory.clone());
@@ -329,6 +329,7 @@ async fn serve() -> Result<()> {
             Learner {
                 memory: l.memory.clone(),
                 model: l.model.clone(),
+                policy: l.policy.clone(),
             },
         ));
     }
@@ -523,7 +524,7 @@ fn memory(store: &Store, aws: &aws_config::SdkConfig) -> Option<Arc<Memory>> {
 /// Memory that learns (ORY-230); off unless memory is on and the AI Gateway, its key and a model
 /// (`MANDATE_MODEL_FAST`, else `MANDATE_MODEL_DEFAULT`) are set, and, on the bus, the
 /// `memory-learn` queue. Off, no pass is requested and nothing is recalled at a turn's start.
-fn learner(memory: Option<&Arc<Memory>>) -> Result<Option<Learner>> {
+fn learner(memory: Option<&Arc<Memory>>, policy: &Policy) -> Result<Option<Learner>> {
     let Some(memory) = memory else {
         return Ok(None);
     };
@@ -549,6 +550,7 @@ fn learner(memory: Option<&Arc<Memory>>) -> Result<Option<Learner>> {
     Ok(Some(Learner {
         memory: memory.clone(),
         model: Arc::new(gateway),
+        policy: Arc::new(policy.clone()),
     }))
 }
 

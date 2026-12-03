@@ -6,11 +6,12 @@
 use super::ToolError;
 use super::memory::{self, Audience, Kept, Memory, Namespace, RecallScope, TeamAdd, WEB_LIST};
 use crate::assertion::Assertion;
-use crate::events::{self, Actor, Envelope, Event, Handler, HandlerError, Source};
-use crate::gate::args_hash;
+use crate::events::{self, Envelope, Event, Handler, HandlerError, Source};
+use crate::gate::{self, args_hash};
 use crate::guard;
 use crate::ids::{AgentId, MemberId, TenantId, ToolId};
 use crate::model::{CallIds, Model};
+use crate::policy::{Decision, Policy};
 use crate::settings;
 use crate::store::{self, AuditEntry, Store, StoreError, Tx};
 use async_trait::async_trait;
@@ -34,6 +35,9 @@ const PER_SWEEP: i64 = 100;
 /// Operations one pass may apply; a proposal with more is refused whole.
 pub const MAX_OPS: usize = 10;
 const MAX_MERGE: usize = 5;
+/// Records one pass may hide (retired, superseded or merged away); a proposal with more is refused
+/// whole, so one bad answer never empties a memory.
+pub const MAX_REMOVALS: usize = 2;
 const MAX_REASON_CHARS: usize = 200;
 /// Transcript characters one pass reads, newest first.
 // ponytail: a pass over a very long stretch learns from its newest 24,000 characters only.
@@ -54,12 +58,13 @@ their work. Never keep credentials, secrets, one-off requests, or other people's
 details. Answer with one JSON object and nothing else, no prose and no code fences: \
 {\"operations\": [...]} with at most 10 operations, each exactly one of \
 {\"op\": \"add\", \"text\": \"...\"} for a new fact; \
-{\"op\": \"merge\", \"ids\": [\"...\", \"...\"], \"text\": \"...\"} for 2 to 5 records that say \
+{\"op\": \"merge\", \"ids\": [\"...\", \"...\"], \"text\": \"...\"} for 2 records that say \
 the same thing, as one text; \
 {\"op\": \"supersede\", \"id\": \"...\", \"text\": \"...\", \"reason\": \"...\"} for a record the \
 conversation shows is no longer true, with what is true now; \
 {\"op\": \"retire\", \"id\": \"...\", \"reason\": \"...\"} for a record the conversation shows is \
-no longer true, with nothing to replace it. Use only ids from `records`. Each text is one short, \
+no longer true, with nothing to replace it. Use only ids from `records`, and name at most 2 \
+of them in all (merge, supersede and retire together). Each text is one short, \
 self-contained statement. When nothing should change, answer {\"operations\": []}.";
 
 /// One operation the model proposed, before the core checks it.
@@ -113,6 +118,15 @@ impl Op {
         }
     }
 
+    /// Why the records it names are hidden: `memory_records.retired_reason`.
+    fn retired_reason(&self) -> &'static str {
+        match self {
+            Op::Add { .. } | Op::Retire { .. } => "retired",
+            Op::Merge { .. } => "merged",
+            Op::Supersede { .. } => "superseded",
+        }
+    }
+
     fn name(&self) -> &'static str {
         match self {
             Op::Add { .. } => "add",
@@ -125,8 +139,9 @@ impl Op {
 
 /// The model's answer, checked strictly: JSON only, no unknown field, at most `MAX_OPS`
 /// operations, every text a valid memory text, every reason short, every id one of the `offered`
-/// records and named by one operation at most, a merge of 2 to 5 distinct records. Anything else
-/// refuses the whole answer, with a code (never the text) saying why.
+/// records and named by one operation at most, a merge of 2 to 5 distinct records, and at most
+/// `MAX_REMOVALS` existing records named in all. Anything else refuses the whole answer, with a
+/// code (never the text) saying why.
 pub fn proposal(raw: &str, offered: &HashSet<Uuid>) -> Result<Vec<Op>, &'static str> {
     let p: Proposal = serde_json::from_str(raw.trim()).map_err(|_| "not_json")?;
     if p.operations.len() > MAX_OPS {
@@ -156,6 +171,10 @@ pub fn proposal(raw: &str, offered: &HashSet<Uuid>) -> Result<Vec<Op>, &'static 
             }
         }
     }
+    // Every named record is hidden unless a merge lands on it; counted as named, to fail closed.
+    if named.len() > MAX_REMOVALS {
+        return Err("too_many_removals");
+    }
     Ok(p.operations)
 }
 
@@ -163,6 +182,25 @@ pub fn proposal(raw: &str, offered: &HashSet<Uuid>) -> Result<Vec<Op>, &'static 
 pub struct Learner {
     pub memory: Arc<Memory>,
     pub model: Arc<dyn Model>,
+    pub policy: Arc<Policy>,
+}
+
+/// Whether the platform policy runs memory tool `tool` for `who` now, unattended, as the gate
+/// decides a call of it (`gate::list_tools`, so no audit row): learning and the recall at a
+/// turn's start act only where the agent itself could.
+async fn policy_runs(memory: &Arc<Memory>, policy: &Policy, who: &Assertion, tool: &str) -> bool {
+    let Some(t) = memory::tools(memory.clone())
+        .into_iter()
+        .find(|t| t.id().as_str() == tool)
+    else {
+        return false;
+    };
+    let catalog = [(t.id().clone(), t.effect(&Value::Null), t.grant())];
+    let now = OffsetDateTime::now_utc();
+    gate::list_tools(&memory.store, policy, who, &catalog, now)
+        .await
+        .iter()
+        .any(|(id, d)| id == t.id() && *d == Decision::Run)
 }
 
 /// One quiet conversation with messages no pass has covered.
@@ -334,6 +372,25 @@ struct Pass {
     messages: Vec<Value>,
 }
 
+impl Pass {
+    /// The pass as a turn of its member in its conversation, for the policy.
+    fn who(&self, tenant: &TenantId) -> Assertion {
+        Assertion {
+            tenant: tenant.clone(),
+            principal: None,
+            member: Some(self.member.clone()),
+            agent: self.agent.clone(),
+            run: None,
+            space: None,
+            conversation: Some(self.conversation),
+            thread: None,
+            body: None,
+            purpose: None,
+            expires_at: 0,
+        }
+    }
+}
+
 fn retry(e: ToolError) -> HandlerError {
     // The kind only: a backend's text is not ours to log.
     let kind = match e {
@@ -348,9 +405,10 @@ impl Learner {
     /// The pass `pass` of `conversation`, if it is still `requested`; locked until commit, so a
     /// redelivery waits and then finds it settled.
     async fn load(tx: &mut Tx, pass: Uuid, conversation: Uuid) -> Result<Option<Pass>, StoreError> {
-        type Row = (i64, i64, String, String);
+        type Row = (i64, i64, String, String, bool);
         let row: Option<Row> = sqlx::query_as(
-            "select l.after_seq, l.through_seq, c.member, c.agent from memory_learning l \
+            "select l.after_seq, l.through_seq, c.member, c.agent, c.handoff_from is not null \
+             from memory_learning l \
              join conversations c on c.tenant_id = l.tenant_id and c.id = l.conversation \
              where l.tenant_id = current_setting('mandate.tenant', true) and l.id = $1 \
              and l.conversation = $2 and l.state = 'requested' and c.channel = 'web' \
@@ -360,17 +418,24 @@ impl Learner {
         .bind(conversation)
         .fetch_optional(&mut **tx)
         .await?;
-        let Some((after, through, member, agent)) = row else {
+        let Some((after, through, member, agent, handoff)) = row else {
             return Ok(None);
         };
+        // A handoff's first message is the core's note of the source conversation, not the
+        // member's words: it can carry a team bot's replies (team memory), so it is never learned.
         let rows: Vec<sqlx::types::Json<Value>> = sqlx::query_scalar(
-            "select data from conversation_events \
+            "select data from conversation_events e \
              where tenant_id = current_setting('mandate.tenant', true) and conversation = $1 \
-             and kind = 'message' and seq > $2 and seq <= $3 order by seq desc",
+             and kind = 'message' and seq > $2 and seq <= $3 \
+             and not ($4 and seq = (select min(seq) from conversation_events f \
+               where f.tenant_id = e.tenant_id and f.conversation = e.conversation \
+               and f.kind = 'message')) \
+             order by seq desc",
         )
         .bind(conversation)
         .bind(after)
         .bind(through)
+        .bind(handoff)
         .fetch_all(&mut **tx)
         .await?;
         // Newest first, so a long stretch keeps its newest messages; then back in order.
@@ -415,6 +480,7 @@ impl Learner {
         // The rules as they are now: a setting turned off or a member who left since the request.
         if !settings::learning(tx, &p.member).await?
             || !Memory::member_writes(tx, &p.member, &p.agent).await?
+            || !policy_runs(&self.memory, &self.policy, &p.who(tenant), "memory.save").await
         {
             span.record("outcome", "skipped");
             return Ok(settle(tx, p.id, Settled::Skipped).await?);
@@ -525,8 +591,9 @@ impl Learner {
             }
         };
         let mut gone = vec![];
+        // Hidden, not forgotten: the member can restore it for 30 days (`purge_retired`).
         for id in ids.iter().filter(|id| Some(**id) != new) {
-            if Memory::remove_as(tx, *id, &Actor::System).await? {
+            if Memory::retire(tx, *id, op.retired_reason()).await? {
                 gone.push(*id);
             }
         }
@@ -616,9 +683,14 @@ impl Handler for Learner {
 /// information (`{ "mandate_memory": [...] }`); `None` when learning is off for the speaker, the
 /// turn may recall nothing (the rules of `memory.recall`), or nothing was found. A failure or a
 /// slow recall is logged and gives `None`: it never fails the turn.
-pub async fn recall_at_turn(memory: &Memory, who: &Assertion, message: &str) -> Option<Value> {
+pub async fn recall_at_turn(
+    memory: &Arc<Memory>,
+    policy: &Policy,
+    who: &Assertion,
+    message: &str,
+) -> Option<Value> {
     let span = tracing::info_span!("memory.turn_recall", outcome = Empty, returned = Empty);
-    let found = tokio::time::timeout(TURN_TIMEOUT, turn_records(memory, who, message))
+    let found = tokio::time::timeout(TURN_TIMEOUT, turn_records(memory, policy, who, message))
         .instrument(span.clone())
         .await;
     let kept = match found {
@@ -660,7 +732,8 @@ pub async fn recall_at_turn(memory: &Memory, who: &Assertion, message: &str) -> 
 }
 
 async fn turn_records(
-    memory: &Memory,
+    memory: &Arc<Memory>,
+    policy: &Policy,
     who: &Assertion,
     message: &str,
 ) -> Result<Option<Vec<Kept>>, ToolError> {
@@ -678,6 +751,9 @@ async fn turn_records(
         return Ok(None);
     };
     drop(tx);
+    if !policy_runs(memory, policy, who, "memory.recall").await {
+        return Ok(None);
+    }
     let query: String = message.chars().take(MAX_QUERY_CHARS).collect();
     let query = Some(query.as_str()).filter(|q| !q.trim().is_empty());
     let (kept, _) = memory
@@ -702,12 +778,16 @@ mod tests {
         let raw = json!({ "operations": [
             { "op": "add", "text": "Prefers tea" },
             { "op": "merge", "ids": [v[0], v[1]], "text": "Lives in Pune" },
+        ]})
+        .to_string();
+        let ops = proposal(&format!("  {raw}\n"), &offered).unwrap();
+        assert_eq!(ops.len(), 2);
+        let raw = json!({ "operations": [
             { "op": "supersede", "id": v[2], "text": "Works at Acme", "reason": "moved jobs" },
             { "op": "retire", "id": v[3], "reason": "no longer true" },
         ]})
         .to_string();
-        let ops = proposal(&format!("  {raw}\n"), &offered).unwrap();
-        assert_eq!(ops.len(), 4);
+        assert_eq!(proposal(&raw, &offered).unwrap().len(), 2);
         assert_eq!(
             ops[0],
             Op::Add {
@@ -736,6 +816,13 @@ mod tests {
                 { "op": "supersede", "id": v[0], "text": "y", "reason": "x" },
             ] }).to_string(), "repeated_id"),
             (json!({ "operations": [{ "op": "merge", "ids": [v[1], v[1]], "text": "x" }] }).to_string(), "repeated_id"),
+            // At most two existing records hidden per pass, however they are split.
+            (json!({ "operations": [{ "op": "merge", "ids": [v[0], v[1], v[2]], "text": "x" }] }).to_string(), "too_many_removals"),
+            (json!({ "operations": [
+                { "op": "retire", "id": v[0], "reason": "x" },
+                { "op": "retire", "id": v[1], "reason": "x" },
+                { "op": "supersede", "id": v[2], "text": "y", "reason": "x" },
+            ] }).to_string(), "too_many_removals"),
             (json!({ "operations": [{ "op": "add", "text": "  " }] }).to_string(), "bad_text"),
             (json!({ "operations": [{ "op": "add", "text": "x".repeat(2001) }] }).to_string(), "bad_text"),
             (json!({ "operations": [{ "op": "retire", "id": v[2], "reason": "r".repeat(201) }] }).to_string(), "bad_reason"),

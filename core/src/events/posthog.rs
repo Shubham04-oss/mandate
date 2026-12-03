@@ -488,6 +488,10 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             }
             ("memory_team_added", actor_member(actor, &mut props))
         }
+        Event::MemoryRestored { record, actor } => {
+            props.insert("record_id".into(), id(record));
+            ("memory_restored", actor_member(actor, &mut props))
+        }
         Event::MemoryLearnRequested { pass, conversation } => {
             props.insert("pass_id".into(), id(pass));
             props.insert("conversation_id".into(), id(conversation));

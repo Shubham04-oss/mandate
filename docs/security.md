@@ -429,10 +429,14 @@ mediates every call; eve holds no AWS credentials and calls none of these.
 - **Learned memory is the core's, checked like a save (ORY-230).** Only the core asks the model
   what a quiet web conversation changes, with the transcript as untrusted data, through AI Gateway
   with ids-only metadata and no payload logging. Its answer must be strict JSON operations on
-  records the core offered; anything else writes nothing. Every new text is screened like a save,
-  fail closed, and written to the speaker's own namespace only, never a space's or a team's, and
-  never for a team bot or a guest. Each operation writes an audit row and ids-only events.
-  `memory.learning` turns it off per org or per member.
+  records the core offered, at most 2 of them per pass; anything else writes nothing. Every new
+  text is screened like a save, fail closed, and written to the speaker's own namespace only, never
+  a space's or a team's, and never for a team bot or a guest. A pass runs, and a web turn starts
+  with recalled memory, only where the Cedar policy runs `memory.save` (or `memory.recall`) for that
+  agent and member. A handoff's opening note (which can quote a team bot) is never learned from.
+  Learned removals hide, never purge: a merged, superseded or retired record leaves recall but stays
+  restorable by its member until 30 days pass or the member forgets it. Each operation writes an
+  audit row and ids-only events. `memory.learning` turns it off per org or per member.
 - **Forgetting asks and is immediate.** `memory.forget` is a Delete, so it always asks, even under a
   standing grant. Recall stops at the commit that publishes `memory.removed.v1`; `memory-purge`
   then deletes the record from AgentCore, and a removed member's records with it.

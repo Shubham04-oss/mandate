@@ -109,13 +109,14 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `message.withheld.v1` | `agent`, `kind`, `reason`, + optional `member`, `conversation` | `channels::proxy`; `api::conversations` (relay) | `posthog` |
 | `document.recorded.v1` | `document`, `agent`, `member`, `conversation` | `documents` (a page `web.read_page` or `web.session.read` returned) | `posthog` |
 | `memory.written.v1` | `record`, `scope`, `agent`, + optional `member`, `space` | `tools::memory` (save), `tools::learn` (an `add`, `merge` or `supersede`) | `posthog` |
-| `memory.removed.v1` | `record`, `actor` | `tools::memory` (forget), `api::memory` (delete), `api::team_memory` (forget), `teams::delete` (its team's entries), `tools::learn` (a `merge`, `supersede` or `retire`; actor `system`) | `memory-purge`, `posthog` |
+| `memory.removed.v1` | `record`, `actor` | `tools::memory` (forget), `api::memory` (delete), `api::team_memory` (forget), `teams::delete` (its team's entries), `pending::sweep` (a record a learning pass hid 30 days ago; actor `system`) | `memory-purge`, `posthog` |
 | `memory.team_added.v1` | `record`, `team`, `actor`, + optional `from` | `api::team_memory` (add, save to team) | `posthog` |
 | `memory.learn_requested.v1` | `pass`, `conversation` | `tools::learn` (the sweep, once a web conversation is quiet, ORY-230) | `memory-learn`; `posthog` maps it, not routed to it yet |
 | `memory.learned.v1` | `record`, `pass` | `tools::learn` (an `add`) | `posthog` maps it; not routed to it yet |
-| `memory.merged.v1` | `record`, `from`, `pass` (one per merged record) | `tools::learn` (a `merge`) | `posthog` maps it; not routed to it yet |
-| `memory.superseded.v1` | `record`, `from`, `pass` | `tools::learn` (a `supersede`) | `posthog` maps it; not routed to it yet |
-| `memory.retired.v1` | `record`, `pass` | `tools::learn` (a `retire`) | `posthog` maps it; not routed to it yet |
+| `memory.merged.v1` | `record`, `from`, `pass` (one per merged record; `from` is hidden, not forgotten) | `tools::learn` (a `merge`) | `posthog` maps it; not routed to it yet |
+| `memory.superseded.v1` | `record`, `from`, `pass` (`from` is hidden, not forgotten) | `tools::learn` (a `supersede`) | `posthog` maps it; not routed to it yet |
+| `memory.retired.v1` | `record`, `pass` (hidden, not forgotten) | `tools::learn` (a `retire`) | `posthog` maps it; not routed to it yet |
+| `memory.restored.v1` | `record`, `actor` | `api::memory` (restore), `tools::memory` (a save of a hidden record's text) | `posthog` maps it; not routed to it yet |
 | `schedule.created.v1` | `schedule`, `agent`, `by`, `run_mode`, `target` | `tools::schedule` (create) | `schedule-sync`, `posthog` |
 | `schedule.updated.v1` | `schedule`, `by`, + optional `state`, `run_mode` | `api::schedules` (patch) | `schedule-sync`, `posthog` |
 | `schedule.removed.v1` | `schedule`, `actor` | `tools::schedule` (cancel), `api::schedules` (delete), directory sync (creator removed) | `schedule-sync`, `posthog` |

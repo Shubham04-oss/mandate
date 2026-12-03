@@ -1732,7 +1732,7 @@
       ]
     },
     {
-      "description": "Learning pass `pass` forgot `record`, no longer true.",
+      "description": "Learning pass `pass` retired `record`, no longer true: hidden from recall, restorable for\n30 days, then forgotten with `memory.removed.v1`.",
       "type": "object",
       "properties": {
         "type": {
@@ -1754,6 +1754,36 @@
           "required": [
             "record",
             "pass"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "A record a learning pass had hidden is back in recall: its member restored it, or saved\nits text again.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "memory.restored.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "record": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "actor": {
+              "$ref": "#/$defs/Actor"
+            }
+          },
+          "required": [
+            "record",
+            "actor"
           ]
         }
       },

@@ -348,7 +348,7 @@ impl Memory {
                 let rows: Vec<IndexRow> = sqlx::query_as(
                     "select id, backend_record, scope, member, space, team, visibility, created_at, agent, source \
                      from memory_records where tenant_id = current_setting('mandate.tenant', true) \
-                     and backend_record = any($1) and removed_at is null",
+                     and backend_record = any($1) and removed_at is null and retired_at is null",
                 )
                 .bind(&ids)
                 .fetch_all(&mut *tx)
@@ -364,7 +364,7 @@ impl Memory {
                 let sql = format!(
                     "select id, backend_record, scope, member, space, team, visibility, created_at, agent, source \
                      from memory_records where tenant_id = current_setting('mandate.tenant', true) \
-                     and scope = $1 and {} = $2 and removed_at is null \
+                     and scope = $1 and {} = $2 and removed_at is null and retired_at is null \
                      and cardinality(visibility) > 0 and visibility <@ $3 \
                      order by created_at desc, id desc limit $4",
                     owner.column()
@@ -457,6 +457,140 @@ impl Memory {
         Ok(n == 1)
     }
 
+    /// Hides a live record from every recall without forgetting it (ORY-230): the learning pass
+    /// retires, supersedes and merges this way, so its member can restore it until
+    /// `purge_retired` forgets it. `reason` is `retired`, `superseded` or `merged`. False if it was
+    /// not live.
+    pub async fn retire(tx: &mut Tx, id: Uuid, reason: &str) -> Result<bool, StoreError> {
+        let n = sqlx::query(
+            "update memory_records set retired_at = now(), retired_reason = $2 \
+             where tenant_id = current_setting('mandate.tenant', true) and id = $1 \
+             and removed_at is null and retired_at is null",
+        )
+        .bind(id)
+        .bind(reason)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected();
+        Ok(n == 1)
+    }
+
+    /// Puts a retired record back in recall and publishes `memory.restored.v1`; false if it was
+    /// not a retired, unforgotten record. Who may is the caller's check.
+    pub async fn restore(tx: &mut Tx, id: Uuid, by: &Actor) -> Result<bool, StoreError> {
+        let n = sqlx::query(
+            "update memory_records set retired_at = null, retired_reason = null \
+             where tenant_id = current_setting('mandate.tenant', true) and id = $1 \
+             and removed_at is null and retired_at is not null",
+        )
+        .bind(id)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected();
+        if n == 1 {
+            let event = Event::MemoryRestored {
+                record: id,
+                actor: by.clone(),
+            };
+            events::publish(tx, event).await?;
+        }
+        Ok(n == 1)
+    }
+
+    /// `POST /v1/memory/{id}/restore`: the member who wrote a member record restores it if a
+    /// learning pass hid it, with an audit row; anything else is not found.
+    pub async fn restore_on_web(
+        &self,
+        tenant: &TenantId,
+        id: Uuid,
+        member: &MemberId,
+    ) -> Result<Forget, StoreError> {
+        let mut tx = self.store.begin(tenant).await?;
+        let agent = match Self::owner_of(&mut tx, id).await? {
+            Some((Owner::Member(m), by)) if m == *member && by == member.as_str() => {
+                sqlx::query_scalar::<_, Option<String>>(
+                    "select agent from memory_records \
+                     where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+                )
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?
+            }
+            _ => return Ok(Forget::NotFound),
+        };
+        let Some(agent) = agent else {
+            return Ok(Forget::NotFound);
+        };
+        if !Self::restore(&mut tx, id, &Actor::Member(member.clone())).await? {
+            return Ok(Forget::NotFound);
+        }
+        let entry = store::AuditEntry {
+            agent: AgentId::parse(&agent)?,
+            member: member.clone(),
+            tool: ToolId::parse("memory.restore")?,
+            args_hash: crate::gate::args_hash(&json!({ "record": id })),
+            decision: "memory_restored".into(),
+            reason: None,
+            approval_id: None,
+            approved_by: None,
+        };
+        store::audit(&mut tx, &entry).await?;
+        tx.commit().await?;
+        Ok(Forget::Done)
+    }
+
+    /// `member`'s records a learning pass hid and nobody forgot yet, newest first, with when and
+    /// why (`retired`, `superseded` or `merged`): listed on the web so they can be restored.
+    pub async fn retired(
+        &self,
+        tenant: &TenantId,
+        member: &MemberId,
+    ) -> Result<Vec<(Kept, OffsetDateTime, String)>, ToolError> {
+        type Found = (
+            Uuid,
+            String,
+            OffsetDateTime,
+            Option<String>,
+            String,
+            OffsetDateTime,
+            String,
+        );
+        let mut tx = self.store.begin(tenant).await.map_err(db)?;
+        let rows: Vec<Found> = sqlx::query_as(
+            "select id, backend_record, created_at, agent, source, retired_at, retired_reason \
+             from memory_records where tenant_id = current_setting('mandate.tenant', true) \
+             and scope = 'member' and member = $1 and removed_at is null \
+             and retired_at is not null order by retired_at desc, id desc limit $2",
+        )
+        .bind(member.as_str())
+        .bind(i64::from(WEB_LIST))
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
+        drop(tx);
+        let recs: Vec<BackendRecord> = rows.iter().map(|r| BackendRecord(r.1.clone())).collect();
+        let ns = Namespace::member(tenant, member);
+        let found = self.backend.fetch(&recs).await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(id, rec, saved_at, agent, source, at, why)| {
+                // As recall: only the text AgentCore holds in this member's own namespace.
+                let r = found.iter().find(|r| {
+                    r.record.0 == rec && r.namespaces.iter().any(|n| same_namespace(n, &ns))
+                })?;
+                let kept = Kept {
+                    id,
+                    scope: "member",
+                    text: r.text.clone(),
+                    saved_at,
+                    agent,
+                    source,
+                };
+                Some((kept, at, why))
+            })
+            .collect())
+    }
+
     /// Of `ids`, those that are `member`'s own live member records now, locked until commit.
     pub async fn live_member_records(
         tx: &mut Tx,
@@ -466,7 +600,7 @@ impl Memory {
         Ok(sqlx::query_scalar(
             "select id from memory_records where tenant_id = current_setting('mandate.tenant', true) \
              and id = any($1) and scope = 'member' and member = $2 and removed_at is null \
-             order by id for update",
+             and retired_at is null order by id for update",
         )
         .bind(ids)
         .bind(member.as_str())
@@ -500,7 +634,11 @@ impl Memory {
     ) -> Result<TeamAdd, ToolError> {
         let owner = Owner::Member(member.clone());
         let hash: [u8; 32] = Sha256::digest(text.as_bytes()).into();
-        if let Some(id) = Save::existing(tx, &owner, &hash).await.map_err(db)? {
+        let by = match source {
+            "learned" => Actor::System,
+            _ => Actor::Member(member.clone()),
+        };
+        if let Some(id) = Save::existing(tx, &owner, &hash, &by).await.map_err(db)? {
             return Ok(TeamAdd::Duplicate(id));
         }
         if Save::over_limit(tx, &owner, member).await.map_err(db)? {
@@ -534,7 +672,7 @@ impl Memory {
         .rows_affected();
         if inserted == 0 {
             // A concurrent write of the same text won the unique index.
-            let id = Save::existing(tx, &owner, &hash).await.map_err(db)?;
+            let id = Save::existing(tx, &owner, &hash, &by).await.map_err(db)?;
             return id
                 .map(TeamAdd::Duplicate)
                 .ok_or(ToolError::Backend("write raced".into()));
@@ -599,7 +737,11 @@ impl Memory {
     ) -> Result<TeamAdd, ToolError> {
         let owner = Owner::Team(team.clone());
         let hash: [u8; 32] = Sha256::digest(text.as_bytes()).into();
-        if let Some(id) = Save::existing(tx, &owner, &hash).await.map_err(db)? {
+        let by_actor = Actor::Member(by.clone());
+        if let Some(id) = Save::existing(tx, &owner, &hash, &by_actor)
+            .await
+            .map_err(db)?
+        {
             return Ok(TeamAdd::Duplicate(id));
         }
         if Save::over_limit(tx, &owner, by).await.map_err(db)? {
@@ -631,7 +773,9 @@ impl Memory {
         .rows_affected();
         if inserted == 0 {
             // A concurrent add of the same text won the unique index.
-            let id = Save::existing(tx, &owner, &hash).await.map_err(db)?;
+            let id = Save::existing(tx, &owner, &hash, &by_actor)
+                .await
+                .map_err(db)?;
             return id
                 .map(TeamAdd::Duplicate)
                 .ok_or(ToolError::Backend("add raced".into()));
@@ -658,7 +802,7 @@ impl Memory {
         let rec: Option<String> = sqlx::query_scalar(
             "select backend_record from memory_records \
              where tenant_id = current_setting('mandate.tenant', true) and id = $1 \
-             and scope = 'member' and member = $2 and removed_at is null",
+             and scope = 'member' and member = $2 and removed_at is null and retired_at is null",
         )
         .bind(id)
         .bind(member.as_str())
@@ -998,18 +1142,30 @@ impl Save {
     }
 
     /// The live record with this text, if one exists.
-    async fn existing(tx: &mut Tx, owner: &Owner, hash: &[u8]) -> Result<Option<Uuid>, StoreError> {
+    /// The owner's live record with this text. One a learning pass hid is restored by `by`, as
+    /// the text was just said again: it holds the live index's place, so it is the record.
+    async fn existing(
+        tx: &mut Tx,
+        owner: &Owner,
+        hash: &[u8],
+        by: &Actor,
+    ) -> Result<Option<Uuid>, StoreError> {
         let sql = format!(
-            "select id from memory_records where tenant_id = current_setting('mandate.tenant', true) \
+            "select id, retired_at is not null from memory_records \
+             where tenant_id = current_setting('mandate.tenant', true) \
              and scope = $1 and {} = $2 and content_hash = $3 and removed_at is null",
             owner.column()
         );
-        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        let found: Option<(Uuid, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
             .bind(owner.scope())
             .bind(owner.id())
             .bind(hash)
             .fetch_optional(&mut **tx)
-            .await?)
+            .await?;
+        if let Some((id, true)) = found {
+            Memory::restore(tx, id, by).await?;
+        }
+        Ok(found.map(|(id, _)| id))
     }
 
     /// `limit` when the owner is full or the writer saved too much this hour.
@@ -1122,7 +1278,13 @@ impl Save {
             record(span, "duplicate");
             Ok(json!({ "id": id.to_string(), "scope": owner.scope(), "duplicate": true }))
         };
-        if let Some(id) = Self::existing(&mut tx, &owner, &hash).await.map_err(db)? {
+        let by = Actor::Member(member.clone());
+        if let Some(id) = Self::existing(&mut tx, &owner, &hash, &by)
+            .await
+            .map_err(db)?
+        {
+            // Kept: saving a hidden record's text again restores it.
+            tx.commit().await.map_err(db)?;
             return duplicate(id);
         }
         if Self::over_limit(&mut tx, &owner, member)
@@ -1166,7 +1328,10 @@ impl Save {
             // A concurrent identical save won the unique index.
             drop(tx);
             let mut tx = m.store.begin(&who.tenant).await.map_err(db)?;
-            let id = Self::existing(&mut tx, &owner, &hash).await.map_err(db)?;
+            let id = Self::existing(&mut tx, &owner, &hash, &by)
+                .await
+                .map_err(db)?;
+            tx.commit().await.map_err(db)?;
             return id.map_or(Err(ToolError::Backend("save raced".into())), duplicate);
         }
         let event = Event::MemoryWritten {
@@ -1306,6 +1471,27 @@ pub async fn remove_for_member(tx: &mut Tx, member: &MemberId) -> Result<(), Sto
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+/// How long a record a learning pass hid can be restored before it is forgotten.
+pub const RETIRED_KEPT: time::Duration = time::Duration::days(30);
+
+/// Forgets this tenant's records hidden by a learning pass more than `RETIRED_KEPT` before `now`,
+/// each with `memory.removed.v1` (as the system) so `memory-purge` deletes it; returns them.
+pub async fn purge_retired(tx: &mut Tx, now: OffsetDateTime) -> Result<Vec<Uuid>, StoreError> {
+    let records: Vec<Uuid> = sqlx::query_scalar(
+        "update memory_records set removed_at = now() \
+         where tenant_id = current_setting('mandate.tenant', true) \
+         and removed_at is null and retired_at <= $1 returning id",
+    )
+    .bind(now - RETIRED_KEPT)
+    .fetch_all(&mut **tx)
+    .await?;
+    for &record in &records {
+        let actor = Actor::System;
+        events::publish(tx, Event::MemoryRemoved { record, actor }).await?;
+    }
+    Ok(records)
 }
 
 /// A deleted team's entries go with it, in the delete's transaction: hidden from every read at

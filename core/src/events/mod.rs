@@ -872,9 +872,14 @@ pub enum Event {
         from: Uuid,
         pass: Uuid,
     },
-    /// Learning pass `pass` forgot `record`, no longer true.
+    /// Learning pass `pass` retired `record`, no longer true: hidden from recall, restorable for
+    /// 30 days, then forgotten with `memory.removed.v1`.
     #[serde(rename = "memory.retired.v1")]
     MemoryRetired { record: Uuid, pass: Uuid },
+    /// A record a learning pass had hidden is back in recall: its member restored it, or saved
+    /// its text again.
+    #[serde(rename = "memory.restored.v1")]
+    MemoryRestored { record: Uuid, actor: Actor },
     /// A schedule was created (after its approval, if one was asked).
     #[serde(rename = "schedule.created.v1")]
     ScheduleCreated {
@@ -1167,6 +1172,7 @@ impl Event {
             Event::MemoryMerged { .. } => "memory.merged.v1",
             Event::MemorySuperseded { .. } => "memory.superseded.v1",
             Event::MemoryRetired { .. } => "memory.retired.v1",
+            Event::MemoryRestored { .. } => "memory.restored.v1",
             Event::ScheduleCreated { .. } => "schedule.created.v1",
             Event::ScheduleUpdated { .. } => "schedule.updated.v1",
             Event::ScheduleRemoved { .. } => "schedule.removed.v1",
@@ -1520,6 +1526,10 @@ pub(crate) fn samples() -> Vec<Event> {
             pass: u,
         },
         Event::MemoryRetired { record: u, pass: u },
+        Event::MemoryRestored {
+            record: u,
+            actor: Actor::Member(m.clone()),
+        },
         Event::ScheduleCreated {
             schedule: u,
             agent: AgentId::parse("a1").unwrap(),
@@ -1675,7 +1685,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 81, "add every new variant to samples()");
+        assert_eq!(all.len(), 82, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");

@@ -243,7 +243,7 @@ impl Conversations {
     ) -> Option<Value> {
         let memory = self.recall.get()?;
         let who = self.who(tenant, member, agent, at, Purpose::Turn);
-        learn::recall_at_turn(memory, &who, text).await
+        learn::recall_at_turn(memory, &self.app.policy, &who, text).await
     }
 
     /// `member` speaking to `agent` in conversation `id`, bound to it and its space.

@@ -153,3 +153,4 @@ grant select, insert, delete on tool_trigger_routes to :"role";
 -- is set on insert only.
 grant select, insert on memory_learning to :"role";
 grant update (state, settled_at) on memory_learning to :"role";
+grant update (retired_at, retired_reason) on memory_records to :"role";

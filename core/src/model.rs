@@ -93,6 +93,22 @@ fn metadata(ids: &CallIds<'_>) -> String {
         .to_string()
 }
 
+/// The body, read chunk by chunk and refused once past `max`, so an oversized answer is never
+/// buffered whole.
+async fn capped(mut res: reqwest::Response, max: usize) -> Result<Vec<u8>, ModelError> {
+    if res.content_length().is_some_and(|n| n > max as u64) {
+        return Err(ModelError::Malformed);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|_| ModelError::Request)? {
+        if body.len() + chunk.len() > max {
+            return Err(ModelError::Malformed);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 /// The one text answer of a chat completion.
 fn answer(v: &Value) -> Result<String, ModelError> {
     let choices = v["choices"].as_array().ok_or(ModelError::Malformed)?;
@@ -139,10 +155,7 @@ impl Model for Gateway {
         if !status.is_success() {
             return Err(ModelError::Status(status.as_u16()));
         }
-        let bytes = res.bytes().await.map_err(|_| ModelError::Request)?;
-        if bytes.len() > MAX_ANSWER_BYTES {
-            return Err(ModelError::Malformed);
-        }
+        let bytes = capped(res, MAX_ANSWER_BYTES).await?;
         let v: Value = serde_json::from_slice(&bytes).map_err(|_| ModelError::Malformed)?;
         answer(&v)
     }
@@ -203,6 +216,24 @@ mod tests {
         assert_eq!(body["model"], "dynamic/fast");
         assert_eq!(body["messages"][0]["content"], "sys");
         assert_eq!(body["messages"][1]["content"], "data");
+    }
+
+    #[tokio::test]
+    async fn an_answer_past_the_cap_is_refused() {
+        let big = "x".repeat(MAX_ANSWER_BYTES);
+        let reply = json!({ "choices": [{ "message": { "content": big } }] });
+        let (base, _) = serve(reply).await;
+        let gw = Gateway::new(&base, "tok".into(), "m".into()).unwrap();
+        let tenant = TenantId::parse("acme").unwrap();
+        let agent = AgentId::parse("ann-bot").unwrap();
+        let ids = CallIds {
+            tenant: &tenant,
+            agent: &agent,
+        };
+        assert!(matches!(
+            gw.complete(&ids, "s", "u").await,
+            Err(ModelError::Malformed)
+        ));
     }
 
     #[test]
