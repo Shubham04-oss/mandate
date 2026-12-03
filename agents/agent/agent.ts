@@ -15,7 +15,7 @@ export default defineAgent({
     // Model-call events carry only the session id; this is where its caller's ids are known.
     rememberCaller(session.id, caller ?? {});
     return {
-      // The core picks the session's tier (helpers run fast); eve only maps it to a model id.
+      // ponytail: the core picks each turn's tier, but signs none until helpers land (ORY-229).
       model:
         testModel(process.env) ??
         tierModel(process.env, caller?.tier ?? "default", withMetadata(fetch, ids), (t) =>

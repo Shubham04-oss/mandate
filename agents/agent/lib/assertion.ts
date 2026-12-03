@@ -31,7 +31,11 @@ const ID = /^[a-z0-9_-]{1,64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SHA256_B64URL = /^[A-Za-z0-9_-]{43}$/;
 const PURPOSES: readonly string[] = ["turn", "forward", "answer"];
-const TIERS: readonly string[] = ["default", "fast"] satisfies Tier[];
+// A Record, so a tier added to `Tier` and missed here fails to compile.
+const TIERS: readonly string[] = Object.keys({ default: true, fast: true } satisfies Record<
+  Tier,
+  true
+>);
 
 /** The core's Ed25519 public key: PEM text, or a path to a PEM file. */
 export function loadPublicKey(value: string | undefined): KeyObject {

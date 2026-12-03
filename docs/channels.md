@@ -195,7 +195,7 @@ Every new field is optional, so tokens minted today still parse.
 | `thread` | uuid of `channel_threads` | forward tokens only |
 | `body` | base64url SHA-256 | forward tokens only; eve recomputes it over the body it received |
 | `purpose` | `turn` (default when absent), `forward`, `answer` | each purpose has exactly one acceptor, below |
-| `tier` | `default` (when absent) or `fast` | turn tokens; the session's model tier (ORY-235). eve reads an unknown value as `default`; renewals keep it |
+| `tier` | `default` (when absent) or `fast` | the token a turn starts with (turn or forward); that turn's model tier (ORY-235). eve reads an unknown value as `default`. Not signed by the core yet: it comes with helpers (ORY-229) |
 
 **Purposes and who accepts them.** A token presented anywhere else is refused (401).
 
