@@ -12,13 +12,13 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
+import { AgentAvatar } from "#/components/agent/agent-avatar.tsx";
 import { QuickDecide } from "#/components/agent/decide.tsx";
 import { AskDetail } from "#/components/app/approval-list.tsx";
 import { quietLink } from "#/components/app/page.tsx";
 import { CancelDialog, RowAction } from "#/components/app/pending-list.tsx";
 import { RequestReply } from "#/components/app/request-reply.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
-import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { Button, buttonVariants } from "#/components/ui/button.tsx";
 import {
 	type Approval,
@@ -28,6 +28,7 @@ import {
 	type MemberRequest,
 } from "#/lib/api/index.ts";
 import { arrowTab, decidedLine, timeLeft } from "#/lib/approvals.ts";
+import { avatarFor } from "#/lib/avatars.ts";
 import {
 	approvalOf,
 	inboxTab,
@@ -336,7 +337,8 @@ export function NeedsYouList({
 					<h2 id="needs-you-h" className="sr-only">
 						Needs you
 					</h2>
-					{shownTabs.length > 1 ? (
+					{/* the panel shows each view as its own section instead */}
+					{!narrow && shownTabs.length > 1 ? (
 						<div
 							ref={tabList}
 							role="tablist"
@@ -510,18 +512,7 @@ function ItemRow({
 				// chosen: a raised row; the title keeps its weight, so nothing reflows
 				className="flex min-h-14 w-full cursor-pointer items-center gap-3 rounded-[14px] g2 border-0 bg-transparent px-3 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
 			>
-				{/* gold only where the person is the one who has to act */}
-				<StatusMark
-					mark={
-						item.tab === "needs_you"
-							? "needs-you"
-							: item.tab === "done"
-								? "done"
-								: "working"
-					}
-					size={18}
-					className="flex-none"
-				/>
+				<RowFace item={item} />
 				<span className="flex min-w-0 flex-1 flex-col gap-0.5">
 					<span className="truncate font-medium text-[14px] text-foreground">
 						{line.title}
@@ -537,7 +528,7 @@ function ItemRow({
 				) : null}
 			</button>
 			{quick ? (
-				<div className="-mt-1 pr-3 pb-2.5 pl-[42px]">
+				<div className="-mt-1 pr-3 pb-2.5 pl-[50px]">
 					<QuickDecide
 						approval={quick}
 						onDecided={(_, approved) =>
@@ -551,6 +542,27 @@ function ItemRow({
 			) : null}
 			{children ? <div className="px-3 pt-1 pb-3.5">{children}</div> : null}
 		</div>
+	);
+}
+
+/** Who an item is from, as Home's queue draws it: a teammate's initial, else its agent's character. */
+function RowFace({ item }: { item: InboxItem }) {
+	const settled = item.tab === "done" ? "opacity-55" : "";
+	if (item.type === "question" && item.owner)
+		return (
+			<span
+				aria-hidden="true"
+				className={`grid size-[26px] flex-none place-items-center rounded-full bg-glass-on font-semibold text-[10px] text-foreground shadow-[inset_0_0_0_0.5px_var(--hair)] ${settled}`}
+			>
+				{item.owner.name[0]?.toUpperCase() ?? "?"}
+			</span>
+		);
+	return (
+		<AgentAvatar
+			character={avatarFor(item.agent ?? { id: item.id })}
+			size={26}
+			className={`flex-none ${settled}`}
+		/>
 	);
 }
 

@@ -155,6 +155,42 @@ describe("the side panel", () => {
 	});
 });
 
+describe("Needs you in the panel", () => {
+	it("lists what waits on you, with no second row of tabs, and the toggle's pills share the row", async () => {
+		mocks.search = { side: "needs" };
+		await render(createElement(SidePanel, { me: ada.id }));
+		expect(host.querySelectorAll("[role=tablist]")).toHaveLength(1);
+		expect(tab("Needs you")?.className).toContain("flex-1");
+	});
+
+	it("folds what waits on others and what's done into sections, loading each once it opens", async () => {
+		mocks.search = { side: "needs" };
+		mocks.app.inbox = { ...mocks.app.inbox, fyi: 1, done: 4 };
+		await render(createElement(SidePanel, { me: ada.id }));
+		const section = (title: string) =>
+			[
+				...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]"),
+			].find((b) => b.textContent?.startsWith(title));
+		expect(section("Waiting on others")?.textContent).toBe(
+			"Waiting on others1",
+		);
+		expect(section("Done this week")?.getAttribute("aria-expanded")).toBe(
+			"false",
+		);
+		expect(mocks.inbox).toHaveBeenCalledTimes(1);
+		await act(async () => section("Done this week")?.click());
+		expect(mocks.inbox).toHaveBeenLastCalledWith({ tab: "done" });
+		mocks.app.inbox = { ...mocks.app.inbox, fyi: 0, done: 0 };
+	});
+
+	it("leaves a section out when it holds nothing", async () => {
+		mocks.search = { side: "needs" };
+		await render(createElement(SidePanel, { me: ada.id }));
+		expect(host.textContent).not.toContain("Waiting on others");
+		expect(host.textContent).not.toContain("Done this week");
+	});
+});
+
 describe("the sidebar's button for it", () => {
 	it("opens Needs you when something waits, with a gold dot, else Activity", async () => {
 		mocks.search = {};

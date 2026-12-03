@@ -686,11 +686,14 @@ export function PillTabs<K extends string>({
 	tabs,
 	on,
 	onPick,
+	fill = false,
 }: {
 	label: string;
 	tabs: { key: K; label: string; icon?: IconName; count?: ReactNode }[];
 	on: K | undefined;
 	onPick: (key: K) => void;
+	/** A fixed set (the side panel's toggle): the pills share the row evenly, leaving no gap. */
+	fill?: boolean;
 }) {
 	return (
 		<div
@@ -709,6 +712,7 @@ export function PillTabs<K extends string>({
 						onClick={() => onPick(t.key)}
 						className={cn(
 							PILL,
+							fill && "flex-1 justify-center",
 							selected
 								? "bg-glass-on text-foreground"
 								: "bg-transparent text-muted-foreground hover:bg-state-hover",

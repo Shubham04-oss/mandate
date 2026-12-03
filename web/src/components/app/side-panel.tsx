@@ -77,6 +77,7 @@ export function SidePanel({ me }: { me: string }) {
 					]}
 					on={side ?? undefined}
 					onPick={show}
+					fill
 				/>
 				<button
 					type="button"
@@ -125,21 +126,88 @@ function Failed({ what, retry }: { what: string; retry: () => void }) {
 }
 
 /**
- * Needs you in the panel: the inbox's tab, loaded here, as a list that opens an item on its own.
- * It loads again whenever the app frame does (after a decision or an answer), as the page did.
+ * Needs you in the panel: what waits on you, then what waits on others and what settled this week
+ * as the panel's own sections, folded until asked for, and only when they hold something.
  */
 function NeedsYouPane({ me }: { me: string }) {
+	const { inbox } = appRoute.useLoaderData();
+	return (
+		<>
+			<InboxTab me={me} tab="you" />
+			{inbox?.fyi ? (
+				<LaterSection
+					me={me}
+					tab="fyi"
+					title="Waiting on others"
+					count={inbox.fyi}
+				/>
+			) : null}
+			{inbox?.done ? (
+				<LaterSection
+					me={me}
+					tab="done"
+					title="Done this week"
+					count={inbox.done}
+				/>
+			) : null}
+		</>
+	);
+}
+
+/** A folded section of Needs you, loading its tab only once it's opened. */
+function LaterSection({
+	me,
+	tab,
+	title,
+	count,
+}: {
+	me: string;
+	tab: NeedsYouTab;
+	title: string;
+	count: number;
+}) {
+	const [open, setOpen] = useState(false);
+	return (
+		<Section
+			title={title}
+			icon={
+				<Icon
+					name={tab === "done" ? "check" : "clock"}
+					size={16}
+					strokeWidth={1.5}
+				/>
+			}
+			open={open}
+			onToggle={() => setOpen((o) => !o)}
+			dot={
+				<span className="text-[12px] text-faint-foreground tabular-nums">
+					{count}
+				</span>
+			}
+		>
+			<div className="-ml-5">
+				<InboxTab me={me} tab={tab} />
+			</div>
+		</Section>
+	);
+}
+
+/**
+ * One tab of the inbox, loaded here, as a list that opens an item in its own row. A link's type and
+ * item apply to what waits on you. It loads again whenever the app frame does (after a decision or
+ * an answer), as the page did.
+ */
+function InboxTab({ me, tab }: { me: string; tab: NeedsYouTab }) {
 	const { pending, inbox } = appRoute.useLoaderData();
 	const { search } = useSidePanel();
 	const navigate = useNavigate();
-	const [tab, setTab] = useState<NeedsYouTab>("you");
 	const [page, setPage] = useState<{
 		items: InboxItem[];
 		next: string | null;
 	} | null>(null);
 	const [failed, setFailed] = useState(false);
 	const [attempt, retry] = useReducer((n: number) => n + 1, 0);
-	const type = search.type;
+	const type = tab === "you" ? search.type : undefined;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the frame's reload, or a retry, loads it again
 	useEffect(() => {
 		let live = true;
@@ -168,10 +236,9 @@ function NeedsYouPane({ me }: { me: string }) {
 			me={me}
 			tab={tab}
 			type={type}
-			open={search.open}
+			open={tab === "you" ? search.open : undefined}
 			narrow
 			onView={(v) => {
-				setTab(v.view ?? "you");
 				if (v.type !== type)
 					void navigate({
 						to: ".",
