@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" class="working" role="img" aria-label="Moon Bunny">
+<style>.bob,.eo,.ec,.sc,.fa,.fb,.fx,.wv,.sp,.pl,.fl,.bm,.sw,.tc,.tw,.hop,.pf,.zz{transform-box:fill-box;transform-origin:center}
+.orbit{transform-box:view-box;transform-origin:0 0}
+.eo,.ec,.zz,.dim{transition:opacity .35s}
+.ec,.zz{opacity:0}
+.tw{animation:tw 2.4s ease-in-out infinite}
+.idle .bob{animation:float 3.2s ease-in-out infinite}
+.idle .eo,.working .eo{animation:blink 4.5s infinite}
+.sleeping .eo{opacity:0}.sleeping .ec,.sleeping .zz{opacity:1}.sleeping .dim{opacity:.2}
+.sleeping .bob{animation:breathe 4s ease-in-out infinite}
+.sleeping .zz{animation:zz 2.6s ease-out infinite}
+.working .bob{animation:float 1.2s ease-in-out infinite}
+.working .tw{animation-duration:.7s}
+.working .fa{animation:fa .22s ease-in-out infinite}.working .fb{animation:fb .22s ease-in-out infinite}
+.working .fx{animation:fx .3s ease-in-out infinite}
+.working .wv{animation:wv .6s ease-in-out infinite}
+.working .sp{animation:sp 3s linear infinite}
+.working .pl{animation:pl .8s ease-in-out infinite}
+.working .fl{animation:fl .3s ease-in-out infinite}
+.working .bm{animation:bm .6s ease-in-out infinite}
+.working .sw{animation:sw .9s ease-in-out infinite}
+.working .tc{animation:tc 1.6s infinite}
+.working .sc{animation:sc 1.8s ease-in-out infinite}
+.working .hop{animation:float .5s ease-in-out infinite}
+.working .pf{animation:pf 1s ease-out infinite}
+.working .orbit{animation:orbit 2.4s ease-in-out infinite}
+@keyframes float{50%{transform:translateY(-4px)}}
+@keyframes blink{0%,92%,100%{transform:scaleY(1)}95%{transform:scaleY(.1)}}
+@keyframes breathe{50%{transform:scale(1.04)}}
+@keyframes zz{0%{opacity:0;transform:translate(0,3px)}30%{opacity:1}100%{opacity:0;transform:translate(3px,-6px)}}
+@keyframes tw{50%{opacity:.3;transform:scale(.7)}}
+@keyframes fa{50%{transform:rotate(22deg)}}@keyframes fb{50%{transform:rotate(-22deg)}}
+@keyframes fx{50%{transform:scaleX(.55)}}
+@keyframes wv{0%,100%{transform:rotate(-14deg)}50%{transform:rotate(14deg)}}
+@keyframes sp{to{transform:rotate(360deg)}}
+@keyframes pl{50%{transform:scale(1.25)}}
+@keyframes fl{0%,100%{transform:scale(1,1)}50%{transform:scale(.8,1.2)}}
+@keyframes bm{50%{opacity:.5}}
+@keyframes sw{0%,100%{transform:skewX(-10deg)}50%{transform:skewX(10deg)}}
+@keyframes tc{0%,78%,100%{transform:rotate(0)}84%{transform:rotate(-14deg)}90%{transform:rotate(6deg)}}
+@keyframes sc{0%,100%{transform:translateX(-5px)}50%{transform:translateX(5px)}}
+@keyframes pf{0%{transform:scale(.4);opacity:0}30%{opacity:1}100%{transform:scale(1.15);opacity:0}}
+@keyframes orbit{0%,100%{transform:rotate(-40deg)}50%{transform:rotate(30deg)}}
+@keyframes rock{0%,100%{transform:rotate(5deg)}50%{transform:rotate(-5deg)}}
+@keyframes wig{0%,100%{transform:rotate(-9deg)}50%{transform:rotate(9deg)}}
+@keyframes shake{0%,100%{transform:translate(0,0)}25%{transform:translate(-1.5px,1px)}75%{transform:translate(1.5px,-1px)}}
+@keyframes tilt{0%,100%{transform:rotate(8deg)}50%{transform:rotate(-8deg)}}
+@keyframes squish{0%,100%{transform:scale(1,1)}50%{transform:scale(1.08,.9)}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}}</style>
+<defs><path id="S" d="M0-8L2-2.75L7.61-2.47L3.23 1.05L4.7 6.47L0 3.4L-4.7 6.47L-3.23 1.05L-7.61-2.47L-2-2.75Z" stroke-linejoin="round"/></defs>
+<g transform="translate(32 32) scale(0.95) translate(-32 -31.25)"><g transform="translate(32 34) scale(0.5)"><g class="bob">
+<path d="M-46 26Q0 72 46 26Q0 54 -46 26Z" fill="#f5c451"/>
+<circle cx="-24" cy="44" r="2.5" fill="#e0a93a"/><circle cx="20" cy="46" r="2" fill="#e0a93a"/>
+<g class="tc" style="transform-origin:70% 100%"><path d="M-17 -20Q-26 -58 -11 -60Q-2 -56 -5 -20Z" fill="#e6defa" stroke="#cbbfe8" stroke-width="2.5"/><path d="M-13 -25Q-18 -50 -11 -54Q-7 -50 -9 -25Z" fill="#ffb3d1"/></g>
+<g class="tc" style="transform-origin:30% 100%;animation-delay:.3s"><path d="M5 -20Q4 -56 17 -58Q29 -50 15 -20Z" fill="#e6defa" stroke="#cbbfe8" stroke-width="2.5"/><path d="M9 -25Q9 -50 16 -52Q22 -46 12 -25Z" fill="#ffb3d1"/></g>
+<ellipse cx="0" cy="24" rx="24" ry="19" fill="#e6defa" stroke="#cbbfe8" stroke-width="2.5"/>
+<ellipse cx="-14" cy="40" rx="8" ry="4.5" fill="#d6cbf3"/><ellipse cx="14" cy="40" rx="8" ry="4.5" fill="#d6cbf3"/>
+<circle cx="0" cy="-6" r="24" fill="#e6defa" stroke="#cbbfe8" stroke-width="2.5"/>
+<g class="pl"><use href="#S" transform="translate(0 24) scale(1.4)" fill="#ffcf4a" stroke="#ffcf4a" stroke-width="2"/></g>
+<circle cx="-11" cy="25" r="5" fill="#f1ecff" stroke="#cbbfe8" stroke-width="1.5"/><circle cx="11" cy="25" r="5" fill="#f1ecff" stroke="#cbbfe8" stroke-width="1.5"/>
+<g class="eo"><circle cx="-9" cy="-7" r="4.5" fill="#2a1b4a"/><circle cx="9" cy="-7" r="4.5" fill="#2a1b4a"/><circle cx="-7.5" cy="-8.5" r="1.6" fill="#fff"/><circle cx="10.5" cy="-8.5" r="1.6" fill="#fff"/></g>
+<g class="ec"><path d="M-13 -7q4 3.5 8 0M5 -7q4 3.5 8 0" stroke="#2a1b4a" stroke-width="3" fill="none" stroke-linecap="round"/></g>
+<circle cx="-16" cy="2" r="4" fill="#ffb3d1"/><circle cx="16" cy="2" r="4" fill="#ffb3d1"/>
+<path d="M-2.5 1h5l-2.5 3z" fill="#ff8fab"/>
+<path d="M-4 6q2 3 4 0q2 3 4 0" stroke="#2a1b4a" stroke-width="2" fill="none" stroke-linecap="round"/>
+</g></g></g>
+<g class="zz" fill="#a9b8ff" font-family="system-ui,sans-serif" font-weight="600"><text x="52" y="12" font-size="10">z</text><text x="59" y="5" font-size="7">z</text></g>
+</svg>

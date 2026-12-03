@@ -1,0 +1,182 @@
+[
+	{
+		"n": 1,
+		"id": "sleepy-moon",
+		"name": "Sleepy Moon",
+		"working": "Rocks while its nightcap wobbles"
+	},
+	{
+		"n": 2,
+		"id": "star-kid",
+		"name": "Star Kid",
+		"working": "Wiggles while its trail flickers"
+	},
+	{
+		"n": 3,
+		"id": "moon-mech",
+		"name": "Moon Mech",
+		"working": "Antenna moon pulses, eyes scan, grille blinks"
+	},
+	{
+		"n": 4,
+		"id": "planet-pal",
+		"name": "Planet Pal",
+		"working": "Headphones bop while its moon swings round"
+	},
+	{
+		"n": 5,
+		"id": "astro-kitty",
+		"name": "Astro Kitty",
+		"working": "Ears twitch and eyes scan the visor"
+	},
+	{
+		"n": 6,
+		"id": "comet-kid",
+		"name": "Comet Kid",
+		"working": "Jitters at full speed while its tail flares"
+	},
+	{
+		"n": 7,
+		"id": "lunar-owl",
+		"name": "Lunar Owl",
+		"working": "Flaps its wings fast"
+	},
+	{
+		"n": 8,
+		"id": "star-jelly",
+		"name": "Star Jelly",
+		"working": "Tentacles swish as it bobs"
+	},
+	{
+		"n": 9,
+		"id": "moon-bunny",
+		"name": "Moon Bunny",
+		"working": "Ears twitch and the star pulses in its paws"
+	},
+	{
+		"n": 10,
+		"id": "night-lantern",
+		"name": "Night Lantern",
+		"working": "Flame flickers and the glow pulses"
+	},
+	{
+		"n": 11,
+		"id": "nebula-ghost",
+		"name": "Nebula Ghost",
+		"working": "Rocks and waves at you"
+	},
+	{
+		"n": 12,
+		"id": "star-whale",
+		"name": "Star Whale",
+		"working": "Spouts a star as its tail flaps"
+	},
+	{
+		"n": 13,
+		"id": "rocket",
+		"name": "Rocket",
+		"working": "Flame roars and the body rattles"
+	},
+	{
+		"n": 14,
+		"id": "moon-fox",
+		"name": "Moon Fox",
+		"working": "Ears twitch and its tail wags"
+	},
+	{
+		"n": 15,
+		"id": "cosmic-bee",
+		"name": "Cosmic Bee",
+		"working": "Wings buzz and antenna stars twinkle"
+	},
+	{
+		"n": 16,
+		"id": "moon-frog",
+		"name": "Moon Frog",
+		"working": "Its crescent crown pulses"
+	},
+	{
+		"n": 17,
+		"id": "ufo-pal",
+		"name": "UFO Pal",
+		"working": "Tractor beam pulses and the lights chase"
+	},
+	{
+		"n": 18,
+		"id": "stargazer-penguin",
+		"name": "Stargazer Penguin",
+		"working": "Swings its telescope across the sky"
+	},
+	{
+		"n": 19,
+		"id": "cloud-moon",
+		"name": "Cloud Moon",
+		"working": "The moon rocks while stars rain down"
+	},
+	{
+		"n": 20,
+		"id": "astro-duck",
+		"name": "Astro Duck",
+		"working": "Flaps inside its helmet"
+	},
+	{
+		"n": 21,
+		"id": "meteor-rock",
+		"name": "Meteor Rock",
+		"working": "Shakes with a flaring fire trail"
+	},
+	{
+		"n": 22,
+		"id": "star-dino",
+		"name": "Star Dino",
+		"working": "Tail wags and its star spikes twinkle"
+	},
+	{
+		"n": 23,
+		"id": "eclipse",
+		"name": "Eclipse",
+		"working": "Its corona spins"
+	},
+	{
+		"n": 24,
+		"id": "star-sprout",
+		"name": "Star Sprout",
+		"working": "Stem sways and the star flower pulses"
+	},
+	{
+		"n": 25,
+		"id": "comet-snail",
+		"name": "Comet Snail",
+		"working": "Spiral shell turns and antennae twitch"
+	},
+	{
+		"n": 26,
+		"id": "satellite",
+		"name": "Satellite",
+		"working": "Tilts while its beacon blinks"
+	},
+	{
+		"n": 27,
+		"id": "moon-mochi",
+		"name": "Moon Mochi",
+		"working": "Squishes up and down"
+	},
+	{
+		"n": 28,
+		"id": "night-bear",
+		"name": "Night Bear",
+		"working": "Nightcap bobs and its moon plush pulses"
+	},
+	{
+		"n": 29,
+		"id": "star-octopus",
+		"name": "Star Octopus",
+		"working": "All its tentacles sway"
+	},
+	{
+		"n": 30,
+		"id": "moon-moth",
+		"name": "Moon Moth",
+		"working": "Wings flutter and antennae twitch"
+	}
+]
