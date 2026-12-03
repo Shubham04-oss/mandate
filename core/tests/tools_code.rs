@@ -27,11 +27,19 @@ struct FakeCode {
     written: Mutex<Vec<(String, File)>>,
     ran: Mutex<Vec<String>>,
     fail_run: bool,
+    fail_start: bool,
+    /// How long a run takes, to hold a session while another call arrives.
+    run_ms: u64,
 }
 
 #[async_trait]
 impl CodeBackend for FakeCode {
     async fn start(&self, _: Uuid) -> Result<String, ToolError> {
+        if self.fail_start {
+            return Err(ToolError::Backend(
+                "agentcore code interpreter: ServiceQuota".into(),
+            ));
+        }
         let mut s = self.started.lock().unwrap();
         let id = format!("sess-{}", s.len());
         s.push(id.clone());
@@ -44,6 +52,7 @@ impl CodeBackend for FakeCode {
     }
     async fn run(&self, session: &str, code: &str) -> Result<Ran, ToolError> {
         self.ran.lock().unwrap().push(session.to_owned());
+        tokio::time::sleep(std::time::Duration::from_millis(self.run_ms)).await;
         if self.fail_run {
             return Err(ToolError::Backend(
                 "agentcore code interpreter: Throttling".into(),
@@ -61,7 +70,8 @@ impl CodeBackend for FakeCode {
         Ok(paths
             .iter()
             .map(|p| match p.as_str() {
-                "chart.png" => Got::Bytes(PNG.to_vec()),
+                "chart.png" | "chart2.png" => Got::Bytes(PNG.to_vec()),
+                "big.png" => Got::Bytes([PNG, &vec![0; 2_000_000]].concat()),
                 "blob.bin" => Got::Bytes(vec![0, 1, 2]),
                 _ => w
                     .iter()
@@ -77,12 +87,16 @@ impl CodeBackend for FakeCode {
     }
 }
 
-/// Blocks text containing any of these, masks `ann@example.com`, passes the rest.
+/// Blocks text containing any of these, masks `ann@example.com`, fails on `GUARD_DOWN`, passes
+/// the rest.
 struct FakeGuard(Vec<&'static str>);
 
 #[async_trait]
 impl Guard for FakeGuard {
     async fn check(&self, text: &str) -> Result<Verdict, GuardError> {
+        if text.contains("GUARD_DOWN") {
+            return Err(GuardError("unavailable".into()));
+        }
         Ok(if self.0.iter().any(|b| text.contains(b)) {
             Verdict::Block
         } else if text.contains("ann@example.com") {
@@ -137,9 +151,13 @@ impl World {
     }
 
     fn who(&self, conversation: Option<Uuid>) -> Assertion {
+        self.as_member("ann", conversation)
+    }
+
+    fn as_member(&self, member: &str, conversation: Option<Uuid>) -> Assertion {
         Assertion {
             tenant: self.t.clone(),
-            member: Some(MemberId::parse("ann").unwrap()),
+            member: Some(MemberId::parse(member).unwrap()),
             agent: AgentId::parse("ann-bot").unwrap(),
             space: None,
             principal: None,
@@ -259,6 +277,12 @@ async fn output_is_guarded_capped_and_a_failed_sandbox_ends_its_session() {
         .unwrap();
     assert_eq!(out["files"][0]["text"], "mail {EMAIL}");
     assert_eq!(out["stdout"].as_str().unwrap().chars().count(), 20_000);
+    // A guard that fails withholds too: fail closed.
+    let out = w
+        .run(Some(c), json!({ "code": "GUARD_DOWN" }))
+        .await
+        .unwrap();
+    assert_eq!(out["stdout"], WITHHELD);
 
     let w = World::with(FakeCode {
         fail_run: true,
@@ -272,6 +296,139 @@ async fn output_is_guarded_capped_and_a_failed_sandbox_ends_its_session() {
         w.rows().await,
         vec![("closed".into(), Some("error".into()), true)]
     );
+
+    // A session that never started is closed, with nothing to stop.
+    let w = World::with(FakeCode {
+        fail_start: true,
+        ..FakeCode::default()
+    })
+    .await;
+    let c = w.conversation(false).await;
+    let r = w.run(Some(c), json!({ "code": "print(1)" })).await;
+    assert!(matches!(r, Err(ToolError::Backend(_))), "{r:?}");
+    assert_eq!(
+        w.rows().await,
+        vec![("closed".into(), Some("error".into()), false)]
+    );
+    assert!(w.backend.stopped.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_second_call_while_one_runs_is_refused_and_the_session_survives() {
+    let w = World::with(FakeCode {
+        run_ms: 400,
+        ..FakeCode::default()
+    })
+    .await;
+    let c = w.conversation(false).await;
+    // Two first calls at once: one makes the session, the other is refused, not queued.
+    let (a, b) = tokio::join!(
+        w.run(Some(c), json!({ "code": "a" })),
+        w.run(Some(c), json!({ "code": "b" })),
+    );
+    let refused = [&a, &b]
+        .iter()
+        .filter(|r| matches!(r, Err(ToolError::Refused("busy"))))
+        .count();
+    assert_eq!(refused, 1, "{a:?} {b:?}");
+    assert!(a.is_ok() || b.is_ok());
+    // Again on the existing session.
+    let (a, b) = tokio::join!(w.run(Some(c), json!({ "code": "a" })), async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        w.run(Some(c), json!({ "code": "b" })).await
+    },);
+    assert!(a.is_ok(), "{a:?}");
+    assert!(matches!(b, Err(ToolError::Refused("busy"))), "{b:?}");
+    // The session was neither ended nor replaced, and the next call runs in it.
+    w.run(Some(c), json!({ "code": "c" })).await.unwrap();
+    assert_eq!(*w.backend.started.lock().unwrap(), vec!["sess-0"]);
+    assert!(w.backend.stopped.lock().unwrap().is_empty());
+    assert_eq!(w.rows().await, vec![("open".into(), None, false)]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_lapsed_or_unstarted_session_is_replaced() {
+    let w = World::new().await;
+    let c = w.conversation(false).await;
+    w.run(Some(c), json!({ "code": "x" })).await.unwrap();
+    let admin = admin_pool().await;
+    sqlx::query(
+        "update code_sessions set last_used_at = now() - interval '16 minutes' where tenant_id = $1",
+    )
+    .bind(w.t.as_str())
+    .execute(&admin)
+    .await
+    .unwrap();
+    w.run(Some(c), json!({ "code": "y" })).await.unwrap();
+    assert_eq!(*w.backend.ran.lock().unwrap(), vec!["sess-0", "sess-1"]);
+    // The lapsed one is closed here; the sweep stops it.
+    assert_eq!(
+        w.rows().await,
+        vec![
+            ("closed".into(), Some("idle".into()), false),
+            ("open".into(), None, false),
+        ]
+    );
+
+    // A call dropped before its session was recorded leaves a row without one: once its lease
+    // ends, the next call closes it and starts afresh.
+    let d = w.conversation(false).await;
+    sqlx::query(
+        "insert into code_sessions (tenant_id, id, agent, member, conversation, state, expires_at,            busy_until)          values ($1, $2, 'ann-bot', 'ann', $3, 'open', now() + interval '55 minutes',            now() - interval '1 second')",
+    )
+    .bind(w.t.as_str())
+    .bind(Uuid::new_v4())
+    .bind(d)
+    .execute(&admin)
+    .await
+    .unwrap();
+    w.run(Some(d), json!({ "code": "z" })).await.unwrap();
+    let reasons: Vec<(String, Option<String>)> = sqlx::query_as(
+        "select state, closed_reason from code_sessions where tenant_id = $1 and conversation = $2          order by opened_at",
+    )
+    .bind(w.t.as_str())
+    .bind(d)
+    .fetch_all(&admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        reasons,
+        vec![
+            ("closed".into(), Some("error".into())),
+            ("open".into(), None)
+        ]
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn each_speaker_and_tenant_has_its_own_session() {
+    let w = World::new().await;
+    let c = w.conversation(false).await;
+    let files = json!([{ "path": "mine.txt", "text": "ann's" }]);
+    w.run(Some(c), json!({ "code": "x", "files": files }))
+        .await
+        .unwrap();
+    // Another speaker in the same conversation never reaches ann's files.
+    let bob = w.as_member("bob", Some(c));
+    let out = w
+        .tool
+        .call(&bob, json!({ "code": "x", "read": ["mine.txt"] }))
+        .await
+        .unwrap();
+    assert_eq!(out["files"][0]["error"], "not_found");
+    // Nor does another tenant with the same conversation id.
+    let other = World::with(FakeCode::default()).await;
+    let out = other
+        .tool
+        .call(&other.who(Some(c)), json!({ "code": "x" }))
+        .await
+        .unwrap();
+    assert_eq!(out["session"], "kept");
+    assert_eq!(w.rows().await.len(), 2);
+    assert_eq!(other.rows().await.len(), 1);
 }
 
 #[tokio::test]
@@ -314,6 +471,21 @@ async fn a_png_goes_to_the_members_documents_and_never_to_the_agent() {
             member.as_str()
         ),
         ("code", "chart.png", "image/png", PNG, "ann")
+    );
+    // One chart per call; one too large is not kept.
+    let out = w
+        .run(
+            Some(c),
+            json!({ "code": "plot", "read": ["big.png", "chart2.png"] }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        out["charts"],
+        json!([
+            { "path": "big.png", "shown": false, "reason": "too_large" },
+            { "path": "chart2.png", "shown": false, "reason": "one_chart_per_call" }
+        ])
     );
     // Outside a conversation there is no panel to show it in.
     let out = w

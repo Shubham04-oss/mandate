@@ -1791,7 +1791,7 @@ execution". AgentCore facts marked *(SDK)* are from `aws-sdk-bedrockagentcore` 1
 | Argument | Rule |
 |---|---|
 | `code` | Python, 1 to 50,000 characters |
-| `files` | at most 5 `{ path, text }`, 1 MB of text in all, written before the code runs |
+| `files` | at most 5 `{ path, text }`, 60 KB of text in all (the MCP server refuses arguments over 64 KiB), written before the code runs |
 | `read` | at most 5 paths, read after it runs |
 
 A path is relative, at most 200 characters of letters, digits, `.`, `_`, `-` and `/`, with no empty,
@@ -1805,27 +1805,36 @@ A path is relative, at most 200 characters of letters, digits, `.`, `_`, `-` and
 ```
 
 - stdout and stderr are cut to 20,000 characters, each file to 50,000; each goes through
-  `guard::screen`: masked text as masked, a block as `[withheld by the output guard]`.
+  `guard::screen`, all at once so the guard's time does not add up: masked text as masked, a block
+  or a guard failure as `[withheld by the output guard]`.
 - A file that starts with the PNG signature and is at most 2 MB is recorded as a document
   (`source = 'code'`, `media_type = 'image/png'`) for the speaker, in a member's conversation only
   (`reason: "no_conversation"` otherwise); other bytes are `not_text`, an absent file `not_found`.
-  The image is the member's own data and is not guarded.
+  The image is the member's own data and is not guarded. One chart is kept per call (the documents
+  panel links one document to a call); another is `one_chart_per_call`, one over 2 MB `too_large`.
+- Start and run share a 40 s budget, which with the guard's 10 s ends inside the 60 s MCP timeout.
 - 30 runs per org per minute (`limit`).
 
 ### 19.3 Sessions
 
 `code_sessions` (`0074_code_sessions.sql`, RLS forced) mirrors AgentCore and publishes no event:
 
-- One open row per (agent, conversation, speaker), by a partial unique index. The row is locked for
-  the whole run, so one conversation's calls run one at a time; a second first call waits on the
-  index and then uses the first's session.
-- A new session is started and its row inserted in one transaction. If it never commits (an error,
-  or the call dropped at the MCP timeout), the started session is stopped at once.
+- One open row per (agent, conversation, speaker), by a partial unique index.
+- **A call leases its session; no transaction is open while the sandbox runs.** A short transaction
+  claims the row (`busy_until` = now + 70 s, past the MCP timeout, so a dropped call frees it) or
+  inserts a new one; the run happens outside any transaction; a second short transaction records the
+  outcome and clears the lease. A second call in the conversation while one runs is refused
+  (`busy`), not queued, so it neither holds a database connection nor eats the first's time.
+- A new row is inserted before its session starts, then given AgentCore's id. A failed start closes
+  the row (`error`). A call dropped between the start and that record stops the session and closes
+  the row; one dropped during the start leaves a row with no session, closed (`error`) by the next
+  call once the lease ends, or by the sweep.
 - A call outside a conversation (a scheduled run) gets a session that ends with the call
   (`closed_reason = 'call'`). A backend error ends the session (`error`).
-- At most 10 open sessions per org (`limit`). A row lapses 55 minutes after it opened (AgentCore's
+- At most 10 open, unlapsed sessions per org (`limit`). A row lapses 55 minutes after it opened (AgentCore's
   own session timeout is 60, the backstop) or after 15 idle minutes.
-- The sweep, once a minute, closes lapsed sessions and those whose conversation finished, then stops
+- The sweep, once a minute, closes lapsed sessions (not one leased by a run) and those whose
+  conversation finished, then stops
   every closed session AgentCore has not confirmed stopped. A removed member's sessions close in the
   removal transaction.
 

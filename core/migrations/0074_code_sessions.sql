@@ -8,8 +8,11 @@ create table code_sessions (
   member text,
   -- Null for a call outside a conversation: that session ends with its call.
   conversation uuid,
-  -- AgentCore's session id, set once started in the same transaction; never sent to eve.
+  -- AgentCore's session id, set once started; never sent to eve.
   backend_session text,
+  -- A call holds the session until then: a second call is refused, not queued. A lease outlives
+  -- the MCP timeout, so a call dropped mid-run frees it.
+  busy_until timestamptz,
   state text not null check (state in ('open', 'closed')),
   opened_at timestamptz not null default now(),
   last_used_at timestamptz not null default now(),
@@ -22,7 +25,7 @@ create table code_sessions (
   stopped_at timestamptz,
   primary key (tenant_id, id)
 );
--- One open session per agent, conversation and speaker: a second call waits on the first's row.
+-- One open session per agent, conversation and speaker.
 create unique index code_sessions_one_open on code_sessions
   (tenant_id, agent, conversation, coalesce(member, ''))
   where state = 'open' and conversation is not null;

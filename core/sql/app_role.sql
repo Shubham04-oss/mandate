@@ -110,8 +110,8 @@ grant update (state, last_used_at, closed_at, closed_reason, stopped_at) on brow
 grant update (removed_at, removed_by) on memory_records to :"role";
 -- Code sandbox sessions (docs/tools.md 19): bookkeeping that mirrors AgentCore, like browser sessions.
 grant select, insert on code_sessions to :"role";
-grant update (backend_session, state, last_used_at, closed_at, closed_reason, stopped_at)
-  on code_sessions to :"role";
+grant update (backend_session, busy_until, state, last_used_at, closed_at, closed_reason,
+  stopped_at) on code_sessions to :"role";
 -- Documents (ORY-147): a page the agent read is recorded once; only its call id is set later.
 grant select, insert on documents to :"role";
 grant update (call_id) on documents to :"role";
