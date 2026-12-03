@@ -574,6 +574,20 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   `conversation.shared.v1` or `conversation.unshared.v1` (conversation, team and member ids) in its
   transaction, within chats' limit of 60 changes a minute per person.
 
+## Agent live state (ORY-241)
+
+- **State is visible; the work is not.** `GET /v1/agents` and each member's personal agent in
+  `GET /v1/org/teams/{id}` carry `state` (`idle`, `working`, `waiting`, `paused`) to anyone who
+  may see that agent there. The `task` (the busy chat's id and title) is shown only if the caller
+  may already read that chat by `READER`, checked in the request's transaction. Otherwise it is
+  null. So a teammate sees "working" on another person's agent, never what on, until that chat
+  is shared into a team they are in. An admin's per-chat access (ORY-213) does not show it here.
+- **Derived, not trusted.** The state comes from the agent's open chats (`agent_state::BUSY`), and
+  `paused` from the bot's own flag. Nothing a browser or eve sends sets it.
+- **Ids only on the bus.** `agent.state_changed.v1` carries the agent's id and state, never the
+  task or its title. It is published in the transaction that moved the chat, once per change
+  (the state is read after the agent's `agent_states` row is locked). It decides nothing.
+
 ## Team activity (ORY-219)
 
 - **A team's feed** (`GET /v1/activity?team={id}`, owner's decision 2026-12-02) shows calls made

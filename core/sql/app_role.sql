@@ -78,6 +78,8 @@ grant select, insert on conversation_events, conversation_approvals, conversatio
 grant select, insert, delete on conversation_shares to :"role";
 -- An admin's access to a member's chat (ORY-213) is a record: never rewritten or deleted.
 grant select, insert on conversation_admin_access to :"role";
+-- The work state last published per agent (ORY-241): one row per agent, moved as its chats change.
+grant select, insert, update (state, updated_at) on agent_states to :"role";
 -- Team digests (ORY-218): a tenant's day is claimed and its digests written once; never rewritten.
 grant select, insert on team_digests, team_digest_runs to :"role";
 

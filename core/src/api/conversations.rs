@@ -2,6 +2,7 @@
 //! operator, or a bot of one of their teams (ORY-194), relays eve's events to the browser as
 //! server-sent events, and resumes a turn when its approval is decided. eve is untrusted: its
 //! stream is translated, never passed through.
+use crate::agent_state;
 use crate::api::session::{self, Session};
 use crate::api::{ApiError, ApiState, Input, approvals, ratelimit};
 use crate::assertion::{Assertion, Purpose, TTL_SECS, sign};
@@ -1165,7 +1166,8 @@ async fn finish(tx: &mut Tx, id: Uuid) -> Result<(), StoreError> {
     Ok(())
 }
 
-async fn set_state(tx: &mut Tx, id: Uuid, state: &str) -> Result<(), sqlx::Error> {
+/// Moves the chat's state, and its agent's live state with it (ORY-241).
+async fn set_state(tx: &mut Tx, id: Uuid, state: &str) -> Result<(), StoreError> {
     sqlx::query(
         "update conversations set state = $2, updated_at = now() \
          where tenant_id = current_setting('mandate.tenant', true) and id = $1",
@@ -1174,7 +1176,7 @@ async fn set_state(tx: &mut Tx, id: Uuid, state: &str) -> Result<(), sqlx::Error
     .bind(state)
     .execute(&mut **tx)
     .await?;
-    Ok(())
+    agent_state::settle_conversation(tx, id).await
 }
 
 /// Appends one browser event; the caller holds the conversation's row lock, so `seq` is unique.
@@ -1582,9 +1584,7 @@ impl Conversations {
             push(&mut tx, conversation, "notice", json!({ "text": text }))
                 .await
                 .map_err(StoreError::from)?;
-            set_state(&mut tx, conversation, "working")
-                .await
-                .map_err(StoreError::from)?;
+            set_state(&mut tx, conversation, "working").await?;
         }
         tx.commit().await.map_err(StoreError::from)?;
         self.kick(tenant, conversation);
@@ -1718,9 +1718,7 @@ impl Conversations {
             push(&mut tx, w.conversation, "notice", json!({ "text": w.text }))
                 .await
                 .map_err(StoreError::from)?;
-            set_state(&mut tx, w.conversation, "working")
-                .await
-                .map_err(StoreError::from)?;
+            set_state(&mut tx, w.conversation, "working").await?;
         }
         tx.commit().await.map_err(StoreError::from)?;
         self.kick(tenant, w.conversation);
@@ -1857,6 +1855,7 @@ async fn start(
     .bind(&title)
     .execute(&mut *tx)
     .await?;
+    agent_state::settle(&mut tx, &agent).await?;
     let seq = push(
         &mut tx,
         id,
@@ -2021,6 +2020,7 @@ impl Conversations {
         .bind(o.run)
         .execute(&mut **tx)
         .await?;
+        agent_state::settle(tx, o.agent).await?;
         // The core's note, shown as a notice: nobody typed it.
         let seq = push(tx, id, "notice", json!({ "text": o.note })).await?;
         let event = events::Event::ConversationStarted {
@@ -2320,6 +2320,7 @@ async fn continue_on(
     .bind(source)
     .execute(&mut *tx)
     .await?;
+    agent_state::settle(&mut tx, &agent).await?;
     let seq = push(
         &mut tx,
         id,
