@@ -25,6 +25,8 @@ export function gatewayModel(url: string, token: string, model: string, fetchFn?
       "cf-aig-authorization": `Bearer ${token}`,
       // The gateway logs metadata only, never prompts or replies (customer content; owner's call).
       "cf-aig-collect-log-payload": "false",
+      // Every turn needs a fresh answer; the gateway would otherwise replay an identical request's (ORY-240).
+      "cf-aig-skip-cache": "true",
     },
     // Streamed usage feeds eve's session limits and compaction.
     includeUsage: true,
