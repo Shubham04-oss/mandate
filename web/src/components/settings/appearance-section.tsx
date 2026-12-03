@@ -4,6 +4,7 @@ import {
 	SettingsCard,
 	SettingsGroup,
 	SettingsHeader,
+	Toggle,
 } from "#/components/settings/parts.tsx";
 import { RadioGroup, RadioGroupItem } from "#/components/ui/radio-group.tsx";
 import {
@@ -13,7 +14,6 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "#/components/ui/select.tsx";
-import { Switch } from "#/components/ui/switch.tsx";
 import {
 	type Clock,
 	clock,
@@ -32,7 +32,7 @@ import {
 
 export function AppearanceSection() {
 	return (
-		<div className="flex flex-col gap-8">
+		<div className="flex flex-col gap-6">
 			<SettingsHeader eyebrow="On this device" title="Appearance">
 				How oryxa looks in this browser. Your other devices keep their own.
 			</SettingsHeader>
@@ -66,7 +66,7 @@ function ThemeCards() {
 				// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
 				<label
 					key={c.value}
-					className="flex cursor-pointer flex-col gap-2.5 rounded-card bg-raised p-2 shadow-card transition-[box-shadow] duration-140 ease-finish hover:shadow-ring-strong has-data-checked:shadow-[inset_0_0_0_1.5px_var(--text)]"
+					className="flex cursor-pointer flex-col gap-2.5 rounded-card bg-raised p-2 shadow-card transition-[box-shadow] duration-140 ease-finish hover:shadow-ring-strong has-data-checked:shadow-ring-on"
 				>
 					<ThemePreview choice={c.value} />
 					<span className="flex items-center gap-2.5 px-1.5 pb-1 font-label text-ui">
@@ -144,7 +144,7 @@ function MotionRow() {
 			title="Reduce motion"
 			description="Calms the app's animations. When your device asks for less motion, they're calm anyway."
 			control={
-				<Switch
+				<Toggle
 					aria-label="Reduce motion"
 					checked={on}
 					onCheckedChange={(next) => writePref(reduceMotion, next)}

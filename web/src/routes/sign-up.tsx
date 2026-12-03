@@ -6,6 +6,7 @@ import {
 	AuthLayout,
 	FormError,
 	Lead,
+	SubmitButton,
 	TextLink,
 	Title,
 } from "#/components/auth/auth-layout.tsx";
@@ -15,7 +16,6 @@ import {
 	StrengthMeter,
 } from "#/components/auth/parts.tsx";
 import { field, useSignIn } from "#/components/auth/use-sign-in.ts";
-import { Button } from "#/components/ui/button.tsx";
 import {
 	Field,
 	FieldDescription,
@@ -161,9 +161,9 @@ function SignUp() {
 						<FieldDescription id="password-hint">{hint}</FieldDescription>
 					) : null}
 				</Field>
-				<Button type="submit" size="lg" disabled={busy}>
+				<SubmitButton disabled={busy}>
 					{busy ? "Creating…" : "Create account"}
-				</Button>
+				</SubmitButton>
 				<Aside>
 					Already have an account? <TextLink to="/sign-in">Sign in</TextLink>
 				</Aside>

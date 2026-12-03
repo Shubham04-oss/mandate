@@ -106,6 +106,10 @@
   another's. An agent nobody named shows as "Atlas", never its id.
 - Each rename writes an audit row (the name by hash only) and publishes `agent.renamed.v1` (ids
   only) in its transaction; each person makes at most 20 renames a minute.
+- **The character an agent is drawn as** (ORY-234) is picked through the same `PATCH`, by the same
+  people, and is display only: one of the 30 fixed ids in `assets/agent-avatars`, anything else is
+  `invalid_input`. Each pick writes an audit row (`agent.avatar`, value by hash) and publishes
+  `agent.updated.v1` with `change: avatar`, sharing the rename rate limit.
 - A person's name follows WorkOS at each sign-in, so the web shows it rather than their email; a
   name the directory gave them stays the directory's.
 

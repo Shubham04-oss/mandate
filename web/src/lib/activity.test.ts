@@ -224,6 +224,10 @@ describe("describeApproval", () => {
 		expect(
 			describeApproval(approval("composio.gmail.send_email", { to: "x" })),
 		).toBe("Gmail: Send email");
+		// in the app's own spelling, not its slug's
+		expect(
+			describeApproval(approval("composio.github.create_release", {})),
+		).toBe("GitHub: Create release");
 	});
 
 	it("copes with what the core sends as null: a removed tool and a deleted agent", () => {

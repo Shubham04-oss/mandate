@@ -7,6 +7,7 @@ import type {
 	Activity,
 	Agent,
 	Grant,
+	InboxItem,
 	Me,
 	Role,
 	Team,
@@ -72,7 +73,15 @@ vi.mock("@tanstack/react-router", async (real) => ({
 					to,
 				),
 				"data-search":
-					typeof search === "function" ? JSON.stringify(search({})) : undefined,
+					typeof search === "function"
+						? JSON.stringify(search({}))
+						: search
+							? JSON.stringify(search)
+							: undefined,
+				"data-with":
+					search && typeof search === "object" && "with" in search
+						? String(search.with)
+						: undefined,
 			},
 			children,
 		),
@@ -165,9 +174,14 @@ const links = () =>
 	]);
 
 const space = (over: Partial<TeamSpaceData> = {}): TeamSpaceData => ({
+	found: {},
 	bots: { items: [] },
 	activity: [],
 	grants: { items: [] },
+	teams: null,
+	usable: [],
+	apps: { items: [] },
+	needs: [],
 	...over,
 });
 
@@ -291,7 +305,7 @@ describe("a team's page", () => {
 	it("shows its members and who approves, with nothing to change", async () => {
 		await render(view({ team: team(), me: me("member") }));
 		expect(host.querySelector("h2")?.textContent).toBe("Engineering");
-		expect(host.textContent).toContain("2 members");
+		expect(host.textContent).toContain("2 people · 2 agents · 0 bots");
 		const rows = [...host.querySelectorAll("li")].map((li) => li.textContent);
 		expect(rows[0]).toContain("Ann");
 		expect(rows[0]).toContain("You");
@@ -302,14 +316,76 @@ describe("a team's page", () => {
 		expect(host.textContent).toContain("Anyone in the team approves");
 		expect(host.querySelectorAll("button")).toHaveLength(0);
 		expect(host.querySelector("[role=switch]")).toBeNull();
-		// someone who can't manage it isn't sent to change it
+		// someone who can't manage it isn't sent to change it, nor to invite
 		expect(links()).toEqual([
-			["Teams", "/teams"],
 			["Overview", "."],
-			["Bots", "."],
-			["Mandates", "."],
-			["Members", "."],
+			["Teammates", "."],
+			["Their agents", "."],
+			["Team bots", "."],
+			["Connected", "."],
+			["Activity", "."],
+			["Message", "/agent"],
+			["Ask Bob's agent", "/agent"],
 		]);
+	});
+
+	it("lets you message a teammate or ask their agent through yours, but not yourself", async () => {
+		await render(view({ team: team(), me: me("member") }));
+		const reach = [...host.querySelectorAll("li a")].map((a) => [
+			a.getAttribute("aria-label"),
+			a.getAttribute("data-search"),
+		]);
+		expect(reach).toEqual([
+			["Message Bob", JSON.stringify({ ask: "Bob" })],
+			["Ask Bob's agent", JSON.stringify({ ask: "Bob" })],
+		]);
+	});
+
+	it("shows each teammate's agent, yours by its own name and character, theirs by owner and idle", async () => {
+		const mine: Agent = {
+			id: "agt_ann",
+			name: "Atlas",
+			kind: "personal",
+			owner: { id: "ann", name: "Ann", email: null },
+			enabled: true,
+			avatar: "rocket",
+		};
+		await render(
+			view({ team: team(), me: me("member"), data: space({ usable: [mine] }) }),
+		);
+		const rows = [...host.querySelectorAll("li")].map((li) => li.textContent);
+		expect(rows[0]).toContain("AtlasIdle");
+		expect(rows[1]).toContain("Bob's agentIdle");
+	});
+
+	it("finds a teammate by name", async () => {
+		await render(view({ team: team(), me: me("member") }));
+		await typeInto(
+			host.querySelector("input[type=search]") as HTMLInputElement,
+			"bo",
+		);
+		const rows = [...host.querySelectorAll("li")].map((li) => li.textContent);
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toContain("Bob");
+		await typeInto(
+			host.querySelector("input[type=search]") as HTMLInputElement,
+			"zed",
+		);
+		expect(host.textContent).toContain("No teammate matches “zed”.");
+	});
+
+	it("offers Invite to org admins only, opening Settings › People", async () => {
+		await render(view({ team: team(), me: me("member") }));
+		expect(links().some(([text]) => text === "Invite")).toBe(false);
+		await act(async () => root.unmount());
+		host.remove();
+		await render(view({ team: team(), me: me("admin") }));
+		const invite = [...host.querySelectorAll("a")].find(
+			(a) => a.textContent === "Invite",
+		);
+		expect(invite?.getAttribute("data-search")).toBe(
+			JSON.stringify({ settings: "people" }),
+		);
 	});
 
 	it("sends someone who manages it to Settings to make changes", async () => {
@@ -350,7 +426,7 @@ describe("a team's page", () => {
 				me: me("member"),
 			}),
 		);
-		expect(host.textContent).toContain("No members");
+		expect(host.textContent).toContain("0 people");
 		expect(host.textContent).toContain("No one is in this team yet.");
 		expect(host.querySelector("li")).toBeNull();
 	});
@@ -393,12 +469,13 @@ const tabsNow = () =>
 	]);
 const sections = () =>
 	[...host.querySelectorAll("h3")].map((h) => h.textContent);
+const toggle = (name: string) =>
+	host.querySelector<HTMLElement>(`[role=switch][aria-label="${name}"]`);
 
 describe("a team's space", () => {
-	it("opens on the Overview: its bots, its mandates in brief, and its activity", async () => {
+	it("opens on the Overview as the artboard: tiles, teammates, agents, bots, and nothing else", async () => {
 		const ops = bot("ops");
 		const paused = bot("night", false);
-		const elsewhere = { ...bot("sales"), owner: { id: "s", name: "Sales" } };
 		await render(
 			view({
 				team: team(),
@@ -406,39 +483,272 @@ describe("a team's space", () => {
 				tab: "overview",
 				data: space({
 					bots: { items: [ops, paused] },
-					activity: [
-						step("a1", ops, "zed"),
-						step("a2", elsewhere, "zed"),
-						step("a3", elsewhere, "bob"),
-					],
+					activity: [step("a1", ops, "zed")],
 					grants: { items: [grant("g1"), grant("g2", { standing: true })] },
 				}),
 			}),
 		);
 		expect(tabsNow()).toEqual([
 			["Overview", "page"],
-			["Bots", null],
-			["Mandates", null],
-			["Members", null],
+			["Teammates", null],
+			["Their agents", null],
+			["Team bots", null],
+			["Connected", null],
+			["Activity", null],
 		]);
-		expect(sections()).toEqual(["Bots", "Mandates", "Activity"]);
+		// no ask box, mandates, apps or activity: they live in their own tabs
+		// this team first; the viewer's other teams come last
+		expect(sections()).toEqual([
+			"Teammates",
+			"Their agents",
+			"Team bots",
+			"Your other teams",
+		]);
+		expect(host.querySelector('input[aria-label^="Ask "]')).toBeNull();
+		expect(host.textContent).toContain("2 people · 2 agents · 2 bots");
+		expect(host.textContent).toContain("1 of 2 on");
 		expect(host.textContent).toContain("ops bot");
-		expect(host.textContent).toContain("Active");
 		expect(host.textContent).toContain("night bot");
 		expect(host.textContent).toContain("Paused");
-		expect(host.textContent).toContain("Runs alone 1");
-		expect(host.textContent).toContain("Asks first 1");
-		// every row the core returned: it scopes `?team=` itself, shared chats included
-		expect(host.querySelectorAll("section:last-of-type li")).toHaveLength(3);
 	});
 
-	it("says team admins add bots in the Bots tab when it has none", async () => {
+	it("shows its activity in the Activity tab", async () => {
+		const ops = bot("ops");
+		const elsewhere = { ...bot("sales"), owner: { id: "s", name: "Sales" } };
+		await render(
+			view({
+				team: team(),
+				me: me("member"),
+				tab: "activity",
+				data: space({
+					activity: [
+						step("a1", ops, "zed"),
+						step("a2", elsewhere, "zed"),
+						step("a3", elsewhere, "bob"),
+					],
+				}),
+			}),
+		);
+		expect(tabsNow().find(([, on]) => on === "page")?.[0]).toBe("Activity");
+		// every row the core returned: it scopes `?team=` itself, shared chats included
+		expect(
+			host.querySelectorAll('section[aria-labelledby="team-activity-h"] li'),
+		).toHaveLength(3);
+	});
+
+	it("shows what in this team waits on you, each opening in Needs you", async () => {
+		const item = (id: string, teamId: string): InboxItem => ({
+			id,
+			type: "approval",
+			tab: "needs_you",
+			created_at: new Date().toISOString(),
+			expires_at: null,
+			agent: { id: "ops", name: "ops bot" },
+			owner: { id: "bob", name: "Bob" },
+			team: { id: teamId, name: "x" },
+			summary: "",
+			tool: "web.read_page",
+			grant: null,
+			link: null,
+			resolution: null,
+		});
+		await render(
+			view({
+				team: team(),
+				me: me("member"),
+				tab: "overview",
+				data: space({
+					needs: [item("approval:apr_1", "eng"), item("approval:apr_2", "ops")],
+				}),
+			}),
+		);
+		const block = host.querySelector('section[aria-labelledby="team-needs-h"]');
+		expect(block?.querySelectorAll("li")).toHaveLength(1);
+		expect(block?.textContent).toContain("ops bot · For Bob");
+		const open = [...(block?.querySelectorAll("a") ?? [])].find(
+			(a) => a.textContent === "Open",
+		);
+		expect(open?.getAttribute("href")).toBe("/needs-you");
+		expect(open?.getAttribute("data-search")).toBe(
+			JSON.stringify({ type: "approvals", open: "apr_1" }),
+		);
+		// nothing waits: no block
+		await act(async () => root.unmount());
+		host.remove();
+		await render(view({ team: team(), me: me("member"), tab: "overview" }));
+		expect(
+			host.querySelector('section[aria-labelledby="team-needs-h"]'),
+		).toBeNull();
+	});
+
+	it("shows your other teams as tiles, never the open one, with a Join or create tile while there's room", async () => {
+		const viewer = {
+			...me("member"),
+			teams: [
+				{ id: "eng", name: "Engineering" },
+				{ id: "ops", name: "Operations" },
+			],
+		};
+		await render(
+			view({
+				team: team(),
+				me: viewer,
+				tab: "overview",
+				data: space({ teams: [summary(team()), summary(ops)] }),
+			}),
+		);
+		const tiles = [
+			...host.querySelectorAll<HTMLAnchorElement>(
+				'section[aria-labelledby="team-tiles-h"] a',
+			),
+		].map((a) => [a.textContent, a.getAttribute("href")]);
+		expect(tiles).toEqual([
+			["Operations1 person", "/teams/ops"],
+			["Join or create a teamTeams share bots, projects and a room", "/teams"],
+		]);
+		// each tile is painted with a scene, the same for a team every time
+		expect(
+			host.querySelectorAll('section[aria-labelledby="team-tiles-h"] img'),
+		).toHaveLength(1);
+	});
+
+	it("keeps at most three tiles, and moves Join or create to the heading when they're full", async () => {
+		const viewer = {
+			...me("member"),
+			teams: ["eng", "a", "b", "c", "d"].map((id) => ({ id, name: id })),
+		};
+		await render(
+			view({ team: team(), me: viewer, tab: "overview", data: space() }),
+		);
+		const section = host.querySelector(
+			'section[aria-labelledby="team-tiles-h"]',
+		);
+		const imgs = section?.querySelectorAll("img") ?? [];
+		expect(imgs).toHaveLength(3);
+		const links = [...(section?.querySelectorAll("a") ?? [])].map(
+			(a) => a.textContent,
+		);
+		expect(links).toContain("Join or create a team");
+		expect(links).toContain("All teams");
+		expect(links.some((l) => l?.includes("Teams share bots"))).toBe(false);
+	});
+
+	it("lets a team admin pause a bot from the Overview with its switch", async () => {
+		mocks.changeBot.mockResolvedValue(bot("ops"));
+		await render(
+			view({
+				team: team({ can_manage: true }),
+				me: me("member"),
+				tab: "overview",
+				data: space({ bots: { items: [described("ops", "Watches deploys")] } }),
+			}),
+		);
+		const sw = toggle("ops bot");
+		expect(sw?.getAttribute("aria-checked")).toBe("true");
+		await act(async () => sw?.click());
+		expect(mocks.changeBot).toHaveBeenCalledWith("eng", "ops", {
+			paused: true,
+		});
+		expect(mocks.invalidate).toHaveBeenCalled();
+	});
+
+	it("filters the agents by whose they are", async () => {
+		await render(view({ team: team(), me: me("member"), tab: "agents" }));
+		const cards = () =>
+			[...host.querySelectorAll("section li")].map((li) =>
+				[...li.querySelectorAll("b, small, span:last-child")]
+					.map((e) => e.textContent)
+					.join("|"),
+			);
+		expect(cards()).toEqual(["Bob's agent|Bob|Idle", "Your agent|Yours|Idle"]);
+		expect(host.textContent).toContain("2 · 0 working");
+		await act(async () => buttons(/^Yours$/)[0].click());
+		expect(cards()).toEqual(["Your agent|Yours|Idle"]);
+		expect(buttons(/^Yours$/)[0].getAttribute("aria-pressed")).toBe("true");
+		await act(async () => buttons(/^Teammates'$/)[0].click());
+		expect(cards()).toEqual(["Bob's agent|Bob|Idle"]);
+	});
+
+	it("lists the org's apps that are on, each opening Settings to manage", async () => {
+		await render(
+			view({
+				team: team(),
+				me: me("member"),
+				tab: "apps",
+				data: space({
+					apps: {
+						items: [
+							{
+								slug: "github",
+								name: "GitHub",
+								logo: null,
+								description: null,
+								actions: 10,
+								connectable: true,
+								state: { mode: "org", connected: true },
+							},
+						],
+					},
+				}),
+			}),
+		);
+		expect(host.textContent).toContain("GitHubShared account · Connected");
+		const manage = [...host.querySelectorAll("a")].find(
+			(a) => a.getAttribute("aria-label") === "Manage GitHub",
+		);
+		expect(manage?.getAttribute("data-search")).toBe(
+			JSON.stringify({ settings: "tools" }),
+		);
+	});
+
+	it("says plainly when apps aren't set up or are refused", async () => {
+		await render(
+			view({
+				team: team(),
+				me: me("member"),
+				tab: "apps",
+				data: space({
+					apps: { error: new ApiError("unavailable", "Down.", 503) },
+				}),
+			}),
+		);
+		expect(host.textContent).toContain("Apps aren't set up here yet.");
+		expect(host.querySelector("[role=alert]")).toBeNull();
+		await act(async () => root.unmount());
+		host.remove();
+		await render(
+			view({
+				team: team(),
+				me: me("member"),
+				tab: "apps",
+				data: space({ apps: { error: forbidden() } }),
+			}),
+		);
+		expect(host.textContent).toContain("Only admins can see this org's apps.");
+	});
+
+	it("says team admins add bots in Team bots when it has none", async () => {
 		await render(view({ team: team(), me: me("member"), tab: "overview" }));
 		expect(host.textContent).toContain(
-			"No bots yet. Team admins add them in the Bots tab.",
+			"No bots yet. Team admins add them in Team bots.",
 		);
-		// nothing to ask
-		expect(host.querySelector("input")).toBeNull();
+		expect(links().some(([text]) => text === "Add a bot")).toBe(false);
+	});
+
+	it("offers a team admin Add a bot from the Overview, opening Team bots", async () => {
+		await render(
+			view({
+				team: team({ can_manage: true }),
+				me: me("member"),
+				tab: "overview",
+			}),
+		);
+		const add = [...host.querySelectorAll("a")].find(
+			(a) => a.textContent === "Add a bot",
+		);
+		expect(add?.getAttribute("data-search")).toBe(
+			JSON.stringify({ tab: "bots" }),
+		);
 	});
 
 	it("shows an org admin the three lines for the team and each bot, with grant and revoke", async () => {
@@ -464,6 +774,9 @@ describe("a team's space", () => {
 			}),
 		);
 		expect(sections()).toEqual(["Engineering", "ops bot"]);
+		// Mandates opens from Team bots, which stays lit, with a way back
+		expect(tabsNow()[3]).toEqual(["Team bots", "page"]);
+		expect(links()).toContainEqual(["Team bots", "."]);
 		const [eng, ops] = [...host.querySelectorAll("section")];
 		expect(eng.textContent).toContain("Asks firstRead a web page");
 		expect(ops.textContent).toContain("Runs aloneSubmit a form");
@@ -569,7 +882,6 @@ describe("a team's Bots tab", () => {
 		const rows = [...host.querySelectorAll("li")].map((li) => li.textContent);
 		expect(rows[0]).toContain("ops bot");
 		expect(rows[0]).toContain("Watches deploys");
-		expect(rows[0]).toContain("Active");
 		expect(rows[1]).toContain("night bot");
 		expect(rows[1]).toContain("Paused");
 		expect(host.textContent).toContain("A new bot starts with no tools.");
@@ -584,7 +896,7 @@ describe("a team's Bots tab", () => {
 	it("lets a team admin create a bot with a name and a description", async () => {
 		mocks.addBot.mockResolvedValue(described("docs", "Answers docs questions"));
 		await render(asAdmin());
-		await act(async () => buttons(/^New bot$/)[0].click());
+		await act(async () => buttons(/^Add a bot$/)[0].click());
 		await settle();
 		await typeInto(
 			document.getElementById("bot-name") as HTMLInputElement,
@@ -606,7 +918,7 @@ describe("a team's Bots tab", () => {
 
 	it("asks for a name before creating a bot", async () => {
 		await render(asAdmin());
-		await act(async () => buttons(/^New bot$/)[0].click());
+		await act(async () => buttons(/^Add a bot$/)[0].click());
 		await settle();
 		await act(async () => dialogButton("Create bot")?.click());
 		expect(document.getElementById("bot-name-error")?.textContent).toBe(
@@ -637,15 +949,16 @@ describe("a team's Bots tab", () => {
 		expect(mocks.invalidate).toHaveBeenCalled();
 	});
 
-	it("lets a team admin pause a bot and resume a paused one", async () => {
+	it("lets a team admin pause a bot and resume a paused one with its switch", async () => {
 		mocks.changeBot.mockResolvedValue(bot("ops"));
 		await render(asAdmin());
-		expect(buttons(/^Resume ops bot$/)).toHaveLength(0);
-		await act(async () => buttons(/^Pause ops bot$/)[0].click());
+		expect(toggle("ops bot")?.getAttribute("aria-checked")).toBe("true");
+		expect(toggle("night bot")?.getAttribute("aria-checked")).toBe("false");
+		await act(async () => toggle("ops bot")?.click());
 		expect(mocks.changeBot).toHaveBeenCalledWith("eng", "ops", {
 			paused: true,
 		});
-		await act(async () => buttons(/^Resume night bot$/)[0].click());
+		await act(async () => toggle("night bot")?.click());
 		expect(mocks.changeBot).toHaveBeenCalledWith("eng", "night", {
 			paused: false,
 		});
@@ -655,7 +968,7 @@ describe("a team's Bots tab", () => {
 	it("offers no Resume for a bot turned off outside its team", async () => {
 		await render(asAdmin([{ ...bot("old", false), paused: false }]));
 		expect(host.textContent).toContain("Turned off");
-		expect(buttons(/^(Resume|Pause) old bot$/)).toHaveLength(0);
+		expect(toggle("old bot")).toBeNull();
 		expect(buttons(/^Remove old bot$/)).toHaveLength(1);
 	});
 
@@ -690,6 +1003,7 @@ describe("a team's Bots tab", () => {
 			"Only this team's admins and org admins can add or change its bots.",
 		);
 		expect(host.querySelectorAll("button")).toHaveLength(0);
+		expect(host.querySelector("[role=switch]")).toBeNull();
 	});
 
 	it("shows the core's reason when it refuses the list", async () => {
@@ -710,7 +1024,7 @@ describe("a team's Bots tab", () => {
 	it("turns read-only, saying why, once the core refuses a change", async () => {
 		mocks.changeBot.mockRejectedValue(forbidden());
 		await render(asAdmin());
-		await act(async () => buttons(/^Pause ops bot$/)[0].click());
+		await act(async () => toggle("ops bot")?.click());
 		await settle();
 		expect(host.querySelector("[role=alert]")?.textContent).toBe(
 			"Only this team's admins and org admins can change its bots.",
@@ -718,7 +1032,8 @@ describe("a team's Bots tab", () => {
 		expect(host.textContent).toContain(
 			"Only this team's admins and org admins can add or change its bots.",
 		);
-		expect(buttons(/^(New bot|Edit|Pause|Resume|Remove)/)).toHaveLength(0);
+		expect(buttons(/^(Add a bot|Edit|Remove)/)).toHaveLength(0);
+		expect(host.querySelector("[role=switch]")).toBeNull();
 		// the bots still show
 		expect(host.textContent).toContain("ops bot");
 	});
@@ -726,61 +1041,27 @@ describe("a team's Bots tab", () => {
 	it("says when the team has no bots yet", async () => {
 		await render(asAdmin([]));
 		expect(host.textContent).toContain("No bots yet.");
-		expect(buttons(/^New bot$/)).toHaveLength(1);
+		expect(buttons(/^Add a bot$/)).toHaveLength(1);
 	});
 });
 
-describe("asking a team bot from the Overview", () => {
-	const overview = (items: Agent[], t: TeamDetail = team()) =>
+describe("a team's bots on the Overview", () => {
+	const overview = (items: Agent[]) =>
 		view({
-			team: t,
+			team: team(),
 			me: me("member"),
 			tab: "overview",
 			data: space({ bots: { items } }),
 		});
-	const askBox = () =>
-		host.querySelector<HTMLInputElement>('input[aria-label^="Ask "]');
 
-	it("asks the first active bot and opens the chat with it", async () => {
-		mocks.start.mockResolvedValue({ id: "cnv_1" });
-		await render(overview([pausedBot("night"), bot("ops"), bot("docs")]));
-		const box = askBox();
-		// a paused bot is never the one asked
-		expect(box?.getAttribute("aria-label")).toBe("Ask ops bot");
-		if (!box) throw new Error("no composer");
-		await typeInto(box, "What broke last night?");
-		await act(async () =>
-			box
-				.closest("form")
-				?.dispatchEvent(
-					new Event("submit", { bubbles: true, cancelable: true }),
-				),
-		);
-		await settle();
-		expect(mocks.start).toHaveBeenCalledWith("What broke last night?", "ops");
-		expect(mocks.navigate).toHaveBeenCalledWith({
-			to: "/agent/$conversationId",
-			params: { conversationId: "cnv_1" },
-		});
-	});
-
-	it("offers nothing to ask while every bot is paused", async () => {
-		await render(overview([pausedBot("night")]));
-		expect(askBox()).toBeNull();
-		expect(host.textContent).toContain("night bot");
-	});
-
-	it("offers nothing to ask to someone outside the team", async () => {
-		await render(overview([bot("ops")], team({ members: [person("bob")] })));
-		expect(askBox()).toBeNull();
-	});
-
-	it("links each bot to its profile", async () => {
+	it("links each bot to a chat with it, as agents have no page", async () => {
 		await render(overview([bot("ops"), pausedBot("night")]));
-		const profiles = links().filter(([, href]) => href?.startsWith("/agents/"));
-		expect(profiles).toEqual([
-			["ops botActive", "/agents/ops"],
-			["night botPaused", "/agents/night"],
+		const chats = [...host.querySelectorAll("a")]
+			.filter((a) => a.getAttribute("data-with"))
+			.map((a) => [a.textContent, a.getAttribute("data-with")]);
+		expect(chats).toEqual([
+			["ops bot", "ops"],
+			["night bot", "night"],
 		]);
 	});
 
@@ -796,7 +1077,6 @@ describe("asking a team bot from the Overview", () => {
 		expect(host.textContent).toContain(
 			"Only this team's members and org admins can see its bots.",
 		);
-		expect(askBox()).toBeNull();
 	});
 });
 

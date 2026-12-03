@@ -283,3 +283,86 @@ async fn renames_are_rate_limited_per_person() {
     let (st, _) = rename(&app, &t, "ann", "bob-bot", json!({ "name": "Vega" })).await;
     assert_eq!(st, StatusCode::OK);
 }
+
+/// `(agent, member, decision)` of the tenant's `agent.avatar` audit rows, in order.
+async fn avatars_audited(t: &TenantId) -> Vec<(String, String, String)> {
+    sqlx::query_as(
+        "select agent, member, decision from audit \
+         where tenant_id = $1 and tool = 'agent.avatar' order by id",
+    )
+    .bind(t.as_str())
+    .fetch_all(&common::admin_pool().await)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_owner_picks_their_agents_character() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let app = app(s.clone());
+    // None picked yet.
+    let (_, v) = call(&app, "GET", "/v1/agents", Some((&t, "bob")), None).await;
+    assert_eq!(v["items"][0]["avatar"], Value::Null);
+    let (st, v) = rename(&app, &t, "bob", "bob-bot", json!({ "avatar": "lunar-owl" })).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["avatar"], json!("lunar-owl"));
+    // The name is untouched, and the list shows the pick.
+    assert_eq!(v["name"], json!("Atlas"));
+    let (_, v) = call(&app, "GET", "/v1/agents", Some((&t, "bob")), None).await;
+    assert_eq!(v["items"][0]["avatar"], json!("lunar-owl"));
+    // One audit row and one event, never which character.
+    assert_eq!(
+        avatars_audited(&t).await,
+        [("bob-bot".into(), "bob".into(), "agent_avatar_set".into())]
+    );
+    assert_eq!(
+        agent_events(&s, &t).await,
+        [(
+            "agent.updated.v1".into(),
+            json!({ "agent": "bob-bot", "change": "avatar", "actor": { "kind": "member", "id": "bob" } })
+        )]
+    );
+    // The same pick again changes nothing; a name and a pick together are one call.
+    let (st, _) = rename(&app, &t, "bob", "bob-bot", json!({ "avatar": "lunar-owl" })).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(agent_events(&s, &t).await.len(), 1);
+    let both = json!({ "name": "Juno", "avatar": "moon-fox" });
+    let (st, v) = rename(&app, &t, "bob", "bob-bot", both).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        (&v["name"], &v["avatar"]),
+        (&json!("Juno"), &json!("moon-fox"))
+    );
+    assert_eq!(agent_events(&s, &t).await.len(), 3);
+}
+
+#[tokio::test]
+#[ignore]
+async fn only_known_characters_and_only_by_who_may_rename() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let app = app(s.clone());
+    for bad in [
+        json!({ "avatar": "" }),
+        json!({ "avatar": "Lunar-Owl" }),
+        json!({ "avatar": "../idle" }),
+        json!({ "avatar": 3 }),
+        json!({ "avatar": "lunar-owl", "name": "" }),
+    ] {
+        let (st, v) = rename(&app, &t, "bob", "bob-bot", bad.clone()).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(v["error"]["code"], json!("invalid_input"), "{bad}");
+    }
+    // Another member's agent and their own team's bot are not theirs to change.
+    for agent in ["bob-bot", "eng-bot"] {
+        let (st, _) = rename(&app, &t, "cy", agent, json!({ "avatar": "rocket" })).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{agent}");
+    }
+    // An admin picks for a team bot.
+    let (st, v) = rename(&app, &t, "ann", "eng-bot", json!({ "avatar": "rocket" })).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["avatar"], json!("rocket"));
+    assert_eq!(avatars_audited(&t).await.len(), 1);
+}

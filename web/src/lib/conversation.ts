@@ -225,16 +225,6 @@ export function browserLink(
 	}
 }
 
-/** Each step's browser link by its key, which a tool part carries as its call id. */
-export function browserLinks(steps: Step[]): Map<string, BrowserLink> {
-	const out = new Map<string, BrowserLink>();
-	for (const s of steps) {
-		const link = browserLink(s);
-		if (link) out.set(s.key, link);
-	}
-	return out;
-}
-
 // Thinking longer than this, the thinking line says how long the turn has run.
 const STILL_WORKING_MS = 10_000;
 

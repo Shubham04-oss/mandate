@@ -224,13 +224,16 @@ impl TeamSource {
     }
 }
 
-/// What a team or org admin changed about a team bot (ORY-193); never the text itself.
+/// What changed about an agent: a team bot's name, description or pause (ORY-193), or any agent's
+/// character (ORY-234); never the text itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentChange {
     Renamed,
     Described,
     Resumed,
+    // The character it is drawn as (ORY-234); which one never leaves.
+    Avatar,
 }
 
 impl AgentChange {
@@ -239,6 +242,7 @@ impl AgentChange {
             AgentChange::Renamed => "renamed",
             AgentChange::Described => "described",
             AgentChange::Resumed => "resumed",
+            AgentChange::Avatar => "avatar",
         }
     }
 }

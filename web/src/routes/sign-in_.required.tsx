@@ -4,6 +4,7 @@ import {
 	Aside,
 	AuthForm,
 	AuthLayout,
+	authButton,
 	FormError,
 	FormNote,
 	Lead,
@@ -65,6 +66,7 @@ function RequiredMethod() {
 					<Button
 						variant="secondary"
 						size="lg"
+						className={authButton.ghost}
 						onClick={() => {
 							saveFlow({ email });
 							navigate({ to: "/sso" });
@@ -78,6 +80,7 @@ function RequiredMethod() {
 					<Button
 						variant="secondary"
 						size="lg"
+						className={authButton.ghost}
 						disabled={busy}
 						onClick={() =>
 							act(
@@ -97,6 +100,7 @@ function RequiredMethod() {
 					<Button
 						variant="secondary"
 						size="lg"
+						className={authButton.ghost}
 						onClick={() => navigate({ to: "/sign-in" })}
 					>
 						<Icon name="lock" />

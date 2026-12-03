@@ -93,6 +93,8 @@ export type Agent = {
 	description?: string | null;
 	/** Off because its team paused it, so its team can resume it (false: turned off otherwise). */
 	paused?: boolean;
+	/** The character it is drawn as (`assets/agent-avatars`); null until someone picks one. */
+	avatar?: string | null;
 };
 /** What a team's admins change about one of its bots; an empty description clears it. */
 export type BotChange = {
@@ -310,6 +312,67 @@ export type InboxItem = {
 /** The inbox's badges, over exactly what `/v1/inbox` lists. */
 export type InboxCount = Record<InboxTab, number> & {
 	needs_you_by_type: Record<InboxType, number>;
+};
+
+/** Who wrote a message in a room or a DM: a person, or an agent (ORY-236). */
+export type MessageAuthor = {
+	kind: "member" | "agent";
+	id: string;
+	name: string;
+};
+/**
+ * What an agent is working through, on its message in a room (proposed for ORY-237): `done` of
+ * `total` steps, and the one under way (null once finished).
+ */
+export type MessageWork = {
+	title: string;
+	done: number;
+	total: number;
+	now: string | null;
+};
+/**
+ * An agent's ask for an OK, on its message in a room (proposed for ORY-237). It names the approval;
+ * the person decides it on Needs you, never in the room. `answered` is how it ended, null while open.
+ */
+export type MessageAsk = {
+	approval: string;
+	title: string;
+	detail: string | null;
+	answered: "approved" | "denied" | null;
+};
+/**
+ * One message in a room or a DM (ORY-236). `conversation`, `work` and `ask` are the additive fields
+ * proposed for ORY-237: the agent's chat it came from (set only when the viewer may open it), what
+ * it's working through, and an ask for an OK.
+ * ponytail: the core doesn't send them yet; only the stand-in does, so a real room shows text alone.
+ */
+export type Message = {
+	id: string;
+	author: MessageAuthor;
+	text: string;
+	created_at: string;
+	conversation?: string | null;
+	work?: MessageWork | null;
+	ask?: MessageAsk | null;
+};
+/** A page of a room's or DM's messages, oldest to newest within the page; the cursor goes back. */
+export type MessagePage = { items: Message[]; next_cursor: string | null };
+/** A room people and their agents talk in, in a team or the whole org (ORY-236). */
+export type Room = {
+	id: string;
+	name: string;
+	team: TeamRef | null;
+	/** Messages since the viewer last read it. */
+	unread: number;
+	last_message_at: string | null;
+	created_at: string;
+};
+/** A direct message between the viewer and one teammate (ORY-236). */
+export type Dm = {
+	id: string;
+	with: { id: string; name: string; email?: string };
+	unread: number;
+	last_message_at: string | null;
 };
 
 /** A conversation with the person's own agent (core/src/api/conversations.rs). */
@@ -1131,6 +1194,9 @@ export const api = {
 		/** Its owner, or an org owner or admin; 400 `invalid_input` unless 1 to 40 characters. */
 		rename: (id: string, name: string) =>
 			call<Agent>("PATCH", `/v1/agents/${encodeURIComponent(id)}`, { name }),
+		/** Picks the character it is drawn as; one of `AVATARS` in lib/avatars.ts. */
+		setAvatar: (id: string, avatar: string) =>
+			call<Agent>("PATCH", `/v1/agents/${encodeURIComponent(id)}`, { avatar }),
 	},
 	conversations: {
 		/**
@@ -1194,6 +1260,47 @@ export const api = {
 				`/v1/conversations/${encodeURIComponent(id)}/continue`,
 				{ channel: "web" },
 			),
+	},
+	/** Rooms (ORY-236): the ones the viewer belongs to, their messages, and marking them read. */
+	rooms: {
+		list: () => call<{ items: Room[] }>("GET", "/v1/rooms"),
+		/** In `team`, or the whole org without one. */
+		create: (name: string, team?: string) =>
+			call<Room>("POST", "/v1/rooms", team ? { name, team } : { name }),
+		messages: (id: string, page: { cursor?: string; limit?: number } = {}) =>
+			call<MessagePage>(
+				"GET",
+				`/v1/rooms/${encodeURIComponent(id)}/messages${query({
+					cursor: page.cursor,
+					limit: page.limit?.toString(),
+				})}`,
+			),
+		send: (id: string, text: string) =>
+			call<Message>("POST", `/v1/rooms/${encodeURIComponent(id)}/messages`, {
+				text,
+			}),
+		read: (id: string) =>
+			call<void>("POST", `/v1/rooms/${encodeURIComponent(id)}/read`),
+	},
+	/** Direct messages (ORY-236): one per teammate, made the first time either opens it. */
+	dms: {
+		list: () => call<{ items: Dm[] }>("GET", "/v1/dms"),
+		/** The DM with `member`, made if there isn't one yet. */
+		open: (member: string) => call<Dm>("POST", "/v1/dms", { member }),
+		messages: (id: string, page: { cursor?: string; limit?: number } = {}) =>
+			call<MessagePage>(
+				"GET",
+				`/v1/dms/${encodeURIComponent(id)}/messages${query({
+					cursor: page.cursor,
+					limit: page.limit?.toString(),
+				})}`,
+			),
+		send: (id: string, text: string) =>
+			call<Message>("POST", `/v1/dms/${encodeURIComponent(id)}/messages`, {
+				text,
+			}),
+		read: (id: string) =>
+			call<void>("POST", `/v1/dms/${encodeURIComponent(id)}/read`),
 	},
 	/** Composio apps (docs/tools.md 18.4). 503 `unavailable` when apps aren't set up. */
 	tools: {

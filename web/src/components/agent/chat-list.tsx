@@ -1,5 +1,4 @@
 import { Link, useRouter } from "@tanstack/react-router";
-import { ArchiveIcon, EllipsisIcon, PinIcon, PinOffIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { StateMark } from "#/components/agent/marks.tsx";
@@ -112,7 +111,7 @@ export function ChatList({
 							return (
 								<li
 									key={c.id}
-									className="flex h-9 items-center gap-1 rounded-row pr-1 transition-[background-color] duration-140 ease-finish hover:bg-hover"
+									className="flex h-9 items-center gap-1 rounded-row pr-1 transition-[background-color] duration-140 ease-finish hover:bg-hover dark:hover:bg-[#ffffff0a]"
 								>
 									{renaming === c.id ? (
 										<TitleField
@@ -162,7 +161,7 @@ export function ChatList({
 													/>
 												}
 											>
-												<EllipsisIcon aria-hidden="true" />
+												<Icon name="ellipsis" aria-hidden="true" />
 											</DropdownMenuTrigger>
 											<DropdownMenuContent
 												align="end"
@@ -178,14 +177,14 @@ export function ChatList({
 													onClick={() => void change(c, { pinned: !c.pinned })}
 												>
 													{c.pinned ? (
-														<PinOffIcon aria-hidden="true" />
+														<Icon name="pin-off" aria-hidden="true" />
 													) : (
-														<PinIcon aria-hidden="true" />
+														<Icon name="pin" aria-hidden="true" />
 													)}
 													{c.pinned ? "Unpin" : "Pin"}
 												</DropdownMenuItem>
 												<DropdownMenuItem onClick={() => setArchiving(c)}>
-													<ArchiveIcon aria-hidden="true" />
+													<Icon name="archive" aria-hidden="true" />
 													Archive
 												</DropdownMenuItem>
 											</DropdownMenuContent>

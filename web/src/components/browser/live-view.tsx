@@ -33,11 +33,14 @@ export function LiveView({
 	url,
 	onLost,
 	onLive,
+	className = "aspect-video w-full rounded-section bg-background shadow-ring",
 }: {
 	url: string;
 	onLost: () => void;
 	/** The first frame arrived: the stream works. */
 	onLive?: () => void;
+	/** The frame's size and look; the page's card by default. */
+	className?: string;
 }) {
 	const divId = `dcv-${useId().replaceAll(":", "")}`;
 	const box = useRef<HTMLElement>(null);
@@ -131,7 +134,7 @@ export function LiveView({
 		<section
 			ref={box}
 			aria-label="Live view of the browser"
-			className="relative aspect-video w-full overflow-hidden rounded-section bg-background shadow-ring"
+			className={`relative overflow-hidden ${className}`}
 		>
 			<div id={divId} />
 			{/* always present, so screen readers hear each change; empty and click-through while live */}

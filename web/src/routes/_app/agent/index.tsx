@@ -1,131 +1,83 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { useRef } from "react";
+import { createFileRoute, getRouteApi } from "@tanstack/react-router";
+import { AgentAvatar } from "#/components/agent/agent-avatar.tsx";
 import { Composer } from "#/components/agent/composer.tsx";
-import { StateMark } from "#/components/agent/marks.tsx";
-import { starters } from "#/components/agent/starters.ts";
 import { useStartConversation } from "#/components/agent/use-start-conversation.ts";
-import { keepOnFailedRefresh } from "#/components/app/keep-on-refresh.ts";
-import { AgentMark } from "#/components/icons/agent-mark.tsx";
-import { Icon } from "#/components/icons/icon.tsx";
-import { api } from "#/lib/api/index.ts";
+import { mainAgent } from "#/components/app/sidebar/model.ts";
+import { isOwn } from "#/lib/agent-profile.ts";
+import { avatarFor } from "#/lib/avatars.ts";
 import { brand } from "#/lib/brand.ts";
+import { sidebarMainAgent, usePref } from "#/lib/preferences.ts";
+
+const appRoute = getRouteApi("/_app");
+
+export type NewChatSearch = { with?: string; ask?: string };
 
 export const Route = createFileRoute("/_app/agent/")({
 	head: () => ({ meta: [{ title: `Your agent · ${brand.name}` }] }),
 	staticData: { title: "Your agent" },
 	// The session cookie belongs to the API host, so only the browser can load this.
 	ssr: false,
-	loader: keepOnFailedRefresh(async () => ({
-		conversations: (await api.conversations.list()).items,
-	})),
+	// `with`: the agent a sidebar icon picked; `ask`: a teammate to ask, put in the box
+	validateSearch: (s: Record<string, unknown>): NewChatSearch => ({
+		with: typeof s.with === "string" && s.with ? s.with : undefined,
+		ask: typeof s.ask === "string" && s.ask ? s.ask.slice(0, 80) : undefined,
+	}),
 	component: NewConversation,
 });
 
 /**
- * Puts a starter in the composer and the cursor after it, as if typed, so React's own change
- * handling keeps the composer's words.
- * ponytail: reaches into the composer's box from outside, so it leans on it being one textarea.
+ * A new chat with nothing said yet (ORY-234): no header pill, only the agent itself in the middle,
+ * its name and what it's for, and the box at the bottom. The first message starts it.
  */
-function fillComposer(box: HTMLElement | null, text: string) {
-	const field = box?.querySelector("textarea");
-	const setValue = Object.getOwnPropertyDescriptor(
-		HTMLTextAreaElement.prototype,
-		"value",
-	)?.set;
-	if (!field || !setValue) return;
-	setValue.call(field, text);
-	field.dispatchEvent(new Event("input", { bubbles: true }));
-	field.focus();
-	field.setSelectionRange(text.length, text.length);
-}
-
-/** How many of your latest chats the strip under the cards shows. */
-const STRIP_CHATS = 3;
-
-/** A new chat with your agent: the composer, what it can do as cards, and your latest chats. */
 function NewConversation() {
-	const { conversations } = Route.useLoaderData();
-	const start = useStartConversation();
-	const box = useRef<HTMLDivElement>(null);
-	const latest = [...conversations]
-		.sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-		.slice(0, STRIP_CHATS);
+	const { agents, me } = appRoute.useLoaderData();
+	const search = Route.useSearch();
+	// the agent an icon picked, else the sidebar's main agent, else your own
+	const main = mainAgent(
+		agents,
+		me.person.id,
+		usePref(sidebarMainAgent(me.person.id)),
+	);
+	const agent = agents.find((a) => a.id === search.with && a.enabled) ?? main;
+	const picked = agent && !isOwn(agent, me.person.id) ? agent : undefined;
+	const name = agent?.name ?? "your agent";
+	const begin = useStartConversation();
+	const start = (text: string) => begin(text, picked?.id);
 	return (
-		<div className="flex flex-1 flex-col items-center px-4 pt-[12vh] pb-12">
-			<div className="flex w-full max-w-[640px] flex-col">
-				<div className="flex flex-col items-center text-center">
-					<AgentMark size={52} />
-					<h2 className="m-0 mt-4 text-balance text-display">
-						What should your agent do?
+		<div className="flex min-h-0 flex-1">
+			<section
+				aria-label={`New chat with ${name}`}
+				className="flex min-h-0 min-w-0 flex-1 flex-col"
+			>
+				{/* nothing said yet: the agent itself, its name, and what it's for, from the core */}
+				<div className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 pb-[8vh] text-center">
+					<AgentAvatar
+						character={avatarFor(agent ?? { id: me.person.id })}
+						size={96}
+						label={agent?.name}
+					/>
+					<h2 className="m-0 mt-4 font-semibold text-[22px] text-foreground tracking-[-0.02em]">
+						{agent?.name ?? "Your agent"}
 					</h2>
-					<p className="m-0 mt-1.5 text-muted-foreground text-ui">
-						It reads pages as you, and asks before it changes anything.
+					{/* what it's for, from the core; an agent with no description asks */}
+					<p className="m-0 mt-1.5 max-w-[420px] text-pretty text-muted-foreground text-ui">
+						{agent?.description || "What should we work on?"}
 					</p>
 				</div>
-				<div ref={box} className="mt-7">
-					<Composer
-						label="Ask your agent"
-						placeholder="Ask your agent to read a page or fill in a form"
-						onSend={start}
-						autoFocus
-					/>
+				<div className="relative flex-none px-4 pt-2 pb-6 sm:px-10">
+					<div className="mx-auto max-w-[680px]">
+						<Composer
+							// a new pick or teammate starts a fresh box
+							key={`${search.with ?? ""}:${search.ask ?? ""}`}
+							label={`Message ${name}`}
+							placeholder={`Message ${name}`}
+							onSend={start}
+							initial={search.ask ? `Ask ${search.ask} ` : ""}
+							autoFocus
+						/>
+					</div>
 				</div>
-				<ul
-					aria-label="Things your agent can do"
-					className="m-0 mt-6 grid list-none grid-cols-1 gap-3 p-0 sm:grid-cols-2"
-				>
-					{starters.map((s) => (
-						<li key={s.title}>
-							<button
-								type="button"
-								onClick={() => fillComposer(box.current, s.prompt)}
-								className="flex w-full cursor-pointer items-center gap-3 rounded-section border-0 bg-raised px-4 py-3 text-left shadow-card transition-[box-shadow] duration-140 ease-finish hover:shadow-card-hover"
-							>
-								<span
-									aria-hidden="true"
-									className="grid size-9 shrink-0 place-items-center rounded-full bg-state-selected text-soft-foreground shadow-hair"
-								>
-									<Icon name={s.icon} size={18} strokeWidth={1.8} />
-								</span>
-								<span className="flex min-w-0 flex-col gap-0.5">
-									<span className="truncate font-label text-foreground text-ui">
-										{s.title}
-									</span>
-									<span className="truncate text-meta text-muted-foreground">
-										{s.meta}
-									</span>
-								</span>
-							</button>
-						</li>
-					))}
-				</ul>
-				{latest.length ? (
-					<nav
-						aria-label="Your latest chats"
-						className="mt-8 flex flex-wrap items-center gap-2"
-					>
-						<span className="mr-1 text-meta text-muted-foreground">Recent</span>
-						{latest.map((c) => (
-							<Link
-								key={c.id}
-								to="/agent/$conversationId"
-								params={{ conversationId: c.id }}
-								className="tap-target relative flex h-8 max-w-[220px] items-center gap-2 rounded-full bg-raised px-3 text-soft-foreground text-ui no-underline shadow-ring transition-[box-shadow,color] duration-120 ease-finish hover:text-foreground hover:shadow-ring-strong"
-							>
-								<StateMark state={c.state} />
-								<span className="truncate">{c.title}</span>
-							</Link>
-						))}
-						<Link
-							to="/agent/chats"
-							className="tap-target relative ml-auto flex items-center gap-1 text-meta text-muted-foreground no-underline transition-[color] duration-120 ease-finish hover:text-foreground"
-						>
-							All chats
-							<Icon name="chevron-right" size={14} />
-						</Link>
-					</nav>
-				) : null}
-			</div>
+			</section>
 		</div>
 	);
 }
