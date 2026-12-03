@@ -75,10 +75,31 @@ async fn view(tx: &mut Tx, t: &Thread, me: &MemberId, messages: bool) -> Result<
         "asker": { "agent": t.asker_agent, "member": t.asker_member },
         "target": { "agent": t.target_agent, "team": t.target_team },
         "hop": t.hop,
+        // Who started the chain: one hop on, the asking agent asks for them, not its own owner.
+        "root": {
+            "id": t.root_member,
+            "name": super::requests::name(tx, "members", &t.root_member).await?,
+        },
         "may_review": reviewer,
         "created_at": ts(t.created_at),
         "expires_at": ts(t.expires_at),
     });
+    // What fed a reply the reviewer decides on: the threads its side asked, and whose they were.
+    if messages && reviewer {
+        let mut fed = Vec::new();
+        for c in threads::children(tx, t.id).await? {
+            let owner = match &c.target_team {
+                Some(_) => crate::api::agents::display_name(
+                    super::requests::name(tx, "agents", &c.target_agent).await?,
+                ),
+                None => super::requests::name(tx, "members", &c.target_member)
+                    .await?
+                    .unwrap_or_else(|| c.target_member.clone()),
+            };
+            fed.push(json!({ "thread": c.id.to_string(), "owner": owner }));
+        }
+        v["fed_by"] = json!(fed);
+    }
     if messages {
         let items: Vec<Value> = threads::messages(tx, t.id)
             .await?

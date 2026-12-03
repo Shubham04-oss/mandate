@@ -15,14 +15,18 @@ create table agent_threads (
   -- The asking run (a schedule's, a trigger's or another thread's answering side), else null.
   asker_run uuid,
   asker_conversation uuid not null,
+  -- The member who started the chain: the asker at hop 0, else the parent thread's root.
+  root_member text not null,
   target_agent text not null,
   -- Who the answering side acts for and who reviews a held reply: the personal agent's owner, or
   -- for a team bot the team admin it was opened under.
   target_member text not null,
   target_team text,
   target_conversation uuid not null,
-  -- A team bot answering a member of its own team: its team's knowledge is not private to them.
+  -- A team bot asked by a member of its own team (else on the team's org-wide access); read again
+  -- on every turn, so leaving the team ends it.
   team_own boolean not null default false,
+  -- Always read_only: the answering side only reads, so its one output is the held-or-sent reply.
   run_mode text not null check (run_mode in ('read_only', 'writes_ask', 'read_write')),
   question_hash bytea not null,
   hop smallint not null check (hop between 0 and 1),

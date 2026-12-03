@@ -24,8 +24,8 @@ pub const TTL: Duration = Duration::hours(24);
 pub const MAX_HOP: i16 = 1;
 /// Messages per thread, both sides and the question counted.
 pub const MAX_MESSAGES: i64 = 10;
-/// Threads one asking agent opens in an hour: a working day's back and forth, low enough that a
-/// looping agent stops within minutes.
+/// Threads one asking agent opens in an hour for one member: a working day's back and forth, low
+/// enough that a looping agent stops within minutes.
 pub const PER_HOUR: i64 = 20;
 pub const MAX_TEXT_CHARS: usize = 4000;
 /// The tool the thread's own audit rows (not the gate's call rows) are written under.
@@ -38,6 +38,7 @@ pub struct Thread {
     pub asker_member: String,
     pub asker_run: Option<Uuid>,
     pub asker_conversation: Uuid,
+    pub root_member: String,
     pub target_agent: String,
     pub target_member: String,
     pub target_team: Option<String>,
@@ -67,7 +68,7 @@ impl Thread {
 }
 
 const SELECT: &str = "select id, asker_agent, asker_member, asker_run, asker_conversation, \
-    target_agent, target_member, target_team, target_conversation, team_own, run_mode, hop, chain, \
+    root_member, target_agent, target_member, target_team, target_conversation, team_own, run_mode, hop, chain, \
     state, created_at, expires_at from agent_threads \
     where tenant_id = current_setting('mandate.tenant', true)";
 
@@ -207,11 +208,19 @@ pub async fn mark_delivered(tx: &mut Tx, id: Uuid) -> Result<bool, StoreError> {
         == 1)
 }
 
-/// The same asking agent, member, target agent and question, open as of `now`.
+/// Who asks, for a repeat: the agent, its member, the conversation and the run it asks from.
+pub struct Asker<'a> {
+    pub agent: &'a AgentId,
+    pub member: &'a MemberId,
+    pub conversation: Uuid,
+    pub run: Option<Uuid>,
+}
+
+/// The same asker (agent, member, conversation and run), target agent and question, open as of
+/// `now`. A repeat from another chat or run opens its own thread, so its reply wakes that one.
 pub async fn open_repeat(
     tx: &mut Tx,
-    asker: &AgentId,
-    member: &MemberId,
+    a: &Asker<'_>,
     target: &AgentId,
     hash: &[u8],
     now: OffsetDateTime,
@@ -219,26 +228,68 @@ pub async fn open_repeat(
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{SELECT} and asker_agent = $1 and asker_member = $2 and target_agent = $3 \
          and question_hash = $4 and state = 'open' and expires_at > $5 \
+         and asker_conversation = $6 and asker_run is not distinct from $7 \
          order by created_at desc limit 1"
     )))
-    .bind(asker.as_str())
-    .bind(member.as_str())
+    .bind(a.agent.as_str())
+    .bind(a.member.as_str())
     .bind(target.as_str())
     .bind(hash)
     .bind(now)
+    .bind(a.conversation)
+    .bind(a.run)
     .fetch_optional(&mut **tx)
     .await?)
 }
 
-/// How many threads `agent` opened in the last hour.
-pub async fn opened_last_hour(tx: &mut Tx, agent: &AgentId) -> Result<i64, StoreError> {
+/// How many threads `agent` opened for `member` in the last hour.
+pub async fn opened_last_hour(
+    tx: &mut Tx,
+    agent: &AgentId,
+    member: &MemberId,
+) -> Result<i64, StoreError> {
     Ok(sqlx::query_scalar(
         "select count(*) from agent_threads where tenant_id = current_setting('mandate.tenant', true) \
-         and asker_agent = $1 and created_at > now() - interval '1 hour'",
+         and asker_agent = $1 and asker_member = $2 and created_at > now() - interval '1 hour'",
     )
     .bind(agent.as_str())
+    .bind(member.as_str())
     .fetch_one(&mut **tx)
     .await?)
+}
+
+/// The threads asked from inside `thread`'s answering side: what may have fed its reply.
+pub async fn children(tx: &mut Tx, thread: Uuid) -> Result<Vec<Thread>, StoreError> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{SELECT} and parent = $1 order by created_at"
+    )))
+    .bind(thread)
+    .fetch_all(&mut **tx)
+    .await?)
+}
+
+/// Whether what let this thread be asked still holds, read now: a person still accepts requests;
+/// a team bot's accountable member is still its team's admin, and the asker is still on the team
+/// or the team still answers the org. Otherwise neither side may act in it any more.
+pub async fn still_allowed(tx: &mut Tx, t: &Thread) -> Result<bool, StoreError> {
+    let member = MemberId::parse(&t.target_member)?;
+    let Some(team) = &t.target_team else {
+        let at = settings::At {
+            member: Some(&member),
+            ..settings::At::default()
+        };
+        return Ok(settings::switch(tx, settings::Name::AskMemberAccept, &at).await? == Switch::On);
+    };
+    let team = TeamId::parse(team)?;
+    if teams::role_in(tx, &team, &member).await? != Some(TeamRole::Admin) {
+        return Ok(false);
+    }
+    if t.team_own {
+        let asker = MemberId::parse(&t.asker_member)?;
+        Ok(teams::role_in(tx, &team, &asker).await?.is_some())
+    } else {
+        teams::bots_answer_org(tx, &team).await
+    }
 }
 
 /// The thread's own audit row: who, what happened, the text by hash only, in the acting side's
@@ -276,6 +327,7 @@ pub struct Open<'a> {
     pub asker_member: &'a MemberId,
     pub asker_run: Option<Uuid>,
     pub asker_conversation: Uuid,
+    pub root_member: &'a MemberId,
     pub target_agent: &'a AgentId,
     pub target_member: &'a MemberId,
     pub target_team: Option<&'a TeamId>,
@@ -295,9 +347,9 @@ pub async fn open(tx: &mut Tx, o: &Open<'_>) -> Result<Uuid, StoreError> {
     sqlx::query(
         "insert into agent_threads (tenant_id, id, asker_agent, asker_member, asker_run, \
          asker_conversation, target_agent, target_member, target_team, target_conversation, \
-         team_own, run_mode, question_hash, hop, parent, chain, expires_at) \
+         team_own, run_mode, question_hash, hop, parent, chain, expires_at, root_member) \
          values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, \
-         $12, $13, $14, $15, $16)",
+         $12, $13, $14, $15, $16, $17)",
     )
     .bind(o.id)
     .bind(o.asker_agent.as_str())
@@ -315,6 +367,7 @@ pub async fn open(tx: &mut Tx, o: &Open<'_>) -> Result<Uuid, StoreError> {
     .bind(o.parent)
     .bind(o.chain)
     .bind(o.expires_at)
+    .bind(o.root_member.as_str())
     .execute(&mut **tx)
     .await?;
     let message = Uuid::new_v4();
@@ -444,6 +497,9 @@ pub async fn post(
         Ok(x) => x,
         Err(r) => return Ok(Err(r)),
     };
+    if !still_allowed(tx, &t).await? {
+        return Ok(Err(Refusal::Closed));
+    }
     if n >= MAX_MESSAGES {
         return Ok(Err(Refusal::Full));
     }
@@ -461,7 +517,7 @@ pub async fn post(
             if waiting {
                 return Ok(Err(Refusal::Held));
             }
-            !sources::thread_safe(&sources::of_thread(tx, id, t.team_own).await?, t.team_own)
+            !sources::thread_safe(&sources::of_thread(tx, id).await?)
         }
     };
     let message = Uuid::new_v4();
@@ -626,21 +682,44 @@ pub async fn close(
     reason: ThreadEnd,
     by: Option<Ender<'_>>,
 ) -> Result<bool, StoreError> {
+    if !close_one(tx, id, reason, by).await? {
+        return Ok(false);
+    }
+    // The threads asked from inside it end with it; at most one hop, so they have none.
+    let kids: Vec<Uuid> = sqlx::query_scalar(
+        "select id from agent_threads where tenant_id = current_setting('mandate.tenant', true) \
+         and parent = $1 and state = 'open' order by id for update",
+    )
+    .bind(id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for kid in kids {
+        close_one(tx, kid, reason, None).await?;
+    }
+    Ok(true)
+}
+
+async fn close_one(
+    tx: &mut Tx,
+    id: Uuid,
+    reason: ThreadEnd,
+    by: Option<Ender<'_>>,
+) -> Result<bool, StoreError> {
     let state = match reason {
         ThreadEnd::Closed => "closed",
         ThreadEnd::Expired => "expired",
         ThreadEnd::Cancelled => "cancelled",
     };
-    let row: Option<(String, String)> = sqlx::query_as(
+    let row: Option<(String, String, Option<Uuid>)> = sqlx::query_as(
         "update agent_threads set state = $2, closed_at = now() \
          where tenant_id = current_setting('mandate.tenant', true) and id = $1 and state = 'open' \
-         returning target_agent, target_member",
+         returning target_agent, target_member, asker_run",
     )
     .bind(id)
     .bind(state)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((target_agent, target_member)) = row else {
+    let Some((target_agent, target_member, asker_run)) = row else {
         return Ok(false);
     };
     sqlx::query(
@@ -662,6 +741,10 @@ pub async fn close(
     };
     audit(tx, agent, member, &decision, id, None, None, at).await?;
     events::publish(tx, Event::AgentThreadClosed { thread: id, reason }).await?;
+    // A run held open for this thread may end now, unless its own turn is still going.
+    if let Some(run) = asker_run {
+        crate::schedules::close_run(tx, run, true).await?;
+    }
     Ok(true)
 }
 
@@ -730,7 +813,7 @@ pub async fn live(
     )
     .await?
         == Switch::On;
-    if !on || !store::may_use_agent(tx, &creator, agent).await? {
+    if !on || !store::may_use_agent(tx, &creator, agent).await? || !still_allowed(tx, &t).await? {
         return refuse("agent_principal");
     }
     Ok(Ok(LiveRun {
@@ -738,7 +821,8 @@ pub async fn live(
         schedule: None,
         creator: creator.clone(),
         conversation: Some(t.target_conversation),
-        run_mode: crate::schedules::parse_mode(&t.run_mode),
+        // Only reads, whatever the agent's ceiling: its one output is the reply the hold covers.
+        run_mode: RunMode::ReadOnly,
     }))
 }
 
@@ -753,6 +837,7 @@ mod tests {
             asker_member: "bo".into(),
             asker_run: None,
             asker_conversation: Uuid::nil(),
+            root_member: "bo".into(),
             target_agent: "ana-op".into(),
             target_member: "ana".into(),
             target_team: None,

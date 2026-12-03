@@ -1830,37 +1830,45 @@ session as a turn; eve never addresses another agent.
   target's owner: a personal agent's owner, or for a team bot the team admin it was opened under
   (`ponytail:` the first admin by id; a team with no admin takes no questions). `schedules::live_run`
   falls back to `pending::threads::live`, so the gate treats its calls like a scheduled run's: the
-  target agent's own grants, at the target agent's `schedules.run_mode` ceiling, never the asker's.
-  The asker only ever gets the text of a reply.
+  target agent's own grants, never the asker's, and always `read_only`, whatever the agent's
+  ceiling: a write or External call (forwarding an email, say) is refused, so the side's one output
+  is its reply, which the hold below covers. It starts no helpers (`agent_thread`). The asker only
+  ever gets the text of a reply.
 - **Who may be asked.** A member (their personal agent answers) while they accept requests
   (`ask_member.accept`); a team bot by its agent id, by members of its team, and by the rest of the
   org only while the team's admins turn `bots_answer_org` on (`PATCH /v1/org/teams/{id}`, default
   off). Anyone else, another tenant's, a removed member, or a disabled bot is `not_found` or
-  `not_accepting`.
+  `not_accepting`. What allowed it is read again on every turn and message (`live`, `post`): the
+  person still accepts; for a bot, its accountable member is still a team admin, and the asker is
+  still on the team or the team still answers the org. Otherwise neither side acts (`closed`).
 - **Who may ask.** A member's turn (not a guest: `guest`), a scheduled or trigger run (for its
-  creator, under its policy), or a thread's answering side (one hop on). A helper's run or a turn
-  in a helper's conversation is refused `helper`; a turn in a shared space `shared_space` (others
-  would read the reply).
+  creator) whose effective mode is `read_write` (else `run_mode`), or a thread's answering side
+  (one hop on, for the chain's root asker, only while nothing private was used in its thread:
+  `private_context`, since the question could carry it). A helper's run or a turn in a helper's
+  conversation is refused `helper`. Any call from a space that is not a 1:1 DM, whatever the
+  principal, is `shared_space` (others would read the reply). A run that asked stays open while
+  its threads are (`schedules::close_run`), so their replies still wake it.
 - **When a reply goes back on its own** (the brokered-answer rule of ORY-212): the gate records every
   call the answering side runs (`agent_thread_sources`, in the run's transaction). If each is a
-  public web read or an org-wide directory read, or, for a team bot answering its own team, its
-  team's memory, the reply goes at once (`agent_message.posted.v1`). Anything else (mail, memory,
-  files, any connected app, browser, other threads, a tool the core does not know, a line nobody
+  public web read or an org-wide directory read, the reply goes at once
+  (`agent_message.posted.v1`). Anything else (mail, memory, a team bot's included, files, any connected app, browser, other threads, a tool the core does not know, a line nobody
   recorded) holds it for the owner (`agent_message.held.v1`), and every later reply in that thread
   is held too. The answering agent's opening note tells it to answer with only the essential
   answer, never raw private data, so the held draft is already minimal; the owner sends it, edits
   it or declines it (`POST /v1/agent-threads/{id}/messages/{message}`). One draft at a time
-  (`held`).
+  (`held`). One hop on, the answering note and the thread's page name the root asker (who started
+  the chain), and the reviewer's page lists the threads its side asked (`fed_by`: id and whose).
+  Names in a note are one plain line, else the member's id.
 - **Limits.** 10 messages a thread (`thread_full`); 24 hours (a run's thread never outlives the
   run, nor one asked from inside another thread its parent); 2 hops (A asks B, B asks C, C asks no
   one: `hop_limit`); no thread routes back into an agent already in its chain (`loop`); the same
-  asking agent, member, target and question reuse the open thread (`reused: true`); 20 new threads
-  an hour per asking agent (`limit`).
+  asking agent, member, conversation, run, target and question reuse the open thread
+  (`reused: true`); 20 new threads an hour per asking agent and member (`limit`).
 - **Tools.** All need `tools.agent_threads` (org, default off).
 
 | Tool | Effect | Does |
 |---|---|---|
-| `agents.ask {target, question}` | Write, standing (as `ask_member`) | Opens or reuses a thread; returns `Pending` with `kind: agent_thread` and the thread id. A reply wakes this conversation. |
+| `agents.ask {target, question}` | Read (the call refuses `private_context` and `run_mode` itself) | Opens or reuses a thread; returns `Pending` with `kind: agent_thread` and the thread id. A reply wakes this conversation. |
 | `agents.reply {thread, text}` | Read | A follow-up from the asking side, or the answer from the answering side; the answer goes or is held as above. |
 | `agents.threads {}` | Read | The threads asked from this conversation, and the one it answers. |
 | `agents.thread {thread}` | Read | One of those: its state and the messages that reached the other side (never a held draft). |
@@ -1882,7 +1890,8 @@ session as a turn; eve never addresses another agent.
   each side's calls are in Activity as that agent's.
 - **Ends.** `agents.close` (either side), the pending sweep at expiry, eve refusing to start the
   answering side, and a member's removal (theirs, asked or answered) end a thread with
-  `agent_thread.closed.v1`; its run's authority ends in that transaction. Nobody types into the
+  `agent_thread.closed.v1`; its run's authority ends in that transaction, and so do the threads
+  asked from inside it. Nobody types into the
   answering conversation (409).
 - **Infra.** The `agent-thread` queue exists only while `agent_threads_enabled` is on in tofu
   (`MANDATE_QUEUE_AGENT_THREAD`); without it the core does not offer the tools.

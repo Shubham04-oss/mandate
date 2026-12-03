@@ -519,7 +519,8 @@ pub async fn finish_run(tx: &mut Tx, conv: Uuid) -> Result<bool, StoreError> {
 
 /// Ends `run` unless a turn of its own (not a member replying in its thread) is still going or a helper of it still works (ORY-229); with
 /// `wakes`, also not while a helper that ended still has its wake to deliver, so a helper that
-/// finishes mid-turn reaches the run. True when it ended.
+/// finishes mid-turn reaches the run. Nor while an agent thread it asked is open (ORY-232), so the
+/// reply still wakes it. True when it ended.
 // ponytail: a turn eve never settles holds the run until its two-hour deadline, which bounds its authority anyway.
 pub async fn close_run(tx: &mut Tx, run: Uuid, wakes: bool) -> Result<bool, StoreError> {
     let n = sqlx::query(
@@ -533,7 +534,10 @@ pub async fn close_run(tx: &mut Tx, run: Uuid, wakes: bool) -> Result<bool, Stor
            on p.tenant_id = h.tenant_id and p.id = h.id \
            where h.tenant_id = r.tenant_id and h.parent_run = r.id \
            and ((p.state in ('waiting', 'working') and p.expires_at > now()) \
-             or ($2 and p.state in ('done', 'failed', 'expired') and p.resumed_at is null)))",
+             or ($2 and p.state in ('done', 'failed', 'expired') and p.resumed_at is null))) \
+         and not exists (select 1 from agent_threads a \
+           where a.tenant_id = r.tenant_id and a.asker_run = r.id \
+           and a.state = 'open' and a.expires_at > now())",
     )
     .bind(run)
     .bind(wakes)

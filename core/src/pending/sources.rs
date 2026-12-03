@@ -142,24 +142,16 @@ pub async fn record(
 /// source of what the reply says. Reading other threads is not among them: that is unknown.
 const THREAD_OWN: &[&str] = &["agents.reply", "agents.close"];
 
-/// The team's own memory, read by a team bot answering a member of its team (ORY-232).
-const TEAM_KNOWLEDGE: &str = "memory.recall";
-
-/// Whether a thread's reply may go back unreviewed: every source public or org-wide, or, for a
-/// team bot answering its own team, that team's own knowledge. Anything else holds it.
-pub fn thread_safe(sources: &[Source], team_own: bool) -> bool {
-    sources
-        .iter()
-        .all(|s| s.class().safe() || (team_own && s.tool == TEAM_KNOWLEDGE && s.effect == "read"))
+/// Whether a thread's reply (or a question its answering side asks on) may go unreviewed: every
+/// source public or org-wide, as for a brokered answer. Anything else, a team bot's memory
+/// included, holds it.
+pub fn thread_safe(sources: &[Source]) -> bool {
+    safe(sources)
 }
 
 /// Every tool and effect the answering side of `thread` ran, then anything its conversation's own
 /// record shows that the gate did not record (a person typing, or a call an older release served).
-pub async fn of_thread(
-    tx: &mut Tx,
-    thread: Uuid,
-    team_own: bool,
-) -> Result<Vec<Source>, StoreError> {
+pub async fn of_thread(tx: &mut Tx, thread: Uuid) -> Result<Vec<Source>, StoreError> {
     let rows: Vec<(String, String, i64)> = sqlx::query_as(
         "select tool, effect, count(*) from agent_thread_sources \
          where tenant_id = current_setting('mandate.tenant', true) and thread = $1 \
@@ -170,9 +162,6 @@ pub async fn of_thread(
     .await?;
     let mut known: Vec<&str> = SAFE_NAMES.to_vec();
     known.extend_from_slice(THREAD_OWN);
-    if team_own {
-        known.push(TEAM_KNOWLEDGE);
-    }
     let (typed, unrecorded): (i64, i64) = sqlx::query_as(
         "select \
            (select count(*) from conversation_events e \
@@ -329,19 +318,14 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_reply_is_safe_only_on_public_or_org_wide_or_its_own_teams_knowledge() {
-        assert!(thread_safe(&[], false));
-        assert!(thread_safe(
-            &[
-                source("web.search", "read"),
-                source("directory.resolve", "read")
-            ],
-            false
-        ));
-        // A team bot's team memory is safe for its own team only.
-        assert!(thread_safe(&[source("memory.recall", "read")], true));
-        assert!(!thread_safe(&[source("memory.recall", "read")], false));
-        assert!(!thread_safe(&[source("memory.save", "write")], true));
+    fn a_thread_reply_is_safe_only_on_public_or_org_wide_sources() {
+        assert!(thread_safe(&[]));
+        assert!(thread_safe(&[
+            source("web.search", "read"),
+            source("directory.resolve", "read")
+        ]));
+        // Memory, a team bot's included, is held.
+        assert!(!thread_safe(&[source("memory.recall", "read")]));
         for tool in [
             "composio.gmail.gmail_fetch_emails",
             "web.session.read",
@@ -350,7 +334,7 @@ mod tests {
             TYPED,
             UNRECORDED,
         ] {
-            assert!(!thread_safe(&[source(tool, "read")], true), "{tool}");
+            assert!(!thread_safe(&[source(tool, "read")]), "{tool}");
         }
     }
 }

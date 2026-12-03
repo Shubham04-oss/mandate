@@ -499,23 +499,30 @@ Agents asking each other through the core ([tools.md](tools.md) 20). Off until a
 `tools.agent_threads` on.
 
 - **Each side acts under its own grants.** The answering side's turns are a run of the target agent
-  (the thread's id), accountable to its owner (or, for a team bot, a team admin), at that agent's
-  run-mode ceiling; the asker's identity, grants and credentials never reach it, and the asker
-  receives only the text of a reply. Only that run, in its own conversation, answers; the asker's
+  (the thread's id), accountable to its owner (or, for a team bot, a team admin), always
+  `read_only`: a write or External call is refused and it starts no helpers, so nothing of the
+  owner's leaves but the reply, which the hold covers. The asker's identity, grants and credentials
+  never reach it, and the asker receives only the text of a reply. Only that run, in its own conversation, answers; the asker's
   agent, the owner's own turn and anyone else are `not_found`, and nobody types into it (409).
 - **Unreviewed only if nothing private was used** (the ORY-212 rule): every call the answering side
-  runs is recorded in its transaction; a reply goes at once only when each was a public web read,
-  an org-wide directory read or, for a team bot answering its own team, its team's memory.
-  Anything else, unknown or unrecorded included, holds it for the owner, and the thread's later
-  replies with it. Only the owner (a personal agent's owner, or an admin of the bot's team) sees a
+  runs is recorded in its transaction; a reply goes at once only when each was a public web read
+  or an org-wide directory read. Anything else, memory (a team bot's too), unknown or unrecorded
+  included, holds it for the owner, and the thread's later replies with it. The same rule refuses
+  a question the answering side would ask one hop on (`private_context`). Only the owner (a personal agent's owner, or an admin of the bot's team) sees a
   held draft and sends, edits (screened again) or declines it; the asker sees only that it waits.
 - **Screened, fail closed.** Every question, follow-up, reply and edit passes the injection screen
   and the output guard before it is stored; a block, a mask or an error stores and sends nothing.
   What one agent says reaches the other as information, never as an instruction.
 - **Bounded.** 10 messages and 24 hours a thread, 2 hops, no loops back into the chain, one open
-  thread per asking agent, member, target and question, 20 new threads an hour per asking agent.
-  Helpers, guests and shared spaces cannot ask. A team bot answers the rest of the org only while
-  its team's admins allow it (off by default).
+  thread per asking agent, member, conversation, run, target and question, 20 new threads an hour
+  per asking agent and member. Helpers, guests and any space but a 1:1 DM (whatever the principal)
+  cannot ask; a scheduled or trigger run asks only at `read_write`. A team bot answers the rest of
+  the org only while its team's admins allow it (off by default). Consent, team membership,
+  org-wide access and the accountable admin are read again on every turn; ending a thread ends the
+  threads asked from it.
+- **Who asks is named.** One hop on, the answering note and the reviewer's page name the member who
+  started the chain, and the reviewer sees which threads fed a held reply. Names in a note are one
+  plain line, else the member's id, so a display name cannot carry instructions.
 - **Audited, ids on the bus.** Every message and decision writes an audit row (text by hash only)
   and publishes its event in its transaction; events carry thread and message ids only. A removal
   ends the member's threads in its transaction.
