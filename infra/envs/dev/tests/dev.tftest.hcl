@@ -2273,3 +2273,13 @@ run "set_model_tiers_reach_eve_and_skip_empty_ones" {
     error_message = "model ids are eve's configuration only"
   }
 }
+
+run "a_first_token_deadline_eve_would_ignore_is_refused" {
+  command = plan
+
+  variables {
+    model_tiers = { first_token_ms = 500 }
+  }
+
+  expect_failures = [var.model_tiers]
+}

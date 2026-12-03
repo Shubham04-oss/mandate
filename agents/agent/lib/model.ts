@@ -3,7 +3,7 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModelV4, LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { isSpanContextValid, trace } from "@opentelemetry/api";
-import { wrapLanguageModel } from "ai";
+import { APICallError, wrapLanguageModel } from "ai";
 
 /** Test-only (docs/e2e.md): Anthropic directly when the test key is set, else null for the gateway. */
 export function testModel(env: NodeJS.ProcessEnv, fetchFn?: typeof fetch) {
@@ -139,9 +139,49 @@ function replay(parts: Part[], reader: ReadableStreamDefaultReader<Part>): Reada
 }
 
 /**
- * `primary`, timed to its first token. With a `fallback`, a primary that fails or says nothing
- * within `deadlineMs` is cancelled and the same call goes to the fallback directly, instead of
- * waiting out the gateway's own slower fallback (ORY-166).
+ * Whether a primary's failure is worth the fallback: a timeout, a dropped connection, 408, 429 or
+ * 5xx. A request the primary refused (400, 401, context too long) goes back to eve as it is, so
+ * eve's own recovery sees the real error.
+ */
+export function worthFallback(e: unknown): boolean {
+  if (APICallError.isInstance(e)) return e.isRetryable;
+  // A stream's error part carries the provider's payload, not an HTTP error: a mid-call failure.
+  return true;
+}
+
+// Names and status codes only: an error's message may quote the prompt.
+function warnFallback(reason: unknown): void {
+  const status = APICallError.isInstance(reason) ? reason.statusCode : undefined;
+  const what = reason === null ? "no first token in time" : (reason as Error)?.name;
+  console.warn(
+    "[mandate:model] primary model failed, using the fallback",
+    what ?? "",
+    status ?? "",
+  );
+}
+
+/** Resolves to null after `ms`, or never without a fallback; the returned stop clears it. */
+function deadline(ms: number, armed: boolean): [Promise<null>, () => void] {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<null>((resolve) => {
+    if (armed) timer = setTimeout(() => resolve(null), ms);
+  });
+  return [late, () => clearTimeout(timer)];
+}
+
+/** An abort controller for the primary that also follows the call's own signal. */
+function followed(outer: AbortSignal | undefined): [AbortController, () => void] {
+  const own = new AbortController();
+  const forward = () => own.abort(outer?.reason);
+  if (outer?.aborted) forward();
+  else outer?.addEventListener("abort", forward, { once: true });
+  return [own, () => outer?.removeEventListener("abort", forward)];
+}
+
+/**
+ * `primary`, timed to its first token. With a `fallback`, a primary that fails in a way worth
+ * retrying, or says nothing within `deadlineMs`, is cancelled and the same call goes to the
+ * fallback directly, instead of waiting out the gateway's own slower fallback (ORY-166).
  */
 export function withFirstToken(
   primary: LanguageModelV4,
@@ -153,46 +193,69 @@ export function withFirstToken(
     model: primary,
     middleware: {
       specificationVersion: "v4",
+      async wrapGenerate({ params }) {
+        if (fallback === undefined) return primary.doGenerate(params);
+        const outer = params.abortSignal;
+        const [own, unfollow] = followed(outer);
+        const attempt = primary.doGenerate({ ...params, abortSignal: own.signal });
+        const [late, stop] = deadline(deadlineMs, true);
+        let reason: unknown = null;
+        try {
+          const won = await Promise.race([attempt, late]);
+          if (won !== null) return won;
+        } catch (e) {
+          if (outer?.aborted || !worthFallback(e)) throw e;
+          reason = e;
+        } finally {
+          stop();
+        }
+        own.abort();
+        attempt.then(undefined, () => {});
+        unfollow();
+        warnFallback(reason);
+        return fallback.doGenerate(params);
+      },
       async wrapStream({ params }) {
         const start = Date.now();
         const outer = params.abortSignal;
-        const own = new AbortController();
-        const forward = () => own.abort(outer?.reason);
-        if (outer?.aborted) forward();
-        else outer?.addEventListener("abort", forward, { once: true });
+        const [own, unfollow] = followed(outer);
         const attempt = (async () => {
           const res = await primary.doStream({ ...params, abortSignal: own.signal });
           const reader = res.stream.getReader();
           return { res, reader, parts: await firstParts(reader) };
         })();
-        let timer: NodeJS.Timeout | undefined;
-        const late = new Promise<null>((resolve) => {
-          timer = fallback === undefined ? undefined : setTimeout(() => resolve(null), deadlineMs);
-        });
+        const [late, stop] = deadline(deadlineMs, fallback !== undefined);
         let won: Awaited<typeof attempt> | null;
+        let reason: unknown = null;
         try {
           won = await Promise.race([attempt, late]);
+          const last = won?.parts.at(-1);
           // An error part first is a failed start, like a thrown one.
-          if (fallback !== undefined && won?.parts.at(-1)?.type === "error") won = null;
+          if (fallback !== undefined && last?.type === "error") {
+            reason = last.error;
+            won = null;
+          }
         } catch (e) {
-          if (fallback === undefined || outer?.aborted) throw e;
+          if (fallback === undefined || outer?.aborted || !worthFallback(e)) throw e;
+          reason = e;
           won = null;
         } finally {
-          clearTimeout(timer);
+          stop();
         }
         if (won === null && fallback !== undefined) {
           own.abort();
           attempt.catch(() => {});
-          outer?.removeEventListener("abort", forward);
+          unfollow();
+          warnFallback(reason);
           const res = await fallback.doStream(params);
           const reader = res.stream.getReader();
           const parts = await firstParts(reader);
-          report({ ms: Date.now() - start, fallback: true });
+          if (parts.at(-1)?.type !== "error") report({ ms: Date.now() - start, fallback: true });
           return { ...res, stream: replay(parts, reader) };
         }
-        // ponytail: without a fallback `won` is never null; the primary's own errors pass through.
+        // Without a fallback there is no deadline, so `won` is set; its errors pass through.
         const { res, reader, parts } = won as Awaited<typeof attempt>;
-        report({ ms: Date.now() - start, fallback: false });
+        if (parts.at(-1)?.type !== "error") report({ ms: Date.now() - start, fallback: false });
         return { ...res, stream: replay(parts, reader) };
       },
     },

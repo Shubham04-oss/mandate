@@ -92,7 +92,16 @@ variable "model_tiers" {
     fast_fallback  = optional(string, "") # MANDATE_MODEL_FAST_FALLBACK
     first_token_ms = optional(number, 0)  # MANDATE_MODEL_FIRST_TOKEN_MS: 1000 to 60000; 0 keeps eve's 8000
   })
-  default = {}
+  default  = {}
+  nullable = false
+
+  validation {
+    condition = var.model_tiers.first_token_ms == 0 || (
+      floor(var.model_tiers.first_token_ms) == var.model_tiers.first_token_ms
+      && var.model_tiers.first_token_ms >= 1000 && var.model_tiers.first_token_ms <= 60000
+    )
+    error_message = "model_tiers.first_token_ms is 0 (eve's default) or a whole number from 1000 to 60000"
+  }
 }
 
 # Tag of the first task definitions; the deploy workflow registers new revisions per commit.

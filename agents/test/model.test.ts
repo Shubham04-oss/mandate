@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { context, trace } from "@opentelemetry/api";
-import { generateText, jsonSchema, streamText, tool } from "ai";
+import { APICallError, generateText, jsonSchema, streamText, tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import {
   activeTraceId,
@@ -16,6 +16,7 @@ import {
   tierModels,
   withFirstToken,
   withMetadata,
+  worthFallback,
 } from "../agent/lib/model.ts";
 import { StackContextManager } from "./stack-context.ts";
 
@@ -398,5 +399,73 @@ test("tierModel sends the tier's model, then its fallback, to the gateway", asyn
   };
   const r = streamText({ model: tierModel(env, "fast", fetchFn), prompt: "x", maxRetries: 0 });
   assert.equal(await r.text, "ok");
+  assert.deepEqual(models, ["v/fast", "v/fast-2"]);
+});
+
+const apiError = (statusCode: number) =>
+  new APICallError({ message: "m", url: "u", requestBodyValues: {}, statusCode });
+
+test("only a timeout, dropped connection, 408, 429 or 5xx is worth the fallback", () => {
+  for (const code of [408, 429, 500, 503])
+    assert.equal(worthFallback(apiError(code)), true, `${code}`);
+  for (const code of [400, 401, 403, 413])
+    assert.equal(worthFallback(apiError(code)), false, `${code}`);
+  assert.equal(worthFallback(new TypeError("fetch failed")), true);
+});
+
+test("a request the primary refused goes back to eve as it is, not to the fallback", async () => {
+  const fallback = answering("backup");
+  const refusing = new MockLanguageModelV4({
+    doStream: async () => {
+      throw apiError(400);
+    },
+  });
+  const r = streamText({ model: withFirstToken(refusing, fallback.model, 1_000), prompt: "x" });
+  await assert.rejects(Promise.resolve(r.text));
+  assert.equal(fallback.calls.length, 0);
+});
+
+test("a call that starts with an error is not timed", async () => {
+  const seen: FirstToken[] = [];
+  const erroring = answering("main", [
+    { type: "stream-start", warnings: [] },
+    { type: "error", error: "overloaded" },
+  ]);
+  const r = streamText({
+    model: withFirstToken(erroring.model, undefined, 1_000, (t) => seen.push(t)),
+    prompt: "x",
+    onError: () => {},
+  });
+  await Promise.resolve(r.text).catch(() => {});
+  assert.equal(seen.length, 0);
+});
+
+test("a generated (unstreamed) call falls back too, as chat titles make", async () => {
+  const models: string[] = [];
+  const fetchFn = (async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    models.push(body.model);
+    if (body.model === "v/fast") return new Response("busy", { status: 503 });
+    return Response.json({
+      id: "c1",
+      object: "chat.completion",
+      created: 0,
+      model: body.model,
+      choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+    });
+  }) as typeof fetch;
+  const env = {
+    MANDATE_AI_GATEWAY_URL: URL,
+    MANDATE_AI_GATEWAY_KEY: "k",
+    MANDATE_MODEL_DEFAULT: "dynamic/main",
+    MANDATE_MODEL_FAST: "v/fast",
+    MANDATE_MODEL_FAST_FALLBACK: "v/fast-2",
+  };
+  const r = await generateText({
+    model: tierModel(env, "fast", fetchFn),
+    prompt: "x",
+    maxRetries: 0,
+  });
+  assert.equal(r.text, "ok");
   assert.deepEqual(models, ["v/fast", "v/fast-2"]);
 });
