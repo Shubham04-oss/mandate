@@ -1504,10 +1504,12 @@ people's app credentials, so its tools are labelled "credentials held by a third
 - **Grants name an app or an action:** `composio.gmail` or `composio.gmail.send_email`.
 - **Three presets per app (ORY-233, 2026-12-03).** People choose one of **Ask every time**
   (`ask`), **Read** (`read`: the Read column runs unasked, the rest asks) or **Read and write**
-  (`read_write`: the Read and Write columns run unasked). Destructive actions always ask. Choosing
+  (`read_write`: the Read and Write columns run unasked). Actions tagged destructive always ask
+  (an untagged one that deletes is in the Write column: docs/security.md). Choosing
   a preset replaces the allow list with the actions it covers then, so each one is a tick a person
   made (and counts for read-only schedules as 18.2 says); an action Composio adds later asks until
-  the preset is chosen again. Ticking single actions stays available ("Customize").
+  the preset is chosen again. Ticking single actions stays available ("Customize") and marks the
+  app `custom`.
 
 ### 18.2 Tools and effects
 
@@ -1555,8 +1557,9 @@ Results over 32 KiB are cut and marked `truncated`. Tool results are not screene
 - `tool_apps (tenant_id, app, mode in ('member','org'), enabled_by, enabled_at)`: a row is an
   enabled app.
 - `tool_app_allowed (tenant_id, app, tool, allowed_by, allowed_at)`: the allow list.
-- `tool_apps.access in ('ask','read','read_write')` (`0065_tool_app_access.sql`, default `ask`):
-  the preset an admin last chose; the allow list, not this column, decides each call.
+- `tool_apps.access in ('ask','read','read_write','custom')` (`0065_tool_app_access.sql`, default
+  `ask`): the preset an admin last chose, or `custom` once the allow list was set directly; the
+  allow list, not this column, decides each call.
 - `tool_connections (tenant_id, id, app, owner_kind in ('member','org'), owner_id, account,
   status in ('pending','active'), created_by, created_at, expires_at)`: `account` is Composio's
   `ca_…` id. At most one active connection per owner and app; a pending one expires after 10
@@ -1575,7 +1578,7 @@ All under `/v1/tools`, signed-in web session, tenant from the session:
 | `GET /apps/{app}` | member | One app: mode, preset (`access`), actions with column and effect, allow list, connections |
 | `PUT /apps/{app}` `{mode}` | admin | Enable, or change mode (removes connections of the other mode) |
 | `DELETE /apps/{app}` | admin | Disable: removes the allow list and every connection |
-| `PUT /apps/{app}/allowed` `{tools}` | admin | Replace the allow list; destructive actions are refused |
+| `PUT /apps/{app}/allowed` `{tools}` | admin | Replace the allow list and mark the app `custom`; destructive actions are refused |
 | `PUT /apps/{app}/access` `{access}` | admin | Choose a preset (`ask`, `read`, `read_write`); replaces the allow list with the actions it covers |
 | `POST /apps/{app}/connect` | member (`member` mode), admin (`org` mode) | A pending connection and Composio's link |
 | `POST /connections/{id}/confirm` | who started it | Checks with Composio that it is `ACTIVE`, then makes it active |

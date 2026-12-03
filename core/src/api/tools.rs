@@ -494,6 +494,15 @@ async fn set_allowed(
     .execute(&mut *tx)
     .await
     .map_err(store)?;
+    // Ticking one by one leaves any preset, so the app no longer claims one (ORY-233).
+    sqlx::query(
+        "update tool_apps set access = 'custom' \
+         where tenant_id = current_setting('mandate.tenant', true) and app = $1",
+    )
+    .bind(app.as_str())
+    .execute(&mut *tx)
+    .await
+    .map_err(store)?;
     events::publish(
         &mut tx,
         Event::ToolAppUpdated {
@@ -505,7 +514,7 @@ async fn set_allowed(
     tx.commit().await.map_err(store)?;
     let mut list = list;
     list.sort();
-    Ok(Json(json!({ "allowed": list })))
+    Ok(Json(json!({ "allowed": list, "access": "custom" })))
 }
 
 #[derive(Deserialize)]
@@ -524,6 +533,17 @@ async fn set_access(
 ) -> Result<Json<Value>, ApiError> {
     let c = composio(&s)?;
     let app = parse_app(&app)?;
+    // `custom` is what ticking one by one leaves, not a preset to choose.
+    if body.access == access::Level::Custom {
+        return Err(ApiError::invalid_input());
+    }
+    // Checked before the catalogue fetch, so a member cannot make the core fetch any app's.
+    let mut tx = s.store.begin(&session.tenant).await?;
+    admin(&mut tx, &session).await?;
+    if access::app_mode(&mut tx, &app).await?.is_none() {
+        return Err(ApiError::not_found());
+    }
+    tx.commit().await.map_err(store)?;
     let actions = c.actions(&app).await.map_err(upstream)?;
     // Sorted by id, with what each was when ticked, as `set_allowed` records it (ORY-228).
     let (list, reads): (Vec<String>, Vec<bool>) = actions

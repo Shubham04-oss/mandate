@@ -599,6 +599,13 @@ key and Composio's account ids.
   (so a `read_only` routine may run it) only when an admin ticked it while it was tagged read, the
   tick recorded that, and it is still tagged read now (ORY-228, decided by Shubham 2026-12-03): a
   later re-tag, or a standing grant, never makes one a read.
+- **Presets tick in bulk (ORY-233, decided by Shubham 2026-12-03).** An admin may choose a preset
+  for an app instead of ticking actions one by one: `read` ticks every action tagged read, and
+  `read_write` ticks every action not tagged destructive. That is an admin tick of each action,
+  recorded at the time, so the rule above holds; an action Composio adds later asks until a preset
+  is chosen again. *Accepted risk:* `read_write` relies on Composio's tags, so an action that
+  deletes or sends but is not tagged `destructiveHint` runs unasked under it. Ticking one by one
+  marks the app `custom`, so it never shows a preset it no longer matches.
 - **A connection is confirmed with Composio.** The callback's parameters are hints; the core
   activates a connection only when Composio reports that exact account active for that exact
   `user_id` and app, and only for the person who started it. The link must be HTTPS on Composio's

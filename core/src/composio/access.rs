@@ -39,7 +39,7 @@ impl Mode {
 
 /// An app's access preset (ORY-233): the last preset an admin chose. Choosing one ticks the
 /// actions it covers on the allow list then, so an action Composio adds later still asks until
-/// the preset is chosen again (a person sees every tick, tools.md 18.2).
+/// the preset is chosen again (docs/security.md, ORY-233).
 #[derive(
     Debug,
     Clone,
@@ -58,8 +58,10 @@ pub enum Level {
     Ask,
     /// Actions Composio tags read-only run unasked; the rest ask.
     Read,
-    /// Every action runs unasked.
+    /// Every action but a destructive one runs unasked.
     ReadWrite,
+    /// An admin ticked actions one by one since; never chosen through the preset route.
+    Custom,
 }
 
 impl Level {
@@ -68,6 +70,7 @@ impl Level {
             Level::Ask => "ask",
             Level::Read => "read",
             Level::ReadWrite => "read_write",
+            Level::Custom => "custom",
         }
     }
 
@@ -76,6 +79,7 @@ impl Level {
             "ask" => Some(Level::Ask),
             "read" => Some(Level::Read),
             "read_write" => Some(Level::ReadWrite),
+            "custom" => Some(Level::Custom),
             _ => None,
         }
     }
@@ -384,7 +388,7 @@ mod tests {
 
     #[test]
     fn levels_round_trip_and_an_unknown_one_is_refused() {
-        for l in [Level::Ask, Level::Read, Level::ReadWrite] {
+        for l in [Level::Ask, Level::Read, Level::ReadWrite, Level::Custom] {
             assert_eq!(Level::parse(l.as_str()), Some(l));
             assert_eq!(serde_json::to_value(l).unwrap(), l.as_str());
         }
@@ -399,5 +403,6 @@ mod tests {
         assert_eq!(ticked(Level::Ask), [false, false, false]);
         assert_eq!(ticked(Level::Read), [true, false, false]);
         assert_eq!(ticked(Level::ReadWrite), [true, true, false]);
+        assert_eq!(ticked(Level::Custom), [false, false, false]);
     }
 }

@@ -678,7 +678,61 @@ async fn a_preset_ticks_the_actions_it_covers_and_never_a_destructive_one() {
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(v["allowed"], json!([]));
     assert_eq!(put("ann", "write").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(put("ann", "custom").await.0, StatusCode::BAD_REQUEST);
     assert_eq!(put("bob", "read").await.0, StatusCode::FORBIDDEN);
+    // Ticking one by one after a preset leaves it: the app is `custom`, never a stale preset.
+    assert_eq!(put("ann", "read").await.0, StatusCode::OK);
+    let (st, v) = api_support::call(
+        w,
+        "PUT",
+        "/v1/tools/apps/gmail/allowed",
+        Some((t, "ann")),
+        Some(json!({ "tools": [SEND] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (_, v) = api_support::call(w, "GET", "/v1/tools/apps/gmail", Some((t, "bob")), None).await;
+    assert_eq!(v["access"], "custom");
+    // Another tenant cannot set this app's preset, nor touch its ticks.
+    let other = org(&s).await;
+    let (st, _) = api_support::call(
+        w,
+        "PUT",
+        "/v1/tools/apps/gmail/access",
+        Some((&other, "ann")),
+        Some(json!({ "access": "read_write" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (_, v) = api_support::call(w, "GET", "/v1/tools/apps/gmail", Some((t, "bob")), None).await;
+    assert_eq!(v["allowed"], json!([SEND]));
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_read_write_preset_runs_writes_unasked_and_deletes_still_ask() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let fake = Arc::new(Fake::default());
+    let w = web(&s, &fake);
+    let app = mcp(&s, &fake);
+    enable(&t, "member").await;
+    connected(&t, "member", Some("ann"), "ca_ann").await;
+    let (st, v) = api_support::call(
+        &w,
+        "PUT",
+        "/v1/tools/apps/gmail/access",
+        Some((&t, "ann")),
+        Some(json!({ "access": "read_write" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let ann = token(&t, "ann", "ann-bot");
+    assert!(!needs_approval(&call(&app, &ann, FETCH).await));
+    assert!(!needs_approval(&call(&app, &ann, SEND).await));
+    assert_eq!(fake.executed.lock().unwrap().len(), 2);
+    assert!(needs_approval(&call(&app, &ann, DELETE).await));
+    assert_eq!(fake.executed.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
