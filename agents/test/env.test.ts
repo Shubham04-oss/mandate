@@ -74,6 +74,13 @@ test("a provider secret in eve's environment refuses to start", () => {
   }
 });
 
+test("the eval harness's tool-stub switch in eve's environment refuses to start", () => {
+  // Tool stubs replace the core's answers; only `eve eval` on a developer's machine or CI may.
+  for (const name of ["MANDATE_EVAL_TOOL_STUBS", "EVE_EVALUATION"]) {
+    assert.deepEqual(envProblems({ ...good, [name]: "1" }), [`${name} must not be set`]);
+  }
+});
+
 test("run as a script, it exits non-zero and names the variable", () => {
   const cwd = new URL("..", import.meta.url);
   const r = spawnSync(process.execPath, ["agent/lib/env.ts"], {

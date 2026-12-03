@@ -1,0 +1,69 @@
+name: evals
+
+# eve's evals against real models, on demand: each run costs model calls (docs/evals.md).
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "Models to compare, baseline first: tier names (default, fallback, fast) or gateway model ids, space-separated"
+        required: true
+        default: "default"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evals-${{ github.ref }}
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: evals
+          POSTGRES_DB: eve_evals
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      EVE_TELEMETRY_DISABLED: "1"
+      WORKFLOW_POSTGRES_URL: postgres://postgres:evals@127.0.0.1:5432/eve_evals
+      # The tiers as dev runs them, so `default` and `fast` mean what eve uses (docs/evals.md).
+      MANDATE_MODEL_DEFAULT: ${{ vars.MANDATE_MODEL_DEFAULT }}
+      MANDATE_MODEL_FALLBACK: ${{ vars.MANDATE_MODEL_FALLBACK }}
+      MANDATE_MODEL_FAST: ${{ vars.MANDATE_MODEL_FAST }}
+      MODELS: ${{ inputs.models }}
+    defaults:
+      run:
+        working-directory: agents
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: agents/package-lock.json
+      - run: npm ci
+      - name: Compare
+        # The gateway key only here, so no install script can read it.
+        env:
+          MANDATE_AI_GATEWAY_URL: ${{ secrets.MANDATE_AI_GATEWAY_URL }}
+          MANDATE_AI_GATEWAY_KEY: ${{ secrets.MANDATE_AI_GATEWAY_KEY }}
+        # Word splitting on $MODELS is the point (one argument per model); globbing is not.
+        run: |
+          set -f
+          # shellcheck disable=SC2086
+          npm run eval:compare -- $MODELS
+      # The run's link is the evidence a model switch cites (docs/evals.md).
+      - name: Report
+        if: always()
+        run: cat .eve/evals/compare-*.md >> "$GITHUB_STEP_SUMMARY" || true

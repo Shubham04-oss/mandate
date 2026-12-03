@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { RouteHandlerArgs } from "eve/channels";
 import type { EveMessageContext } from "eve/channels/eve";
-import { mandateOnMessage, mandateRouteAuth } from "../agent/channels/eve.ts";
+import { evalGrants, mandateOnMessage, mandateRouteAuth } from "../agent/channels/eve.ts";
 import { bodyHash } from "../agent/lib/assertion.ts";
 import { ann, CONVERSATION, core, NOW, PEM, RUN, runTurn, signed, THREAD, turn } from "./tokens.ts";
 
@@ -43,6 +43,16 @@ test("eve's HTTP channel accepts a web run's turn token, as that run and never a
   ]) {
     assert.equal(mandateRouteAuth(bearer(t), core.publicKey, NOW), null);
   }
+});
+
+test("only the eval harness may stub tools, and only under eve's own eval runner", () => {
+  const on = { EVE_EVALUATION: "1", MANDATE_EVAL_TOOL_STUBS: "1" };
+  assert.deepEqual(evalGrants(on), { allowToolStubs: true, allowAgentInfo: true });
+  // A deployed eve has neither (env.ts refuses to start with either); one alone grants nothing.
+  for (const env of [{}, { EVE_EVALUATION: "1" }, { MANDATE_EVAL_TOOL_STUBS: "1" }]) {
+    assert.deepEqual(evalGrants(env), {});
+  }
+  assert.deepEqual(evalGrants({ ...on, MANDATE_EVAL_TOOL_STUBS: "true" }), {});
 });
 
 test("an answer token may answer an approval but never send a message", () => {
