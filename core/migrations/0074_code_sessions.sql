@@ -1,4 +1,4 @@
--- A code sandbox session (docs/tools.md 19). AgentCore Code Interpreter holds the sandbox; this
+-- A code sandbox session (docs/tools.md 20). AgentCore Code Interpreter holds the sandbox; this
 -- row is bookkeeping that mirrors it, so it publishes no event.
 create table code_sessions (
   tenant_id text not null,
@@ -37,7 +37,7 @@ create policy tenant_isolation on code_sessions
   using (tenant_id = current_setting('mandate.tenant', true))
   with check (tenant_id = current_setting('mandate.tenant', true));
 
--- A chart a code run saved (docs/tools.md 19): kept for its member like a page, as a PNG.
+-- A chart a code run saved (docs/tools.md 20): kept for its member like a page, as a PNG.
 alter table documents drop constraint documents_source_check;
 alter table documents add constraint documents_source_check check (source in ('web', 'code'));
 alter table documents add column media_type text check (media_type in ('image/png'));

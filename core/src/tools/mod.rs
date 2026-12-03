@@ -11,6 +11,7 @@ pub mod agentcore;
 pub mod ask_member;
 pub mod browser;
 pub mod code;
+pub mod helpers;
 pub mod memory;
 pub mod pending;
 pub mod schedule;

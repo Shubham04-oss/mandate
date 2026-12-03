@@ -108,7 +108,7 @@ grant select, insert, delete on forward_token_uses to :"role";
 grant select, insert on browser_sessions, memory_records to :"role";
 grant update (state, last_used_at, closed_at, closed_reason, stopped_at) on browser_sessions to :"role";
 grant update (removed_at, removed_by) on memory_records to :"role";
--- Code sandbox sessions (docs/tools.md 19): bookkeeping that mirrors AgentCore, like browser sessions.
+-- Code sandbox sessions (docs/tools.md 20): bookkeeping that mirrors AgentCore, like browser sessions.
 grant select, insert on code_sessions to :"role";
 grant update (backend_session, busy_until, state, last_used_at, closed_at, closed_reason,
   stopped_at) on code_sessions to :"role";
@@ -132,6 +132,10 @@ grant update (answer, answer_audience, answered_by, answered_via, delegated_conv
 -- path, delegation marks that sources are recorded; the sources of
 -- an answer are appended by the gate and never rewritten.
 grant update (draft, draft_audience, drafted_at, answer_path, sources_tracked) on member_requests to :"role";
+-- Helper agents (ORY-229): created once with their task; a changed instruction waits in note until
+-- the helper's session takes it, and the end records the report once.
+grant select, insert on helpers to :"role";
+grant update (note, result, finished_at) on helpers to :"role";
 grant select, insert on member_request_sources to :"role";
 grant usage on sequence member_request_sources_id_seq to :"role";
 -- Composio app tools (docs/tools.md 18.3): admins enable and disable apps and edit allow lists;

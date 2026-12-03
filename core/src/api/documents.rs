@@ -1,7 +1,7 @@
 //! `/v1/documents/{id}` and `/v1/conversations/{id}/documents` (ORY-147): the pages the agent read
 //! in a conversation, for the member whose call read it, while they take part in it. Anyone else,
 //! another participant included, gets 404. The text is sent `no-store` and is shown as plain text;
-//! a chart a code run saved comes as a base64 PNG in `image` (docs/tools.md 19).
+//! a chart a code run saved comes as a base64 PNG in `image` (docs/tools.md 20).
 use super::conversations::PARTICIPANT;
 use super::session::Session;
 use super::{ApiError, ApiState};

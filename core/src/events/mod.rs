@@ -300,6 +300,8 @@ pub enum Setting {
     ComposioSkills,
     /// `tools.code`.
     Code,
+    /// `agents.helpers_max`.
+    HelpersMax,
 }
 
 impl Setting {
@@ -320,6 +322,7 @@ impl Setting {
             Setting::ScheduleCreation => "schedule_creation",
             Setting::ComposioSkills => "composio_skills",
             Setting::Code => "code",
+            Setting::HelpersMax => "helpers_max",
             Setting::ScheduleRunMode => "schedule_run_mode",
         }
     }
@@ -434,6 +437,8 @@ pub enum Audience {
 #[serde(rename_all = "snake_case")]
 pub enum TaskKind {
     BrowserHandoff,
+    // A helper agent's work (ORY-229).
+    Helper,
 }
 
 /// How a tool task ended.
@@ -946,6 +951,9 @@ pub enum Event {
     },
     #[serde(rename = "tool_task.completed.v1")]
     ToolTaskCompleted { task: Uuid, outcome: TaskOutcome },
+    /// A helper's parent changed its instructions (ORY-229); the text is in the store, never here.
+    #[serde(rename = "tool_task.updated.v1")]
+    ToolTaskUpdated { task: Uuid },
     /// A WorkOS invitation to the organization was sent, for `role` on joining.
     #[serde(rename = "invite.sent.v1")]
     InviteSent {
@@ -1162,6 +1170,7 @@ impl Event {
             Event::MemberRequestCancelled { .. } => "member_request.cancelled.v1",
             Event::ToolTaskCreated { .. } => "tool_task.created.v1",
             Event::ToolTaskCompleted { .. } => "tool_task.completed.v1",
+            Event::ToolTaskUpdated { .. } => "tool_task.updated.v1",
             Event::InviteSent { .. } => "invite.sent.v1",
             Event::InviteResent { .. } => "invite.resent.v1",
             Event::InviteRevoked { .. } => "invite.revoked.v1",
@@ -1553,6 +1562,12 @@ pub(crate) fn samples() -> Vec<Event> {
             task: u,
             outcome: TaskOutcome::Expired,
         },
+        Event::ToolTaskUpdated { task: u },
+        Event::ToolTaskCreated {
+            task: u,
+            kind: TaskKind::Helper,
+            agent: AgentId::parse("a1").unwrap(),
+        },
         Event::InviteSent {
             invitation: InvitationId::parse("invitation_01HXYZ").unwrap(),
             role: Role::Admin,
@@ -1647,7 +1662,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 77, "add every new variant to samples()");
+        assert_eq!(all.len(), 79, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");

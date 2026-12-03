@@ -60,7 +60,7 @@ pub async fn insert(
     Ok(Some(id))
 }
 
-/// Records a chart a code run saved (docs/tools.md 19) as a PNG, under its file name, like a page:
+/// Records a chart a code run saved (docs/tools.md 20) as a PNG, under its file name, like a page:
 /// for the speaker only, and only in a member's conversation.
 pub async fn insert_image(
     tx: &mut Tx,

@@ -1,4 +1,4 @@
-//! `code.run`, the `code_sessions` store and its sweep (docs/tools.md 19): Python in an AgentCore
+//! `code.run`, the `code_sessions` store and its sweep (docs/tools.md 20): Python in an AgentCore
 //! Code Interpreter sandbox in ap-south-1 with no internet and no credentials. One session per
 //! agent, conversation and speaker keeps its variables and files between calls; files go in and out
 //! only through this tool. Rows are bookkeeping that mirrors AgentCore: they publish no event.

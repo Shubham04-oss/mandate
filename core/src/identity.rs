@@ -797,7 +797,7 @@ pub async fn remove_member(
     store::remove_member(tx, member).await?;
     // Their browser sessions close at commit; the session sweep stops them (tools.md 3.2).
     crate::tools::session::close_for_member(tx, member).await?;
-    // Their code sandbox sessions too (tools.md 19).
+    // Their code sandbox sessions too (tools.md 20).
     crate::tools::code::close_for_member(tx, member).await?;
     // Their schedules stop at commit: no firing starts and no run's call passes the gate.
     crate::schedules::remove_for_member(tx, member).await?;

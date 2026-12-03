@@ -1,4 +1,4 @@
-//! `code.run` (docs/tools.md 19). Live tests: need DATABASE_URL (a superuser), run with
+//! `code.run` (docs/tools.md 20). Live tests: need DATABASE_URL (a superuser), run with
 //! `--ignored`. AgentCore and the guard are fakes; nothing leaves the machine.
 mod common;
 use async_trait::async_trait;
