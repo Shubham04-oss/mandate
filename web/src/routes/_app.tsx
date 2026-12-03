@@ -25,7 +25,11 @@ import { type PanelSearch, readPanelSearch } from "#/lib/panels.ts";
 import { handoffs } from "#/lib/pending.ts";
 import { waitsOnMe } from "#/lib/requests.ts";
 
-type AppSearch = { settings?: SettingsSection } & PanelSearch;
+type AppSearch = {
+	settings?: SettingsSection;
+	/** Activity's panel is open over the page (components/app/activity-panel.tsx). */
+	activity?: true;
+} & PanelSearch;
 
 export const Route = createFileRoute("/_app")({
 	// The session cookie belongs to the API host, so only the browser can load this data.
@@ -34,6 +38,9 @@ export const Route = createFileRoute("/_app")({
 	validateSearch: (search: Record<string, unknown>): AppSearch => ({
 		...(isSettingsSection(search.settings)
 			? { settings: search.settings }
+			: {}),
+		...(search.activity === true || search.activity === "true"
+			? { activity: true as const }
 			: {}),
 		...readPanelSearch(search),
 	}),

@@ -4,6 +4,7 @@ import {
 	AgentAvatar,
 	agentAvatarState,
 } from "#/components/agent/agent-avatar.tsx";
+import { ActivityButton } from "#/components/app/activity-panel.tsx";
 import { OrbitMark } from "#/components/brand/logo.tsx";
 import { Icon, type IconName } from "#/components/icons/icon.tsx";
 import {
@@ -365,19 +366,22 @@ export function Sidebar({
 				className="-top-[180px] -inset-x-[60px] pointer-events-none absolute h-[360px] [background:var(--sidebar-glow)]"
 			/>
 			{/* as the artboard: the mark and the name, nothing else; the places live in the account menu */}
-			<Link
-				to="/"
-				aria-label="oryxa, Home"
-				className={`-mb-1.5 relative flex h-7 items-center gap-2.5 self-start rounded-[8px] px-1.5 text-foreground ${focusRing}`}
-			>
-				<OrbitMark size={22} />
-				<span
-					aria-hidden="true"
-					className="font-bold text-[18px] tracking-[-0.03em]"
+			<div className="-mb-1.5 relative flex items-center">
+				<Link
+					to="/"
+					aria-label="oryxa, Home"
+					className={`flex h-7 items-center gap-2.5 rounded-[8px] px-1.5 text-foreground ${focusRing}`}
 				>
-					oryxa
-				</span>
-			</Link>
+					<OrbitMark size={22} />
+					<span
+						aria-hidden="true"
+						className="font-bold text-[18px] tracking-[-0.03em]"
+					>
+						oryxa
+					</span>
+				</Link>
+				<ActivityButton className="ml-auto" />
+			</div>
 			<ViewSwitch
 				me={data.me}
 				view={view}

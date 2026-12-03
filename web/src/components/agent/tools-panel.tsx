@@ -686,14 +686,34 @@ export function ToolsPanel({
 	}
 
 	return (
+		<PanelFrame
+			label={`${chat?.agent?.name ?? "Your agent"} tools`}
+			onClose={onClose}
+		>
+			{body}
+		</PanelFrame>
+	);
+}
+
+/** The right panel's frame, for the agent's tools and for Activity: its edge, its scroll, Escape. */
+export function PanelFrame({
+	label,
+	onClose,
+	children,
+}: {
+	label: string;
+	onClose: () => void;
+	children: ReactNode;
+}) {
+	return (
 		<aside
-			aria-label={`${chat?.agent?.name ?? "Your agent"} tools`}
+			aria-label={label}
 			onKeyDown={(e) => {
 				if (e.key === "Escape") onClose();
 			}}
 			className="box-border flex h-full min-h-0 w-full flex-col gap-1.5 overflow-y-auto px-3.5 py-5 shadow-[inset_0.5px_0_0_var(--sidebar-edge)]"
 		>
-			{body}
+			{children}
 		</aside>
 	);
 }

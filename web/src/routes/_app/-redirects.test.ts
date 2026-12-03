@@ -1,5 +1,6 @@
 import { isRedirect } from "@tanstack/react-router";
 import { describe, expect, it } from "vitest";
+import { Route as activity } from "./activity.tsx";
 import { Route as agent } from "./agents/$agentId.tsx";
 import { Route as agents } from "./agents/index.tsx";
 import { Route as approvals } from "./approvals.tsx";
@@ -59,6 +60,16 @@ describe("the old agent pages", () => {
 		expect(goesTo(agents)).toEqual({
 			to: "/agent",
 			search: undefined,
+			replace: true,
+		});
+	});
+});
+
+describe("Activity", () => {
+	it("has no page: it opens in the right panel, over Home", () => {
+		expect(goesTo(activity)).toEqual({
+			to: "/",
+			search: { activity: true },
 			replace: true,
 		});
 	});

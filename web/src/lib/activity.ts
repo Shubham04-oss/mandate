@@ -234,10 +234,6 @@ export function foldActivity(items: Activity[]): FeedEntry[] {
 	return feed;
 }
 
-/** Every step as its own row, for "Show every step". */
-export const everyStep = (items: Activity[]): FeedEntry[] =>
-	items.map((a) => ({ id: a.id, main: a, steps: [a] }));
-
 /** How a feed row ended, as the outcome filter sorts it. */
 export type FeedOutcome = "done" | "needs-you" | "denied" | "other";
 
@@ -321,56 +317,6 @@ export function groupByDay(entries: FeedEntry[], now = new Date()): FeedDay[] {
 	}
 	return days;
 }
-
-/** The feed's filters, as kept in the address. */
-export type ActivitySearch = {
-	agent?: string;
-	outcome?: Exclude<FeedOutcome, "other">;
-	person?: string;
-	/** Show every step instead of one row per ask. */
-	steps?: true;
-};
-
-const outcomes: ActivitySearch["outcome"][] = ["done", "needs-you", "denied"];
-// an id from the address, only ever compared with the core's ids
-const id = (v: unknown) =>
-	typeof v === "string" && v.length > 0 && v.length <= 128 ? v : undefined;
-
-export function readActivitySearch(
-	search: Record<string, unknown>,
-): ActivitySearch {
-	const out: ActivitySearch = {};
-	const agent = id(search.agent);
-	const person = id(search.person);
-	if (agent) out.agent = agent;
-	if (outcomes.includes(search.outcome as ActivitySearch["outcome"]))
-		out.outcome = search.outcome as ActivitySearch["outcome"];
-	if (person) out.person = person;
-	if (search.steps === true) out.steps = true;
-	return out;
-}
-
-export function filterFeed(
-	entries: FeedEntry[],
-	f: Omit<ActivitySearch, "steps">,
-): FeedEntry[] {
-	return entries.filter(
-		(e) =>
-			(!f.agent || e.main.agent.id === f.agent) &&
-			(!f.outcome || feedOutcome(e) === f.outcome) &&
-			(!f.person || e.main.member.id === f.person),
-	);
-}
-
-/** Each agent in the feed once, in order of appearance, for the agent filter. */
-export const feedAgents = (entries: FeedEntry[]): Activity["agent"][] => [
-	...new Map(entries.map((e) => [e.main.agent.id, e.main.agent])).values(),
-];
-
-/** Each person the feed's calls were for, once, for the person filter. */
-export const feedPeople = (entries: FeedEntry[]): Activity["member"][] => [
-	...new Map(entries.map((e) => [e.main.member.id, e.main.member])).values(),
-];
 
 /** How many actions agents carried out today, refusals left out. */
 export function handledToday(items: Activity[], now = new Date()): number {

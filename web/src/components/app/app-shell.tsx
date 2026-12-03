@@ -11,6 +11,10 @@ import { toast } from "sonner";
 import { ChatActivityProvider } from "#/components/agent/chat-activity.tsx";
 import { ToolsPanel, useAgentPanel } from "#/components/agent/tools-panel.tsx";
 import {
+	ActivityPanel,
+	useActivityPanel,
+} from "#/components/app/activity-panel.tsx";
+import {
 	CommandPalette,
 	useCommandPalette,
 } from "#/components/app/command-palette.tsx";
@@ -476,7 +480,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 	});
 	const [slot, setSlot] = useState<HTMLElement | null>(null);
 	const panel = useAgentPanel();
-	const panelOn = onChat && panel.open;
+	const activityOn = useActivityPanel().open;
+	const panelOn = onChat && panel.open && !activityOn;
 	const wide = panelOn && panel.wide;
 	const collapsed = usePref(sidebarCollapsed);
 	// the wide panel takes the room, so the sidebar folds to the strip without forgetting ⌘B's choice
@@ -571,12 +576,18 @@ export function AppShell({ children }: { children: ReactNode }) {
 						<ChatActivityProvider>
 							<HeaderSlot.Provider value={slot}>
 								<div
-									// a phone has no panel beside the chat, so the chat keeps the width there
-									className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto ${wide ? "split:w-[460px] split:flex-none" : ""}`}
+									// a phone has no panel beside the chat, so the chat keeps the width there;
+									// Activity, though, takes a phone's screen until it's closed
+									className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto ${wide ? "split:w-[460px] split:flex-none" : ""} ${activityOn ? "max-split:hidden" : ""}`}
 								>
 									{children}
 								</div>
-								{panelOn ? (
+								{/* Activity takes the right panel's place, beside any page */}
+								{activityOn ? (
+									<div className="flex min-h-0 flex-1 split:w-[340px] split:flex-none">
+										<ActivityPanel me={me.person.id} />
+									</div>
+								) : panelOn ? (
 									<div
 										className={`hidden min-h-0 split:flex ${wide ? "min-w-0 flex-1" : "w-[340px] flex-none"}`}
 									>

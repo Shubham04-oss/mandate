@@ -63,6 +63,8 @@ vi.mock("@tanstack/react-router", async (real) => ({
 		),
 	useRouter: () => ({ invalidate: mocks.invalidate }),
 	useNavigate: () => mocks.navigate,
+	// Activity's icon reads the address; nothing is open here
+	useSearch: ({ select }: { select: (s: object) => unknown }) => select({}),
 	// not on a team's page unless a test says so
 	useMatches: ({
 		select,

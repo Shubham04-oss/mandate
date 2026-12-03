@@ -10,6 +10,7 @@ import {
 	AgentAvatar,
 	agentAvatarState,
 } from "#/components/agent/agent-avatar.tsx";
+import { ActivityButton } from "#/components/app/activity-panel.tsx";
 import { sceneUrl } from "#/components/auth/auth-layout.tsx";
 import { PersonAvatar } from "#/components/auth/parts.tsx";
 import { OrbitMark } from "#/components/brand/logo.tsx";
@@ -510,12 +511,13 @@ export function TeamSidebar({
 						oryxa
 					</span>
 				</Link>
+				<ActivityButton className="ml-auto" />
 				<button
 					type="button"
 					onClick={onCollapse}
 					aria-label="Collapse the sidebar"
 					title={`Collapse the sidebar ${shortcutLabel("b")}`}
-					className={`ml-auto grid size-[30px] cursor-pointer place-items-center rounded-[9px] g2 border-0 bg-transparent text-muted-foreground hover:bg-state-hover hover:text-foreground ${focusRing}`}
+					className={`grid size-[30px] cursor-pointer place-items-center rounded-[9px] g2 border-0 bg-transparent text-muted-foreground hover:bg-state-hover hover:text-foreground ${focusRing}`}
 				>
 					<Icon name="sidebar" size={18} strokeWidth={1.5} />
 				</button>

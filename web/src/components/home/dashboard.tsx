@@ -563,7 +563,7 @@ function Feed({ data }: { data: DashboardData }) {
 						</ul>
 						{away.length > awayShown(away).length ? (
 							<div className={`flex justify-center py-3 ${rowRule}`}>
-								<Link to="/activity" className={quietLink}>
+								<Link to="/" search={{ activity: true }} className={quietLink}>
 									See all in Activity
 									<Icon name="chevron-right" size={14} />
 								</Link>

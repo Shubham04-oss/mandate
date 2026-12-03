@@ -749,7 +749,11 @@ function TargetLink({ target }: { target: Target }) {
 			);
 		case "activity":
 			return (
-				<Link to="/activity" className={className}>
+				<Link
+					to="."
+					search={(prev) => ({ ...prev, activity: true })}
+					className={className}
+				>
 					{label}
 				</Link>
 			);
