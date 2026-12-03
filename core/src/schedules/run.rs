@@ -122,6 +122,7 @@ pub async fn fail(tx: &mut Tx, run: Uuid) -> Result<(), StoreError> {
     .bind(run)
     .execute(&mut **tx)
     .await?;
+    crate::pending::cancel_helpers(tx, None, Some(run)).await?;
     // Its web conversation, opened at firing and never started, would otherwise stay `working`.
     let ended: Vec<Uuid> = sqlx::query_scalar(
         "update conversations set state = 'failed', finished_at = now(), updated_at = now() \
@@ -137,6 +138,7 @@ pub async fn fail(tx: &mut Tx, run: Uuid) -> Result<(), StoreError> {
             crate::events::Event::ConversationFinished { conversation },
         )
         .await?;
+        crate::agent_state::settle_conversation(tx, conversation).await?;
     }
     Ok(())
 }

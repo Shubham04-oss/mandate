@@ -2089,6 +2089,32 @@
       ]
     },
     {
+      "description": "A helper's parent changed its instructions (ORY-229); the text is in the store, never here.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "tool_task.updated.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "task": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "task"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
       "description": "A WorkOS invitation to the organization was sent, for `role` on joining.",
       "type": "object",
       "properties": {
@@ -2330,6 +2356,35 @@
             "agent",
             "reason",
             "actor"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "The agent started working, began waiting on someone, or went idle (ORY-241); never the task.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "agent.state_changed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/AgentState"
+            }
+          },
+          "required": [
+            "agent",
+            "state"
           ]
         }
       },
@@ -2832,6 +2887,16 @@
           "description": "`tools.composio_skills`.",
           "type": "string",
           "const": "composio_skills"
+        },
+        {
+          "description": "`tools.code`.",
+          "type": "string",
+          "const": "code"
+        },
+        {
+          "description": "`agents.helpers_max`.",
+          "type": "string",
+          "const": "helpers_max"
         }
       ]
     },
@@ -2899,7 +2964,8 @@
       "description": "What a tool task waits for.",
       "type": "string",
       "enum": [
-        "browser_handoff"
+        "browser_handoff",
+        "helper"
       ]
     },
     "TaskOutcome": {
@@ -2936,6 +3002,15 @@
       "enum": [
         "paused",
         "removed"
+      ]
+    },
+    "AgentState": {
+      "description": "What an agent is doing now (ORY-241), from its open chats; pause is the agent's own flag\n(`agent.disabled.v1`), never this.",
+      "type": "string",
+      "enum": [
+        "idle",
+        "working",
+        "waiting"
       ]
     },
     "TeamSource": {

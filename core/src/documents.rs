@@ -1,6 +1,6 @@
 //! Documents the agent read in a conversation (ORY-147): each page `web.read_page` or
-//! `web.session.read` returns is recorded for the person whose call read it, so the web can show it
-//! beside the chat. The text is the member's own read, shown only to that member and only as
+//! `web.session.read` returns, and each chart `code.run` saved, is recorded for the person whose
+//! call made it, so the web can show it beside the chat. The text is the member's own read, shown only to that member and only as
 //! plain text; it never reaches an event, a span or a log.
 use crate::assertion::Assertion;
 use crate::events::{self, Event};
@@ -45,6 +45,49 @@ pub async fn insert(
     .bind(read.title)
     .bind(read.url)
     .bind(read.body)
+    .execute(&mut **tx)
+    .await?;
+    events::publish(
+        tx,
+        Event::DocumentRecorded {
+            document: id,
+            agent: who.agent.clone(),
+            member: member.clone(),
+            conversation,
+        },
+    )
+    .await?;
+    Ok(Some(id))
+}
+
+/// Records a chart a code run saved (docs/tools.md 20) as a PNG, under its file name, like a page:
+/// for the speaker only, and only in a member's conversation.
+pub async fn insert_image(
+    tx: &mut Tx,
+    who: &Assertion,
+    tool: &ToolId,
+    args: &Value,
+    title: &str,
+    png: &[u8],
+) -> Result<Option<Uuid>, StoreError> {
+    let (Some(conversation), Some(member)) = (who.conversation, who.speaker()) else {
+        return Ok(None);
+    };
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "insert into documents (tenant_id, id, conversation, agent, member, tool, args_hash, \
+         source, title, body, media_type, data) \
+         values (current_setting('mandate.tenant'), $1, $2, $3, $4, $5, $6, 'code', $7, '', \
+         'image/png', $8)",
+    )
+    .bind(id)
+    .bind(conversation)
+    .bind(who.agent.as_str())
+    .bind(member.as_str())
+    .bind(tool.as_str())
+    .bind(args_hash(args).as_slice())
+    .bind(title)
+    .bind(png)
     .execute(&mut **tx)
     .await?;
     events::publish(

@@ -1,5 +1,5 @@
-//! Grants routes: org admins create, list and revoke. Live: need DATABASE_URL (a superuser),
-//! `--ignored`.
+//! Grants routes: org admins create, list and revoke; team admins, for their teams and bots.
+//! Live: need DATABASE_URL (a superuser), `--ignored`.
 mod api_support;
 mod common;
 use api_support::*;
@@ -451,36 +451,181 @@ async fn team_admin_sees_live_grants_of_their_teams_and_bots_only() {
     assert_eq!(st, StatusCode::FORBIDDEN);
 }
 
+/// Bob's call to the grants routes, as status and body.
+async fn as_bob(
+    app: &App,
+    t: &TenantId,
+    method: &str,
+    path: &str,
+    b: Option<Value>,
+) -> (StatusCode, Value) {
+    call(app, method, path, Some((t, "bob")), b).await
+}
+
 #[tokio::test]
 #[ignore]
-async fn team_admin_cannot_create_or_revoke_grants() {
+async fn team_admin_grants_and_revokes_for_their_team_and_bots() {
     let s = app_store().await;
     let t = teams_org(&s).await;
     let app = app(s.clone());
-    let g = grant(&app, &t, "agent", "eng-bot", "web.read_page").await;
-    // Not for their own bot, not for their own team.
+    // Ann's grant to Bob's bot is Bob's to revoke too: revoking only narrows.
+    let anns = grant(&app, &t, "agent", "eng-bot", "web.read_page").await;
+    let mut made = Vec::new();
     for b in [
-        body(
-            "agent",
-            "eng-bot",
-            "web.submit_form",
-            at(Duration::hours(1)),
-        ),
-        body("team", "eng", "web.submit_form", at(Duration::hours(1))),
+        body("team", "eng", "web.read_page", at(Duration::hours(1))),
+        json!({ "principal": { "kind": "agent", "id": "eng-bot" }, "tool": "web.submit_form",
+                "standing": true, "expires_at": at(Duration::days(90)), "reason": "pilot" }),
     ] {
-        let (st, v) = call(&app, "POST", "/v1/grants", Some((&t, "bob")), Some(b)).await;
-        assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
-        assert_eq!(v["error"]["code"], json!("forbidden"));
+        let (st, g) = as_bob(&app, &t, "POST", "/v1/grants", Some(b)).await;
+        assert_eq!(st, StatusCode::CREATED, "{g}");
+        assert_eq!(g["granted_by"]["id"], json!("bob"), "{g}");
+        made.push(g);
     }
-    let (st, v) = call(
+    assert_eq!(made[1]["standing"], json!(true));
+    let (_, v) = as_bob(&app, &t, "GET", "/v1/grants", None).await;
+    assert_eq!(v["items"], json!([anns, made[1], made[0]]));
+    // A live grant is still a conflict, as for an org admin.
+    let (st, _) = as_bob(
         &app,
-        "DELETE",
-        &format!("/v1/grants/{}", g["id"].as_str().unwrap()),
-        Some((&t, "bob")),
-        None,
+        &t,
+        "POST",
+        "/v1/grants",
+        Some(body("team", "eng", "web.read_page", at(Duration::hours(1)))),
     )
     .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    for g in [&anns, &made[0]] {
+        let path = format!("/v1/grants/{}", g["id"].as_str().unwrap());
+        assert_eq!(
+            as_bob(&app, &t, "DELETE", &path, None).await.0,
+            StatusCode::NO_CONTENT
+        );
+    }
+    let (_, v) = call(&app, "GET", "/v1/grants", Some((&t, "ann")), None).await;
+    assert_eq!(v["items"], json!([made[1]]), "Ann sees what is left");
+
+    // Paused, the bot's grant is still Bob's to see and revoke; a new one is refused, as for Ann.
+    admin_exec(
+        "update agents set disabled = true, disabled_reason = 'paused' where tenant_id = $1 and id = 'eng-bot'",
+        &[t.as_str()],
+    )
+    .await;
+    let (_, v) = as_bob(&app, &t, "GET", "/v1/grants", None).await;
+    assert_eq!(v["items"], json!([made[1]]));
+    let b = body("agent", "eng-bot", "web.read_page", at(Duration::hours(1)));
+    assert_eq!(
+        as_bob(&app, &t, "POST", "/v1/grants", Some(b)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let path = format!("/v1/grants/{}", made[1]["id"].as_str().unwrap());
+    assert_eq!(
+        as_bob(&app, &t, "DELETE", &path, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn team_admin_cannot_grant_or_revoke_outside_their_team() {
+    let s = app_store().await;
+    let t = teams_org(&s).await;
+    let app = app(s.clone());
+    // Another team, its bot, a member (Bob himself included), a personal agent, and an app
+    // whose shared org account is the org's to grant.
+    for b in [
+        body("team", "ops", "web.read_page", at(Duration::hours(1))),
+        body("agent", "ops-bot", "web.read_page", at(Duration::hours(1))),
+        body("member", "cy", "web.read_page", at(Duration::hours(1))),
+        body("member", "bob", "web.read_page", at(Duration::hours(1))),
+        body("agent", "bob-op", "web.read_page", at(Duration::hours(1))),
+        body("agent", "eng-bot", "composio.gmail", at(Duration::hours(1))),
+        body(
+            "team",
+            "eng",
+            "composio.gmail.send_email",
+            at(Duration::hours(1)),
+        ),
+        // The kind decides what the id names: his team's id is no agent, his bot's no team.
+        body("team", "eng-bot", "web.read_page", at(Duration::hours(1))),
+        body("agent", "eng", "web.read_page", at(Duration::hours(1))),
+    ] {
+        let (st, v) = as_bob(&app, &t, "POST", "/v1/grants", Some(b.clone())).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{b} {v}");
+        assert_eq!(v["error"]["code"], json!("forbidden"));
+    }
+    // Revoking any grant not to his team or its bots reads as not found, and changes nothing.
+    let others = [
+        grant(&app, &t, "team", "ops", "web.read_page").await,
+        grant(&app, &t, "agent", "ops-bot", "web.read_page").await,
+        grant(&app, &t, "member", "bob", "web.read_page").await,
+        grant(&app, &t, "agent", "bob-op", "web.read_page").await,
+    ];
+    for g in &others {
+        let path = format!("/v1/grants/{}", g["id"].as_str().unwrap());
+        assert_eq!(
+            as_bob(&app, &t, "DELETE", &path, None).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    let (_, v) = call(&app, "GET", "/v1/grants", Some((&t, "ann")), None).await;
+    assert_eq!(v["items"].as_array().unwrap().len(), others.len());
+
+    // A plain team member gets 403 for their own team.
+    let mine = grant(&app, &t, "team", "eng", "web.submit_form").await;
+    let path = format!("/v1/grants/{}", mine["id"].as_str().unwrap());
+    let b = body("team", "eng", "web.read_page", at(Duration::hours(1)));
+    for (m, p, b) in [
+        ("POST", "/v1/grants", Some(b.clone())),
+        ("DELETE", path.as_str(), None),
+    ] {
+        let (st, _) = call(&app, m, p, Some((&t, "cy")), b).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+    // Demoted: 403, read now and not from the session.
+    exec(
+        &s,
+        &t,
+        "update team_members set role = 'member' where tenant_id = $1 and member_id = 'bob'",
+        &[],
+    )
+    .await;
+    assert_eq!(
+        as_bob(&app, &t, "POST", "/v1/grants", Some(b)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        as_bob(&app, &t, "DELETE", &path, None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    // A team admin of another tenant: this tenant's grant is not found there.
+    let other = teams_org(&s).await;
+    let (st, _) = call(&app, "DELETE", &path, Some((&other, "bob")), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (_, v) = call(&app, "GET", "/v1/grants", Some((&t, "ann")), None).await;
+    assert_eq!(v["items"].as_array().unwrap().len(), others.len() + 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_team_admins_grant_waits_for_a_team_delete_under_way() {
+    let s = app_store().await;
+    let t = teams_org(&s).await;
+    let app = app(s.clone());
+    // A team delete has taken eng's members but not committed yet.
+    let pool = common::admin_pool().await;
+    let mut del = pool.begin().await.unwrap();
+    sqlx::query("delete from team_members where tenant_id = $1 and team_id = 'eng'")
+        .bind(t.as_str())
+        .execute(&mut *del)
+        .await
+        .unwrap();
+    let b = body("team", "eng", "web.read_page", at(Duration::hours(1)));
+    let ((st, v), ()) = tokio::join!(as_bob(&app, &t, "POST", "/v1/grants", Some(b)), async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        del.commit().await.unwrap();
+    });
+    // Bob was a team admin when he asked, but the grant waited for the delete and lost.
     assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
-    let (_, v) = call(&app, "GET", "/v1/grants", Some((&t, "bob")), None).await;
-    assert_eq!(v["items"], json!([g]), "nothing created or revoked");
+    let (_, v) = call(&app, "GET", "/v1/grants", Some((&t, "ann")), None).await;
+    assert_eq!(v["items"], json!([]));
 }

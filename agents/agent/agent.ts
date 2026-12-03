@@ -15,10 +15,10 @@ export default defineAgent({
     // Model-call events carry only the session id; this is where its caller's ids are known.
     rememberCaller(session.id, caller ?? {});
     return {
-      // ponytail: every session runs the default tier until the core signs a tier (ORY-235).
+      // ponytail: the core picks each turn's tier, but signs none until helpers land (ORY-229).
       model:
         testModel(process.env) ??
-        tierModel(process.env, "default", withMetadata(fetch, ids), (t) =>
+        tierModel(process.env, caller?.tier ?? "default", withMetadata(fetch, ids), (t) =>
           rememberFirstToken(session.id, t),
         ),
       modelContextWindowTokens: Number(process.env.MANDATE_MODEL_CONTEXT_TOKENS ?? 128000),

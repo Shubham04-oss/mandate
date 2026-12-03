@@ -131,12 +131,20 @@
   control or invisible characters. Each change writes an audit row (text by hash only) and publishes
   `agent.created.v1`, `agent.updated.v1` or `agent.disabled.v1` (ids and enums) in its transaction,
   within teams' limit of 60 changes a minute per person.
-- **Team admins see their bots' tools, read-only (ORY-201).** A team grant reaches the team's bots
-  at the gate, so `GET /v1/grants` gives a team admin (not an org admin) the live grants to the
-  teams they admin and to those teams' bots, in the same shape org admins get; members', personal
-  agents' and other teams' grants are left out. Who admins which team is read in the request's
-  transaction, so a demoted or removed team admin, like anyone who admins no team, gets 403.
-  Creating and revoking grants stay with org owners and admins (403 for anyone else).
+- **Team admins manage their bots' tools (ORY-201, ORY-200; decided by Shubham 2026-12-03).** A
+  team grant reaches the team's bots at the gate, so `/v1/grants` lets a team admin (not an org
+  admin) manage grants to the teams they admin and to those teams' bots. Listing gives them those
+  live grants, paused bots' included, in the same shape org admins get. They create grants for
+  those principals under the same rules (90 days at most, standing allowed, never to a paused bot;
+  External and Delete still always ask), recorded as theirs. A member, a personal agent (their
+  own included) or another team is 403. Their team-admin row is locked until the grant commits,
+  so a team delete, demotion or removal under way waits, then takes the grant with it. They
+  revoke any grant to those principals, a paused bot's or an org admin's included, since revoking
+  only narrows; any other grant reads as not found. **No Composio tool:** a team bot
+  reaches only an org-mode app's shared account, which is the org's to grant, and an app moved to
+  org mode keeps its grants, so a team admin's Composio grant is 403 whatever the mode. Who
+  admins which team is read in the request's transaction, so a demoted or removed team admin, like
+  anyone who admins no team, gets 403.
 
 ## Team memory (ORY-211)
 
@@ -174,10 +182,10 @@
   The evidence (approved N of M asks by that agent for that tool in the last 14 days) is counted by
   the core when suggested. At most one suggestion per principal and tool is open; a repeat returns it.
 - **Only org owners and admins settle one** (`/v1/standing-suggestions/{id}/confirm`, `/decline`),
-  read in the request's transaction, as for every grant change; team admins can't, since they don't
-  create grants. Confirming makes the grant through the same path as `POST /v1/grants` (its checks,
-  audit row and `grant.created.v1`) in the same transaction; a live grant for the agent and tool, a
-  disabled agent or a tool no longer served is 409, and nothing changes. The row is locked, so two
+  read in the request's transaction; team admins can't (ORY-200 gave them `/v1/grants` only).
+  Confirming makes the grant through the same path as `POST /v1/grants` (its checks, audit row
+  and `grant.created.v1`) in the same transaction; a live grant for the agent and tool, a disabled
+  agent or a tool no longer served is 409, and nothing changes. The row is locked, so two
   admins settling at once make at most one grant.
 - **Seen by** org admins (to decide, then as done) and the suggester (the outcome, under FYI) in
   `/v1/inbox`; another org's suggestion reads as not found. Each step writes an audit row linked to
@@ -485,6 +493,26 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   asked or were asked and every handoff they started, each with its event, at the commit that
   removes them; a late answer, decline or release is refused.
 
+## Code sandbox (ORY-231)
+
+- **The core drives it; eve never does.** `code.run` is the only way in (tools.md 20). The
+  interpreter is in `SANDBOX` network mode with **no execution role**, so code inside holds no AWS
+  credentials. Only the core's task role may start, invoke, read or stop its sessions; eve has no
+  AWS role at all.
+- **Files go in and out only through the core**, as inline text the agent already held and the
+  files it names. Paths are relative and plain (no `/` start, no `..`).
+- **DNS may still get out.** `SANDBOX` mode was shown to let DNS lookups out (BeyondTrust, March
+  2026), so code that prompt injection wrote could leak what the agent put in the sandbox over DNS.
+  Nothing in the sandbox is more than the agent already held, and it holds no credentials. Accepted
+  for v1 by Shubham (2026-12-03); its own VPC with a DNS Firewall is the fix if that changes.
+- **Output is guarded.** stdout, stderr and file text pass `guard::screen` before the agent sees
+  them; a block withholds that piece only. A chart is kept for its member as a PNG (the signature is
+  checked, at most 2 MB) and the web shows it as an image only, never as markup.
+- **Scoped to one conversation and speaker.** A session belongs to one agent, conversation and
+  speaker; another caller never reaches it. It ends after 15 idle minutes, when the conversation
+  finishes, or when its member is removed; AgentCore's one-hour timeout is the backstop.
+- **Off by default** per org (`tools.code`) and per environment (`code_enabled`).
+
 ## Documents (ORY-147)
 
 - **Kept for the reader alone.** A page `web.read_page` or `web.session.read` returns in a member's
@@ -494,7 +522,8 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   while they take part in the conversation, reads it; another participant in a shared thread does not (`GET /v1/documents/{id}`, `GET /v1/conversations/{id}/documents`); anyone else, another
   tenant included, gets 404.
 - **Shown as text, never as a page.** The web shows the text as plain text: no HTML, no Markdown,
-  no images and no fetches, so a page's planted content cannot load anything or carry data off.
+  no images (a chart from `code.run` is the one exception: a checked PNG, shown as an image) and no
+  fetches, so a page's planted content cannot load anything or carry data off.
   Its address opens only if it is `http(s)`, in a new tab, `noopener noreferrer`. The text is
   served `no-store`. Pages are the member's own reads with their access, so they are not passed
   through the output guard; anything that leaves the conversation still is.
@@ -566,6 +595,20 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   `conversation.shared.v1` or `conversation.unshared.v1` (conversation, team and member ids) in its
   transaction, within chats' limit of 60 changes a minute per person.
 
+## Agent live state (ORY-241)
+
+- **State is visible; the work is not.** `GET /v1/agents` and each member's personal agent in
+  `GET /v1/org/teams/{id}` carry `state` (`idle`, `working`, `waiting`, `paused`) to anyone who
+  may see that agent there. The `task` (the busy chat's id and title) is shown only if the caller
+  may already read that chat by `READER`, checked in the request's transaction. Otherwise it is
+  null. So a teammate sees "working" on another person's agent, never what on, until that chat
+  is shared into a team they are in. An admin's per-chat access (ORY-213) does not show it here.
+- **Derived, not trusted.** The state comes from the agent's open chats (`agent_state::BUSY`), and
+  `paused` from the bot's own flag. Nothing a browser or eve sends sets it.
+- **Ids only on the bus.** `agent.state_changed.v1` carries the agent's id and state, never the
+  task or its title. It is published in the transaction that moved the chat, once per change
+  (the state is read after the agent's `agent_states` row is locked). It decides nothing.
+
 ## Team activity (ORY-219)
 
 - **A team's feed** (`GET /v1/activity?team={id}`, owner's decision 2026-12-02) shows calls made
@@ -575,8 +618,9 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   the request's transaction, so an unshare or a removal from the team applies at once.
 - **Where a call was made** is the turn's conversation from the core's own assertion, recorded on
   its audit row by the gate (`audit.conversation`); older rows were filled from their approval's or
-  scheduled run's conversation by migration `0061` (ORY-222). The feed matches a team's chats on
-  that column only. A row links its chat only for someone who may read it (`READER`).
+  scheduled run's conversation by migration `0061` (ORY-222). The feed matches a team's chats, and
+  links a row's chat, on that column only; nothing falls back to the approval's or run's
+  conversation (ORY-223). A row links its chat only for someone who may read it (`READER`).
 
 ## Composio app tools (ORY-102)
 

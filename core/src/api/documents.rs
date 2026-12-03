@@ -1,6 +1,7 @@
 //! `/v1/documents/{id}` and `/v1/conversations/{id}/documents` (ORY-147): the pages the agent read
 //! in a conversation, for the member whose call read it, while they take part in it. Anyone else,
-//! another participant included, gets 404. The text is sent `no-store` and is shown as plain text.
+//! another participant included, gets 404. The text is sent `no-store` and is shown as plain text;
+//! a chart a code run saved comes as a base64 PNG in `image` (docs/tools.md 20).
 use super::conversations::PARTICIPANT;
 use super::session::Session;
 use super::{ApiError, ApiState};
@@ -9,6 +10,7 @@ use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use base64::Engine as _;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use time::OffsetDateTime;
@@ -62,7 +64,8 @@ async fn get_one(
 ) -> Result<Response, ApiError> {
     let id = uuid(&raw)?;
     let mut tx = api.store.begin(&session.tenant).await?;
-    let found: Option<(Row, String)> = sqlx::query_as::<
+    type Content = (String, Option<String>, Option<Vec<u8>>);
+    let found: Option<(Row, Content)> = sqlx::query_as::<
         _,
         (
             Uuid,
@@ -73,9 +76,12 @@ async fn get_one(
             OffsetDateTime,
             Option<String>,
             String,
+            Option<String>,
+            Option<Vec<u8>>,
         ),
     >(sqlx::AssertSqlSafe(format!(
-        "select d.id, d.conversation, d.title, d.url, d.source, d.created_at, d.call_id, d.body \
+        "select d.id, d.conversation, d.title, d.url, d.source, d.created_at, d.call_id, d.body, \
+               d.media_type, d.data \
              from documents d join conversations c \
                on c.tenant_id = d.tenant_id and c.id = d.conversation \
              where d.tenant_id = current_setting('mandate.tenant', true) and d.id = $1 \
@@ -85,10 +91,15 @@ async fn get_one(
     .bind(session.member.as_str())
     .fetch_optional(&mut *tx)
     .await?
-    .map(|(a, b, c, d, e, f, g, body)| ((a, b, c, d, e, f, g), body));
-    let (row, body) = found.ok_or(ApiError::not_found())?;
+    .map(|(a, b, c, d, e, f, g, body, media, data)| ((a, b, c, d, e, f, g), (body, media, data)));
+    let (row, (body, media, data)) = found.ok_or(ApiError::not_found())?;
     let mut out = meta(&row);
     out["text"] = json!(body);
+    // Only PNG is ever stored (0074's check), so the web shows it as an image and never as markup.
+    if let (Some(media), Some(data)) = (media, data) {
+        out["media_type"] = json!(media);
+        out["image"] = json!(base64::engine::general_purpose::STANDARD.encode(data));
+    }
     let mut res = Json(out).into_response();
     // a page read with the member's access: never kept by a cache on the way
     res.headers_mut()

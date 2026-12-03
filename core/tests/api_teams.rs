@@ -218,7 +218,7 @@ async fn a_teams_creator_joins_it_as_team_admin() {
     let id = v["id"].as_str().unwrap().to_owned();
     assert_eq!(
         v["members"],
-        json!([{ "id": "ann", "name": "Ann Lee", "email": "ann@example.com", "role": "admin", "approver": false }])
+        json!([{ "id": "ann", "name": "Ann Lee", "email": "ann@example.com", "role": "admin", "approver": false, "agent": null }])
     );
     assert_eq!(v["is_admin"], json!(true));
     assert_eq!(v["approvals"], json!("any_member"), "not an approver");

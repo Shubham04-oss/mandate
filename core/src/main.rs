@@ -28,6 +28,7 @@ use mandate::store::Store;
 use mandate::tools::agentcore::AgentCoreBrowser;
 use mandate::tools::ask_member::Asks;
 use mandate::tools::browser::{BrowserBackend, ReadPage, SubmitForm};
+use mandate::tools::code::{AgentCoreCode, CodeBackend, CodeRun};
 use mandate::tools::memory::{AgentCoreMemory, Memory, Purge};
 use mandate::tools::search::{AgentCoreSearch, WebSearch};
 use mandate::tools::session::{self, Sessions};
@@ -247,6 +248,14 @@ async fn serve() -> Result<()> {
         tools.extend(mandate::tools::memory::tools(m.clone()));
     }
     tools.extend(web_search(&store, &aws));
+    let code = code_backend(&aws);
+    if let Some(backend) = &code {
+        tools.push(Arc::new(CodeRun::new(
+            store.clone(),
+            backend.clone(),
+            output_guard(&aws),
+        )));
+    }
     let schedules = schedules_config(&aws)?;
     if schedules.is_some() {
         tools.extend(mandate::tools::schedule::tools(store.clone()));
@@ -259,6 +268,13 @@ async fn serve() -> Result<()> {
     });
     tools.extend(mandate::tools::ask_member::tools(asks.clone()));
     tools.extend(mandate::tools::pending::tools(store.clone()));
+    // ponytail: on the bus helpers need the helper-run queue (ORY-229); without it they are not
+    // offered, rather than created and never started.
+    let helpers_on = env("MANDATE_EVENT_BUS").is_err()
+        || env(&mandate::events::run::queue_var("helper-run")).is_ok();
+    if helpers_on {
+        tools.extend(mandate::tools::helpers::tools(store.clone()));
+    }
     tools.extend(mandate::directory::tools(store.clone()));
     tools.push(Arc::new(mandate::tools::today::Prepare::new(
         store.clone(),
@@ -300,6 +316,11 @@ async fn serve() -> Result<()> {
         .map(|c| mandate::events::consumer("agent-resume", Resume(c)))
         .into_iter()
         .collect();
+    if helpers_on {
+        consumers.extend(conv.clone().map(|c| {
+            mandate::events::consumer("helper-run", mandate::api::conversations::HelperRun(c))
+        }));
+    }
     let channels = match &channels_config {
         Some(config) => channels(&state, config, conv.clone())?,
         None => None,
@@ -415,6 +436,9 @@ async fn serve() -> Result<()> {
         store.clone(),
         sessions.backend.clone(),
     ));
+    if let Some(backend) = code {
+        events.push(mandate::tools::code::spawn_sweep(store.clone(), backend));
+    }
     let mut app = router(state).route("/healthz", axum::routing::get(|| async { "ok" }));
     if let Some(web_api) = web_api {
         app = app.merge(web_api);
@@ -519,6 +543,16 @@ fn composio(
         output_guard(aws),
     );
     Ok(Some(Arc::new(c)))
+}
+
+/// `code.run` on the AgentCore Code Interpreter `MANDATE_CODE_INTERPRETER_ID` (docs/tools.md 20);
+/// off unless it is set.
+fn code_backend(aws: &aws_config::SdkConfig) -> Option<Arc<dyn CodeBackend>> {
+    let Ok(id) = env("MANDATE_CODE_INTERPRETER_ID") else {
+        tracing::info!("MANDATE_CODE_INTERPRETER_ID not set: code.run is off");
+        return None;
+    };
+    Some(Arc::new(AgentCoreCode::new(aws, id)))
 }
 
 /// `web.search` on AgentCore Web Search in its own region; off unless `MANDATE_WEB_SEARCH_REGION`

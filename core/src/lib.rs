@@ -1,3 +1,4 @@
+pub mod agent_state;
 pub mod api;
 pub mod assertion;
 pub mod channels;

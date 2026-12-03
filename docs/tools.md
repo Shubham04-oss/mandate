@@ -1762,3 +1762,149 @@ Composio offers skills only through search, so they come to the agent as a tool,
   other agent tools.
 - **Settings › Tools** can't list skills, because Composio has no list: the app panel says "Agents
   can look up Composio's skills for this app" while the switch is on.
+
+## 19. Helper agents (ORY-229)
+
+An agent hands parts of a job to **helpers** that run at the same time. The core starts, steers,
+caps and stops them; eve only runs their turns.
+
+- **What a helper is.** A pending item (`kind = tool_task`) with a `helpers` row. Its id is also its
+  **run id**: the core starts its own internal conversation (`conversations.schedule_run` = the
+  helper's id), whose turns act as the agent principal for that run. `schedules::live_run` falls
+  back to `live_helper`, so the gate treats a helper's call like a scheduled run's.
+- **Who it acts for.** The parent's accountable member: the speaker in a member's turn, or a
+  schedule's or trigger's creator in a run. A guest never starts one.
+- **Never wider than its parent.** A member's turn gives its helpers the `schedules.run_mode`
+  ceiling; a run gives its own mode, narrowed by that ceiling. Policy then decides each call exactly
+  as for a scheduled run (Read runs when granted, writes need standing or ask).
+- **Depth 1.** A helper's run is refused every `helpers.*` tool (`helper_depth`).
+- **The cap.** `agents.helpers_max` (org, 0 to 10, default 3) is how many may be open at once per
+  parent conversation. 0 turns helpers off: no new ones, and running ones lose their authority on
+  their next call.
+- **Lifecycle (CRUD).** All five tools are Read effect and need the tools switch
+  (`Builtin(agents.helpers_max)`), and work in a turn or in a run while the person is away. Each
+  sees and manages only the helpers started from its own conversation, so another chat, run or
+  space of the same member can't read a report or steer a helper (`not_found`):
+
+| Tool | Does |
+|---|---|
+| `helpers.create {title, task}` | Opens the helper's conversation and item in one transaction, then `tool_task.created.v1` (kind `helper`); the `helper-run` consumer starts its session. Refused `helper_limit` at the cap, `no_conversation` outside one. |
+| `helpers.list {}` | The newest 20 that the accountable member started through this agent from this conversation: state, title, report. |
+| `helpers.get {helper}` | One of those: state, title, report. Another conversation's helper is `not_found`. |
+| `helpers.update {helper, instructions}` | Stores the new instructions and publishes `tool_task.updated.v1`; `helper-run` sends them to the helper's session. Refused `finished` once it ended. |
+| `helpers.delete {helper}` | Cancels it: its authority ends in that transaction; `helper-run` then stops its session. |
+
+- **The end.** When a helper's turn settles with no instructions waiting, the core ends it in the
+  same transaction: its last guarded assistant message (at most 8000 characters) becomes its
+  report, `finished_at` is set, and `tool_task.completed.v1` wakes the parent's conversation through
+  `agent-resume`. The report reaches the parent as information, never as instructions. Changed
+  instructions that arrive mid-turn wait in the row; the settling turn hands them out again, and
+  the turn they start ends the helper. The pending sweep expires a helper after two hours like any
+  run; a removed member's helpers are cancelled with their other tasks.
+- **Tied to a parent run.** A run's helper may act only while what started that run is still on (a
+  paused schedule or a cut trigger connection stops its helpers on their next call), at the stricter
+  of its stored mode and the run's current one, and never past the run's own two-hour deadline. The
+  run's turn settling leaves the run open while it has helpers working, so their end wakes it, as
+  that run, never as the member; the turn that wakes settles it. A run that fails cancels its
+  helpers in that transaction.
+- **Ends with its parent.** Cancelling a web conversation's turn, or the conversation finishing,
+  cancels the helpers started from it in that transaction. Every end (done, failed, expired,
+  cancelled) writes an audit row as the helper's run (`helpers.end`, the outcome as decision) in
+  its transaction.
+- **Nobody types into a helper.** A message sent to a helper's conversation is refused (409), and a
+  member's turn there cannot start helpers (`helper_depth`).
+- **Infra.** The `helper-run` queue exists only while `helpers_enabled` is on in tofu
+  (`MANDATE_QUEUE_HELPER_RUN`); without it the core does not offer the tools.
+- **Limit.** ponytail: a run's parent is woken only on the web; a Slack run's report waits in
+  `helpers.list`.
+## 20. Code sandbox (ORY-231)
+
+Date: 2026-12-03. Linear: ORY-231 (package ORY-251). Agents run Python to analyse a spreadsheet,
+transform data or make a chart, in **AgentCore Code Interpreter in ap-south-1**, driven only by the
+core. eve sees one tool, `code.run`. This supersedes section 1's "not in this phase: code
+execution". AgentCore facts marked *(SDK)* are from `aws-sdk-bedrockagentcore` 1.88.0.
+
+### 20.1 What the owner decided (Shubham, 2026-12-03)
+
+- **Off by default per org** (`tools.code`, settings.md), so it costs nothing until an org turns it
+  on. The infra switch `code_enabled` (deploy.md) is off too.
+- **One session per conversation.** Variables and files survive between calls in one conversation;
+  the session ends after 15 minutes idle or when the conversation finishes.
+- **Files in: inline text only.** The agent passes small text files (a CSV it read earlier).
+- **Out:** stdout, stderr and the text files the agent names come back to it, capped and through the
+  output guard. A PNG it names (a chart) is kept in the member's documents panel; the agent hears
+  only whether it was shown.
+- **Runs without asking:** `code.run` is `Read`, like `web.search`. Python only.
+- **DNS:** the interpreter is in `SANDBOX` network mode (no internet), which public research
+  (BeyondTrust, March 2026) showed still lets DNS lookups out. Accepted for v1; its own VPC with a
+  Route 53 Resolver DNS Firewall is the fix if that changes.
+
+### 20.2 The tool
+
+`code.run { code, files?, read? }`, `Effect::Read`, grant `Builtin(tools.code, Standing::Never)`:
+
+| Argument | Rule |
+|---|---|
+| `code` | Python, 1 to 50,000 characters |
+| `files` | at most 5 `{ path, text }`, 60 KB of text in all (the MCP server refuses arguments over 64 KiB), written before the code runs |
+| `read` | at most 5 paths, read after it runs |
+
+A path is relative, at most 200 characters of letters, digits, `.`, `_`, `-` and `/`, with no empty,
+`.` or `..` segment. The result:
+
+```json
+{ "stdout": "…", "stderr": "…", "exit_code": 0, "error": false,
+  "files": [{ "path": "out.csv", "text": "…" }, { "path": "x.bin", "error": "not_text" }],
+  "charts": [{ "path": "chart.png", "shown": true }],
+  "session": "kept" }
+```
+
+- stdout and stderr are cut to 20,000 characters, each file to 50,000; each goes through
+  `guard::screen`, all at once so the guard's time does not add up: masked text as masked, a block
+  or a guard failure as `[withheld by the output guard]`.
+- A file that starts with the PNG signature and is at most 2 MB is recorded as a document
+  (`source = 'code'`, `media_type = 'image/png'`) for the speaker, in a member's conversation only
+  (`reason: "no_conversation"` otherwise); other bytes are `not_text`, an absent file `not_found`.
+  The image is the member's own data and is not guarded. One chart is kept per call (the documents
+  panel links one document to a call); another is `one_chart_per_call`, one over 2 MB `too_large`.
+- Start and run share a 40 s budget, which with the guard's 10 s ends inside the 60 s MCP timeout.
+- 30 runs per org per minute (`limit`).
+
+### 20.3 Sessions
+
+`code_sessions` (`0074_code_sessions.sql`, RLS forced) mirrors AgentCore and publishes no event:
+
+- One open row per (agent, conversation, speaker), by a partial unique index.
+- **A call leases its session; no transaction is open while the sandbox runs.** A short transaction
+  claims the row (`busy_until` = now + 70 s, past the MCP timeout, so a dropped call frees it) or
+  inserts a new one; the run happens outside any transaction; a second short transaction records the
+  outcome and clears the lease. A second call in the conversation while one runs is refused
+  (`busy`), not queued, so it neither holds a database connection nor eats the first's time.
+- A new row is inserted before its session starts, then given AgentCore's id. A failed start closes
+  the row (`error`). A call dropped between the start and that record stops the session and closes
+  the row; one dropped during the start leaves a row with no session, closed (`error`) by the next
+  call once the lease ends, or by the sweep.
+- A call outside a conversation (a scheduled run) gets a session that ends with the call
+  (`closed_reason = 'call'`). A backend error ends the session (`error`).
+- At most 10 open, unlapsed sessions per org (`limit`). A row lapses 55 minutes after it opened (AgentCore's
+  own session timeout is 60, the backstop) or after 15 idle minutes.
+- The sweep, once a minute, closes lapsed sessions (not one leased by a run) and those whose
+  conversation finished, then stops
+  every closed session AgentCore has not confirmed stopped. A removed member's sessions close in the
+  removal transaction.
+
+### 20.4 AgentCore wiring *(SDK)*
+
+`StartCodeInterpreterSession` (timeout 3600 s, client token = row id), then
+`InvokeCodeInterpreter` with `writeFiles` (`content`: path and text), `executeCode` (`language:
+python`, `clearContext: false`) and `readFiles` (`paths`), each answered on an event stream of
+`CodeInterpreterResult`, and `StopCodeInterpreterSession`. Errors carry the AWS error code only,
+since the SDK's text can echo code or file contents. The interpreter has no execution role, so code
+inside holds no AWS credentials. Two shapes are left for the live check: `executeCode`'s
+`structuredContent` (stdout, stderr, exit code) and how `readFiles` names a file (its resource URI).
+
+### 20.5 Telemetry
+
+Span `code.run` with `outcome`, `session` (`new`, `reused` or `call`), `files`, `reads`, `charts`
+and `withheld`: counts and outcomes only, never code, a path, a file or output. The gate's
+`tool.called.v1` and audit row record each run by ids. The sweep's span is `code.session`.
