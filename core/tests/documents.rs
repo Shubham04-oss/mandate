@@ -169,6 +169,89 @@ async fn a_page_read_in_a_conversation_is_kept_for_its_member_and_published_by_i
 
 #[tokio::test]
 #[ignore]
+async fn a_chart_is_kept_as_a_png_for_its_member_only() {
+    use base64::Engine as _;
+    let s = app_store().await;
+    let t = tenant();
+    seed(&s, &t).await;
+    let c = conversation(&s, &t, "ann").await;
+    let png = b"\x89PNG\r\n\x1a\nbars";
+    let tool = ToolId::parse("code.run").unwrap();
+    let mut tx = s.begin(&t).await.unwrap();
+    let id = documents::insert_image(
+        &mut tx,
+        &who(&t, "ann", Some(c)),
+        &tool,
+        &json!({}),
+        "chart.png",
+        png,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    tx.commit().await.unwrap();
+    let app = app(s.clone());
+    let (status, one) = call(
+        &app,
+        "GET",
+        &format!("/v1/documents/{id}"),
+        Some((&t, "ann")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (
+            one["source"].as_str(),
+            one["title"].as_str(),
+            one["media_type"].as_str(),
+            one["text"].as_str()
+        ),
+        (Some("code"), Some("chart.png"), Some("image/png"), Some(""))
+    );
+    let image = base64::engine::general_purpose::STANDARD
+        .decode(one["image"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(image, png);
+    let (status, _) = call(
+        &app,
+        "GET",
+        &format!("/v1/documents/{id}"),
+        Some((&t, "bob")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // A page carries no image fields.
+    let out = read_page(&s).call(&who(&t, "ann", Some(c)), ARGS()).await;
+    assert!(out.is_ok());
+    let (_, list) = call(
+        &app,
+        "GET",
+        &format!("/v1/conversations/{c}/documents"),
+        Some((&t, "ann")),
+        None,
+    )
+    .await;
+    let page = list["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["source"] == "web")
+        .unwrap();
+    let (_, one) = call(
+        &app,
+        "GET",
+        &format!("/v1/documents/{}", page["id"].as_str().unwrap()),
+        Some((&t, "ann")),
+        None,
+    )
+    .await;
+    assert!(one.get("image").is_none() && one.get("media_type").is_none());
+}
+
+#[tokio::test]
+#[ignore]
 async fn no_one_outside_the_conversation_or_the_tenant_reads_it() {
     let s = app_store().await;
     let t = tenant();

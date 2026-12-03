@@ -1761,3 +1761,86 @@ Composio offers skills only through search, so they come to the agent as a tool,
   other agent tools.
 - **Settings › Tools** can't list skills, because Composio has no list: the app panel says "Agents
   can look up Composio's skills for this app" while the switch is on.
+
+## 19. Code sandbox (ORY-231)
+
+Date: 2026-12-03. Linear: ORY-231 (package ORY-251). Agents run Python to analyse a spreadsheet,
+transform data or make a chart, in **AgentCore Code Interpreter in ap-south-1**, driven only by the
+core. eve sees one tool, `code.run`. This supersedes section 1's "not in this phase: code
+execution". AgentCore facts marked *(SDK)* are from `aws-sdk-bedrockagentcore` 1.88.0.
+
+### 19.1 What the owner decided (Shubham, 2026-12-03)
+
+- **Off by default per org** (`tools.code`, settings.md), so it costs nothing until an org turns it
+  on. The infra switch `code_enabled` (deploy.md) is off too.
+- **One session per conversation.** Variables and files survive between calls in one conversation;
+  the session ends after 15 minutes idle or when the conversation finishes.
+- **Files in: inline text only.** The agent passes small text files (a CSV it read earlier).
+- **Out:** stdout, stderr and the text files the agent names come back to it, capped and through the
+  output guard. A PNG it names (a chart) is kept in the member's documents panel; the agent hears
+  only whether it was shown.
+- **Runs without asking:** `code.run` is `Read`, like `web.search`. Python only.
+- **DNS:** the interpreter is in `SANDBOX` network mode (no internet), which public research
+  (BeyondTrust, March 2026) showed still lets DNS lookups out. Accepted for v1; its own VPC with a
+  Route 53 Resolver DNS Firewall is the fix if that changes.
+
+### 19.2 The tool
+
+`code.run { code, files?, read? }`, `Effect::Read`, grant `Builtin(tools.code, Standing::Never)`:
+
+| Argument | Rule |
+|---|---|
+| `code` | Python, 1 to 50,000 characters |
+| `files` | at most 5 `{ path, text }`, 1 MB of text in all, written before the code runs |
+| `read` | at most 5 paths, read after it runs |
+
+A path is relative, at most 200 characters of letters, digits, `.`, `_`, `-` and `/`, with no empty,
+`.` or `..` segment. The result:
+
+```json
+{ "stdout": "…", "stderr": "…", "exit_code": 0, "error": false,
+  "files": [{ "path": "out.csv", "text": "…" }, { "path": "x.bin", "error": "not_text" }],
+  "charts": [{ "path": "chart.png", "shown": true }],
+  "session": "kept" }
+```
+
+- stdout and stderr are cut to 20,000 characters, each file to 50,000; each goes through
+  `guard::screen`: masked text as masked, a block as `[withheld by the output guard]`.
+- A file that starts with the PNG signature and is at most 2 MB is recorded as a document
+  (`source = 'code'`, `media_type = 'image/png'`) for the speaker, in a member's conversation only
+  (`reason: "no_conversation"` otherwise); other bytes are `not_text`, an absent file `not_found`.
+  The image is the member's own data and is not guarded.
+- 30 runs per org per minute (`limit`).
+
+### 19.3 Sessions
+
+`code_sessions` (`0074_code_sessions.sql`, RLS forced) mirrors AgentCore and publishes no event:
+
+- One open row per (agent, conversation, speaker), by a partial unique index. The row is locked for
+  the whole run, so one conversation's calls run one at a time; a second first call waits on the
+  index and then uses the first's session.
+- A new session is started and its row inserted in one transaction. If it never commits (an error,
+  or the call dropped at the MCP timeout), the started session is stopped at once.
+- A call outside a conversation (a scheduled run) gets a session that ends with the call
+  (`closed_reason = 'call'`). A backend error ends the session (`error`).
+- At most 10 open sessions per org (`limit`). A row lapses 55 minutes after it opened (AgentCore's
+  own session timeout is 60, the backstop) or after 15 idle minutes.
+- The sweep, once a minute, closes lapsed sessions and those whose conversation finished, then stops
+  every closed session AgentCore has not confirmed stopped. A removed member's sessions close in the
+  removal transaction.
+
+### 19.4 AgentCore wiring *(SDK)*
+
+`StartCodeInterpreterSession` (timeout 3600 s, client token = row id), then
+`InvokeCodeInterpreter` with `writeFiles` (`content`: path and text), `executeCode` (`language:
+python`, `clearContext: false`) and `readFiles` (`paths`), each answered on an event stream of
+`CodeInterpreterResult`, and `StopCodeInterpreterSession`. Errors carry the AWS error code only,
+since the SDK's text can echo code or file contents. The interpreter has no execution role, so code
+inside holds no AWS credentials. Two shapes are left for the live check: `executeCode`'s
+`structuredContent` (stdout, stderr, exit code) and how `readFiles` names a file (its resource URI).
+
+### 19.5 Telemetry
+
+Span `code.run` with `outcome`, `session` (`new`, `reused` or `call`), `files`, `reads`, `charts`
+and `withheld`: counts and outcomes only, never code, a path, a file or output. The gate's
+`tool.called.v1` and audit row record each run by ids. The sweep's span is `code.session`.

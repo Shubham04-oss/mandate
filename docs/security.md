@@ -481,6 +481,26 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   asked or were asked and every handoff they started, each with its event, at the commit that
   removes them; a late answer, decline or release is refused.
 
+## Code sandbox (ORY-231)
+
+- **The core drives it; eve never does.** `code.run` is the only way in (tools.md 19). The
+  interpreter is in `SANDBOX` network mode with **no execution role**, so code inside holds no AWS
+  credentials. Only the core's task role may start, invoke, read or stop its sessions; eve has no
+  AWS role at all.
+- **Files go in and out only through the core**, as inline text the agent already held and the
+  files it names. Paths are relative and plain (no `/` start, no `..`).
+- **DNS may still get out.** `SANDBOX` mode was shown to let DNS lookups out (BeyondTrust, March
+  2026), so code that prompt injection wrote could leak what the agent put in the sandbox over DNS.
+  Nothing in the sandbox is more than the agent already held, and it holds no credentials. Accepted
+  for v1 by Shubham (2026-12-03); its own VPC with a DNS Firewall is the fix if that changes.
+- **Output is guarded.** stdout, stderr and file text pass `guard::screen` before the agent sees
+  them; a block withholds that piece only. A chart is kept for its member as a PNG (the signature is
+  checked, at most 2 MB) and the web shows it as an image only, never as markup.
+- **Scoped to one conversation and speaker.** A session belongs to one agent, conversation and
+  speaker; another caller never reaches it. It ends after 15 idle minutes, when the conversation
+  finishes, or when its member is removed; AgentCore's one-hour timeout is the backstop.
+- **Off by default** per org (`tools.code`) and per environment (`code_enabled`).
+
 ## Documents (ORY-147)
 
 - **Kept for the reader alone.** A page `web.read_page` or `web.session.read` returns in a member's
@@ -490,7 +510,8 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   while they take part in the conversation, reads it; another participant in a shared thread does not (`GET /v1/documents/{id}`, `GET /v1/conversations/{id}/documents`); anyone else, another
   tenant included, gets 404.
 - **Shown as text, never as a page.** The web shows the text as plain text: no HTML, no Markdown,
-  no images and no fetches, so a page's planted content cannot load anything or carry data off.
+  no images (a chart from `code.run` is the one exception: a checked PNG, shown as an image) and no
+  fetches, so a page's planted content cannot load anything or carry data off.
   Its address opens only if it is `http(s)`, in a new tab, `noopener noreferrer`. The text is
   served `no-store`. Pages are the member's own reads with their access, so they are not passed
   through the output guard; anything that leaves the conversation still is.

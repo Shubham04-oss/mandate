@@ -2793,6 +2793,11 @@
           "description": "`tools.composio_skills`.",
           "type": "string",
           "const": "composio_skills"
+        },
+        {
+          "description": "`tools.code`.",
+          "type": "string",
+          "const": "code"
         }
       ]
     },

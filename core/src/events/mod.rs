@@ -294,6 +294,8 @@ pub enum Setting {
     ScheduleRunMode,
     /// `tools.composio_skills`.
     ComposioSkills,
+    /// `tools.code`.
+    Code,
 }
 
 impl Setting {
@@ -313,6 +315,7 @@ impl Setting {
             Setting::Schedules => "schedules",
             Setting::ScheduleCreation => "schedule_creation",
             Setting::ComposioSkills => "composio_skills",
+            Setting::Code => "code",
             Setting::ScheduleRunMode => "schedule_run_mode",
         }
     }
