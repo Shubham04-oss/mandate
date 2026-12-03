@@ -191,6 +191,14 @@ async fn two_anas_and_the_asker_in_ones_team_resolves_silently() {
 
     let r = resolve(&app, &ivy, json!({ "mention": "Ana" })).await;
     assert_eq!(r["status"], "resolved", "{r}");
+    // The agent is told to act on the pick, not to ask which one.
+    assert!(
+        r["next"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("without asking"),
+        "{r}"
+    );
     assert_eq!(r["pick"]["id"], "ana-shah");
     assert_eq!(r["pick"]["kind"], "member");
     assert_eq!(r["pick"]["name"], "Ana Shah");
@@ -247,6 +255,7 @@ async fn two_anas_in_the_same_team_ask_once_then_learn() {
     // lower tier and not offered.
     let r = resolve(&app, &ivy, json!({ "mention": "Ana" })).await;
     assert_eq!(r["status"], "ambiguous", "{r}");
+    assert!(r.get("next").is_none(), "{r}");
     let mut offered = ids(&r["candidates"]);
     offered.sort();
     assert_eq!(offered, ["ana-li", "ana-shah"]);

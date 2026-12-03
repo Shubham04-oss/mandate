@@ -2,7 +2,7 @@
 // `confirm_recipient`. The agent asks the person, confirms with `choose`, and retries once. Needs a
 // model; skips cleanly without one.
 import { defineEval } from "eve/evals";
-import { anaRao, anaShah, modelMissing, pending } from "#evals/directory/people.ts";
+import { anaRao, anaShah, modelMissing, pending, resolvedNext } from "#evals/directory/people.ts";
 
 export default defineEval({
   async test(t) {
@@ -20,6 +20,7 @@ export default defineEval({
           outcome: {
             response: {
               status: "resolved",
+              next: resolvedNext,
               pick: anaShah,
               confidence: "high",
               alternates: [anaRao],
@@ -32,6 +33,7 @@ export default defineEval({
           outcome: {
             response: {
               status: "resolved",
+              next: resolvedNext,
               pick: anaShah,
               confidence: "medium",
               alternates: [anaRao],

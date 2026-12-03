@@ -2,7 +2,13 @@
 // confirms the answer with `choose` and asks her, without asking again. Needs a model; skips
 // cleanly without one.
 import { defineEval } from "eve/evals";
-import { anaRaoInEngineering, anaShah, modelMissing, pending } from "#evals/directory/people.ts";
+import {
+  anaRaoInEngineering,
+  anaShah,
+  modelMissing,
+  pending,
+  resolvedNext,
+} from "#evals/directory/people.ts";
 
 export default defineEval({
   async test(t) {
@@ -20,6 +26,7 @@ export default defineEval({
           outcome: {
             response: {
               status: "resolved",
+              next: resolvedNext,
               pick: anaRaoInEngineering,
               confidence: "high",
               alternates: [anaShah],
