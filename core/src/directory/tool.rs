@@ -55,7 +55,11 @@ fn node_schema() -> Value {
         "type": "object",
         "properties": {
             "kind": { "type": "string", "enum": ["member", "agent", "team"] },
-            "id": { "type": "string", "minLength": 1, "maxLength": 64 }
+            "id": {
+                "type": "string", "minLength": 1, "maxLength": 64,
+                // Some models put the name here; the schema says plainly it is the candidate's id.
+                "description": "The `id` of a candidate from this tool's earlier answer, copied exactly. Never a name."
+            }
         },
         "required": ["kind", "id"],
         "additionalProperties": false
@@ -94,9 +98,10 @@ impl Tool for Resolve {
         "Find who a name means (a colleague, an agent or a team) as the person you work for means \
          it; never ask them for an id. `resolved`: use the pick, and say who you understood (\"Ana \
          in Engineering\"). `ambiguous`: ask the person once which one they mean, with the facts \
-         given, then call again with `choose`. `none`: say so and offer to invite them. When an \
-         action answers `confirm_recipient`, confirm with the person, call this with `choose`, \
-         then retry."
+         given, then call again with `choose` set to that candidate's `kind` and `id` (its id, not \
+         its name). `none`: say so and offer to invite them. When an \
+         action answers `confirm_recipient`, confirm with the person, call this with `choose` \
+         (the candidate's `kind` and `id`), then retry."
     }
     fn effect(&self, args: &Value) -> Effect {
         // Choosing teaches the asker's own preference; anything else only reads.
