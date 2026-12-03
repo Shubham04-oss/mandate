@@ -129,7 +129,7 @@ enum Manager {
 }
 
 /// A grant `r` (`principal_kind`, `principal_id`, `tenant_id`) is to one of the teams in `$1` or
-/// to one of their bots, paused ones included.
+/// to one of their bots, paused ones included (a removed bot has no grants left to match).
 const TEAMS_SCOPE: &str = "((r.principal_kind = 'team' and r.principal_id = any($1)) \
      or (r.principal_kind = 'agent' and r.principal_id in (select a.id from agents a \
      where a.tenant_id = r.tenant_id and a.kind = 'team' and a.owner_team = any($1))))";
@@ -149,12 +149,14 @@ async fn manager_tx(s: &ApiState, session: &Session) -> Result<(Tx, Manager), Ap
     Ok((tx, Manager::Teams(teams)))
 }
 
-/// Whether a team admin may make this grant: to one of their teams or its bots, and never a
-/// Composio tool. A team bot reaches only an org-mode app's shared account, which is the org's to
-/// grant, and an app can move to org mode later without its grants going (ORY-200).
+/// Whether team admin `by` may make this grant: to a team they admin or one of its bots, and never
+/// a Composio tool. A team bot reaches only an org-mode app's shared account, which is the org's to
+/// grant, and an app can move to org mode later without its grants going (ORY-200). Their admin
+/// row is locked until commit, so a team delete, demotion or removal waits for the grant and then
+/// takes it with it.
 async fn team_may_grant(
     tx: &mut Tx,
-    teams: &[String],
+    by: &MemberId,
     kind: Kind,
     principal: &str,
     tool: &ToolId,
@@ -162,15 +164,23 @@ async fn team_may_grant(
     if tool.as_str().starts_with(crate::composio::PREFIX) {
         return Ok(false);
     }
-    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "select exists (select 1 from (values ($2::text, $3::text, current_setting('mandate.tenant', true))) \
-         r(principal_kind, principal_id, tenant_id) where {TEAMS_SCOPE})"
+    let team = match kind {
+        Kind::Team => "$2",
+        Kind::Agent => {
+            "(select a.owner_team from agents a where a.tenant_id = tm.tenant_id \
+             and a.id = $2 and a.kind = 'team')"
+        }
+        Kind::Member => return Ok(false),
+    };
+    let row: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select tm.team_id from team_members tm where tm.tenant_id = current_setting('mandate.tenant', true) \
+         and tm.member_id = $1 and tm.role = 'admin' and tm.team_id = {team} for share"
     )))
-    .bind(teams)
-    .bind(kind_str(kind))
+    .bind(by.as_str())
     .bind(principal)
-    .fetch_one(&mut **tx)
-    .await?)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(row.is_some())
 }
 
 /// `GET /v1/grants`: for an org admin, every grant in the org, expired ones marked so. For a team
@@ -318,8 +328,15 @@ async fn create(
 ) -> Result<Response, ApiError> {
     let (mut tx, manager) = manager_tx(&s, &session).await?;
     let Json(g) = body.map_err(|_| ApiError::invalid_input())?;
-    if let Manager::Teams(teams) = &manager
-        && !team_may_grant(&mut tx, teams, g.principal.kind, &g.principal.id, &g.tool).await?
+    if matches!(manager, Manager::Teams(_))
+        && !team_may_grant(
+            &mut tx,
+            &session.member,
+            g.principal.kind,
+            &g.principal.id,
+            &g.tool,
+        )
+        .await?
     {
         return Err(ApiError::forbidden());
     }

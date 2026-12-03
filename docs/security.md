@@ -129,12 +129,14 @@
   within teams' limit of 60 changes a minute per person.
 - **Team admins manage their bots' tools (ORY-201, ORY-200; decided by Shubham 2026-12-03).** A
   team grant reaches the team's bots at the gate, so `/v1/grants` lets a team admin (not an org
-  admin) manage grants to the teams they admin and to those teams' bots, paused ones included.
-  Listing gives them those live grants, in the same shape org admins get. They create grants for
-  those principals under the same rules (90 days at most, standing allowed; External and Delete
-  still always ask), recorded as theirs. A member, a personal agent (their own included) or
-  another team is 403. They revoke any grant to those principals, an org admin's included, since
-  revoking only narrows; any other grant reads as not found. **No Composio tool:** a team bot
+  admin) manage grants to the teams they admin and to those teams' bots. Listing gives them those
+  live grants, paused bots' included, in the same shape org admins get. They create grants for
+  those principals under the same rules (90 days at most, standing allowed, never to a paused bot;
+  External and Delete still always ask), recorded as theirs. A member, a personal agent (their
+  own included) or another team is 403. Their team-admin row is locked until the grant commits,
+  so a team delete, demotion or removal under way waits, then takes the grant with it. They
+  revoke any grant to those principals, a paused bot's or an org admin's included, since revoking
+  only narrows; any other grant reads as not found. **No Composio tool:** a team bot
   reaches only an org-mode app's shared account, which is the org's to grant, and an app moved to
   org mode keeps its grants, so a team admin's Composio grant is 403 whatever the mode. Who
   admins which team is read in the request's transaction, so a demoted or removed team admin, like
