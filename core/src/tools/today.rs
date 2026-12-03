@@ -50,13 +50,14 @@ pub fn note(s: &str) -> Option<String> {
     ((1..=MAX_NOTE).contains(&n) && !t.chars().any(bad)).then(|| t.to_owned())
 }
 
-/// The meeting's day as `YYYY-MM-DD`, from yesterday to `AHEAD` from now; its link lasts until
-/// two days after it starts (UTC), which covers the day in every zone.
+/// The meeting's day as `YYYY-MM-DD`, from yesterday (UTC) to `AHEAD` from now; its link lasts
+/// until two days after that day starts (UTC), which covers the day in every zone.
 fn expiry(date: &str, now: OffsetDateTime) -> Option<OffsetDateTime> {
     let fmt = time::macros::format_description!("[year]-[month]-[day]");
     let d = Date::parse(date, &fmt).ok()?;
     let start = d.with_time(Time::MIDNIGHT).assume_utc();
-    (start >= now - Duration::days(2) && start <= now + AHEAD).then(|| start + Duration::days(2))
+    let yesterday = now.date().previous_day()?;
+    (d >= yesterday && start <= now + AHEAD).then(|| start + Duration::days(2))
 }
 
 pub struct Prepare {
@@ -132,7 +133,7 @@ impl Tool for Prepare {
         let now = OffsetDateTime::now_utc();
         let Some(expires) = expiry(&a.date, now) else {
             return Err(ToolError::InvalidArgs(
-                "date must be the meeting's day, from yesterday to 60 days ahead".into(),
+                "date must be the meeting's day, from yesterday (UTC) to 60 days ahead".into(),
             ));
         };
         let (Some(me), Some(conversation)) = (who.speaker(), who.conversation) else {
@@ -142,7 +143,8 @@ impl Tool for Prepare {
         // Shown on the web like a title; a block or a guard error links nothing (fail closed).
         let note = match guard::screen(&*self.guard, &raw).await {
             Ok(None) => raw,
-            Ok(Some(masked)) => masked,
+            // A mask can lengthen the note; past the limit it is refused, not cut.
+            Ok(Some(masked)) => note(&masked).ok_or(ToolError::Refused("note_too_long"))?,
             Err(_) => return Err(ToolError::Refused("guard_blocked")),
         };
         let mut tx = self.store.begin(&who.tenant).await.map_err(db)?;
@@ -151,6 +153,12 @@ impl Tool for Prepare {
         {
             return Err(ToolError::Refused("shared_space"));
         }
+        // One link at a time per person, so the cap holds under parallel calls.
+        sqlx::query("select pg_advisory_xact_lock(hashtextextended($1, 242))")
+            .bind(format!("today_preps:{}:{}", who.tenant, me))
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
         sqlx::query(
             "delete from today_preps where tenant_id = current_setting('mandate.tenant', true) \
              and member = $1 and expires_at <= $2",
@@ -238,7 +246,7 @@ mod tests {
             Some(datetime!(2026-12-06 00:00 UTC))
         );
         assert!(expiry("2026-12-02", now).is_some());
-        assert_eq!(expiry("2026-11-30", now), None);
+        assert_eq!(expiry("2026-12-01", now), None);
         assert_eq!(expiry("2027-03-01", now), None);
         assert_eq!(expiry("2026-13-01", now), None);
         assert_eq!(expiry("tomorrow", now), None);

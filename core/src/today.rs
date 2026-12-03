@@ -25,6 +25,9 @@ pub const CALENDAR: &str = "googlecalendar";
 pub const LIST_SLUG: &str = "GOOGLECALENDAR_EVENTS_LIST";
 /// How long a guarded day is reused before the calendar is read again.
 const CACHE_FOR: Duration = Duration::from_secs(300);
+/// How long a `needs_access` answer is reused, so a Home left open doesn't audit a refusal on
+/// every load; a new tick shows within this.
+const REFUSED_FOR: Duration = Duration::from_secs(60);
 /// The cache is cleared whole past this many people, so it cannot grow without bound.
 const CACHE_MAX: usize = 10_000;
 /// The most events a day shows; the list read asks for no more.
@@ -111,8 +114,9 @@ fn edge(v: &Value, tz: &jiff::tz::TimeZone) -> Option<(OffsetDateTime, bool)> {
     ))
 }
 
-/// The events list in Composio's result: `items` at the top, or under `response_data`.
-fn items(data: &Value) -> &[Value] {
+/// The events list in Composio's result: `items` at the top, or under `response_data`; `None`
+/// for a result of another shape, which is not an empty day.
+fn items(data: &Value) -> Option<&[Value]> {
     [
         &data["items"],
         &data["response_data"]["items"],
@@ -121,17 +125,15 @@ fn items(data: &Value) -> &[Value] {
     .into_iter()
     .find_map(|v| v.as_array())
     .map(Vec::as_slice)
-    .unwrap_or(&[])
 }
 
 /// Today's events from the list read's result, by start, at most `MAX_EVENTS`. Cancelled events,
 /// ones outside the day and ones with a malformed id or time are skipped; titles are cut, not
-/// yet guarded. Attendees, descriptions and links are never read.
-pub fn parse(data: &Value, day: &Day) -> Vec<Event> {
-    let Ok(tz) = jiff::tz::TimeZone::get(&day.zone) else {
-        return vec![];
-    };
-    let mut out: Vec<Event> = items(data)
+/// yet guarded. Attendees, descriptions and links are never read. `None` when the result holds
+/// no events list at all.
+pub fn parse(data: &Value, day: &Day) -> Option<Vec<Event>> {
+    let tz = jiff::tz::TimeZone::get(&day.zone).ok()?;
+    let mut out: Vec<Event> = items(data)?
         .iter()
         .filter(|e| e["status"].as_str() != Some("cancelled"))
         .filter_map(|e| {
@@ -158,7 +160,7 @@ pub fn parse(data: &Value, day: &Day) -> Vec<Event> {
     out.sort_by(|a, b| (a.start, &a.id).cmp(&(b.start, &b.id)));
     out.dedup_by(|a, b| a.id == b.id);
     out.truncate(MAX_EVENTS);
-    out
+    Some(out)
 }
 
 /// Every title through the output guard: a pass keeps it, a mask keeps only the masked copy, and
@@ -261,14 +263,22 @@ impl Read {
     }
 }
 
-type Key = (TenantId, MemberId, String, jiff::civil::Date);
+/// One entry per person: a different zone or a new day replaces it, so nobody grows the cache.
+type Key = (TenantId, MemberId);
 
 /// Reads the calendar as people open Home: the gate, the guard, and the short cache.
 pub struct Today {
     /// The core's store, policy and catalog (its Composio integration), as the gate uses them.
     pub core: Arc<AppState>,
     pub guard: Arc<dyn Guard>,
-    cache: Mutex<HashMap<Key, (Instant, Read)>>,
+    cache: Mutex<HashMap<Key, Cached>>,
+}
+
+struct Cached {
+    at: Instant,
+    zone: String,
+    date: jiff::civil::Date,
+    read: Read,
 }
 
 impl Today {
@@ -280,24 +290,32 @@ impl Today {
         }
     }
 
-    /// The person's day, from the cache while it is fresh. Only a `Connected` read is kept, so
-    /// a new connection or tick shows at once.
+    /// The person's day, from the cache while it is fresh: a `connected` day for five minutes,
+    /// `needs_access` for one; anything else is read again at once.
     pub async fn read(&self, tenant: &TenantId, member: &MemberId, day: &Day) -> Read {
-        let key = (tenant.clone(), member.clone(), day.zone.clone(), day.date);
+        let key = (tenant.clone(), member.clone());
         if let Ok(c) = self.cache.lock()
-            && let Some((at, r)) = c.get(&key)
-            && at.elapsed() < CACHE_FOR
+            && let Some(hit) = c.get(&key)
+            && hit.zone == day.zone
+            && hit.date == day.date
+            && hit.at.elapsed() < fresh_for(hit.read.calendar)
         {
-            return r.clone();
+            return hit.read.clone();
         }
         let r = self.fresh(tenant, member, day).await;
-        if r.calendar == Calendar::Connected
+        if !fresh_for(r.calendar).is_zero()
             && let Ok(mut c) = self.cache.lock()
         {
             if c.len() >= CACHE_MAX {
                 c.clear();
             }
-            c.insert(key, (Instant::now(), r.clone()));
+            let entry = Cached {
+                at: Instant::now(),
+                zone: day.zone.clone(),
+                date: day.date,
+                read: r.clone(),
+            };
+            c.insert(key, entry);
         }
         r
     }
@@ -331,7 +349,7 @@ impl Today {
         // Only the person's own connection: an org calendar is not theirs to show (ORY-242).
         let own = composio::access::account_for(&mut tx, &agent, &app).await?;
         tx.commit().await?;
-        if !matches!(own, Some((_, Some(_)))) {
+        if !matches!(own, Some((_, Some(ref m))) if m == member) {
             return Ok(Read::empty(Calendar::NotConnected));
         }
         let Some(action) = list_action(composio, &app).await else {
@@ -382,7 +400,8 @@ impl Today {
         if outcome != Outcome::Run {
             return Ok(Read::empty(Calendar::NeedsAccess));
         }
-        let out = composio::tools::execute(composio, &who, &action, args).await;
+        // The account is looked up again for the call; it must still be this person's own.
+        let out = composio::tools::execute(composio, &who, &action, args, Some(member)).await;
         if let Some(called) = called {
             let result = match &out {
                 Ok(Ok(_)) => Ok(Value::Null),
@@ -399,11 +418,24 @@ impl Today {
             }
             Err(_) => return Ok(Read::empty(Calendar::Unavailable)),
         };
-        let events = guarded(&*self.guard, parse(&data, day)).await;
+        let Some(events) = parse(&data, day) else {
+            tracing::warn!("today calendar result has no events list");
+            return Ok(Read::empty(Calendar::Unavailable));
+        };
+        let events = guarded(&*self.guard, events).await;
         Ok(Read {
             calendar: Calendar::Connected,
             events,
         })
+    }
+}
+
+/// How long a read with this outcome is reused.
+fn fresh_for(c: Calendar) -> Duration {
+    match c {
+        Calendar::Connected => CACHE_FOR,
+        Calendar::NeedsAccess => REFUSED_FOR,
+        Calendar::NotConnected | Calendar::Unavailable => Duration::ZERO,
     }
 }
 
@@ -462,7 +494,7 @@ mod tests {
             { "id": "untitled", "start": { "dateTime": "2026-12-04T16:00:00+05:30" },
               "end": { "dateTime": "2026-12-04T16:30:00+05:30" } }
         ]});
-        let out = parse(&data, &kolkata());
+        let out = parse(&data, &kolkata()).unwrap();
         let ids: Vec<&str> = out.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, ["allday", "early", "late", "untitled"]);
         assert!(out[0].all_day);
@@ -484,9 +516,11 @@ mod tests {
                 "end": { "dateTime": "2026-12-04T11:00:00+05:30" } })
             })
             .collect();
-        let out = parse(&json!({ "response_data": { "items": many } }), &kolkata());
+        let out = parse(&json!({ "response_data": { "items": many } }), &kolkata()).unwrap();
         assert_eq!(out.len(), MAX_EVENTS);
-        assert!(parse(&json!({ "nothing": 1 }), &kolkata()).is_empty());
+        assert_eq!(parse(&json!({ "items": [] }), &kolkata()), Some(vec![]));
+        // Another shape is not an empty day.
+        assert_eq!(parse(&json!({ "nothing": 1 }), &kolkata()), None);
     }
 
     #[test]
@@ -494,7 +528,7 @@ mod tests {
         let data = json!({ "items": [{ "id": "a", "summary": "é".repeat(500),
             "start": { "dateTime": "2026-12-04T10:00:00+05:30" },
             "end": { "dateTime": "2026-12-04T11:00:00+05:30" } }]});
-        let out = parse(&data, &kolkata());
+        let out = parse(&data, &kolkata()).unwrap();
         assert_eq!(out[0].title.as_ref().unwrap().chars().count(), MAX_TITLE);
     }
 

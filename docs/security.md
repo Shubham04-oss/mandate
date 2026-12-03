@@ -734,13 +734,14 @@ who a name means, never access: every call it leads to still goes through the ga
   descriptions, locations and links are never read out of the result. Titles pass the output
   guard: a mask keeps only the masked copy, and a block or a guard error withholds the title
   (`withheld`). Nothing of the calendar is stored: a guarded day is kept in the core's memory for
-  five minutes per person, zone and date, then read again, so a revoked grant or connection can
-  still show for up to five minutes.
+  five minutes (one entry per person, for one zone and date), then read again, so a revoked grant
+  or connection can still show for up to five minutes. A `needs_access` answer is kept for one
+  minute, so a Home left open doesn't audit a refusal on every load.
 - **Prep links are the speaker's own** (`today.prepare`). An agent links the chat it is in to one
   of the speaker's meetings with a note of at most 140 characters that passes the output guard (a
   block links nothing, a mask stores the masked copy). Only in a web chat or a DM, never a shared
   space; a scheduled run can't link one. A link shows only on that person's Home, holds the
-  calendar's event id and the chat's id, expires two days after its meeting's day, and goes with
+  calendar's event id and the chat's id, expires two days after its meeting's day starts (UTC), and goes with
   the member's row at removal. At most 200 live links per person. Each link publishes
   `today.prep_linked.v1` (ids only) in its transaction; titles and notes never reach an event, a
   span or a log.

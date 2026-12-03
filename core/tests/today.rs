@@ -25,6 +25,7 @@ use mandate::tools::Catalog;
 use mandate::tools::today::Prepare;
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -35,6 +36,8 @@ use uuid::Uuid;
 #[derive(Default)]
 struct Fake {
     executed: Mutex<Vec<(String, String, String, Value)>>,
+    /// Answer with a result that holds no events list.
+    odd: AtomicBool,
 }
 
 fn action(slug: &str, tags: &[&str]) -> RawAction {
@@ -103,6 +106,13 @@ impl ComposioApi for Fake {
             .lock()
             .unwrap()
             .push((slug.into(), account.into(), user.into(), args));
+        if self.odd.load(Ordering::SeqCst) {
+            return Ok(Executed {
+                successful: true,
+                data: json!({ "message": "something else" }),
+                error: None,
+            });
+        }
         Ok(Executed {
             successful: true,
             data: json!({ "items": [
@@ -146,12 +156,14 @@ impl ComposioApi for Fake {
     }
 }
 
-/// Masks the name Priya; withholds anything saying "secret".
+/// Masks the name Priya; withholds anything saying "secret"; lengthens "Bob" past any limit.
 struct Masks;
 #[async_trait]
 impl Guard for Masks {
     async fn check(&self, text: &str) -> Result<Verdict, GuardError> {
-        if text.contains("secret") {
+        if text.contains("Bob") {
+            Ok(Verdict::Mask(text.replace("Bob", &"{NAME}".repeat(30))))
+        } else if text.contains("secret") {
             Ok(Verdict::Block)
         } else if text.contains("Priya") {
             Ok(Verdict::Mask(text.replace("Priya", "{NAME}")))
@@ -519,4 +531,82 @@ async fn a_prep_link_is_refused_when_blocked_malformed_or_in_a_shared_space() {
         .await,
         0
     );
+}
+
+#[tokio::test]
+#[ignore]
+async fn needs_access_is_reused_for_a_minute_and_a_new_zone_reads_again() {
+    let s = setup("member").await;
+    connect(&s.t, "member", Some("ann"), "ca_ann").await;
+    assert_eq!(today(&s, "ann").await["calendar"], "needs_access");
+    assert_eq!(today(&s, "ann").await["calendar"], "needs_access");
+    let audited = "select count(*) from audit where tenant_id = $1 and reason = 'would_ask'";
+    assert_eq!(count(&s.t, audited).await, 1);
+    // Another zone is another day to read: decided again.
+    let (st, v) = call(
+        &s.web,
+        "GET",
+        "/v1/today?tz=Asia/Kolkata",
+        Some((&s.t, "ann")),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v["tz"], "Asia/Kolkata");
+    assert_eq!(count(&s.t, audited).await, 2);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_result_without_an_events_list_is_unavailable_not_an_empty_day() {
+    let s = setup("member").await;
+    connect(&s.t, "member", Some("ann"), "ca_ann").await;
+    tick(&s.t, LIST).await;
+    s.fake.odd.store(true, Ordering::SeqCst);
+    assert_eq!(today(&s, "ann").await["calendar"], "unavailable");
+    // Not kept: once the app answers properly, the day shows at once.
+    s.fake.odd.store(false, Ordering::SeqCst);
+    assert_eq!(today(&s, "ann").await["calendar"], "connected");
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_masked_note_past_the_limit_and_a_full_home_are_refused() {
+    let s = setup("member").await;
+    let ann = token(&s.t, "ann", "ann-bot", Uuid::new_v4(), None);
+    let long = prepare(
+        &s.mcp,
+        &ann,
+        json!({ "event": "acme", "date": date(), "note": "Notes for Bob" }),
+    )
+    .await;
+    assert_eq!(long["isError"], true, "{long}");
+    assert!(long.to_string().contains("note_too_long"), "{long}");
+    // 200 live links: the next new one is refused, but an existing one is still replaced.
+    let pool = admin_pool().await;
+    for i in 0..200 {
+        sqlx::query(
+            "insert into today_preps (tenant_id, id, member, event, agent, conversation, note, expires_at) \
+             values ($1, gen_random_uuid(), 'ann', $2, 'ann-bot', gen_random_uuid(), 'n', now() + interval '1 day')",
+        )
+        .bind(s.t.as_str())
+        .bind(format!("e{i}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let full = prepare(
+        &s.mcp,
+        &ann,
+        json!({ "event": "new", "date": date(), "note": "x" }),
+    )
+    .await;
+    assert!(full.to_string().contains("too_many"), "{full}");
+    let again = prepare(
+        &s.mcp,
+        &ann,
+        json!({ "event": "e7", "date": date(), "note": "x" }),
+    )
+    .await;
+    assert_eq!(again["isError"], false, "{again}");
 }

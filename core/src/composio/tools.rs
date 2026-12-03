@@ -2,7 +2,7 @@
 //! `call` runs; `call` finds the account itself, so the agent never names one.
 use super::{Action, Column, Composio, ComposioError, access, user_id};
 use crate::assertion::Assertion;
-use crate::ids::ToolId;
+use crate::ids::{MemberId, ToolId};
 use crate::policy::Effect;
 use crate::tools::{GrantRule, Tool, ToolError};
 use async_trait::async_trait;
@@ -96,7 +96,7 @@ impl Tool for ComposioTool {
     }
 
     async fn call(&self, who: &Assertion, args: Value) -> Result<Value, ToolError> {
-        match execute(&self.composio, who, &self.action, args).await? {
+        match execute(&self.composio, who, &self.action, args, None).await? {
             Ok(data) => Ok(bounded(data)),
             // The app's own answer (a message not found, a bad id): the agent may read it.
             Err(error) => Ok(json!({ "successful": false, "error": error })),
@@ -105,13 +105,15 @@ impl Tool for ComposioTool {
 }
 
 /// Runs one action the gate has decided, with the account the core finds for the agent; never
-/// one the caller names. `Ok(Err(text))` is the app's own refusal, cut to 500 characters.
+/// one the caller names. With `own`, only that member's own connection is used, never an org's.
+/// `Ok(Err(text))` is the app's own refusal, cut to 500 characters.
 #[tracing::instrument(name = "composio.execute", skip_all, fields(tool = %action.id))]
 pub async fn execute(
     composio: &Composio,
     who: &Assertion,
     action: &Action,
     args: Value,
+    own: Option<&MemberId>,
 ) -> Result<Result<Value, String>, ToolError> {
     let backend = |e: crate::store::StoreError| ToolError::Backend(e.to_string());
     let mut tx = composio.store.begin(&who.tenant).await.map_err(backend)?;
@@ -124,6 +126,9 @@ pub async fn execute(
     let Some((account, owner)) = found else {
         return Err(ToolError::Refused("not_connected"));
     };
+    if own.is_some() && owner.as_ref() != own {
+        return Err(ToolError::Refused("not_connected"));
+    }
     let user = user_id(&who.tenant, owner.as_ref());
     let out = composio
         .api
