@@ -370,6 +370,40 @@ struct SubscriptionWire {
     webhook_url: String,
 }
 
+/// What to do with the project's webhook subscriptions.
+#[derive(Debug, PartialEq, Eq)]
+enum Pick {
+    Create,
+    Ours(String),
+    /// Only others' subscriptions: their hosts, so the log says what to repoint.
+    Elsewhere(Vec<String>),
+}
+
+/// Ours is the one whose URL is ours, trailing slash aside, among however many there are.
+fn pick_subscription(items: &[SubscriptionWire], url: &str) -> Pick {
+    let ours = url.trim_end_matches('/');
+    if let Some(s) = items
+        .iter()
+        .find(|s| s.webhook_url.trim_end_matches('/') == ours)
+    {
+        return Pick::Ours(s.id.clone());
+    }
+    if items.is_empty() {
+        return Pick::Create;
+    }
+    Pick::Elsewhere(
+        items
+            .iter()
+            .map(|s| {
+                url::Url::parse(&s.webhook_url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_owned))
+                    .unwrap_or_else(|| "unparsable".into())
+            })
+            .collect(),
+    )
+}
+
 #[async_trait]
 impl ComposioApi for ComposioHttp {
     async fn trigger_types(&self, app: &App) -> Result<Vec<TriggerType>, ComposioError> {
@@ -440,8 +474,8 @@ impl ComposioApi for ComposioHttp {
             self.get("/webhook_subscriptions", &[("limit", "10")])
                 .await?,
         )?;
-        let id = match page.items.as_slice() {
-            [] => {
+        let id = match pick_subscription(&page.items, url) {
+            Pick::Create => {
                 let body = json!({
                     "webhook_url": url,
                     "enabled_events": WEBHOOK_EVENTS,
@@ -450,9 +484,12 @@ impl ComposioApi for ComposioHttp {
                 let v = self.post("/webhook_subscriptions", &body).await?;
                 return Ok(v.get("secret").and_then(Value::as_str).map(str::to_owned));
             }
-            [s] if s.webhook_url == url => s.id.clone(),
-            // The project's one subscription is someone else's: never repoint it.
-            _ => return Ok(None),
+            Pick::Ours(id) => id,
+            // Someone else's subscription: never repoint it, but say where it points.
+            Pick::Elsewhere(hosts) => {
+                tracing::info!(hosts = %hosts.join(","), "composio webhook subscriptions found");
+                return Ok(None);
+            }
         };
         let v = self
             .get(&format!("/webhook_subscriptions/{id}"), &[])
@@ -721,5 +758,35 @@ mod tests {
             "composio answered 403"
         );
         assert_eq!(ComposioError::Status(403).status(), Some(403));
+    }
+
+    fn sub(id: &str, url: &str) -> SubscriptionWire {
+        SubscriptionWire {
+            id: id.into(),
+            webhook_url: url.into(),
+        }
+    }
+
+    #[test]
+    fn ours_is_found_among_several_subscriptions_and_a_trailing_slash_is_ignored() {
+        let url = "https://api.oryxa.in/v1/hooks/composio";
+        assert_eq!(pick_subscription(&[], url), Pick::Create);
+        let items = [
+            sub("a", "https://hooks.example.com/x?token=t"),
+            sub("b", "https://api.oryxa.in/v1/hooks/composio/"),
+        ];
+        assert_eq!(pick_subscription(&items, url), Pick::Ours("b".into()));
+    }
+
+    #[test]
+    fn only_others_subscriptions_name_their_hosts_and_nothing_else() {
+        let items = [
+            sub("a", "https://hooks.example.com/x?token=t"),
+            sub("b", "not a url"),
+        ];
+        assert_eq!(
+            pick_subscription(&items, "https://api.oryxa.in/v1/hooks/composio"),
+            Pick::Elsewhere(vec!["hooks.example.com".into(), "unparsable".into()])
+        );
     }
 }
