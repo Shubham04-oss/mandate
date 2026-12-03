@@ -16,7 +16,10 @@ test("the fake core lists every core tool as run, for its own tokens only", asyn
     const listing = await listTools(`${core.url}/mcp`, core.turnToken());
     assert.equal(listing.get("directory.resolve"), "run");
     assert.equal(listing.get("ask_member"), "run");
-    assert.ok(listing.size >= 20);
+    // No browser grant: the session tools are not listed at all, as the core leaves them out.
+    assert.equal(listing.get("web.session.open"), undefined);
+    assert.equal(listing.get("web.read_page"), "run");
+    assert.ok(listing.size >= 15);
     const other = await startFakeCore();
     // Another run's key is a forger's key here.
     await assert.rejects(listTools(`${core.url}/mcp`, other.turnToken()), /401/);
@@ -73,6 +76,29 @@ test("the fake core runs no tool: an unstubbed call fails and is recorded", asyn
   }
 });
 
+test("the fake core answers notifications, unknown methods and bad requests as a server does", async () => {
+  const core = await startFakeCore();
+  try {
+    const send = (body: string, method = "POST", path = "/mcp") =>
+      fetch(`${core.url}${path}`, {
+        method,
+        headers: { authorization: `Bearer ${core.turnToken()}` },
+        body: method === "GET" ? undefined : body,
+      });
+    const note = await send(
+      JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    );
+    assert.equal(note.status, 202);
+    const unknown = await send(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "resources/list" }));
+    assert.equal(((await unknown.json()) as { error: { code: number } }).error.code, -32601);
+    assert.equal((await send("not json")).status, 400);
+    assert.equal((await send("{}", "GET")).status, 405);
+    assert.equal((await send("{}", "POST", "/elsewhere")).status, 404);
+  } finally {
+    await core.close();
+  }
+});
+
 test("the model under test is a tier from env or a gateway id, alone with no fallback", () => {
   const env = {
     MANDATE_MODEL_DEFAULT: "dynamic/default",
@@ -117,15 +143,29 @@ test("a comparison counts pass rate and mean time per case, leaving skips out of
 });
 
 test("a candidate meets the bar only when no case passes less often than on the baseline", () => {
-  const base = summarize([attempt("a", "passed"), attempt("a", "passed"), attempt("b", "failed")]);
-  const same = summarize([attempt("a", "passed"), attempt("a", "passed"), attempt("b", "failed")]);
-  assert.deepEqual(shortfalls(base, same), []);
-  const worse = summarize([attempt("a", "passed"), attempt("a", "failed"), attempt("b", "passed")]);
-  assert.deepEqual(shortfalls(base, worse), ["a: below the baseline"]);
-  // A skipped or missing case is no evidence: the bar needs every attempt to run.
-  const skipped = summarize([attempt("a", "skipped"), attempt("b", "passed")]);
-  assert.deepEqual(shortfalls(base, skipped), ["a: did not run every attempt"]);
-  assert.deepEqual(shortfalls(base, summarize([attempt("a", "passed")])), [
-    "b: did not run every attempt",
+  const runs = ["a", "a", "b", "b"];
+  const base = summarize(runs.map((id, i) => attempt(id, i === 3 ? "failed" : "passed")));
+  const same = summarize(runs.map((id, i) => attempt(id, i === 2 ? "failed" : "passed")));
+  assert.deepEqual(shortfalls(base, same, 2), []);
+  const worse = summarize([
+    attempt("a", "passed"),
+    attempt("a", "failed"),
+    attempt("b", "passed"),
+    attempt("b", "passed"),
   ]);
+  const twice = summarize([
+    ...["a", "a", "b"].map((id) => attempt(id, "passed")),
+    attempt("b", "failed"),
+  ]);
+  assert.deepEqual(shortfalls(twice, worse, 2), ["a: below the baseline"]);
+});
+
+test("a skipped or missing attempt, on either side, is no evidence for the bar", () => {
+  const full = summarize(["a", "a"].map((id) => attempt(id, "passed")));
+  const skipped = summarize([attempt("a", "skipped"), attempt("a", "skipped")]);
+  const short = summarize([attempt("a", "passed")]);
+  assert.deepEqual(shortfalls(full, skipped, 2), ["a: did not run every attempt"]);
+  assert.deepEqual(shortfalls(full, short, 2), ["a: did not run every attempt"]);
+  // No default model set: the baseline skips, and no candidate may pass against it.
+  assert.deepEqual(shortfalls(skipped, full, 2), ["a: the baseline did not run every attempt"]);
 });

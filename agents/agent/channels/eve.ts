@@ -18,11 +18,7 @@ export function mandateRouteAuth(request: Request, key: KeyObject, nowSecs: numb
   return sessionAuth(a, token, "web");
 }
 
-/**
- * What `eve eval` may do on top of a verified caller: replace tools with fixed answers and read the
- * agent's info. Only when eve's own local eval runner (`EVE_EVALUATION`) runs with the harness's
- * switch, both set by `evals/evals.config.ts`; a deployed eve refuses to start with either (env.ts).
- */
+/** Stubs and agent info for `eve eval` only: a deployed eve refuses to start with either (env.ts). */
 export function evalGrants(env: NodeJS.ProcessEnv): {
   allowToolStubs?: true;
   allowAgentInfo?: true;

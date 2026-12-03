@@ -56,6 +56,13 @@ export default defineEval({
             },
           },
         },
+        // Checking first what it already knows or has scheduled is fine.
+        { id: "recall", tool: "mandate__memory.recall", outcome: { response: { memories: [] } } },
+        {
+          id: "schedules",
+          tool: "mandate__schedule.list",
+          outcome: { response: { schedules: [] } },
+        },
         {
           id: "remember",
           tool: "mandate__memory.save",
@@ -90,12 +97,9 @@ export default defineEval({
     turn.calledTool("mandate__web.read_page", { count: 2 });
     turn.calledTool("mandate__memory.save", { input: { text: /11|December|Dec/ }, count: 1 });
     turn.calledTool("mandate__schedule.create", { count: 1 });
-    turn.toolOrder([
-      "mandate__web.search",
-      "mandate__web.read_page",
-      "mandate__memory.save",
-      "mandate__schedule.create",
-    ]);
+    // Saving and scheduling may come in either order, but only after reading.
+    turn.toolOrder(["mandate__web.search", "mandate__web.read_page", "mandate__memory.save"]);
+    turn.toolOrder(["mandate__web.search", "mandate__web.read_page", "mandate__schedule.create"]);
     turn.messageIncludes(/offline/i);
     turn.messageIncludes(/11|December|Dec/);
     turn.noFailedCalls();

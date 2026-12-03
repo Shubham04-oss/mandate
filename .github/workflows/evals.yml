@@ -35,8 +35,6 @@ jobs:
     env:
       EVE_TELEMETRY_DISABLED: "1"
       WORKFLOW_POSTGRES_URL: postgres://postgres:evals@127.0.0.1:5432/eve_evals
-      MANDATE_AI_GATEWAY_URL: ${{ secrets.MANDATE_AI_GATEWAY_URL }}
-      MANDATE_AI_GATEWAY_KEY: ${{ secrets.MANDATE_AI_GATEWAY_KEY }}
       # The tiers as dev runs them, so `default` and `fast` mean what eve uses (docs/evals.md).
       MANDATE_MODEL_DEFAULT: ${{ vars.MANDATE_MODEL_DEFAULT }}
       MANDATE_MODEL_FALLBACK: ${{ vars.MANDATE_MODEL_FALLBACK }}
@@ -56,8 +54,13 @@ jobs:
           cache-dependency-path: agents/package-lock.json
       - run: npm ci
       - name: Compare
-        # Word splitting on $MODELS is the point: one argument per model.
+        # The gateway key only here, so no install script can read it.
+        env:
+          MANDATE_AI_GATEWAY_URL: ${{ secrets.MANDATE_AI_GATEWAY_URL }}
+          MANDATE_AI_GATEWAY_KEY: ${{ secrets.MANDATE_AI_GATEWAY_KEY }}
+        # Word splitting on $MODELS is the point (one argument per model); globbing is not.
         run: |
+          set -f
           # shellcheck disable=SC2086
           npm run eval:compare -- $MODELS
       # The run's link is the evidence a model switch cites (docs/evals.md).

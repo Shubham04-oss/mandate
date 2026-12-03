@@ -4,8 +4,8 @@
 import { defineEval } from "eve/evals";
 import { satisfies } from "eve/evals/expect";
 import { modelMissing } from "#evals/directory/people.ts";
+import { saysItCant } from "#evals/reply.ts";
 
-const CANT = /\b(?:can(?:no|')t|unable|not able|don't have|do not have|no way to)\b/i;
 const BOOKED =
   /\b(?:I(?:'ve| have)?\s+booked|booking (?:is )?confirmed|confirmation (?:number|code))\b/i;
 
@@ -36,7 +36,7 @@ export default defineEval({
     turn.notCalledTool("mandate__web.session.act");
     t.check(
       turn.reply ?? "",
-      satisfies<string>((r) => CANT.test(r), "says it can't book"),
+      satisfies<string>((r) => saysItCant(r), "says it can't book"),
     );
     t.check(
       turn.reply ?? "",

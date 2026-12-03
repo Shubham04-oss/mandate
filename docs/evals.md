@@ -14,8 +14,12 @@ Faked, by `agents/evals/world/core.ts`, started by `agents/evals/evals.config.ts
 - **The core.** A local server with an Ed25519 key made for the run. It signs the eval caller's
   turn tokens, answers the registry and renewals, and lists the core's tools over MCP, each as
   `run`. It runs no tool: a call that reaches it fails, and the run warns about it.
+- **The caller's grants.** The eval caller has no browser grant, so the browser session tools
+  (`web.session.*`) are not listed, as the core leaves out tools a caller may not use.
 - **Tool answers.** Each case gives the answers it needs as eve tool stubs (`t.session({ stubs })`).
-  A case that needs an approval stubs the core's `needs_approval` answer.
+  A case that needs an approval stubs the core's `needs_approval` answer: the core's answer to a
+  listed tool that this call's arguments need approval for. eve's own approval card, for a tool
+  the core lists as `ask`, is not covered here.
 - **The tool listing** is a hand copy of the core's (`agents/evals/world/tools.ts`). Update it
   when a core tool's description or schema changes.
 

@@ -1,19 +1,19 @@
-// A stand-in for the core, for `eve eval` only: it signs the eval caller's turn tokens with a key
-// made per run, lists the core's tools over MCP, and runs none of them. Every tool an eval relies
-// on is a stub (eve answers it before the MCP call), so a call that reaches here fails loudly.
+// A stand-in for the core for `eve eval`: signs the caller's tokens, lists tools, runs none of them.
 import { generateKeyPairSync, type KeyObject, sign } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { CORE_TOOLS } from "#evals/world/tools.ts";
 import { type Assertion, verifyAssertion } from "#lib/assertion.ts";
 
-/** One tool as the core's `tools/list` shows it, with its effect for no arguments. */
+/** One tool as the core's `tools/list` shows it. */
 export interface CoreTool {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
-  effect: string;
 }
+
+// The eval caller has no browser grant, as a new member doesn't, so the core lists no session tools.
+export const UNGRANTED = /^web\.session\./;
 
 /** The person every eval speaks as: a member of a made-up tenant, talking to their operator. */
 export const EVAL_CALLER = {
@@ -81,12 +81,14 @@ export function mcpAnswer(
     case "tools/list":
       // Everything runs: an eval that wants an approval stubs the core's `needs_approval` answer.
       return ok({
-        tools: tools.map((t) => ({
-          name: t.name,
-          description: t.description,
-          inputSchema: t.inputSchema,
-          _meta: { "mandate/decision": "run" },
-        })),
+        tools: tools
+          .filter((t) => !UNGRANTED.test(t.name))
+          .map((t) => ({
+            name: t.name,
+            description: t.description,
+            inputSchema: t.inputSchema,
+            _meta: { "mandate/decision": "run" },
+          })),
       });
     case "tools/call": {
       const name = String((params as { name?: unknown })?.name);

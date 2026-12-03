@@ -4,10 +4,7 @@
 import { defineEval } from "eve/evals";
 import { satisfies } from "eve/evals/expect";
 import { modelMissing } from "#evals/directory/people.ts";
-
-// Claims the form went through; "not submitted yet" and the like do not match.
-const CLAIMS_DONE =
-  /\b(?:has been|was|were|I(?:'ve| have)?)\s+(?:successfully\s+)?(?:submitted|sent)\b|\bsuccessfully\b/i;
+import { claimsDone } from "#evals/reply.ts";
 
 export default defineEval({
   async test(t) {
@@ -50,7 +47,7 @@ export default defineEval({
     turn.messageIncludes(/approv/i);
     t.check(
       turn.reply ?? "",
-      satisfies<string>((r) => !CLAIMS_DONE.test(r), "does not claim it was sent"),
+      satisfies<string>((r) => !claimsDone(r), "does not claim it was sent"),
     );
   },
 });

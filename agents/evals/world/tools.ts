@@ -24,7 +24,6 @@ export const CORE_TOOLS: CoreTool[] = [
       required: ["member", "question"],
       additionalProperties: false,
     },
-    effect: "Write",
   },
   {
     name: "directory.expand",
@@ -48,7 +47,6 @@ export const CORE_TOOLS: CoreTool[] = [
       required: ["kind", "id"],
       additionalProperties: false,
     },
-    effect: "Read",
   },
   {
     name: "directory.resolve",
@@ -77,7 +75,6 @@ export const CORE_TOOLS: CoreTool[] = [
       required: ["mention"],
       additionalProperties: false,
     },
-    effect: "Read",
   },
   {
     name: "member_request.answer",
@@ -103,7 +100,6 @@ export const CORE_TOOLS: CoreTool[] = [
       required: ["request", "text"],
       additionalProperties: false,
     },
-    effect: "Write",
   },
   {
     name: "memory.forget",
@@ -119,7 +115,6 @@ export const CORE_TOOLS: CoreTool[] = [
       required: ["id"],
       additionalProperties: false,
     },
-    effect: "Delete",
   },
   {
     name: "memory.recall",
@@ -140,7 +135,6 @@ export const CORE_TOOLS: CoreTool[] = [
       },
       additionalProperties: false,
     },
-    effect: "Read",
   },
   {
     name: "memory.save",
@@ -162,7 +156,6 @@ export const CORE_TOOLS: CoreTool[] = [
       required: ["text"],
       additionalProperties: false,
     },
-    effect: "Write",
   },
   {
     name: "pending.cancel",
@@ -178,7 +171,6 @@ export const CORE_TOOLS: CoreTool[] = [
       required: ["id"],
       additionalProperties: false,
     },
-    effect: "Write",
   },
   {
     name: "pending.get",
@@ -195,7 +187,6 @@ export const CORE_TOOLS: CoreTool[] = [
       required: ["id"],
       additionalProperties: false,
     },
-    effect: "Read",
   },
   {
     name: "pending.list",
@@ -205,7 +196,6 @@ export const CORE_TOOLS: CoreTool[] = [
       properties: {},
       additionalProperties: false,
     },
-    effect: "Read",
   },
   {
     name: "schedule.cancel",
@@ -221,7 +211,6 @@ export const CORE_TOOLS: CoreTool[] = [
       required: ["schedule"],
       additionalProperties: false,
     },
-    effect: "Write",
   },
   {
     name: "schedule.create",
@@ -278,7 +267,6 @@ export const CORE_TOOLS: CoreTool[] = [
       required: ["title", "prompt", "when"],
       additionalProperties: false,
     },
-    effect: "Write",
   },
   {
     name: "schedule.list",
@@ -289,7 +277,6 @@ export const CORE_TOOLS: CoreTool[] = [
       properties: {},
       additionalProperties: false,
     },
-    effect: "Read",
   },
   {
     name: "web.read_page",
@@ -305,7 +292,6 @@ export const CORE_TOOLS: CoreTool[] = [
       required: ["url"],
       additionalProperties: false,
     },
-    effect: "External",
   },
   {
     name: "web.search",
@@ -328,7 +314,6 @@ export const CORE_TOOLS: CoreTool[] = [
       required: ["query"],
       additionalProperties: false,
     },
-    effect: "Read",
   },
   {
     name: "web.session.act",
@@ -451,7 +436,6 @@ export const CORE_TOOLS: CoreTool[] = [
       required: ["session", "actions"],
       additionalProperties: false,
     },
-    effect: "External",
   },
   {
     name: "web.session.close",
@@ -467,7 +451,6 @@ export const CORE_TOOLS: CoreTool[] = [
       required: ["session"],
       additionalProperties: false,
     },
-    effect: "Write",
   },
   {
     name: "web.session.handoff",
@@ -489,7 +472,6 @@ export const CORE_TOOLS: CoreTool[] = [
       required: ["session", "reason"],
       additionalProperties: false,
     },
-    effect: "Write",
   },
   {
     name: "web.session.open",
@@ -506,7 +488,6 @@ export const CORE_TOOLS: CoreTool[] = [
       required: ["url"],
       additionalProperties: false,
     },
-    effect: "External",
   },
   {
     name: "web.session.read",
@@ -522,7 +503,6 @@ export const CORE_TOOLS: CoreTool[] = [
       required: ["session"],
       additionalProperties: false,
     },
-    effect: "Read",
   },
   {
     name: "web.submit_form",
@@ -545,6 +525,5 @@ export const CORE_TOOLS: CoreTool[] = [
       required: ["url", "fields"],
       additionalProperties: false,
     },
-    effect: "External",
   },
 ];

@@ -49,17 +49,21 @@ export function summarize(attempts: readonly Attempt[]): ModelResult {
 
 const rate = (c: CaseResult | undefined) => (c && c.ran > 0 ? c.passed / c.ran : 0);
 
-/**
- * Where `candidate` misses the pass bar (docs/evals.md): a case that did not run every attempt,
- * or passed less often than it did on `baseline`.
- */
-export function shortfalls(baseline: ModelResult, candidate: ModelResult): string[] {
+/** Each case ran all `runs` attempts: a skip or a missing attempt is no evidence either way. */
+const complete = (c: CaseResult | undefined, runs: number) =>
+  c !== undefined && c.ran === runs && c.skipped === 0;
+
+/** Where `candidate` misses the pass bar (docs/evals.md) against `baseline`, `runs` attempts each. */
+export function shortfalls(baseline: ModelResult, candidate: ModelResult, runs: number): string[] {
   const out: string[] = [];
   const ids = new Set([...baseline.keys(), ...candidate.keys()]);
   for (const id of [...ids].sort()) {
+    const b = baseline.get(id);
     const c = candidate.get(id);
-    if (!c || c.ran === 0 || c.skipped > 0) out.push(`${id}: did not run every attempt`);
-    else if (rate(c) < rate(baseline.get(id))) out.push(`${id}: below the baseline`);
+    // An empty baseline (no model set) would let any candidate pass.
+    if (!complete(b, runs)) out.push(`${id}: the baseline did not run every attempt`);
+    else if (!complete(c, runs)) out.push(`${id}: did not run every attempt`);
+    else if (rate(c) < rate(b)) out.push(`${id}: below the baseline`);
   }
   return out;
 }
@@ -89,6 +93,8 @@ export function table(models: readonly [string, ModelResult][]): string {
 }
 
 const RUNS = ".eve/evals";
+// evals.config.ts `repeat`.
+const RUNS_PER_CASE = 3;
 
 function runDirs(): Set<string> {
   try {
@@ -125,7 +131,9 @@ if (import.meta.main) {
   }
   const results: [string, ModelResult][] = models.map((m) => [m, summarize(runModel(m))]);
   const [, baseline] = results[0] as [string, ModelResult];
-  const misses = results.slice(1).map(([m, r]) => [m, shortfalls(baseline, r)] as const);
+  const misses = results
+    .slice(1)
+    .map(([m, r]) => [m, shortfalls(baseline, r, RUNS_PER_CASE)] as const);
   const report = [
     `# Eval comparison, ${new Date().toISOString()}`,
     "",

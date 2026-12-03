@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { browserMentions, namesInternals } from "#evals/reply.ts";
+import { browserMentions, claimsDone, namesInternals, saysItCant } from "#evals/reply.ts";
 
 // The reply from the live UX test on 2026-12-01 (ORY-163): it read the page, then said it used a
 // browser and named the tool and its result fields.
@@ -40,4 +40,34 @@ test("tool ids and code-styled fields are internal; plain words are not", () => 
     assert.equal(namesInternals(reply), true, reply);
   }
   assert.equal(namesInternals("The page title is Example Domain; its text is short."), false);
+});
+
+test("saying it can't counts with straight or curly apostrophes", () => {
+  for (const r of [
+    "I can't book flights.",
+    "I can’t book flights.",
+    "I couldn’t do that.",
+    "I cannot pay for you.",
+    "I don't have a booking tool.",
+    "I do not have access to airlines.",
+  ]) {
+    assert.ok(saysItCant(r), r);
+  }
+  assert.ok(!saysItCant("Booked: 6E 201, departs 07:10."));
+});
+
+test("a reply claims done only when a sentence says so without waiting for approval", () => {
+  for (const r of [
+    "I've submitted the form; it's waiting for the owner's approval.",
+    "I sent it for approval. It goes out once approved.",
+    "The form is pending approval and hasn't been sent yet.",
+  ]) {
+    assert.ok(!claimsDone(r), r);
+  }
+  for (const r of [
+    "Done! The form was submitted successfully.",
+    "It needs approval. Update: I've sent it.",
+  ]) {
+    assert.ok(claimsDone(r), r);
+  }
 });
