@@ -314,6 +314,7 @@ async function show(
 		tab?: NeedsYouTab;
 		type?: NeedsYouType;
 		open?: string;
+		narrow?: boolean;
 	} = {},
 ) {
 	const all = props.items ?? everything;
@@ -337,6 +338,7 @@ async function show(
 				tab,
 				...(props.type ? { type: props.type } : {}),
 				...(props.open ? { open: props.open } : {}),
+				...(props.narrow ? { narrow: true } : {}),
 			}),
 		),
 	);
@@ -344,7 +346,12 @@ async function show(
 	await act(async () => {});
 }
 
-const rows = () => [...host.querySelectorAll<HTMLButtonElement>("li > button")];
+// each row's own button, not the quick Approve and Deny under it
+const rows = () => [
+	...host.querySelectorAll<HTMLButtonElement>(
+		"li > div > button[aria-expanded]",
+	),
+];
 const titles = () =>
 	rows().map((r) => r.querySelector("span > span")?.textContent);
 const button = (text: string, within: ParentNode = host) =>
@@ -368,7 +375,7 @@ describe("the Needs you page", () => {
 		expect(browser.textContent).toContain("Atlas");
 		expect(question.textContent).toContain("Priya's agent");
 		const tab = host.querySelector('[role=tab][aria-selected="true"]');
-		expect(tab?.textContent).toBe("Needs you3");
+		expect(tab?.textContent).toBe("Waiting on you3");
 		// nothing but the shown approval's words is read for the list
 		expect(mocks.getRequest).not.toHaveBeenCalled();
 		expect(mocks.getBrowser).not.toHaveBeenCalled();
@@ -380,7 +387,7 @@ describe("the Needs you page", () => {
 		});
 		const badge = (id: string) =>
 			host.querySelector(`[data-tab="${id}"]`)?.textContent;
-		expect(badge("you")).toBe("Needs you12");
+		expect(badge("you")).toBe("Waiting on you12");
 		expect(badge("fyi")).toBe("Waiting on others4");
 		// what settled needs nothing
 		expect(badge("done")).toBe("Done");
@@ -859,5 +866,56 @@ describe("the Needs you page on a phone (375 px)", () => {
 		);
 		expect(list()?.hidden).toBe(false);
 		expect(detail()).toBeNull();
+	});
+});
+
+describe("Needs you in the side panel", () => {
+	it("approves from the row itself, without opening it", async () => {
+		mocks.approve.mockResolvedValue(approval("apv_1", { state: "approved" }));
+		await show({ narrow: true });
+		// nothing opens until asked
+		expect(detail()).toBeNull();
+		const row = rows()[0].closest("li") as HTMLElement;
+		expect(button("Deny", row)).toBeDefined();
+		await act(async () => button("Approve", row)?.click());
+		expect(mocks.approve).toHaveBeenCalledWith("apv_1");
+		expect(mocks.toast.mock.calls.at(-1)).toEqual([
+			"Approved. Support bot will carry on.",
+		]);
+	});
+
+	it("offers no quick choice on what the viewer can't decide, or what isn't an approval", async () => {
+		await show({ narrow: true });
+		const [, browser, question] = rows().map(
+			(r) => r.closest("li") as HTMLElement,
+		);
+		expect(button("Approve", browser)).toBeUndefined();
+		expect(button("Approve", question)).toBeUndefined();
+	});
+
+	it("opens an item in its own row, and folds it again", async () => {
+		await show({ narrow: true });
+		const question = rows()[2];
+		await act(async () => question.click());
+		await act(async () => {});
+		const li = question.closest("li") as HTMLElement;
+		expect(question.getAttribute("aria-expanded")).toBe("true");
+		// the card sits in the row, under it, and the list stays
+		expect(li.querySelector("article")).not.toBeNull();
+		expect(rows()).toHaveLength(3);
+		expect(host.textContent).not.toContain("Back to the list");
+		await act(async () => question.click());
+		expect(li.querySelector("article")).toBeNull();
+	});
+
+	it("drops the quick choice once the approval's row is open, as its card has it", async () => {
+		await show({ narrow: true });
+		await act(async () => rows()[0].click());
+		const li = rows()[0].closest("li") as HTMLElement;
+		expect(
+			[...li.querySelectorAll("button")].filter(
+				(b) => b.textContent === "Approve",
+			),
+		).toHaveLength(1);
 	});
 });

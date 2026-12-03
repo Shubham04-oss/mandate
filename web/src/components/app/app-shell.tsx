@@ -11,10 +11,6 @@ import { toast } from "sonner";
 import { ChatActivityProvider } from "#/components/agent/chat-activity.tsx";
 import { ToolsPanel, useAgentPanel } from "#/components/agent/tools-panel.tsx";
 import {
-	ActivityPanel,
-	useActivityPanel,
-} from "#/components/app/activity-panel.tsx";
-import {
 	CommandPalette,
 	useCommandPalette,
 } from "#/components/app/command-palette.tsx";
@@ -25,6 +21,7 @@ import {
 import { HeaderBar } from "#/components/app/header-bar.tsx";
 import { HeaderSlot } from "#/components/app/header-slot.tsx";
 import { useLiveRefresh } from "#/components/app/live-refresh.ts";
+import { SidePanel, useSidePanel } from "#/components/app/side-panel.tsx";
 import {
 	type Place,
 	places,
@@ -480,8 +477,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 	});
 	const [slot, setSlot] = useState<HTMLElement | null>(null);
 	const panel = useAgentPanel();
-	const activityOn = useActivityPanel().open;
-	const panelOn = onChat && panel.open && !activityOn;
+	const sideOn = useSidePanel().side !== null;
+	const panelOn = onChat && panel.open && !sideOn;
 	const wide = panelOn && panel.wide;
 	const collapsed = usePref(sidebarCollapsed);
 	// the wide panel takes the room, so the sidebar folds to the strip without forgetting ⌘B's choice
@@ -577,15 +574,15 @@ export function AppShell({ children }: { children: ReactNode }) {
 							<HeaderSlot.Provider value={slot}>
 								<div
 									// a phone has no panel beside the chat, so the chat keeps the width there;
-									// Activity, though, takes a phone's screen until it's closed
-									className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto ${wide ? "split:w-[460px] split:flex-none" : ""} ${activityOn ? "max-split:hidden" : ""}`}
+									// the side panel, though, takes a phone's screen until it's closed
+									className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto ${wide ? "split:w-[460px] split:flex-none" : ""} ${sideOn ? "max-split:hidden" : ""}`}
 								>
 									{children}
 								</div>
-								{/* Activity takes the right panel's place, beside any page */}
-								{activityOn ? (
+								{/* Needs you and Activity take the right panel's place, beside any page */}
+								{sideOn ? (
 									<div className="flex min-h-0 flex-1 split:w-[340px] split:flex-none">
-										<ActivityPanel me={me.person.id} />
+										<SidePanel me={me.person.id} />
 									</div>
 								) : panelOn ? (
 									<div

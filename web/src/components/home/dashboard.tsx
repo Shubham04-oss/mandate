@@ -458,7 +458,7 @@ function NeedsYou({ data }: { data: DashboardData }) {
 					))}
 					{queue.length > QUEUE ? (
 						<li className="flex flex-none items-center justify-center px-2">
-							<Link to="/needs-you" className={quietLink}>
+							<Link to="/" search={{ side: "needs" }} className={quietLink}>
 								{queue.length - QUEUE} more
 								<Icon name="chevron-right" size={14} />
 							</Link>
@@ -563,7 +563,11 @@ function Feed({ data }: { data: DashboardData }) {
 						</ul>
 						{away.length > awayShown(away).length ? (
 							<div className={`flex justify-center py-3 ${rowRule}`}>
-								<Link to="/" search={{ activity: true }} className={quietLink}>
+								<Link
+									to="/"
+									search={{ side: "activity" }}
+									className={quietLink}
+								>
 									See all in Activity
 									<Icon name="chevron-right" size={14} />
 								</Link>

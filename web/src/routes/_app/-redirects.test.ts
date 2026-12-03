@@ -6,6 +6,7 @@ import { Route as agents } from "./agents/index.tsx";
 import { Route as approvals } from "./approvals.tsx";
 import { Route as approval } from "./approvals_.$approvalId.tsx";
 import { Route as home } from "./index.tsx";
+import { Route as needsYou } from "./needs-you.tsx";
 import { Route as request } from "./requests/$requestId.tsx";
 
 /** Where a route's beforeLoad sends the browser, or null when it lets the page load. */
@@ -25,26 +26,26 @@ function goesTo(route: { options: { beforeLoad?: unknown } }, ctx = {}) {
 }
 
 describe("the old pages", () => {
-	it("send Approvals to Needs you, on approvals (the core's emails)", () => {
+	it("send Approvals to Needs you in the panel, on approvals (the core's emails)", () => {
 		expect(goesTo(approvals)).toEqual({
-			to: "/needs-you",
-			search: { type: "approvals" },
+			to: "/",
+			search: { side: "needs", type: "approvals" },
 			replace: true,
 		});
 	});
 
 	it("open an approval from its own link (Slack and Twilio cards) on Needs you", () => {
 		expect(goesTo(approval, { params: { approvalId: "apv_1" } })).toEqual({
-			to: "/needs-you",
-			search: { type: "approvals", open: "apv_1" },
+			to: "/",
+			search: { side: "needs", type: "approvals", open: "apv_1" },
 			replace: true,
 		});
 	});
 
 	it("open a question from its own link (the core's emails) on Needs you", () => {
 		expect(goesTo(request, { params: { requestId: "req_1" } })).toEqual({
-			to: "/needs-you",
-			search: { type: "questions", open: "req_1" },
+			to: "/",
+			search: { side: "needs", type: "questions", open: "req_1" },
 			replace: true,
 		});
 	});
@@ -65,11 +66,18 @@ describe("the old agent pages", () => {
 	});
 });
 
-describe("Activity", () => {
-	it("has no page: it opens in the right panel, over Home", () => {
+describe("Needs you and Activity", () => {
+	it("have no pages: each opens its side of the right panel, over Home", () => {
 		expect(goesTo(activity)).toEqual({
 			to: "/",
-			search: { activity: true },
+			search: { side: "activity" },
+			replace: true,
+		});
+		expect(
+			goesTo(needsYou, { search: { type: "approvals", open: "apv_1" } }),
+		).toEqual({
+			to: "/",
+			search: { side: "needs", type: "approvals", open: "apv_1" },
 			replace: true,
 		});
 	});

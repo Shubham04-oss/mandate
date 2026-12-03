@@ -288,9 +288,9 @@ describe("Needs you", () => {
 		const open = [...card().querySelectorAll("a")].find(
 			(a) => a.textContent === "Open",
 		);
-		expect(open?.getAttribute("href")).toBe("/needs-you");
+		expect(open?.getAttribute("href")).toBe("/");
 		expect(open?.getAttribute("data-search")).toBe(
-			JSON.stringify({ type: "approvals", open: "apv_1" }),
+			JSON.stringify({ side: "needs", type: "approvals", open: "apv_1" }),
 		);
 		expect(button("Approve", card())).toBeUndefined();
 		expect(button("Deny", card())).toBeUndefined();

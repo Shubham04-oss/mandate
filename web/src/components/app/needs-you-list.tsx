@@ -1,7 +1,9 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
+	createContext,
 	type ReactNode,
 	type Ref,
+	useContext,
 	useEffect,
 	useId,
 	useReducer,
@@ -10,8 +12,9 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
+import { QuickDecide } from "#/components/agent/decide.tsx";
 import { AskDetail } from "#/components/app/approval-list.tsx";
-import { Page, quietLink } from "#/components/app/page.tsx";
+import { quietLink } from "#/components/app/page.tsx";
 import { CancelDialog, RowAction } from "#/components/app/pending-list.tsx";
 import { RequestReply } from "#/components/app/request-reply.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
@@ -47,9 +50,11 @@ import {
 	usePref,
 } from "#/lib/preferences.ts";
 import { nameOf, waitsOnMe } from "#/lib/requests.ts";
+import { toActivity, toNeedsYou } from "#/lib/side-panel.ts";
 
 const tabs: { id: NeedsYouTab; label: string }[] = [
-	{ id: "you", label: "Needs you" },
+	// the panel's toggle already says Needs you
+	{ id: "you", label: "Waiting on you" },
 	{ id: "fyi", label: "Waiting on others" },
 	{ id: "done", label: "Done" },
 ];
@@ -91,6 +96,9 @@ function emptyText(tab: NeedsYouTab, type?: NeedsYouType): string {
 		: "Nothing is waiting on your agent or on anyone else.";
 }
 
+/** Set where the detail opens in its own row (the side panel): a smaller card, no frame. */
+const Compact = createContext(false);
+
 /** When an item became what it is: settled for done, asked otherwise. */
 const atOf = (item: InboxItem) => item.resolution?.at ?? item.created_at;
 
@@ -110,6 +118,7 @@ export function NeedsYouList({
 	type,
 	open,
 	onView,
+	narrow = false,
 }: {
 	/** The tab's first page, narrowed to the chip's type. */
 	items: InboxItem[];
@@ -127,6 +136,8 @@ export function NeedsYouList({
 	open?: string;
 	/** Moves to another tab or chip, in the address. */
 	onView: (view: NeedsYouSearch) => void;
+	/** In the side panel: always the list, then a picked item on its own with the way back. */
+	narrow?: boolean;
 }) {
 	const navigate = useNavigate();
 	// a link names an approval, or a question with the Questions type (an email's /requests/{id})
@@ -192,14 +203,16 @@ export function NeedsYouList({
 	const listBox = useRef<HTMLElement>(null);
 	const detail = useRef<HTMLElement>(null);
 	const single = useRef<HTMLDivElement>(null);
-	const wide = useWide();
-	// Below lg a picked item takes the list's place, as its own view with the way back above it.
-	const alone = !wide && shown !== null && shown.id === chosen;
+	const wide = useWide() && !narrow;
+	// Below lg a picked item takes the list's place, as its own view with the way back above it; in
+	// the panel it opens in its own row instead.
+	const alone = !wide && !narrow && shown !== null && shown.id === chosen;
 	const reveal = () => {
 		if (wide) return;
 		requestAnimationFrame(() => {
-			single.current?.scrollIntoView({
-				block: "start",
+			(narrow ? detail.current : single.current)?.scrollIntoView({
+				// in its own row, only as far as it takes to see it
+				block: narrow ? "nearest" : "start",
 				behavior: scrollBehavior(),
 			});
 			// the tapped row is hidden now, so focus goes to what took its place
@@ -213,7 +226,7 @@ export function NeedsYouList({
 		// to the row it came from, which is still the one marked current
 		requestAnimationFrame(() =>
 			listBox.current
-				?.querySelector<HTMLElement>('li > button[aria-current="true"]')
+				?.querySelector<HTMLElement>('li button[aria-current="true"]')
 				?.focus(),
 		);
 	};
@@ -278,6 +291,7 @@ export function NeedsYouList({
 			me={me}
 			onDone={done}
 			onCancel={setCancelling}
+			compact={narrow}
 		/>
 	) : null;
 
@@ -290,20 +304,11 @@ export function NeedsYouList({
 				(t.id === "done" ? counts.done > 0 : badges[t.id] > 0),
 		)
 		.map((t) => ({ ...t, n: t.id === "done" ? 0 : badges[t.id] }));
-	const waiting = badges.you;
 
 	return (
-		<Page
-			title="Needs you"
-			line={
-				waiting
-					? `${waiting} ${waiting === 1 ? "thing waits" : "things wait"} on you.`
-					: "Nothing needs you right now."
-			}
-			wide
-		>
+		<div className="flex min-w-0 flex-col gap-4">
 			{type ? (
-				<p className="-mt-5 m-0 flex items-center gap-2 text-[13.5px] text-muted-foreground">
+				<p className="m-0 flex items-center gap-2 text-[13.5px] text-muted-foreground">
 					Only {plural[type]}
 					<span aria-hidden="true">·</span>
 					<button
@@ -315,12 +320,18 @@ export function NeedsYouList({
 					</button>
 				</p>
 			) : null}
-			<div className="flex flex-col gap-8 lg:flex-row lg:items-start lg:gap-12">
+			<div
+				className={
+					narrow
+						? "flex flex-col gap-4"
+						: "flex flex-col gap-8 lg:flex-row lg:items-start lg:gap-12"
+				}
+			>
 				<section
 					ref={listBox}
 					hidden={alone}
 					aria-labelledby="needs-you-h"
-					className="flex w-full min-w-0 flex-none flex-col gap-4 lg:sticky lg:top-8 lg:w-[360px]"
+					className={`flex w-full min-w-0 flex-none flex-col gap-4 ${narrow ? "" : "lg:sticky lg:top-8 lg:w-[360px]"}`}
 				>
 					<h2 id="needs-you-h" className="sr-only">
 						Needs you
@@ -377,12 +388,9 @@ export function NeedsYouList({
 						aria-labelledby={`${tabsId}-${tab}`}
 					>
 						{list.length === 0 ? (
-							// the page's line already says nothing needs you; other views say what's empty
-							tab === "you" && !type ? null : (
-								<p className="m-0 py-2 text-[13.5px] text-faint-foreground">
-									{emptyText(tab, type)}
-								</p>
-							)
+							<p className="m-0 py-2 text-[13.5px] text-faint-foreground">
+								{emptyText(tab, type)}
+							</p>
 						) : (
 							<ul className="-mx-3 m-0 flex list-none flex-col gap-0.5 p-0">
 								{list.map((item, i) => (
@@ -390,14 +398,23 @@ export function NeedsYouList({
 										<ItemRow
 											item={item}
 											approval={approvalOf(item, approvals)}
-											on={item.id === shown?.id}
+											me={me}
+											on={narrow ? item.id === chosen : item.id === shown?.id}
 											onPick={() => {
+												// in the panel a second tap folds the row again
+												if (narrow && item.id === chosen) return back();
 												setChosen(item.id);
 												setAt(i);
 												refocus.current = false;
 												reveal();
 											}}
-										/>
+											onDone={done}
+										>
+											{/* the panel opens an item in its own row, not a view of its own */}
+											{narrow && item.id === chosen ? (
+												<Compact.Provider value>{shownDetail}</Compact.Provider>
+											) : null}
+										</ItemRow>
 									</li>
 								))}
 							</ul>
@@ -443,67 +460,105 @@ export function NeedsYouList({
 				) : null}
 			</div>
 			<CancelDialog row={cancelling} onClose={() => setCancelling(null)} />
-		</Page>
+		</div>
 	);
 }
 
-/** One item in the list: what it's for, who it's from and when, and its time left. */
+/**
+ * One item in the list: what it's for, who it's from and when, and its time left. An approval the
+ * viewer can decide has Approve and Deny at hand, until its row is open with the whole card.
+ */
 function ItemRow({
 	item,
 	approval,
+	me,
 	on,
 	onPick,
+	onDone,
+	children,
 }: {
 	item: InboxItem;
 	approval: Approval | null;
+	me: string;
 	on: boolean;
 	onPick: () => void;
+	onDone: (outcome: string, conversation?: string | null) => void;
+	/** The item opened in this same slot, in the panel. */
+	children?: ReactNode;
 }) {
 	const timeFormat = usePref(clock);
 	const line = rowLine(item, approval);
 	const detail = [line.who, line.status, formatWhen(atOf(item), timeFormat)]
 		.filter(Boolean)
 		.join(" · ");
+	const quick =
+		!on &&
+		item.tab === "needs_you" &&
+		approval?.state === "pending" &&
+		approval.can_decide
+			? approval
+			: null;
 	return (
-		<button
-			type="button"
-			aria-current={on ? "true" : undefined}
-			onClick={onPick}
-			// chosen: a raised row; the title keeps its weight, so nothing reflows
-			className={`flex min-h-14 w-full cursor-pointer items-center gap-3 rounded-[14px] g2 border-0 px-3 py-2 text-left transition-[background-color] duration-140 ease-finish ${on ? "bg-glass-on" : "bg-transparent hover:bg-state-hover"}`}
+		<div
+			className={`rounded-[14px] g2 transition-[background-color] duration-140 ease-finish ${on ? "bg-glass-on" : "hover:bg-state-hover"}`}
 		>
-			{/* gold only where the person is the one who has to act */}
-			<StatusMark
-				mark={
-					item.tab === "needs_you"
-						? "needs-you"
-						: item.tab === "done"
-							? "done"
-							: "working"
-				}
-				size={18}
-				className="flex-none"
-			/>
-			<span className="flex min-w-0 flex-1 flex-col gap-0.5">
-				<span className="truncate font-medium text-[14px] text-foreground">
-					{line.title}
+			<button
+				type="button"
+				aria-current={on ? "true" : undefined}
+				aria-expanded={on}
+				onClick={onPick}
+				// chosen: a raised row; the title keeps its weight, so nothing reflows
+				className="flex min-h-14 w-full cursor-pointer items-center gap-3 rounded-[14px] g2 border-0 bg-transparent px-3 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+			>
+				{/* gold only where the person is the one who has to act */}
+				<StatusMark
+					mark={
+						item.tab === "needs_you"
+							? "needs-you"
+							: item.tab === "done"
+								? "done"
+								: "working"
+					}
+					size={18}
+					className="flex-none"
+				/>
+				<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+					<span className="truncate font-medium text-[14px] text-foreground">
+						{line.title}
+					</span>
+					<span className="truncate text-[12.5px] text-faint-foreground tabular-nums dark:text-[#5c5c61]">
+						{detail}
+					</span>
 				</span>
-				<span className="truncate text-[12.5px] text-faint-foreground tabular-nums dark:text-[#5c5c61]">
-					{detail}
-				</span>
-			</span>
-			{line.expires_at ? (
-				<span className="flex-none text-[12px] text-faint-foreground tabular-nums">
-					{timeLeft(line.expires_at)}
-				</span>
+				{line.expires_at ? (
+					<span className="flex-none text-[12px] text-faint-foreground tabular-nums">
+						{timeLeft(line.expires_at)}
+					</span>
+				) : null}
+			</button>
+			{quick ? (
+				<div className="-mt-1 pr-3 pb-2.5 pl-[42px]">
+					<QuickDecide
+						approval={quick}
+						onDecided={(_, approved) =>
+							onDone(
+								decidedLine(quick, approved),
+								quick.requested_by.id === me ? quick.conversation : null,
+							)
+						}
+					/>
+				</div>
 			) : null}
-		</button>
+			{children ? <div className="px-3 pt-1 pb-3.5">{children}</div> : null}
+		</div>
 	);
 }
 
 type DetailProps = {
 	ref?: Ref<HTMLElement>;
 	item: InboxItem;
+	/** Opened in its own row in the panel: a smaller card. */
+	compact?: boolean;
 	onDone: (outcome: string, conversation?: string | null) => void;
 	onCancel: (row: WaitingRow) => void;
 };
@@ -525,6 +580,7 @@ function ItemDetail({
 			return (
 				<AskDetail
 					ref={ref}
+					compact={props.compact}
 					approval={approval}
 					mine={approval.requested_by.id === me}
 					onDecided={(_, approved) =>
@@ -654,17 +710,23 @@ function Shell({
 	children: ReactNode;
 }) {
 	const timeFormat = usePref(clock);
+	const compact = useContext(Compact);
 	const line = rowLine(item);
 	const expires = line.expires_at;
 	return (
 		<article
 			ref={ref}
 			aria-label={title}
-			// Home's Needs you card: gold only where it's the viewer's turn
-			className={`flex min-w-0 flex-1 flex-col gap-6 rounded-[28px] g2 px-5 py-6 sm:px-[30px] sm:pt-7 sm:pb-[26px] ${item.tab === "needs_you" ? "shadow-[inset_0_0_0_0.5px_var(--gold-hair)]" : "shadow-[inset_0_0_0_0.5px_var(--hair)]"}`}
+			// Home's Needs you card: gold only where it's the viewer's turn; in a row, only what the row
+			// doesn't already say
+			className={
+				compact
+					? "flex min-w-0 flex-col gap-3"
+					: `flex min-w-0 flex-1 flex-col gap-6 rounded-[28px] g2 px-5 py-6 sm:px-[30px] sm:pt-7 sm:pb-[26px] ${item.tab === "needs_you" ? "shadow-[inset_0_0_0_0.5px_var(--gold-hair)]" : "shadow-[inset_0_0_0_0.5px_var(--hair)]"}`
+			}
 		>
 			<header className="flex flex-col gap-4">
-				<div className="flex items-center gap-3">
+				<div hidden={compact} className="flex items-center gap-3">
 					<div className="flex min-w-0 flex-1 flex-col">
 						<span className="truncate font-label text-foreground text-ui">
 							{who ?? line.who}
@@ -686,7 +748,7 @@ function Shell({
 				{/* focused after something is done brings this item into the last one's place */}
 				<h3
 					tabIndex={-1}
-					className="m-0 whitespace-pre-wrap font-medium text-[22px] text-foreground leading-[1.25] tracking-[-0.025em] outline-none [overflow-wrap:anywhere] dark:text-white"
+					className={`m-0 whitespace-pre-wrap font-medium text-foreground tracking-[-0.025em] outline-none [overflow-wrap:anywhere] dark:text-white ${compact ? "text-[15px] leading-[1.35]" : "text-[22px] leading-[1.25]"}`}
 				>
 					{title}
 				</h3>
@@ -730,8 +792,8 @@ function TargetLink({ target }: { target: Target }) {
 		case "request":
 			return (
 				<Link
-					to="/needs-you"
-					search={{ type: "questions", open: target.id }}
+					to="."
+					search={toNeedsYou({ type: "questions", open: target.id })}
 					className={className}
 				>
 					{label}
@@ -749,11 +811,7 @@ function TargetLink({ target }: { target: Target }) {
 			);
 		case "activity":
 			return (
-				<Link
-					to="."
-					search={(prev) => ({ ...prev, activity: true })}
-					className={className}
-				>
+				<Link to="." search={toActivity} className={className}>
 					{label}
 				</Link>
 			);

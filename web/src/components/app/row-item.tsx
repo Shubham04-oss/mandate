@@ -11,6 +11,7 @@ import {
 	ItemTitle,
 } from "#/components/ui/item.tsx";
 import { type RunState, runStateWords } from "#/lib/run-state.ts";
+import { toNeedsYou } from "#/lib/side-panel.ts";
 
 export type Row = {
 	id: string;
@@ -56,8 +57,8 @@ export function RowItem({ row }: { row: Row }) {
 		/>
 	) : row.approvalId ? (
 		<Link
-			to="/needs-you"
-			search={{ type: "approvals", open: row.approvalId }}
+			to="."
+			search={toNeedsYou({ type: "approvals", open: row.approvalId })}
 		/>
 	) : undefined;
 	return (

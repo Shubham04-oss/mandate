@@ -4,7 +4,7 @@ import {
 	AgentAvatar,
 	agentAvatarState,
 } from "#/components/agent/agent-avatar.tsx";
-import { ActivityButton } from "#/components/app/activity-panel.tsx";
+import { SidePanelButton } from "#/components/app/side-panel.tsx";
 import { OrbitMark } from "#/components/brand/logo.tsx";
 import { Icon, type IconName } from "#/components/icons/icon.tsx";
 import {
@@ -380,7 +380,7 @@ export function Sidebar({
 						oryxa
 					</span>
 				</Link>
-				<ActivityButton className="ml-auto" />
+				<SidePanelButton waiting={data.needsYou > 0} className="ml-auto" />
 			</div>
 			<ViewSwitch
 				me={data.me}

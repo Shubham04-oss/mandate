@@ -10,7 +10,7 @@ import {
 	AgentAvatar,
 	agentAvatarState,
 } from "#/components/agent/agent-avatar.tsx";
-import { ActivityButton } from "#/components/app/activity-panel.tsx";
+import { SidePanelButton } from "#/components/app/side-panel.tsx";
 import { sceneUrl } from "#/components/auth/auth-layout.tsx";
 import { PersonAvatar } from "#/components/auth/parts.tsx";
 import { OrbitMark } from "#/components/brand/logo.tsx";
@@ -511,7 +511,7 @@ export function TeamSidebar({
 						oryxa
 					</span>
 				</Link>
-				<ActivityButton className="ml-auto" />
+				<SidePanelButton waiting={data.needsYou > 0} className="ml-auto" />
 				<button
 					type="button"
 					onClick={onCollapse}

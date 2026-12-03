@@ -216,8 +216,8 @@ describe("needs you", () => {
 		expect(card.request).toBeNull();
 		expect(card.face).toEqual({ agent: atlas });
 		expect(card.open).toEqual({
-			to: "/needs-you",
-			search: { type: "approvals", open: "apv_1" },
+			to: "/",
+			search: { side: "needs", type: "approvals", open: "apv_1" },
 		});
 	});
 
@@ -237,8 +237,8 @@ describe("needs you", () => {
 		expect(card.eyebrow).toBe("Kabir Rao asks you");
 		expect(card.face).toEqual({ person: "Kabir Rao" });
 		expect(card.open).toEqual({
-			to: "/requests/$requestId",
-			params: { requestId: "req_1" },
+			to: "/",
+			search: { side: "needs", type: "questions", open: "req_1" },
 		});
 	});
 
@@ -254,8 +254,8 @@ describe("needs you", () => {
 			data,
 		);
 		expect(failed.open).toEqual({
-			to: "/needs-you",
-			search: { type: "runs" },
+			to: "/",
+			search: { side: "needs", type: "runs" },
 		});
 	});
 

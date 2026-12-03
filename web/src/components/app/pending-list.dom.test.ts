@@ -41,7 +41,12 @@ vi.mock("@tanstack/react-router", async (real) => ({
 					(path, [k, v]) => path.replace(`$${k}`, v),
 					to,
 				),
-				"data-search": search ? JSON.stringify(search) : undefined,
+				"data-search":
+					typeof search === "function"
+						? JSON.stringify(search({}))
+						: search
+							? JSON.stringify(search)
+							: undefined,
 			},
 			children,
 		),
@@ -154,9 +159,10 @@ describe("the pending page", () => {
 		expect(question.textContent).toContain("Request · Priya asks");
 		const answer = question.querySelector("a");
 		expect(answer?.textContent).toBe("Answer");
-		expect(answer?.getAttribute("href")).toBe("/needs-you");
+		// Needs you in the side panel, over the page you're on
+		expect(answer?.getAttribute("href")).toBe(".");
 		expect(answer?.dataset.search).toBe(
-			JSON.stringify({ type: "questions", open: "req_in" }),
+			JSON.stringify({ side: "needs", type: "questions", open: "req_in" }),
 		);
 
 		const [mine] = rows("Waiting on your agent");

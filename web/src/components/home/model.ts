@@ -20,15 +20,10 @@ import type {
 import { appName } from "#/lib/apps.ts";
 import { type AvatarState, avatarStateLabel } from "#/lib/avatars.ts";
 import { composioApp } from "#/lib/grants.ts";
-import {
-	approvalOf,
-	chipOf,
-	type NeedsYouType,
-	rowLine,
-	sourceOf,
-} from "#/lib/needs-you.ts";
+import { approvalOf, chipOf, rowLine, sourceOf } from "#/lib/needs-you.ts";
 import { type Clock, formatWhen } from "#/lib/preferences.ts";
 import { nameOf } from "#/lib/requests.ts";
+import type { SideSearch } from "#/lib/side-panel.ts";
 
 /** "Thursday, 3 December", as the board writes it. */
 export function dateLine(now = new Date()): string {
@@ -224,10 +219,8 @@ export type NeedCard = {
 	face: { agent: { id: string; avatar?: string | null } } | { person: string };
 	/** A teammate's question, answered right here; null when it isn't one or isn't loaded. */
 	request: MemberRequest | null;
-	/** Where "Open" goes; approvals are only ever decided on Needs you. */
-	open:
-		| { to: "/needs-you"; search: { type?: NeedsYouType; open?: string } }
-		| { to: "/requests/$requestId"; params: { requestId: string } };
+	/** Where "Open" goes: Needs you in the side panel, where approvals are decided. */
+	open: { to: "/"; search: SideSearch };
 };
 
 /** One needs-you item as the board's card and queue row show it. */
@@ -258,15 +251,15 @@ export function needCard(
 				? { person: asker }
 				: { agent: agent ?? { id: item.id } },
 		request,
-		open:
-			item.type === "question"
-				? { to: "/requests/$requestId", params: { requestId: id } }
-				: {
-						to: "/needs-you",
-						search:
-							item.type === "approval"
-								? { type: "approvals", open: id }
-								: { type: chipOf(item.type) },
-					},
+		open: {
+			to: "/",
+			search: {
+				side: "needs",
+				type: chipOf(item.type),
+				...(item.type === "approval" || item.type === "question"
+					? { open: id }
+					: {}),
+			},
+		},
 	};
 }

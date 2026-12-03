@@ -5,8 +5,8 @@ export const Route = createFileRoute("/_app/approvals")({
 	ssr: false,
 	beforeLoad: () => {
 		throw redirect({
-			to: "/needs-you",
-			search: { type: "approvals" },
+			to: "/",
+			search: { side: "needs", type: "approvals" },
 			replace: true,
 		});
 	},
