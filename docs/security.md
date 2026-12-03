@@ -718,6 +718,33 @@ who a name means, never access: every call it leads to still goes through the ga
   minutes after it ends, so most of its last rows have committed: a row carries its
   transaction's start time, so one still open then is missed.
 
+## Home's Today (ORY-242)
+
+- **The person's own calendar, read live.** `GET /v1/today` reads the signed-in person's Google
+  Calendar through Composio as their own personal agent, with only their own connection: an org
+  calendar connection is never used, and a member with no connection, or no enabled personal
+  agent, gets `not_connected`. Only Composio's list read runs, and only while Composio tags it
+  read.
+- **Through the gate, never asking** (owner's decision, 2026-12-03). The read is decided by the
+  gate like any call, and audited; it runs only if the person's grants already let it run unasked
+  (ticked or granted standing). Where the gate would ask, Today answers `needs_access`, writes a
+  `would_ask` refusal and opens no approval (`gate::authorize_unasked`), so opening Home never
+  sends anyone a card.
+- **Title and time only.** The core keeps each event's id, title, start and end; attendees,
+  descriptions, locations and links are never read out of the result. Titles pass the output
+  guard: a mask keeps only the masked copy, and a block or a guard error withholds the title
+  (`withheld`). Nothing of the calendar is stored: a guarded day is kept in the core's memory for
+  five minutes per person, zone and date, then read again, so a revoked grant or connection can
+  still show for up to five minutes.
+- **Prep links are the speaker's own** (`today.prepare`). An agent links the chat it is in to one
+  of the speaker's meetings with a note of at most 140 characters that passes the output guard (a
+  block links nothing, a mask stores the masked copy). Only in a web chat or a DM, never a shared
+  space; a scheduled run can't link one. A link shows only on that person's Home, holds the
+  calendar's event id and the chat's id, expires two days after its meeting's day, and goes with
+  the member's row at removal. At most 200 live links per person. Each link publishes
+  `today.prep_linked.v1` (ids only) in its transaction; titles and notes never reach an event, a
+  span or a log.
+
 ## What a compromise of each part can do
 
 - **eve:** stall or confuse conversations; request tools the core will refuse; post guarded text

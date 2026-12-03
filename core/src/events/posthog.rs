@@ -452,6 +452,17 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             props.insert("conversation_id".into(), id(conversation));
             ("document_recorded", Some(member.as_str()))
         }
+        Event::TodayPrepLinked {
+            prep,
+            agent,
+            member,
+            conversation,
+        } => {
+            props.insert("prep_id".into(), id(prep));
+            props.insert("agent_id".into(), agent.as_str().into());
+            props.insert("conversation_id".into(), id(conversation));
+            ("today_prep_linked", Some(member.as_str()))
+        }
         Event::MemoryWritten {
             record,
             scope,
