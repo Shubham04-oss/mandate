@@ -1,6 +1,6 @@
 //! Grants, managed by org admins: who may use which tool, until when. The gate reads them on
-//! every call, so a revoked or expired grant stops working at once. Team admins only read their
-//! teams' and team bots' live grants.
+//! every call, so a revoked or expired grant stops working at once. Team admins manage only the
+//! grants to their teams and those teams' bots (ORY-201, ORY-200).
 use crate::api::org::{is_admin, person, ts};
 use crate::api::session::Session;
 use crate::api::{ApiError, ApiState};
@@ -120,43 +120,83 @@ async fn audit(
     .await
 }
 
-/// Creating and revoking are for org admins only, checked in the request's own transaction.
-async fn admin_tx(s: &ApiState, session: &Session) -> Result<Tx, ApiError> {
+/// Whose grants the caller manages, read in the request's own transaction.
+enum Manager {
+    /// An org owner or admin: every grant in the org.
+    Org,
+    /// A team admin who is not an org admin: grants to these teams and their bots only.
+    Teams(Vec<String>),
+}
+
+/// A grant `r` (`principal_kind`, `principal_id`, `tenant_id`) is to one of the teams in `$1` or
+/// to one of their bots, paused ones included.
+const TEAMS_SCOPE: &str = "((r.principal_kind = 'team' and r.principal_id = any($1)) \
+     or (r.principal_kind = 'agent' and r.principal_id in (select a.id from agents a \
+     where a.tenant_id = r.tenant_id and a.kind = 'team' and a.owner_team = any($1))))";
+
+/// The caller's `Manager` and the transaction it was read in; 403 for anyone who admins neither
+/// the org nor a team.
+async fn manager_tx(s: &ApiState, session: &Session) -> Result<(Tx, Manager), ApiError> {
     let mut tx = s.store.begin(&session.tenant).await?;
-    if !is_admin(&mut tx, session).await? {
+    if is_admin(&mut tx, session).await? {
+        return Ok((tx, Manager::Org));
+    }
+    let teams = teams::administered(&mut tx, &session.member).await?;
+    if teams.is_empty() {
         return Err(ApiError::forbidden());
     }
-    Ok(tx)
+    let teams = teams.iter().map(|t| t.as_str().to_owned()).collect();
+    Ok((tx, Manager::Teams(teams)))
+}
+
+/// Whether a team admin may make this grant: to one of their teams or its bots, and never a
+/// Composio tool. A team bot reaches only an org-mode app's shared account, which is the org's to
+/// grant, and an app can move to org mode later without its grants going (ORY-200).
+async fn team_may_grant(
+    tx: &mut Tx,
+    teams: &[String],
+    kind: Kind,
+    principal: &str,
+    tool: &ToolId,
+) -> Result<bool, StoreError> {
+    if tool.as_str().starts_with(crate::composio::PREFIX) {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select exists (select 1 from (values ($2::text, $3::text, current_setting('mandate.tenant', true))) \
+         r(principal_kind, principal_id, tenant_id) where {TEAMS_SCOPE})"
+    )))
+    .bind(teams)
+    .bind(kind_str(kind))
+    .bind(principal)
+    .fetch_one(&mut **tx)
+    .await?)
 }
 
 /// `GET /v1/grants`: for an org admin, every grant in the org, expired ones marked so. For a team
 /// admin (ORY-201), only the live grants to the teams they admin and to those teams' bots.
 async fn list(State(s): State<Arc<ApiState>>, session: Session) -> Result<Json<Value>, ApiError> {
-    let mut tx = s.store.begin(&session.tenant).await?;
+    let (mut tx, manager) = manager_tx(&s, &session).await?;
     let now = OffsetDateTime::now_utc();
     // ponytail: unpaged, capped at 1000; page it when an org has that many grants.
-    let rows = if is_admin(&mut tx, &session).await? {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "{GRANT_SQL} order by r.principal_kind, r.principal_id, r.tool limit 1000"
-        )))
-        .fetch_all(&mut *tx)
-        .await
-    } else {
-        let teams = teams::administered(&mut tx, &session.member).await?;
-        if teams.is_empty() {
-            return Err(ApiError::forbidden());
+    let rows = match &manager {
+        Manager::Org => {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "{GRANT_SQL} order by r.principal_kind, r.principal_id, r.tool limit 1000"
+            )))
+            .fetch_all(&mut *tx)
+            .await
         }
-        let teams: Vec<&str> = teams.iter().map(TeamId::as_str).collect();
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "{GRANT_SQL} and r.expires_at > $2 and ((r.principal_kind = 'team' and r.principal_id = any($1)) \
-             or (r.principal_kind = 'agent' and r.principal_id in (select a.id from agents a \
-             where a.tenant_id = r.tenant_id and a.kind = 'team' and a.owner_team = any($1)))) \
-             order by r.principal_kind, r.principal_id, r.tool limit 1000"
-        )))
-        .bind(&teams)
-        .bind(now)
-        .fetch_all(&mut *tx)
-        .await
+        Manager::Teams(teams) => {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "{GRANT_SQL} and r.expires_at > $2 and {TEAMS_SCOPE} \
+                 order by r.principal_kind, r.principal_id, r.tool limit 1000"
+            )))
+            .bind(teams)
+            .bind(now)
+            .fetch_all(&mut *tx)
+            .await
+        }
     }
     .map_err(StoreError::from)?;
     tx.commit().await.map_err(StoreError::from)?;
@@ -270,13 +310,19 @@ pub(crate) async fn make(
 }
 
 /// `POST /v1/grants`: 201 with the grant; 409 if the principal already has a grant for the tool.
+/// A team admin gets 403 for a principal outside their teams and bots, or a Composio tool.
 async fn create(
     State(s): State<Arc<ApiState>>,
     session: Session,
     body: Result<Json<NewGrant>, JsonRejection>,
 ) -> Result<Response, ApiError> {
-    let mut tx = admin_tx(&s, &session).await?;
+    let (mut tx, manager) = manager_tx(&s, &session).await?;
     let Json(g) = body.map_err(|_| ApiError::invalid_input())?;
+    if let Manager::Teams(teams) = &manager
+        && !team_may_grant(&mut tx, teams, g.principal.kind, &g.principal.id, &g.tool).await?
+    {
+        return Err(ApiError::forbidden());
+    }
     let now = OffsetDateTime::now_utc();
     let expires =
         OffsetDateTime::parse(&g.expires_at, &Rfc3339).map_err(|_| ApiError::invalid_input())?;
@@ -308,18 +354,25 @@ async fn create(
     Ok((StatusCode::CREATED, Json(v)).into_response())
 }
 
-/// `DELETE /v1/grants/{id}`: 204; the gate stops honouring it with this commit.
+/// `DELETE /v1/grants/{id}`: 204; the gate stops honouring it with this commit. A team admin
+/// revokes any grant to their teams or bots, whoever made it; any other grant is 404 to them.
 async fn revoke(
     State(s): State<Arc<ApiState>>,
     session: Session,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let mut tx = admin_tx(&s, &session).await?;
+    let (mut tx, manager) = manager_tx(&s, &session).await?;
     let id = Uuid::parse_str(&id).map_err(|_| ApiError::not_found())?;
-    let gone: Option<(String, String, String)> = sqlx::query_as(
-        "delete from grants where tenant_id = current_setting('mandate.tenant', true) and id = $1 \
-         returning principal_kind, principal_id, tool",
-    )
+    // An org admin's scope is the whole org; `$1` (typed by its bind) is then unused.
+    let (scope, teams): (String, &[String]) = match &manager {
+        Manager::Org => (String::new(), &[]),
+        Manager::Teams(teams) => (format!("and {TEAMS_SCOPE}"), teams),
+    };
+    let gone: Option<(String, String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "delete from grants r where r.tenant_id = current_setting('mandate.tenant', true) \
+         and r.id = $2 {scope} returning r.principal_kind, r.principal_id, r.tool"
+    )))
+    .bind(teams)
     .bind(id)
     .fetch_optional(&mut *tx)
     .await
