@@ -7,11 +7,11 @@ import {
 	FormError,
 	Lead,
 	StatusIcon,
+	SubmitButton,
 	TextLink,
 	Title,
 } from "#/components/auth/auth-layout.tsx";
 import { field, useSignIn } from "#/components/auth/use-sign-in.ts";
-import { Button } from "#/components/ui/button.tsx";
 import { Field, FieldLabel } from "#/components/ui/field.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { api } from "#/lib/api/index.ts";
@@ -61,9 +61,9 @@ function Sso() {
 						defaultValue={email}
 					/>
 				</Field>
-				<Button type="submit" size="lg" disabled={busy}>
+				<SubmitButton disabled={busy}>
 					{busy ? "Finding your sign-in…" : "Continue"}
-				</Button>
+				</SubmitButton>
 				<Aside>
 					<TextLink to="/sign-in">Back to sign in</TextLink>
 				</Aside>

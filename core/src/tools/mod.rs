@@ -16,6 +16,7 @@ pub mod pending;
 pub mod schedule;
 pub mod search;
 pub mod session;
+pub mod today;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ToolError {

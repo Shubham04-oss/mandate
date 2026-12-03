@@ -267,6 +267,10 @@ async fn serve() -> Result<()> {
         tools.extend(mandate::tools::helpers::tools(store.clone()));
     }
     tools.extend(mandate::directory::tools(store.clone()));
+    tools.push(Arc::new(mandate::tools::today::Prepare::new(
+        store.clone(),
+        output_guard(&aws),
+    )));
     let mut catalog = Catalog::new(tools);
     let composio = composio(&store, &aws)?;
     if let Some(c) = &composio {
@@ -848,6 +852,11 @@ fn web_api(
     }
     web = web.merge(api::with_routes(
         api::schedules::routes(),
+        api_state.clone(),
+    ));
+    let today = Arc::new(mandate::today::Today::new(state.clone(), output_guard(aws)));
+    web = web.merge(api::with_routes(
+        api::today::routes(today),
         api_state.clone(),
     ));
     let conv = agent_conversations(state, &api_state, aws)?;

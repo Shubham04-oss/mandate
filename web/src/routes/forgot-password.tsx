@@ -8,11 +8,11 @@ import {
 	FormNote,
 	Lead,
 	StatusIcon,
+	SubmitButton,
 	TextLink,
 	Title,
 } from "#/components/auth/auth-layout.tsx";
 import { field, useSignIn } from "#/components/auth/use-sign-in.ts";
-import { Button } from "#/components/ui/button.tsx";
 import { Field, FieldLabel } from "#/components/ui/field.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { api } from "#/lib/api/index.ts";
@@ -60,9 +60,9 @@ function ForgotPassword() {
 						placeholder="you@company.com"
 					/>
 				</Field>
-				<Button type="submit" size="lg" disabled={busy}>
+				<SubmitButton disabled={busy}>
 					{busy ? "Sending…" : sentTo ? "Send it again" : "Send reset link"}
-				</Button>
+				</SubmitButton>
 				<Aside>
 					Remembered it? <TextLink to="/sign-in">Back to sign in</TextLink>
 				</Aside>

@@ -3,14 +3,14 @@ import {
 	clock,
 	desktopNotifications,
 	formatTime,
-	homeScope,
-	lastVisit,
 	motionScript,
 	readPref,
 	reduceMotion,
 	scrollBehavior,
-	sidebarExpanded,
+	sidebarCollapsed,
 	sidebarGroupOpen,
+	sidebarMainAgent,
+	sidebarView,
 	writePref,
 } from "./preferences.ts";
 
@@ -43,16 +43,17 @@ describe("device settings", () => {
 		expect(readPref(clock)).toBe("system");
 		expect(readPref(reduceMotion)).toBe(false);
 		expect(readPref(desktopNotifications)).toBe(false);
-		expect(readPref(sidebarExpanded)).toBe(false);
+		// the sidebar starts full, not as the strip
+		expect(readPref(sidebarCollapsed)).toBe(false);
 	});
 
-	it("keep the sidebar open or closed", () => {
+	it("keep the sidebar full or as the strip", () => {
 		const p = page();
-		writePref(sidebarExpanded, true);
-		expect(p.store.get("mandate.sidebar")).toBe("1");
-		expect(readPref(sidebarExpanded)).toBe(true);
-		writePref(sidebarExpanded, false);
-		expect(readPref(sidebarExpanded)).toBe(false);
+		writePref(sidebarCollapsed, true);
+		expect(p.store.get("mandate.sidebar-strip")).toBe("1");
+		expect(readPref(sidebarCollapsed)).toBe(true);
+		writePref(sidebarCollapsed, false);
+		expect(readPref(sidebarCollapsed)).toBe(false);
 	});
 
 	it("read back what was written", () => {
@@ -81,15 +82,32 @@ describe("the sidebar's groups", () => {
 		const p = page();
 		const adaTeams = sidebarGroupOpen("teams", "mem_ada");
 		expect(readPref(adaTeams)).toBe(true);
-		expect(readPref(sidebarGroupOpen("agents", "mem_ada"))).toBe(true);
+		expect(readPref(sidebarGroupOpen("pins", "mem_ada"))).toBe(true);
 		writePref(adaTeams, false);
 		expect(readPref(sidebarGroupOpen("teams", "mem_ada"))).toBe(false);
 		// another group, and another person on the same device, keep their own
-		expect(readPref(sidebarGroupOpen("agents", "mem_ada"))).toBe(true);
+		expect(readPref(sidebarGroupOpen("pins", "mem_ada"))).toBe(true);
 		expect(readPref(sidebarGroupOpen("teams", "mem_rohan"))).toBe(true);
 		writePref(adaTeams, true);
 		expect(readPref(adaTeams)).toBe(true);
 		expect(p.store.size).toBe(1);
+	});
+});
+
+describe("the sidebar's view and main agent", () => {
+	it("start on Personal with no pick, and are kept per person on this device", () => {
+		const p = page({ "mandate.sidebar-view.mem_ada": "everyone" });
+		// an unknown view reads as Personal
+		expect(readPref(sidebarView("mem_ada"))).toBe("personal");
+		expect(readPref(sidebarMainAgent("mem_ada"))).toBe("");
+		writePref(sidebarView("mem_ada"), "team");
+		writePref(sidebarMainAgent("mem_ada"), "agt_ops");
+		expect(readPref(sidebarView("mem_ada"))).toBe("team");
+		expect(readPref(sidebarMainAgent("mem_ada"))).toBe("agt_ops");
+		expect(p.store.get("mandate.sidebar-view.mem_ada")).toBe("team");
+		// another person on the same device keeps their own
+		expect(readPref(sidebarView("mem_rohan"))).toBe("personal");
+		expect(readPref(sidebarMainAgent("mem_rohan"))).toBe("");
 	});
 });
 
@@ -119,25 +137,6 @@ describe("formatTime", () => {
 	it("shows the afternoon as the chosen clock reads it", () => {
 		expect(formatTime(afternoon, "24")).toBe("14:30");
 		expect(formatTime(afternoon, "12")).toMatch(/^2:30\s?PM$/i);
-	});
-});
-
-describe("Home's scope", () => {
-	it("is the whole org only when that was chosen, and you otherwise", () => {
-		expect(homeScope.parse("org")).toBe("org");
-		expect(homeScope.parse("me")).toBe("me");
-		expect(homeScope.parse(null)).toBe("me");
-		expect(homeScope.parse("team_platform")).toBe("me");
-	});
-});
-
-describe("Home's last visit", () => {
-	it("keeps a time it can read and forgets anything else", () => {
-		const at = "2026-12-01T09:40:00.000Z";
-		expect(lastVisit.parse(lastVisit.store(at))).toBe(at);
-		expect(lastVisit.parse(null)).toBeNull();
-		expect(lastVisit.parse("")).toBeNull();
-		expect(lastVisit.parse("yesterday-ish")).toBeNull();
 	});
 });
 

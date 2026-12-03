@@ -1,5 +1,4 @@
 import { createFileRoute, getRouteApi, Link } from "@tanstack/react-router";
-import { ArchiveIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ChatList } from "#/components/agent/chat-list.tsx";
 import {
@@ -89,7 +88,12 @@ function Chats() {
 								search={(prev) => ({ ...prev, archived: true })}
 								className={headerLink}
 							>
-								<ArchiveIcon size={14} strokeWidth={1.8} aria-hidden="true" />
+								<Icon
+									name="archive"
+									size={14}
+									strokeWidth={1.8}
+									aria-hidden="true"
+								/>
 								Archived
 							</Link>
 						)}
@@ -112,7 +116,7 @@ function Chats() {
 						placeholder={archived ? "Search archived chats" : "Search chats"}
 						aria-label={archived ? "Search archived chats" : "Search chats"}
 						maxLength={200}
-						className="h-10 pl-10"
+						className="g2 h-10 rounded-xl pl-10 dark:border-0 dark:bg-[#ffffff08] dark:shadow-[inset_0_0_0_0.5px_#ffffff14]"
 					/>
 				</div>
 				<ChatList

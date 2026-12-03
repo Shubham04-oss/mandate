@@ -107,3 +107,9 @@ export function appTiles(
 			.map((a) => tile(a.slug, known.get(a.slug))),
 	];
 }
+
+/** An app's name from its slug: ours when we curate it ("GitHub"), else the slug capitalised. */
+export function appName(slug: string): string {
+	const own = curatedApps.find((a) => a.slug === slug);
+	return own ? own.name : slug.charAt(0).toUpperCase() + slug.slice(1);
+}

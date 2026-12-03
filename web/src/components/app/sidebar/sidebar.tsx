@@ -1,0 +1,555 @@
+import { Link, useNavigate } from "@tanstack/react-router";
+import { type ReactNode, useEffect, useId, useState } from "react";
+import {
+	AgentAvatar,
+	agentAvatarState,
+} from "#/components/agent/agent-avatar.tsx";
+import { OrbitMark } from "#/components/brand/logo.tsx";
+import { Icon, type IconName } from "#/components/icons/icon.tsx";
+import {
+	Tooltip,
+	TooltipContent,
+	TooltipTrigger,
+} from "#/components/ui/tooltip.tsx";
+import { agentStatus } from "#/lib/agent-profile.ts";
+import {
+	type Agent,
+	type Approval,
+	api,
+	type Conversation,
+	type Dm,
+	type InboxItem,
+	type Me,
+	type Room,
+	type ToolApp,
+} from "#/lib/api/index.ts";
+import { avatarFor, avatarStateLabel } from "#/lib/avatars.ts";
+import {
+	sidebarGroupOpen,
+	sidebarMainAgent,
+	sidebarView,
+	usePref,
+	writePref,
+} from "#/lib/preferences.ts";
+import { shortcutLabel } from "#/lib/shortcuts.ts";
+import {
+	agentChat,
+	connectedApps,
+	helperAgents,
+	mainAgent,
+	type Section,
+	sidebarSections,
+	teamNeedsYou,
+} from "./model.ts";
+import { TeamSidebar, TeamStrip } from "./team-view.tsx";
+import { useSwitchView, ViewSwitch } from "./view-switch.tsx";
+
+/** A section's glyph, from the app's icon set at the design's 1.5px stroke. */
+const sectionIcon = {
+	folder: "folder",
+	chat: "chat",
+	people: "users",
+} as const satisfies Record<Section["icon"], IconName>;
+
+function SectionGlyph({
+	icon,
+	size = 18,
+}: {
+	icon: Section["icon"];
+	size?: number;
+}) {
+	return (
+		<Icon
+			name={sectionIcon[icon]}
+			size={size}
+			strokeWidth={1.5}
+			className="flex-none"
+		/>
+	);
+}
+
+/** The sidebar's data, as the app's loader has it. */
+export type SidebarData = {
+	me: Me;
+	agents: Agent[];
+	pending: Approval[];
+	/** The viewer's own chats, first page: pinned ones list, working ones light the agent. */
+	chats: Conversation[];
+	/** What needs the viewer now; the ones from a team light that team. */
+	needs: InboxItem[];
+	/** The inbox's Needs you count. */
+	needsYou: number;
+	/** The Team view's rooms and DMs; null while the core doesn't serve them (ORY-236). */
+	rooms?: Room[] | null;
+	dms?: Dm[] | null;
+};
+
+type Actions = {
+	/** Opens Settings → tools, where apps connect. */
+	onApps: () => void;
+	/** Refetches the apps when Settings closes, in case one was connected there. */
+	settingsOpen: boolean;
+	/** The account row and its menu, from the shell. */
+	account: ReactNode;
+	/** Opens the command palette (⌘K), from the Team view's Jump. */
+	onJump: () => void;
+	/** Folds the sidebar to the strip (⌘B). */
+	onCollapse: () => void;
+};
+
+const focusRing =
+	"outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-offset-0";
+
+/** How an agent stands, from what the core says; the viewer's chats count only for their own. */
+function standing(agent: Agent, data: SidebarData) {
+	const own =
+		agent.kind === "personal" && agent.owner?.id === data.me.person.id;
+	const status = agentStatus(agent, data.pending, own ? data.chats : []);
+	const state = agentAvatarState(status);
+	return { state, label: avatarStateLabel[state] };
+}
+
+/** The org's enabled apps the viewer has connected; none when apps aren't set up. */
+function useConnectedApps(settingsOpen: boolean): ToolApp[] {
+	const [apps, setApps] = useState<ToolApp[]>([]);
+	useEffect(() => {
+		if (settingsOpen) return;
+		let live = true;
+		api.tools.apps().then(
+			(p) => live && setApps(connectedApps(p.enabled)),
+			// Composio not set up, or a blip: the row shows only the add button
+			() => live && setApps([]),
+		);
+		return () => {
+			live = false;
+		};
+	}, [settingsOpen]);
+	return apps;
+}
+
+/** The main agent large with how it stands, and the viewer's other agents in a row under it. */
+function Agents({ data }: { data: SidebarData }) {
+	const viewer = data.me.person.id;
+	const pick = sidebarMainAgent(viewer);
+	const navigate = useNavigate();
+	const picked = usePref(pick);
+	const main = mainAgent(data.agents, viewer, picked);
+	const helpers = helperAgents(data.agents, viewer, main);
+	if (!main)
+		// the agents didn't load: still a way to the viewer's own
+		return (
+			<Link
+				to="/agent"
+				className={`self-center rounded-[10px] px-3 py-2 text-dim-foreground hover:bg-state-hover hover:text-foreground ${focusRing}`}
+			>
+				Your agent
+			</Link>
+		);
+	const now = standing(main, data);
+	return (
+		<section
+			aria-label="Agents"
+			className="relative flex flex-col items-center pt-1"
+		>
+			<Link
+				{...agentChat(main, data.chats)}
+				aria-label={`Chat with ${main.name}, ${now.label}`}
+				className={`grid size-[104px] place-items-center rounded-full ${focusRing}`}
+			>
+				<AgentAvatar
+					character={avatarFor(main)}
+					state={now.state}
+					size={104}
+					className="drop-shadow-character"
+				/>
+			</Link>
+			<p className="m-0 mt-2 max-w-full truncate font-semibold text-[20px] text-foreground tracking-[-0.015em]">
+				{main.name}
+			</p>
+			<p className="m-0 mt-0.5 text-muted-foreground text-ui">{now.label}</p>
+			{helpers.length ? (
+				<ul className="m-0 mt-4 flex list-none flex-wrap justify-center gap-2.5 p-0">
+					{helpers.map((h) => {
+						const s = standing(h, data);
+						return (
+							<li key={h.id}>
+								<button
+									type="button"
+									onClick={() => {
+										// it becomes the main agent, and its chat opens
+										writePref(pick, h.id);
+										void navigate(agentChat(h, data.chats));
+									}}
+									aria-label={`Chat with ${h.name}, ${s.label}`}
+									title={`${h.name} · ${s.label}`}
+									className={`lift-icon grid size-11 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 ${focusRing}`}
+								>
+									<AgentAvatar
+										character={avatarFor(h)}
+										state={s.state}
+										size={40}
+										className="drop-shadow-character"
+									/>
+								</button>
+							</li>
+						);
+					})}
+				</ul>
+			) : null}
+		</section>
+	);
+}
+
+/** Connected apps as plain logos, and a way to connect more. */
+function Apps({ apps, onApps }: { apps: ToolApp[]; onApps: () => void }) {
+	const tile = `lift-icon grid size-11 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 text-muted-foreground ${focusRing}`;
+	return (
+		<ul className="relative m-0 flex list-none flex-wrap justify-center gap-1.5 p-0">
+			{apps.map((a) => (
+				<li key={a.slug}>
+					<button
+						type="button"
+						onClick={onApps}
+						aria-label={`${a.name}, connected`}
+						title={a.name}
+						className={tile}
+					>
+						{a.logo ? (
+							<img src={a.logo} alt="" className="size-7 object-contain" />
+						) : (
+							<span
+								aria-hidden="true"
+								className="grid size-7 place-items-center rounded-full bg-glass-on font-semibold text-foreground text-meta"
+							>
+								{a.name[0]}
+							</span>
+						)}
+					</button>
+				</li>
+			))}
+			<li>
+				<button
+					type="button"
+					onClick={onApps}
+					aria-label="Connect an app"
+					title="Connect an app"
+					className={tile}
+				>
+					<Icon name="plus" size={20} strokeWidth={1.5} />
+				</button>
+			</li>
+		</ul>
+	);
+}
+
+/** A section with an icon heading, its count and a chevron; items hang off a branch line. */
+function SidebarSection({
+	section,
+	viewer,
+}: {
+	section: Section;
+	viewer: string;
+}) {
+	const id = useId();
+	const pref = sidebarGroupOpen(section.key, viewer);
+	const open = usePref(pref);
+	const n = section.items.length;
+	return (
+		<div>
+			<button
+				type="button"
+				aria-expanded={open}
+				aria-controls={open ? id : undefined}
+				onClick={() => writePref(pref, !open)}
+				className={`flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-[10px] border-0 bg-transparent px-2 text-left font-medium text-body text-foreground transition-[background-color] duration-140 ease-finish hover:bg-state-hover ${focusRing}`}
+			>
+				<span className="text-muted-foreground">
+					<SectionGlyph icon={section.icon} />
+				</span>
+				{section.label}
+				{n ? (
+					<span className="ml-auto text-faint-foreground text-meta tabular-nums">
+						{n}
+					</span>
+				) : (
+					<span className="ml-auto" />
+				)}
+				<Icon
+					name="chevron-right"
+					size={14}
+					strokeWidth={1.5}
+					className={`flex-none text-faint-foreground transition-transform duration-140 ease-finish ${open ? "rotate-90" : ""}`}
+				/>
+			</button>
+			{open ? (
+				section.comingSoon || n === 0 ? (
+					<p
+						id={id}
+						className="m-0 ml-7 px-2 py-2 text-faint-foreground text-ui"
+					>
+						{section.comingSoon
+							? "Coming soon"
+							: section.key === "pins"
+								? "Pin a chat to keep it here"
+								: "No teams yet"}
+					</p>
+				) : (
+					<ul id={id} className="m-0 list-none p-0">
+						{section.items.map((item, i) => (
+							<li key={item.key}>
+								<Link
+									to={item.to}
+									params={item.params}
+									className={`relative ml-7 flex h-[34px] items-center gap-2.5 rounded-[10px] px-2 text-body text-dim-foreground transition-[background-color,color] duration-140 ease-finish hover:bg-state-hover hover:text-foreground data-[status=active]:text-foreground ${focusRing}`}
+								>
+									{/* the branch: a curve from the line into this row, and the line on to the next */}
+									<span
+										aria-hidden="true"
+										className="-left-3 -top-1.5 absolute h-[23px] w-2.5 rounded-bl-lg border-branch border-b border-l"
+									/>
+									{i < n - 1 ? (
+										<span
+											aria-hidden="true"
+											className="-left-3 absolute top-3 bottom-0 border-branch border-l"
+										/>
+									) : null}
+									<span className="min-w-0 truncate">{item.label}</span>
+									{item.needsYou ? (
+										<span className="ml-auto flex flex-none items-center gap-1.5 text-meta text-muted-foreground tabular-nums">
+											{item.badge ? (
+												<span aria-hidden="true">{item.badge}</span>
+											) : null}
+											<span
+												role="img"
+												aria-label="needs you"
+												className="size-1.5 rounded-full bg-gold-solid"
+											/>
+										</span>
+									) : null}
+								</Link>
+							</li>
+						))}
+					</ul>
+				)
+			) : null}
+		</div>
+	);
+}
+
+/** The full sidebar (296px): logo, the view switch, agents, apps, sections, account. */
+export function Sidebar({
+	data,
+	onApps,
+	settingsOpen,
+	account,
+	onJump,
+	onCollapse,
+}: { data: SidebarData } & Actions) {
+	const viewer = data.me.person.id;
+	const viewPref = sidebarView(viewer);
+	const switchView = useSwitchView(data.me);
+	const view = usePref(viewPref);
+	const apps = useConnectedApps(settingsOpen);
+	const sectionsId = useId();
+	// the Team view is its own sidebar (ORY-238): spaces, rooms and DMs
+	if (view === "team")
+		return (
+			<TeamSidebar
+				data={data}
+				onJump={onJump}
+				onCollapse={onCollapse}
+				account={account}
+			/>
+		);
+	const sections = sidebarSections(view, {
+		teams: data.me.teams,
+		chats: data.chats,
+		pending: data.pending,
+		needs: data.needs,
+	});
+	return (
+		<nav
+			aria-label="Sidebar"
+			className="surface-sidebar relative flex h-full w-[296px] flex-none flex-col gap-6 overflow-clip px-3.5 pt-4 pb-3.5 text-body text-foreground tabular-nums"
+		>
+			{/* a soft light at the top, as if the sidebar were lit from above */}
+			<span
+				aria-hidden="true"
+				className="-top-[180px] -inset-x-[60px] pointer-events-none absolute h-[360px] [background:var(--sidebar-glow)]"
+			/>
+			{/* as the artboard: the mark and the name, nothing else; the places live in the account menu */}
+			<Link
+				to="/"
+				aria-label="oryxa, Home"
+				className={`-mb-1.5 relative flex h-7 items-center gap-2.5 self-start rounded-[8px] px-1.5 text-foreground ${focusRing}`}
+			>
+				<OrbitMark size={22} />
+				<span
+					aria-hidden="true"
+					className="font-bold text-[18px] tracking-[-0.03em]"
+				>
+					oryxa
+				</span>
+			</Link>
+			<ViewSwitch
+				me={data.me}
+				view={view}
+				onView={switchView}
+				controls={sectionsId}
+				teamDot={teamNeedsYou(data.needs)}
+			/>
+			<Agents data={data} />
+			<span aria-hidden="true" className="hairline-fade -my-2 relative mx-5" />
+			<Apps apps={apps} onApps={onApps} />
+			<span aria-hidden="true" className="hairline-fade -my-2 relative mx-5" />
+			{/* the sections scroll when there are many teams; teammates and the account stay */}
+			<div
+				id={sectionsId}
+				className="-mx-1 relative flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-1"
+			>
+				{sections.map((s) => (
+					<SidebarSection key={s.key} section={s} viewer={viewer} />
+				))}
+			</div>
+			<div className="relative flex flex-col gap-4">{account}</div>
+		</nav>
+	);
+}
+
+/**
+ * The sidebar as a 76px strip, while the panel is wide or the viewer collapsed it (⌘B): the logo,
+ * a way back to the full sidebar, the agents smaller, the sections as icons, the account.
+ */
+export function SidebarStrip({
+	data,
+	onExpand,
+	onJump,
+	account,
+}: {
+	data: SidebarData;
+	onExpand: () => void;
+	onJump: () => void;
+	account: ReactNode;
+}) {
+	const viewer = data.me.person.id;
+	const view = usePref(sidebarView(viewer));
+	const pick = sidebarMainAgent(viewer);
+	const navigate = useNavigate();
+	const picked = usePref(pick);
+	const main = mainAgent(data.agents, viewer, picked);
+	const helpers = helperAgents(data.agents, viewer, main);
+	const sections = sidebarSections(view, {
+		teams: data.me.teams,
+		chats: data.chats,
+		pending: data.pending,
+		needs: data.needs,
+	});
+	const square = `grid size-8 flex-none cursor-pointer place-items-center rounded-[10px] border-0 bg-transparent p-0 text-muted-foreground hover:bg-state-hover hover:text-foreground ${focusRing}`;
+	const now = main ? standing(main, data) : null;
+	if (view === "team")
+		return (
+			<TeamStrip
+				data={data}
+				onJump={onJump}
+				onExpand={onExpand}
+				account={account}
+			/>
+		);
+	return (
+		<nav
+			aria-label="Sidebar"
+			className="surface-sidebar relative flex h-full w-[76px] flex-none flex-col items-center gap-5 overflow-y-auto overflow-x-hidden px-2 pt-4 pb-3.5 text-foreground"
+		>
+			<Link
+				to="/"
+				aria-label="oryxa, Home"
+				className={`grid h-7 place-items-center rounded-[8px] text-foreground ${focusRing}`}
+			>
+				<OrbitMark size={22} />
+			</Link>
+			<Tooltip>
+				<TooltipTrigger
+					render={
+						<button
+							type="button"
+							onClick={onExpand}
+							aria-label="Show the full sidebar"
+							className={square}
+						/>
+					}
+				>
+					<Icon name="sidebar" size={18} strokeWidth={1.5} />
+				</TooltipTrigger>
+				<TooltipContent side="right">
+					Show the full sidebar
+					<span className="ml-2 text-muted-foreground">
+						{shortcutLabel("b")}
+					</span>
+				</TooltipContent>
+			</Tooltip>
+			{main && now ? (
+				<div className="flex flex-col items-center gap-1.5">
+					<Link
+						{...agentChat(main, data.chats)}
+						aria-label={`Chat with ${main.name}, ${now.label}`}
+						title={`${main.name} · ${now.label}`}
+						className={`rounded-full ${focusRing}`}
+					>
+						<AgentAvatar
+							character={avatarFor(main)}
+							state={now.state}
+							size={48}
+							className="drop-shadow-character"
+						/>
+					</Link>
+					{helpers.map((h) => {
+						const s = standing(h, data);
+						return (
+							<button
+								key={h.id}
+								type="button"
+								onClick={() => {
+									// it becomes the main agent, and its chat opens
+									writePref(pick, h.id);
+									void navigate(agentChat(h, data.chats));
+								}}
+								aria-label={`Chat with ${h.name}, ${s.label}`}
+								title={`${h.name} · ${s.label}`}
+								className={`lift-icon grid size-9 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 ${focusRing}`}
+							>
+								<AgentAvatar
+									character={avatarFor(h)}
+									state={s.state}
+									size={30}
+									className="drop-shadow-character"
+								/>
+							</button>
+						);
+					})}
+				</div>
+			) : null}
+			<span aria-hidden="true" className="hairline-fade -my-2 w-10 flex-none" />
+			{/* a section's icon opens the full sidebar, where its items are */}
+			<div className="flex flex-col items-center gap-1">
+				{sections.map((s) => (
+					<Tooltip key={s.key}>
+						<TooltipTrigger
+							render={
+								<button
+									type="button"
+									onClick={onExpand}
+									aria-label={s.label}
+									className={square}
+								/>
+							}
+						>
+							<SectionGlyph icon={s.icon} />
+						</TooltipTrigger>
+						<TooltipContent side="right">{s.label}</TooltipContent>
+					</Tooltip>
+				))}
+			</div>
+			<div className="mt-auto flex flex-none justify-center">{account}</div>
+		</nav>
+	);
+}

@@ -153,3 +153,7 @@ grant select, insert, delete on tool_app_triggers to :"role";
 grant select, insert, delete on tool_triggers to :"role";
 grant update (state) on tool_triggers to :"role";
 grant select, insert, delete on tool_trigger_routes to :"role";
+-- Home's Today (ORY-242): an agent links a chat to a meeting, a later link replaces its note, and
+-- expired links are deleted. Calendar events themselves are never stored.
+grant select, insert, delete on today_preps to :"role";
+grant update (conversation, note, created_at, expires_at) on today_preps to :"role";

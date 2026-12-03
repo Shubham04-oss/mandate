@@ -6,6 +6,7 @@ import {
 	FormError,
 	Lead,
 	StatusIcon,
+	SubmitButton,
 	Title,
 } from "#/components/auth/auth-layout.tsx";
 import {
@@ -14,7 +15,6 @@ import {
 	StrengthMeter,
 } from "#/components/auth/parts.tsx";
 import { StartAgain } from "#/components/auth/start-again.tsx";
-import { Button } from "#/components/ui/button.tsx";
 import { Field, FieldLabel } from "#/components/ui/field.tsx";
 import { ApiError, api } from "#/lib/api/index.ts";
 import { brand } from "#/lib/brand.ts";
@@ -78,9 +78,9 @@ function ResetPassword() {
 					<StrengthMeter password={password} />
 				</Field>
 				<PasswordRules password={password} />
-				<Button type="submit" size="lg" disabled={busy}>
+				<SubmitButton disabled={busy}>
 					{busy ? "Saving…" : "Update password"}
-				</Button>
+				</SubmitButton>
 			</AuthForm>
 		</AuthLayout>
 	);

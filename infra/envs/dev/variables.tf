@@ -222,6 +222,12 @@ variable "web_search_enabled" {
   default = false
 }
 
+# code.run on AgentCore Code Interpreter in ap-south-1: SANDBOX network mode, no execution role.
+variable "code_enabled" {
+  type    = bool
+  default = false
+}
+
 # Composio app tools (docs/tools.md 18): wires the core's Composio key. The key's value is set by
 # the owner (docs/deploy.md, Agent tools); the core calls only backend.composio.dev.
 variable "composio_enabled" {

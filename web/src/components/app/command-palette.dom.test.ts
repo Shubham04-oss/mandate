@@ -263,10 +263,10 @@ describe("the command palette", () => {
 		]);
 	});
 
-	it("opens a team's page, and every agent's profile: yours, a team bot, and someone else's", async () => {
+	it("opens a team's page, and a chat with your agent or a team bot (agents have no page)", async () => {
 		mocks.search.mockResolvedValue({ items: [mine, opsBot, anasAgent] });
 		await render();
-		for (const label of ["Platform", "Atlas", "Ops bot", "Ana's helper"]) {
+		for (const label of ["Platform", "Atlas", "Ops bot"]) {
 			await shortcut();
 			await pause();
 			await type("p");
@@ -281,20 +281,14 @@ describe("the command palette", () => {
 		}
 		expect(mocks.navigate.mock.calls.map((c) => c[0])).toEqual([
 			{ to: "/teams/$teamId", params: { teamId: "team_platform" } },
-			{ to: "/agents/$agentId", params: { agentId: "agt_ada" } },
-			{ to: "/agents/$agentId", params: { agentId: "agt_ops" } },
-			{ to: "/agents/$agentId", params: { agentId: "agt_ana" } },
+			{ to: "/agent" },
+			{ to: "/agent", search: { with: "agt_ops" } },
 		]);
 		expect(
 			mocks.track.mock.calls
 				.filter((c) => c[0] === "search_result_opened")
 				.map((c) => c[1]),
-		).toEqual([
-			{ type: "team" },
-			{ type: "agent" },
-			{ type: "agent" },
-			{ type: "agent" },
-		]);
+		).toEqual([{ type: "team" }, { type: "agent" }, { type: "agent" }]);
 	});
 
 	it("shows the directory card for someone with no page yet", async () => {

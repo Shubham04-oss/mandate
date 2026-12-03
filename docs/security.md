@@ -106,6 +106,10 @@
   another's. An agent nobody named shows as "Atlas", never its id.
 - Each rename writes an audit row (the name by hash only) and publishes `agent.renamed.v1` (ids
   only) in its transaction; each person makes at most 20 renames a minute.
+- **The character an agent is drawn as** (ORY-234) is picked through the same `PATCH`, by the same
+  people, and is display only: one of the 30 fixed ids in `assets/agent-avatars`, anything else is
+  `invalid_input`. Each pick writes an audit row (`agent.avatar`, value by hash) and publishes
+  `agent.updated.v1` with `change: avatar`, sharing the rename rate limit.
 - A person's name follows WorkOS at each sign-in, so the web shows it rather than their email; a
   name the directory gave them stays the directory's.
 
@@ -717,6 +721,34 @@ who a name means, never access: every call it leads to still goes through the ga
   stored id the core refuses is skipped (logged), not the whole tenant. A day is built five
   minutes after it ends, so most of its last rows have committed: a row carries its
   transaction's start time, so one still open then is missed.
+
+## Home's Today (ORY-242)
+
+- **The person's own calendar, read live.** `GET /v1/today` reads the signed-in person's Google
+  Calendar through Composio as their own personal agent, with only their own connection: an org
+  calendar connection is never used, and a member with no connection, or no enabled personal
+  agent, gets `not_connected`. Only Composio's list read runs, and only while Composio tags it
+  read.
+- **Through the gate, never asking** (owner's decision, 2026-12-03). The read is decided by the
+  gate like any call, and audited; it runs only if the person's grants already let it run unasked
+  (ticked or granted standing). Where the gate would ask, Today answers `needs_access`, writes a
+  `would_ask` refusal and opens no approval (`gate::authorize_unasked`), so opening Home never
+  sends anyone a card.
+- **Title and time only.** The core keeps each event's id, title, start and end; attendees,
+  descriptions, locations and links are never read out of the result. Titles pass the output
+  guard: a mask keeps only the masked copy, and a block or a guard error withholds the title
+  (`withheld`). Nothing of the calendar is stored: a guarded day is kept in the core's memory for
+  five minutes (one entry per person, for one zone and date), then read again, so a revoked grant
+  or connection can still show for up to five minutes. A `needs_access` answer is kept for one
+  minute, so a Home left open doesn't audit a refusal on every load.
+- **Prep links are the speaker's own** (`today.prepare`). An agent links the chat it is in to one
+  of the speaker's meetings with a note of at most 140 characters that passes the output guard (a
+  block links nothing, a mask stores the masked copy). Only in a web chat or a DM, never a shared
+  space; a scheduled run can't link one. A link shows only on that person's Home, holds the
+  calendar's event id and the chat's id, expires two days after its meeting's day starts (UTC), and goes with
+  the member's row at removal. At most 200 live links per person. Each link publishes
+  `today.prep_linked.v1` (ids only) in its transaction; titles and notes never reach an event, a
+  span or a log.
 
 ## What a compromise of each part can do
 

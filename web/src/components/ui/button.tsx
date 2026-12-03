@@ -3,20 +3,19 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "cn";
 
 const buttonVariants = cva(
-	"group/button tap-target relative inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-clip-padding font-label whitespace-nowrap no-underline transition-[background-color,box-shadow,color] duration-140 ease-finish outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
+	"group/button tap-target relative inline-flex shrink-0 cursor-pointer items-center justify-center rounded-xl g2 border-0 bg-clip-padding font-label whitespace-nowrap no-underline transition-[background-color,box-shadow,color] duration-140 ease-finish outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
 	{
 		variants: {
 			variant: {
-				// near-white on dark: the one strong action in a view
-				// resting on faint layered shadows (Finish: shadow-press), not one heavy blur
+				// near-white on dark: the one strong action in a view, with one short press (shadow-press)
 				default:
 					"bg-primary text-primary-foreground shadow-press hover:bg-primary/88",
-				// a quiet pill on a raised surface
+				// a quiet pill: one hairline, no shadow
 				outline:
-					"bg-canvas text-foreground shadow-field hover:bg-hover aria-expanded:bg-hover",
-				// a tile one step above the page
+					"bg-transparent text-foreground shadow-field hover:bg-state-hover aria-expanded:bg-state-hover",
+				// a filled pill one step above the page, flat
 				secondary:
-					"bg-raised text-foreground shadow-raised hover:shadow-ring-strong aria-expanded:shadow-ring-strong",
+					"bg-raised text-foreground hover:bg-active aria-expanded:bg-active",
 				ghost:
 					"bg-transparent text-muted-foreground hover:bg-hover hover:text-foreground aria-expanded:bg-hover",
 				destructive:
