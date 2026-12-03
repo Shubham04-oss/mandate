@@ -639,13 +639,14 @@ Browser sessions that outlive a call, memory, `web.search`, schedules and `ask_m
   `MANDATE_QUEUE_MEMBER_REQUEST_NOTIFY`; `agent-resume` also takes the ends of member requests and
   browser handoffs, and `posthog` the new event types.
 
-**Three switches**, each `false` by default, each safe to turn on before the code that uses it is
+**The switches**, each `false` by default, each safe to turn on before the code that uses it is
 deployed (the extra env is ignored until then):
 
 | Variable | Adds |
 | --- | --- |
 | `memory_enabled` | AgentCore Memory `mandate_dev` in ap-south-1 under the environment's KMS key (no strategy, no execution role); the `memory-purge` queue, DLQ and alarms; the core's record actions (create, retrieve, list, get, delete) on that memory only, and the key through AgentCore only; `MANDATE_MEMORY_ID`, `MANDATE_QUEUE_MEMORY_PURGE` |
 | `web_search_enabled` | the core's `bedrock-agentcore:InvokeWebSearch` on `arn:aws:bedrock-agentcore:us-east-1:aws:tool/web-search.v1` only; `MANDATE_WEB_SEARCH_REGION=us-east-1` |
+| `code_enabled` | AgentCore Code Interpreter `mandate_code_dev` in ap-south-1 in `SANDBOX` network mode (no internet) with no execution role (code inside holds no AWS credentials); the core's start, invoke, get and stop session actions on that interpreter only; `MANDATE_CODE_INTERPRETER_ID`. Each org still turns `code.enabled` on itself ([tools.md](tools.md) 19) |
 | `composio_enabled` | wires `core/composio-api-key` into the core as `MANDATE_COMPOSIO_API_KEY` (Composio app tools, [tools.md](tools.md) 18); no new AWS permission and no new host (the core's egress is HTTPS to the internet; the core itself allows only `backend.composio.dev`) |
 | `schedules_enabled` | the `mandate-dev` schedule group; the `mandate-dev-scheduler` role (assumable only by the Scheduler for that group; may only send to the fire queue and its delivery DLQ); `mandate-dev-schedule-fire.fifo` (only that role may send; 5 receives to `-schedule-fire-dlq.fifo`) and `mandate-dev-schedule-deliver-dlq`, each alarmed; the `schedule-sync` (20 receives) and `schedule-run` (5) queues; the core's create, update, delete and get on schedules in the group only, `iam:PassRole` of the scheduler role to the Scheduler only, and reading the fire queue; the `MANDATE_SCHEDULE_*` env and both queue URLs |
 
@@ -673,7 +674,18 @@ check each before the next:
 4. Schedules: `schedules_enabled = true`, the same (the group, the role, three queues plus two
    consumer queues with their DLQs, seven alarms, the schedules policy).
 
-5. Composio: create a Composio project and an API key on its dashboard (a paid plan may be needed
+5. Code sandbox: `code_enabled = true`, the same plan, apply and deploy (one interpreter, one
+   policy, one env). A targeted apply touches only those:
+   ```sh
+   # dev.tfvars: code_enabled = true
+   tofu plan -var-file=dev.tfvars -out=dev.tfplan \
+     -target=aws_bedrockagentcore_code_interpreter.main -target=aws_iam_role_policy.core_code \
+     -target=aws_ecs_task_definition.core   # read it: the interpreter (SANDBOX), the code policy, the core's env
+   tofu apply dev.tfplan
+   gh workflow run deploy.yml --ref main
+   ```
+
+6. Composio: create a Composio project and an API key on its dashboard (a paid plan may be needed
    for production volumes and Zero Data Retention), put the key in the container, then turn the
    switch on:
    ```sh

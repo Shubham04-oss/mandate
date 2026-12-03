@@ -239,3 +239,32 @@ resource "aws_iam_role_policy" "core_web_search" {
     }]
   })
 }
+
+# code.run (docs/tools.md 19): AgentCore Code Interpreter in ap-south-1, so data stays in India.
+# SANDBOX mode has no internet, and with no execution role code inside holds no AWS credentials:
+# files go in and out only through the core.
+resource "aws_bedrockagentcore_code_interpreter" "main" {
+  count       = var.code_enabled ? 1 : 0
+  name        = "mandate_code_${var.env}"
+  description = "Mandate core code sandbox: no network, no credentials"
+  network_configuration {
+    network_mode = "SANDBOX"
+  }
+}
+
+resource "aws_iam_role_policy" "core_code" {
+  count = var.code_enabled ? 1 : 0
+  name  = "code"
+  role  = aws_iam_role.core_task.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Action = [
+        "bedrock-agentcore:StartCodeInterpreterSession", "bedrock-agentcore:InvokeCodeInterpreter",
+        "bedrock-agentcore:GetCodeInterpreterSession", "bedrock-agentcore:StopCodeInterpreterSession",
+      ]
+      Resource = aws_bedrockagentcore_code_interpreter.main[0].code_interpreter_arn
+    }]
+  })
+}
