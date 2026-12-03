@@ -101,6 +101,12 @@ locals {
     MANDATE_TWILIO_APPROVAL_TEMPLATE = var.twilio_approval_template
     MANDATE_EVE_TWILIO_WEBHOOK_URL   = local.eve_twilio_webhook_url
   } : {})
+  eve_model_environment = { for k, v in {
+    MANDATE_MODEL_FALLBACK       = var.model_tiers.fallback
+    MANDATE_MODEL_FAST           = var.model_tiers.fast
+    MANDATE_MODEL_FAST_FALLBACK  = var.model_tiers.fast_fallback
+    MANDATE_MODEL_FIRST_TOKEN_MS = var.model_tiers.first_token_ms == 0 ? "" : tostring(var.model_tiers.first_token_ms)
+  } : k => v if v != "" }
   eve_channels_environment = local.twilio_enabled ? {
     MANDATE_TWILIO_ACCOUNT_SID     = var.twilio_account_sid
     MANDATE_WHATSAPP_FROM          = var.whatsapp_from
@@ -163,7 +169,7 @@ locals {
     }, local.otel_environment, var.telemetry_enabled ? {
     OTEL_SERVICE_NAME = "eve"
     POSTHOG_HOST      = local.posthog_host
-  } : {}, local.debug_environment, local.eve_channels_environment)
+  } : {}, local.debug_environment, local.eve_channels_environment, local.eve_model_environment)
 }
 
 locals {

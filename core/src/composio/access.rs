@@ -99,6 +99,8 @@ pub struct Access {
     /// Live grants naming a Composio app or action, to the agent or a parent: id -> standing.
     grants: HashMap<String, bool>,
     allowed: HashSet<String>,
+    /// Allow-listed actions that were tagged read when ticked (ORY-228).
+    read_ticks: HashSet<String>,
     /// Apps where the agent's owner has an active connection.
     own: HashSet<String>,
     /// Apps with an active org connection.
@@ -144,13 +146,17 @@ impl Access {
         .iter()
         .map(|r| (r.get("tool"), r.get("standing")))
         .collect();
-        let allowed = sqlx::query_scalar(
-            "select tool from tool_app_allowed where tenant_id = current_setting('mandate.tenant', true)",
+        let ticks: Vec<(String, bool)> = sqlx::query_as(
+            "select tool, read from tool_app_allowed where tenant_id = current_setting('mandate.tenant', true)",
         )
         .fetch_all(&mut **tx)
-        .await?
-        .into_iter()
-        .collect();
+        .await?;
+        let read_ticks = ticks
+            .iter()
+            .filter(|(_, read)| *read)
+            .map(|(t, _)| t.clone())
+            .collect();
+        let allowed = ticks.into_iter().map(|(t, _)| t).collect();
         let owner = personal_owner(tx, agent).await?;
         let rows = sqlx::query(
             "select app, owner_kind from tool_connections \
@@ -174,6 +180,7 @@ impl Access {
             apps,
             grants,
             allowed,
+            read_ticks,
             own,
             org,
         })
@@ -193,6 +200,11 @@ impl Access {
                 || whole == Some(true)
                 || self.allowed.contains(tool.as_str()));
         GrantState { granted, standing }
+    }
+
+    /// Whether a person ticked this action while Composio tagged it read (ORY-228).
+    pub fn ticked_as_read(&self, tool: &ToolId) -> bool {
+        self.read_ticks.contains(tool.as_str())
     }
 
     /// Whether a connection applies to this agent for the app, so its actions are listed.

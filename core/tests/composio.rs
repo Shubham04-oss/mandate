@@ -610,6 +610,18 @@ async fn the_allow_list_refuses_destructive_and_unknown_actions() {
     let (st, v) = put(json!([SEND, FETCH])).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(v["allowed"], json!([FETCH, SEND]));
+    // Each tick records whether the action was tagged read then (ORY-228).
+    let ticks: Vec<(String, bool)> = sqlx::query_as(
+        "select tool, read from tool_app_allowed where tenant_id = $1 order by tool",
+    )
+    .bind(t.as_str())
+    .fetch_all(&admin_pool().await)
+    .await
+    .unwrap();
+    assert_eq!(
+        ticks,
+        vec![(FETCH.to_owned(), true), (SEND.to_owned(), false)]
+    );
     let (st, _) = api_support::call(
         w,
         "PUT",

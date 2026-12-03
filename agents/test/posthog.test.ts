@@ -15,6 +15,8 @@ import {
   posthog,
   posthogConfig,
   rememberCaller,
+  rememberFirstToken,
+  takeFirstToken,
 } from "../agent/lib/posthog.ts";
 import { StackContextManager } from "./stack-context.ts";
 
@@ -510,4 +512,20 @@ test("errors are posted as JSON to PostHog's /batch/ over the wire", async () =>
   } finally {
     server.close();
   }
+});
+
+test("a call's first token and fallback go on its $ai_generation, once per session", () => {
+  rememberFirstToken("ses_1", { ms: 1_250, fallback: true });
+  const first = takeFirstToken("ses_1");
+  assert.deepEqual(first, { ms: 1_250, fallback: true });
+  assert.equal(takeFirstToken("ses_1"), undefined);
+  const e = generationEvent(completed(), START, CALLER, 3_500, TRACE, first);
+  assert.equal(e.properties.$ai_time_to_first_token, 1.25);
+  assert.equal(e.properties.fallback, true);
+  const none = generationEvent(completed(), START, CALLER, 3_500, TRACE);
+  assert.equal(none.properties.$ai_time_to_first_token, undefined);
+  assert.equal(none.properties.fallback, undefined);
+  // A free-text key is never stored.
+  rememberFirstToken("not an id", { ms: 1, fallback: false });
+  assert.equal(takeFirstToken("not an id"), undefined);
 });

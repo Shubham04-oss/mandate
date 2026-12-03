@@ -1,6 +1,6 @@
 //! One Composio action as a core tool (docs/tools.md 18.2). The gate has decided the call before
 //! `call` runs; `call` finds the account itself, so the agent never names one.
-use super::{Action, Composio, ComposioError, access, user_id};
+use super::{Action, Column, Composio, ComposioError, access, user_id};
 use crate::assertion::Assertion;
 use crate::ids::ToolId;
 use crate::policy::Effect;
@@ -80,7 +80,10 @@ impl Tool for ComposioTool {
     }
 
     fn grant(&self) -> GrantRule {
-        GrantRule::Composio(self.action.app.clone())
+        GrantRule::Composio {
+            app: self.action.app.clone(),
+            read: self.action.column == Column::Read,
+        }
     }
 
     fn validate(&self, args: &Value) -> Result<(), ToolError> {
