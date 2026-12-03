@@ -711,7 +711,7 @@ export function PanelFrame({
 			onKeyDown={(e) => {
 				if (e.key === "Escape") onClose();
 			}}
-			className="box-border flex h-full min-h-0 w-full flex-col gap-1.5 overflow-y-auto px-3.5 py-5 shadow-[inset_0.5px_0_0_var(--sidebar-edge)]"
+			className="surface-panel box-border flex h-full min-h-0 w-full flex-col gap-1.5 overflow-y-auto px-3.5 py-5"
 		>
 			{children}
 		</aside>

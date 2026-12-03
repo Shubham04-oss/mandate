@@ -99,7 +99,7 @@ export function AtlasPanel({
 	return (
 		<aside
 			aria-label={name}
-			className="flex min-h-0 w-[360px] flex-none flex-col bg-[linear-gradient(180deg,var(--overlay)_0%,transparent_70%)] shadow-[inset_0.5px_0_0_var(--hair)]"
+			className="surface-panel flex min-h-0 w-[360px] flex-none flex-col"
 		>
 			<div className="flex h-[76px] flex-none items-center gap-3 pr-3 pl-5 shadow-[inset_0_-0.5px_0_var(--hair)]">
 				<AgentAvatar
