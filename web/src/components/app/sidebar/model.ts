@@ -87,22 +87,6 @@ export type Section = {
 	items: SectionItem[];
 };
 
-/** Pinned chats, in the core's order; gold when an ask in it is the viewer's to decide. */
-export function pinnedChats(
-	chats: Conversation[],
-	pending: Approval[],
-): SectionItem[] {
-	return chats
-		.filter((c) => c.pinned && !c.archived)
-		.map((c) => ({
-			key: c.id,
-			label: c.title,
-			to: "/agent/$conversationId",
-			params: { conversationId: c.id },
-			needsYou: pending.some((a) => a.conversation === c.id && a.can_decide),
-		}));
-}
-
 /** The viewer's own teams by name, each with how many of its things need them. */
 export function teamItems(
 	teams: Me["teams"],
@@ -137,15 +121,9 @@ export function sidebarSections(
 	},
 ): Section[] {
 	const sections: Section[] =
+		// the personal view lists recent chats itself (sidebar.tsx RecentChats)
 		view === "personal"
-			? [
-					{
-						key: "pins",
-						label: "Pinned chats",
-						icon: "chat",
-						items: pinnedChats(data.chats, data.pending),
-					},
-				]
+			? []
 			: [
 					{
 						key: "teams",

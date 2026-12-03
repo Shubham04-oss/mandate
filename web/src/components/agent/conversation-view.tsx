@@ -1,3 +1,4 @@
+import { useRouter } from "@tanstack/react-router";
 import { useEffect, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
 import { StreamedText } from "#/components/agent/agent-text.tsx";
@@ -13,6 +14,7 @@ import {
 	ContinueHere,
 } from "#/components/agent/continue-here.tsx";
 import { TeammateAsk } from "#/components/agent/teammate-ask.tsx";
+import { ToolRunLine } from "#/components/agent/tool-run.tsx";
 import { useStartConversation } from "#/components/agent/use-start-conversation.ts";
 import { Confirmation } from "#/components/ai-elements/confirmation.tsx";
 import {
@@ -51,6 +53,7 @@ import {
 import {
 	applyEvent,
 	approvalState,
+	chatChangeError,
 	continueReason,
 	currentAsks,
 	emptyView,
@@ -162,6 +165,7 @@ export function ConversationView({
 	});
 
 	const start = useStartConversation();
+	const router = useRouter();
 	const firstAsk =
 		view.lines.find((l) => l.kind === "you")?.text ?? conversation.title;
 	// The core says so only when a reply is refused; from then on it can only be continued.
@@ -212,6 +216,16 @@ export function ConversationView({
 							agent ?? { id: conversation.agent?.id ?? conversation.id },
 						)}
 						status={status}
+						title={conversation.title}
+						onRename={async (title) => {
+							try {
+								await api.conversations.update(conversation.id, { title });
+								// the sidebar's recent chats and this head read the new name
+								await router.invalidate();
+							} catch (e) {
+								toast(chatChangeError(e));
+							}
+						}}
 					/>
 				</header>
 				{/* only the messages scroll; the head and the composer stay put */}
@@ -303,8 +317,8 @@ export function ChatMessages({
 	return messages.map((m) => (
 		<Message key={m.id} from={m.role === "user" ? "user" : "assistant"}>
 			{groupParts(m.parts).map((g) => {
-				// as the artboard: steps, pages and documents live in the panel, not between the words
-				if ("type" in g) return null;
+				// what the agent did between its words: one quiet line, opening in place
+				if ("type" in g) return <ToolRunLine key={`${m.id}:${g.at}`} run={g} />;
 				return (
 					<MessagePart
 						key={`${m.id}:${g.at}`}

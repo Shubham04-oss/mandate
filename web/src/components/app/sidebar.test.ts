@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
 	Agent,
-	Approval,
 	Conversation,
 	DirectoryNode,
 	InboxItem,
@@ -68,8 +67,6 @@ const chat = (over: Partial<Conversation>): Conversation => ({
 	updated_at: "2026-12-01T09:00:00Z",
 	...over,
 });
-const ask = (conversation: string, can_decide: boolean) =>
-	({ id: "apr_1", conversation, can_decide }) as Approval;
 const need = (team: { id: string; name: string } | null) =>
 	({ id: `approval:${Math.random()}`, team }) as InboxItem;
 const teams = [
@@ -91,42 +88,20 @@ describe("the sidebar's places", () => {
 });
 
 describe("the sidebar's sections", () => {
-	it("leaves out what has nothing in it: no Projects yet, no pins, no teams", () => {
+	it("leaves out what has nothing in it: no Projects yet, no teams", () => {
 		const none = { ...empty, teams: [] };
 		expect(sidebarSections("personal", none)).toEqual([]);
 		expect(sidebarSections("team", none)).toEqual([]);
+		// the personal view lists recent chats itself, pinned or not
 		const pinned = [
 			chat({ id: "cnv_pin", title: "Acme invoice", pinned: true }),
 		];
-		expect(
-			sidebarSections("personal", { ...empty, chats: pinned }).map(
-				(s) => s.label,
-			),
-		).toEqual(["Pinned chats"]);
+		expect(sidebarSections("personal", { ...empty, chats: pinned })).toEqual(
+			[],
+		);
 		expect(
 			sidebarSections("team", { ...empty, teams }).map((s) => s.label),
 		).toEqual(["Teams"]);
-	});
-
-	it("lists only pinned chats, gold where an ask in it is the viewer's to decide", () => {
-		const chats = [
-			chat({ id: "cnv_pin", title: "Acme invoice", pinned: true }),
-			chat({ id: "cnv_other", title: "Hiring plan", pinned: true }),
-			chat({ id: "cnv_loose", title: "Not pinned" }),
-			chat({ id: "cnv_gone", title: "Archived", pinned: true, archived: true }),
-		];
-		const pending = [ask("cnv_pin", true), ask("cnv_other", false)];
-		const pins = sidebarSections("personal", {
-			...empty,
-			chats,
-			pending,
-		})[0];
-		expect(pins.items.map((i) => [i.label, i.params, i.needsYou])).toEqual([
-			["Acme invoice", { conversationId: "cnv_pin" }, true],
-			// someone else decides that ask, so it isn't the viewer's
-			["Hiring plan", { conversationId: "cnv_other" }, false],
-		]);
-		expect(pins.items[0].to).toBe("/agent/$conversationId");
 	});
 
 	it("lists only the viewer's teams, by name, with what of each needs them", () => {

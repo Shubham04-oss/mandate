@@ -4,8 +4,15 @@ import {
 	AgentAvatar,
 	agentAvatarState,
 } from "#/components/agent/agent-avatar.tsx";
+import {
+	ArchiveDialog,
+	ChatMenu,
+	useChatActions,
+} from "#/components/agent/chat-list.tsx";
+import { TitleField } from "#/components/agent/title-field.tsx";
 import { SidePanelButton } from "#/components/app/side-panel.tsx";
 import { OrbitMark } from "#/components/brand/logo.tsx";
+import { recentChats } from "#/components/home/model.ts";
 import { Icon, type IconName } from "#/components/icons/icon.tsx";
 import {
 	Tooltip,
@@ -324,6 +331,115 @@ function SidebarSection({
 	);
 }
 
+/** How many recent chats the sidebar lists; the chats page has the rest. */
+const RECENT = 8;
+
+/**
+ * Your recent chats, newest first, each renamed, pinned or archived from its ⋯ menu as on the chats
+ * page; All chats has the rest, search and the archived ones. None yet: the section isn't there.
+ */
+function RecentChats({
+	chats,
+	viewer,
+}: {
+	chats: Conversation[];
+	viewer: string;
+}) {
+	const id = useId();
+	const pref = sidebarGroupOpen("recent", viewer);
+	const open = usePref(pref);
+	const actions = useChatActions();
+	const recent = recentChats(chats, RECENT);
+	if (!recent.length) return null;
+	return (
+		<div>
+			<button
+				type="button"
+				aria-expanded={open}
+				aria-controls={open ? id : undefined}
+				onClick={() => writePref(pref, !open)}
+				className={`flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-[10px] g2 border-0 bg-transparent px-2 text-left font-medium text-body text-foreground transition-[background-color] duration-140 ease-finish hover:bg-state-hover ${focusRing}`}
+			>
+				<span className="text-muted-foreground">
+					<SectionGlyph icon="chat" />
+				</span>
+				Recent chats
+				<span className="ml-auto" />
+				<Icon
+					name="chevron-right"
+					size={14}
+					strokeWidth={1.5}
+					className={`flex-none text-faint-foreground transition-transform duration-140 ease-finish ${open ? "rotate-90" : ""}`}
+				/>
+			</button>
+			{open ? (
+				<ul id={id} className="m-0 flex list-none flex-col gap-px p-0">
+					{recent.map((c) => (
+						<li
+							key={c.id}
+							className="group/chat relative flex h-[34px] items-center rounded-[10px] g2 transition-[background-color] duration-140 ease-finish hover:bg-state-hover has-[[data-status=active]]:bg-state-selected"
+						>
+							{actions.renaming === c.id ? (
+								<TitleField
+									inputRef={actions.field}
+									title={c.title}
+									label="Chat title"
+									onDone={(t) => void actions.rename(c, t)}
+									className="mx-1 h-8 flex-1"
+								/>
+							) : (
+								<Link
+									to="/agent/$conversationId"
+									params={{ conversationId: c.id }}
+									className={`flex h-full min-w-0 flex-1 items-center gap-2 rounded-[10px] pr-8 pl-9 text-body text-dim-foreground no-underline data-[status=active]:text-foreground ${focusRing}`}
+								>
+									<span className="min-w-0 truncate">
+										{actions.saving?.id === c.id
+											? actions.saving.title
+											: c.title}
+									</span>
+									{c.pinned ? (
+										<Icon
+											name="pin"
+											size={12}
+											aria-label="pinned"
+											className="flex-none text-faint-foreground"
+										/>
+									) : null}
+								</Link>
+							)}
+							{actions.renaming === c.id ? null : (
+								<ChatMenu
+									chat={c}
+									field={actions.field}
+									onRename={() => actions.setRenaming(c.id)}
+									onPin={() => void actions.change(c, { pinned: !c.pinned })}
+									onArchive={() => actions.setArchiving(c)}
+									// quiet until the row is pointed at or reached by keyboard
+									className="absolute right-0.5 opacity-0 group-hover/chat:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100"
+								/>
+							)}
+						</li>
+					))}
+					<li>
+						<Link
+							to="/agent/chats"
+							className={`flex h-[30px] items-center gap-1 rounded-[10px] pl-9 text-[12.5px] text-faint-foreground no-underline hover:text-foreground ${focusRing}`}
+						>
+							All chats
+							<Icon name="chevron-right" size={13} />
+						</Link>
+					</li>
+				</ul>
+			) : null}
+			<ArchiveDialog
+				chat={actions.archiving}
+				onClose={() => actions.setArchiving(null)}
+			/>
+		</div>
+	);
+}
+
 /** The full sidebar (296px): logo, the view switch, agents, apps, sections, account. */
 export function Sidebar({
 	data,
@@ -398,6 +514,9 @@ export function Sidebar({
 				id={sectionsId}
 				className="-mx-1 relative flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-1"
 			>
+				{view === "personal" ? (
+					<RecentChats chats={data.chats} viewer={viewer} />
+				) : null}
 				{sections.map((s) => (
 					<SidebarSection key={s.key} section={s} viewer={viewer} />
 				))}
