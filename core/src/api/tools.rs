@@ -548,7 +548,7 @@ async fn set_access(
     // Sorted by id, with what each was when ticked, as `set_allowed` records it (ORY-228).
     let (list, reads): (Vec<String>, Vec<bool>) = actions
         .values()
-        .filter(|a| body.access.ticks(a.column))
+        .filter(|a| body.access.ticks(a.column) && !crate::composio::named_destructive(&a.slug))
         .map(|a| (a.id.as_str().to_owned(), a.column == Column::Read))
         .unzip();
     let mut tx = s.store.begin(&session.tenant).await?;

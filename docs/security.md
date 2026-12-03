@@ -603,8 +603,10 @@ key and Composio's account ids.
   for an app instead of ticking actions one by one: `read` ticks every action tagged read, and
   `read_write` ticks every action not tagged destructive. That is an admin tick of each action,
   recorded at the time, so the rule above holds; an action Composio adds later asks until a preset
-  is chosen again. *Accepted risk:* `read_write` relies on Composio's tags, so an action that
-  deletes or sends but is not tagged `destructiveHint` runs unasked under it. Ticking one by one
+  is chosen again. A preset never ticks an action whose slug has the word DELETE, REMOVE, TRASH,
+  DESTROY, PURGE or ERASE, tagged or not (only ever stricter). *Accepted risk:* `read_write`
+  otherwise relies on Composio's tags, so an untagged action that deletes under another name, or
+  that sends, runs unasked under it. Ticking one by one
   marks the app `custom`, so it never shows a preset it no longer matches.
 - **A connection is confirmed with Composio.** The callback's parameters are hints; the core
   activates a connection only when Composio reports that exact account active for that exact

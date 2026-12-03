@@ -1505,7 +1505,8 @@ people's app credentials, so its tools are labelled "credentials held by a third
 - **Three presets per app (ORY-233, 2026-12-03).** People choose one of **Ask every time**
   (`ask`), **Read** (`read`: the Read column runs unasked, the rest asks) or **Read and write**
   (`read_write`: the Read and Write columns run unasked). Actions tagged destructive always ask
-  (an untagged one that deletes is in the Write column: docs/security.md). Choosing
+  and a preset never ticks one whose name says delete, remove, trash, destroy, purge or erase
+  (docs/security.md). Choosing
   a preset replaces the allow list with the actions it covers then, so each one is a tick a person
   made (and counts for read-only schedules as 18.2 says); an action Composio adds later asks until
   the preset is chosen again. Ticking single actions stays available ("Customize") and marks the
