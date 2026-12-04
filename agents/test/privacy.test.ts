@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { InstrumentationEvent } from "eve/instrumentation";
+import { scrubLogArgs } from "../agent/lib/logs.ts";
 import {
   exceptionEvent,
   generationEvent,
@@ -10,8 +11,8 @@ import {
 import { scrubAttribute, warningRecord } from "../agent/lib/telemetry.ts";
 
 // ORY-118: the canaries of the core's privacy test (core/tests/telemetry_privacy.rs), through
-// every builder eve's telemetry leaves by: errors, model calls, warning records, span URLs and
-// the posts to PostHog.
+// every builder eve's telemetry leaves by: errors, model calls, warning records, stdout lines, span
+// URLs and the posts to PostHog.
 const EMAIL = "privacy-canary@example.test";
 const NAME = "Quillon Canaryfield";
 const CODE = "731942";
@@ -88,6 +89,17 @@ test("no canary reaches eve's telemetry", async () => {
         ]),
         warningRecord("error", [new Error(SAID)]),
       ],
+    ],
+    [
+      "stdout lines",
+      scrubLogArgs([
+        "[eve:harness.tool-loop] tool-loop stream error",
+        {
+          error: { errorId: TOKEN, message: SAID, name: SAID, detail },
+          details: { apiErrorMessage: SAID, upstreamMessage: SAID, responseBodySnippet: SAID },
+        },
+        new Error(SAID),
+      ]),
     ],
     [
       "span attributes",
