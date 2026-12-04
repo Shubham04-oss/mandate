@@ -824,7 +824,8 @@ struct FakePosthog {
     url: url::Url,
     got: Arc<Mutex<Vec<serde_json::Value>>>,
     status: Arc<AtomicU16>,
-    /// At each call, the app role's transactions open in the database.
+    /// At each call, how many of its events' inbox rows were committed, claimed and held by no
+    /// transaction (other tests run in parallel, so only this call's own rows are looked at).
     open: Arc<Mutex<Vec<i64>>>,
 }
 
@@ -840,14 +841,27 @@ async fn fake_posthog() -> FakePosthog {
             let (seen, answer, during, admin) =
                 (seen.clone(), answer.clone(), during.clone(), admin.clone());
             async move {
-                let n: i64 = sqlx::query_scalar(
-                    "select count(*) from pg_stat_activity where usename = 'mandate_app' \
-                     and datname = current_database() and state like 'idle in transaction%'",
+                let ids: Vec<Uuid> = v["batch"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| Uuid::parse_str(c["uuid"].as_str().unwrap()).unwrap())
+                    .collect();
+                // `nowait` fails if any transaction still holds a row; uncommitted rows are unseen.
+                let mut tx = admin.begin().await.unwrap();
+                let free: Result<Vec<Uuid>, _> = sqlx::query_scalar(
+                    "select event_id from events_inbox where consumer = 'posthog' \
+                     and event_id = any($1) and claimed_until is not null for update nowait",
                 )
-                .fetch_one(&admin)
-                .await
-                .unwrap();
-                during.lock().unwrap().push(n);
+                .bind(&ids)
+                .fetch_all(&mut *tx)
+                .await;
+                drop(tx);
+                let n = free.map_or(-1, |r| i64::try_from(r.len()).unwrap());
+                during
+                    .lock()
+                    .unwrap()
+                    .push(n - i64::try_from(ids.len()).unwrap());
                 seen.lock().unwrap().push(v);
                 axum::http::StatusCode::from_u16(answer.load(Ordering::SeqCst)).unwrap()
             }
