@@ -303,8 +303,9 @@ const UNAUTHORIZED: ApiError =
 
 /// `POST /private/v1/assertions/renew`: a fresh `turn` token for a turn that is still open. The
 /// presented token may be up to `RENEW_GRACE` past expiry, because a turn can wait an hour on an
-/// approval; it must name a live conversation on this eve session with an open turn by its member
-/// (or, for a scheduled run, its run still live), so a leaked token cannot outlive its turn.
+/// approval; it must name a live conversation on this eve session with an open turn under 2 h old
+/// by its member (or, for a scheduled run, its run still live), so a leaked token cannot outlive
+/// its turn.
 /// Writes nothing.
 #[tracing::instrument(name = "assertion.renew", skip_all, fields(outcome))]
 async fn renew(State(s): State<Arc<AppState>>, req: Request) -> Response {
@@ -362,13 +363,17 @@ async fn renewed(s: &AppState, req: Request) -> Result<Value, ApiError> {
         ));
     }
     let (open, member) = match &principal {
+        // A turn under 2 h old, as for a run: an eve that never reports it settled cannot renew
+        // it forever (ORY-290).
         Principal::Member(member) => (
             sqlx::query_scalar(
                 "select exists (select 1 from conversation_turns where tenant_id = current_setting('mandate.tenant', true) \
-                 and conversation = $1 and principal_kind = 'member' and member = $2 and settled_at is null)",
+                 and conversation = $1 and principal_kind = 'member' and member = $2 and settled_at is null \
+                 and started_at > now() - make_interval(secs => $3))",
             )
             .bind(conversation)
             .bind(member.as_str())
+            .bind(RENEW_GRACE as f64)
             .fetch_one(&mut *tx)
             .await
             .map_err(StoreError::from)?,
