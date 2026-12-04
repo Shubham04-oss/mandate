@@ -597,6 +597,8 @@ async fn ip_limit_applies_across_emails() {
 
 /// The one code the fake accepts for every one-time code (email, TOTP).
 const GOOD_CODE: &str = "123456";
+/// A password the fake refuses at `create_user`, as WorkOS's strength rules do.
+const WEAK_PASSWORD: &str = "password1234";
 
 #[derive(Clone)]
 struct FakeUser {
@@ -943,6 +945,9 @@ impl AuthProvider for Fake {
         };
         if self.by_email(email).is_some() {
             return Err(AuthError::Conflict);
+        }
+        if password == WEAK_PASSWORD {
+            return Err(AuthError::Invalid);
         }
         let u = FakeUser {
             id: format!("user_{}", Uuid::new_v4().simple()),
@@ -2914,6 +2919,73 @@ async fn invite_accept_with_password() {
             .await;
         assert_eq!(body_json(r).await["error"]["code"], "invalid_input");
     }
+}
+
+#[tokio::test]
+#[ignore]
+async fn invite_accept_says_why_a_password_is_refused() {
+    let h = Harness::new().await;
+    let inviter = h.user("admin");
+    let email = format!("new-{}@acme.test", Uuid::new_v4().simple());
+    let token = invite_to(&h, &inviter, &email);
+    let accept = format!("/v1/auth/invite/{token}/accept");
+    let r = h
+        .post(
+            &accept,
+            json!({ "password": WEAK_PASSWORD, "name": "Bo Chen" }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let v = body_json(r).await;
+    assert_eq!(v["error"]["code"], "invalid_input", "{v}");
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(message.contains("stronger password"), "{message}");
+    // Nothing was made, so a stronger password then joins as a new account.
+    assert!(h.fake.by_email(&email).is_none());
+    let r = h
+        .post(
+            &accept,
+            json!({ "password": "a long passphrase", "name": "Bo Chen" }),
+        )
+        .await;
+    assert_eq!(body_json(r).await["status"], "signed_in");
+}
+
+#[tokio::test]
+#[ignore]
+async fn invite_accept_with_a_new_password_names_an_existing_account() {
+    let h = Harness::new().await;
+    let inviter = h.user("admin");
+    // An existing WorkOS user with no org yet, who takes "New here?" and picks a new password.
+    let invitee = h.user("member");
+    h.fake.update(&invitee.id, |u| u.memberships.clear());
+    let token = invite_to(&h, &inviter, &invitee.email);
+    let accept = format!("/v1/auth/invite/{token}/accept");
+    let r = h
+        .post(
+            &accept,
+            json!({ "password": "a brand new passphrase", "name": "Bo Chen" }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert!(session_cookie(&r).is_none());
+    let v = body_json(r).await;
+    assert_eq!(v["error"]["code"], "conflict", "{v}");
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(message.contains("already has an account"), "{message}");
+    // The account's own password still joins.
+    let r = h
+        .post(
+            &accept,
+            json!({ "password": invitee.password, "name": "Bo Chen" }),
+        )
+        .await;
+    let v = body_json(r).await;
+    assert_eq!(v["status"], "signed_in", "{v}");
+    assert_eq!(
+        v["me"]["org"]["id"],
+        tenant_of(&inviter.memberships[0].org).as_str()
+    );
 }
 
 #[tokio::test]

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { checkPassword, passwordProblem, signUpProblems } from "./password.ts";
+import {
+	checkPassword,
+	joinProblems,
+	passwordProblem,
+	signUpProblems,
+} from "./password.ts";
 
 describe("checkPassword", () => {
 	it("gives no hint for an empty password", () => {
@@ -95,5 +100,23 @@ describe("signUpProblems", () => {
 
 	it("holds the core's name cap", () => {
 		expect(signUpProblems({ ...ok, org: "x".repeat(129) }).org).toMatch(/128/);
+	});
+});
+
+describe("joinProblems", () => {
+	it("finds nothing wrong with a name and a long enough password", () => {
+		expect(joinProblems({ name: "Ada", password: "Abcdefghij1!" })).toEqual({});
+	});
+
+	it("asks for a name, which the core requires with a password", () => {
+		expect(joinProblems({ name: "  ", password: "Abcdefghij1!" })).toEqual({
+			name: "Enter your name.",
+		});
+	});
+
+	it("holds the core's password floor", () => {
+		expect(joinProblems({ name: "Ada", password: "short" })).toEqual({
+			password: "Use at least 10 characters.",
+		});
 	});
 });
