@@ -242,7 +242,7 @@ authentication. Body limit 1 MiB, timeout 10 s.
 
 | Method and path | Auth | Request | Response | Errors |
 | --- | --- | --- | --- | --- |
-| `POST /v1/channels/slack/events` | Slack v0 signature (`X-Slack-Signature`, `X-Slack-Request-Timestamp` within 5 min) | Events API JSON | `url_verification`: `{ "challenge" }`. Otherwise eve's status and body passed through, or `200` for anything the core handled or dropped | 401 bad signature; 404 unknown or disabled installation; 413; 429; 503 eve unavailable (Slack retries) |
+| `POST /v1/channels/slack/events` | Slack v0 signature (`X-Slack-Signature`, `X-Slack-Request-Timestamp` within 5 min) | Events API JSON | `url_verification`: `{ "challenge" }`. Otherwise eve's status and body passed through, or `200` for anything the core handled or dropped, including a workspace with no live installation (logged as `unrouted`: Slack turns off an app's events for every workspace after enough failures) | 401 bad signature; 413; 429; 503 eve unavailable (Slack retries) |
 | `POST /v1/channels/slack/interactions` | same | form `payload=<json>` | `200` empty | same |
 | `POST /v1/channels/twilio/messages` (stream E) | `X-Twilio-Signature` over the public URL (`MANDATE_API_ORIGIN` + path) and the sorted form params | Twilio form | TwiML: the core's own link prompt, else an empty `<Response/>` (eve's answer is never relayed; eve sends only through the proxy) | 401; 403 channel disabled; 413; 429; 503 |
 
@@ -291,7 +291,7 @@ What the gateway does with a verified request, in order:
 | --- | --- | --- | --- | --- |
 | `GET /v1/channels` | member | — | `{ "channels": [{ "kind", "enabled", "installation"?, "linked": bool, "ending"? }] }`; `ending` is the last four digits of the caller's own linked phone (`whatsapp`, `sms`), never the full number or anyone else's | 401 |
 | `POST /v1/channels/slack/install` | admin | `{}` | `{ "url" }` (Slack OAuth v2 authorize URL with a state bound to tenant and admin) | 403; 409 `installed` |
-| `GET /v1/channels/slack/install/callback?code&state` | admin (browser redirect) | — | 303 to `{web}/settings/channels?installed=slack` | 303 with `?error=<code>`: `state`, `taken` (workspace belongs to another org), `slack` |
+| `GET /v1/channels/slack/install/callback?code&state` | admin (browser redirect) | — | 303 to `{web}/settings/channels?installed=slack` | 303 with `?error=<code>`: `state`, `taken` (workspace belongs to another org, or the org has another workspace on, whose new token is then revoked), `slack` |
 | `POST /v1/channels/{kind}/enable` | admin | `{}` (`whatsapp`, `sms`) | `201 { "installation" }` | 403; 409 `installed` |
 | `DELETE /v1/channels/installations/{id}` | admin | — | `204` | 403; 404 |
 | `PUT /v1/channels/installations/{id}/agent` | admin | `{ "agent": "<id>" \| null }` | `204` | 403; 404; 422 agent not a team bot of this org |
@@ -1239,7 +1239,8 @@ eve's Twilio channel verifies `X-Twilio-Signature` with `authToken` and `webhook
   two sends a minute per member and per phone, three live codes per member, and ten verifies a
   minute per member (429). Against SMS pumping, codes also have daily caps per UTC day: 5 per
   phone, 50 per org and 500 per Twilio account, counted for codes about to be sent, the phone's
-  first (`429 daily_limit`). Against slow guessing, a phone that got 10 wrong codes in a day, across
+  first (`429 daily_limit`); the org's and the account's are given back when Twilio refuses the
+  send. Against slow guessing, a phone that got 10 wrong codes in a day, across
   codes, members and orgs, is locked until the day ends: no code is sent to it and a pending one,
   even the right answer, is spent (`429 phone_locked`). The daily counts live in `rate_limits` under
   the day's end, so no migration. A wrong or expired code is `400 wrong_code`; a send Twilio

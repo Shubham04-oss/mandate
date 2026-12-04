@@ -44,8 +44,10 @@ const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 pub(crate) const PAGE: i64 = 50;
 // A browser stream ends after this long; EventSource reconnects with Last-Event-ID.
 const STREAM_LIFETIME: Duration = Duration::from_secs(5 * 60);
-// Each open stream polls Postgres, so their number is bounded per member and per process.
+// Each open stream polls Postgres, so their number is bounded per member, per org (so one org
+// can't take every place) and per process.
 const MAX_STREAMS_PER_MEMBER: usize = 5;
+const MAX_STREAMS_PER_ORG: usize = 100;
 const MAX_STREAMS: usize = 500;
 // A stream re-checks its session every this many polls, so signing out ends it.
 const SESSION_RECHECK_POLLS: u32 = 30;
@@ -142,6 +144,46 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 type PumpKey = (TenantId, Uuid);
 type StreamKey = (TenantId, MemberId);
 
+/// Open browser streams: the total, per org and per member.
+#[derive(Default)]
+struct Streams {
+    total: usize,
+    orgs: HashMap<TenantId, usize>,
+    members: HashMap<StreamKey, usize>,
+}
+
+impl Streams {
+    /// Counts one more stream for `key`; false if its member, its org or the process is full.
+    fn open(&mut self, key: &StreamKey) -> bool {
+        let org = self.orgs.get(&key.0).copied().unwrap_or(0);
+        let mine = self.members.get(key).copied().unwrap_or(0);
+        if mine >= MAX_STREAMS_PER_MEMBER || org >= MAX_STREAMS_PER_ORG || self.total >= MAX_STREAMS
+        {
+            return false;
+        }
+        self.total += 1;
+        self.orgs.insert(key.0.clone(), org + 1);
+        self.members.insert(key.clone(), mine + 1);
+        true
+    }
+
+    fn close(&mut self, key: &StreamKey) {
+        self.total = self.total.saturating_sub(1);
+        down(&mut self.orgs, &key.0);
+        down(&mut self.members, key);
+    }
+}
+
+/// One fewer for `key`, forgotten at zero.
+fn down<K: Eq + std::hash::Hash>(counts: &mut HashMap<K, usize>, key: &K) {
+    if let Some(n) = counts.get_mut(key) {
+        *n = n.saturating_sub(1);
+        if *n == 0 {
+            counts.remove(key);
+        }
+    }
+}
+
 pub struct Conversations {
     pub app: Arc<AppState>,
     /// The web API's state.
@@ -152,8 +194,8 @@ pub struct Conversations {
     pub poll: Duration,
     /// Conversations with a relay running in this process, each with "kicked again since it last looked".
     pumps: Mutex<HashMap<PumpKey, bool>>,
-    /// Open browser streams: the total, and per member.
-    streams: Mutex<(usize, HashMap<StreamKey, usize>)>,
+    /// Open browser streams.
+    streams: Mutex<Streams>,
     /// Memory recalled at the start of each web turn (ORY-230); unset while learning is off.
     recall: std::sync::OnceLock<Arc<Memory>>,
 }
@@ -202,14 +244,7 @@ struct StreamSlot {
 
 impl Drop for StreamSlot {
     fn drop(&mut self) {
-        let mut s = locked(&self.conv.streams);
-        s.0 = s.0.saturating_sub(1);
-        if let Some(n) = s.1.get_mut(&self.key) {
-            *n = n.saturating_sub(1);
-            if *n == 0 {
-                s.1.remove(&self.key);
-            }
-        }
+        locked(&self.conv.streams).close(&self.key);
     }
 }
 
@@ -228,7 +263,7 @@ impl Conversations {
             guard,
             poll,
             pumps: Mutex::new(HashMap::new()),
-            streams: Mutex::new((0, HashMap::new())),
+            streams: Mutex::new(Streams::default()),
             recall: std::sync::OnceLock::new(),
         })
     }
@@ -334,13 +369,9 @@ impl Conversations {
         member: &MemberId,
     ) -> Result<StreamSlot, ApiError> {
         let key = (tenant.clone(), member.clone());
-        let mut s = locked(&self.streams);
-        let mine = s.1.get(&key).copied().unwrap_or(0);
-        if mine >= MAX_STREAMS_PER_MEMBER || s.0 >= MAX_STREAMS {
+        if !locked(&self.streams).open(&key) {
             return Err(TOO_MANY_STREAMS);
         }
-        s.0 += 1;
-        s.1.insert(key.clone(), mine + 1);
         Ok(StreamSlot {
             conv: self.clone(),
             key,
@@ -3264,4 +3295,58 @@ pub fn registry_routes(conv: Arc<Conversations>) -> Router {
         .with_state(conv.clone());
     let kick: Kick = Arc::new(move |tenant, id| conv.kick(tenant, id));
     registry::private_routes(Registry::new(store, signing, kick)).merge(titles)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(org: &str, member: &str) -> StreamKey {
+        (
+            TenantId::parse(org).unwrap(),
+            MemberId::parse(member).unwrap(),
+        )
+    }
+
+    /// Opens one stream for each of `members` in `org`, five each; how many were let in.
+    fn fill(s: &mut Streams, org: &str, members: usize) -> usize {
+        (0..members)
+            .flat_map(|m| std::iter::repeat_n(m, MAX_STREAMS_PER_MEMBER))
+            .filter(|m| s.open(&key(org, &format!("m{m}"))))
+            .count()
+    }
+
+    #[test]
+    fn one_org_cannot_take_every_stream() {
+        let mut s = Streams::default();
+        let members = MAX_STREAMS / MAX_STREAMS_PER_MEMBER;
+        assert_eq!(fill(&mut s, "org_a", members), MAX_STREAMS_PER_ORG);
+        assert!(s.open(&key("org_b", "m0")));
+        // A closed stream frees its org's place, and only that one.
+        s.close(&key("org_a", "m0"));
+        assert!(s.open(&key("org_a", "m98")));
+        assert!(!s.open(&key("org_a", "m99")));
+    }
+
+    #[test]
+    fn the_member_and_process_caps_still_hold() {
+        let mut s = Streams::default();
+        let k = key("org_a", "ann");
+        for _ in 0..MAX_STREAMS_PER_MEMBER {
+            assert!(s.open(&k));
+        }
+        assert!(!s.open(&k));
+        let orgs = MAX_STREAMS / MAX_STREAMS_PER_ORG;
+        let members = MAX_STREAMS_PER_ORG / MAX_STREAMS_PER_MEMBER;
+        let opened: usize = (1..=orgs)
+            .map(|o| fill(&mut s, &format!("org_{o}"), members))
+            .sum();
+        assert_eq!(opened + MAX_STREAMS_PER_MEMBER, MAX_STREAMS);
+        assert!(!s.open(&key("org_z", "zed")));
+        for _ in 0..MAX_STREAMS_PER_MEMBER {
+            s.close(&k);
+        }
+        assert!(s.open(&key("org_z", "zed")));
+        assert!(!s.members.contains_key(&k), "a member at zero is dropped");
+    }
 }
