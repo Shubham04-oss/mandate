@@ -30,6 +30,36 @@ test("eve's HTTP channel accepts turn and answer tokens and nothing else", () =>
   }
 });
 
+test("a relay token only reads a session's stream (ORY-290)", () => {
+  const stream = `http://eve/eve/v1/session/wrun_A/stream?startIndex=3`;
+  const read = (token: string, url = stream, method = "GET") =>
+    mandateRouteAuth(
+      new Request(url, { method, headers: { authorization: `Bearer ${token}` } }),
+      core.publicKey,
+      NOW,
+    );
+  const relay = turn({ purpose: "relay", conversation: CONVERSATION });
+  const auth = read(relay);
+  assert.equal(auth?.principalId, "acme:ann");
+  assert.equal(auth?.attributes.purpose, "relay");
+  // A run's relay token reads as the run.
+  const run = runTurn({ purpose: "relay" });
+  assert.equal(read(run)?.principalId, `acme:agent:ann-op:${RUN}`);
+  // Never a message, an answer or a control, and never past its expiry.
+  for (const [url, method] of [
+    ["http://eve/eve/v1/session", "POST"],
+    ["http://eve/eve/v1/session/wrun_A", "POST"],
+    ["http://eve/eve/v1/session/wrun_A/cancel", "POST"],
+    ["http://eve/eve/v1/session/wrun_A/end", "POST"],
+    [stream, "POST"],
+    ["http://eve/eve/v1/session/wrun_A/descendants/stream", "GET"],
+    ["http://eve/eve/v1/session/a/b/stream", "GET"],
+  ] as const) {
+    assert.equal(read(relay, url, method), null, `${method} ${url}`);
+  }
+  assert.equal(read(turn({ purpose: "relay", expires_at: NOW })), null);
+});
+
 test("eve's HTTP channel accepts a web run's turn token, as that run and never as a member", () => {
   const auth = mandateRouteAuth(bearer(runTurn()), core.publicKey, NOW);
   assert.equal(auth?.principalId, `acme:agent:ann-op:${RUN}`);
