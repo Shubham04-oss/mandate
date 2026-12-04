@@ -52,6 +52,8 @@ fn item(r: &PgRow) -> Result<Value, sqlx::Error> {
             None => Value::Null,
         },
         "outcome": r.try_get::<Option<String>, _>("outcome")?,
+        // A run whose tool then failed (ORY-282).
+        "failed": r.try_get::<bool, _>("failed")?,
         // An unattended run's call: started by a schedule or a Composio trigger.
         "started_by": r.try_get::<Option<String>, _>("started_by")?,
         // Where the call was made, only when the viewer may open that conversation.
@@ -133,6 +135,7 @@ async fn list(
            when a.denied_by is not null then 'denied' when a.approved_by is not null then 'approved' \
            when a.expires_at <= now() then 'expired' else 'pending' end end as outcome, \
          case when sr.trigger is not null then 'trigger' when sr.schedule is not null then 'schedule' end as started_by, \
+         exists (select 1 from tool_failures f where f.tenant_id = u.tenant_id and f.audit_id = u.id) as failed, \
          (select c.id::text from conversations c where c.tenant_id = u.tenant_id \
            and c.id = u.conversation and {link}) as conversation \
          from audit u \

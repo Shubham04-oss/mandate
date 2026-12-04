@@ -162,6 +162,16 @@ function baseRow(
 			when,
 		};
 	}
+	// Allowed, but the tool failed: an attempt, not something done (ORY-282).
+	if (a.failed) {
+		return {
+			id: a.id,
+			kind: "refused",
+			title: `${name} ${p.tried}`,
+			detail: "It didn't work",
+			when,
+		};
+	}
 	// A run that spent an approval says who gave it.
 	return {
 		id: a.id,
@@ -239,7 +249,7 @@ export type FeedOutcome = "done" | "needs-you" | "denied" | "other";
 
 export function feedOutcome(e: FeedEntry): FeedOutcome {
 	const a = e.main;
-	if (a.decision === "run") return "done";
+	if (a.decision === "run") return a.failed ? "other" : "done";
 	// a refusal, and a reply the safety check withheld
 	if (a.decision === "refuse") return "denied";
 	switch (a.outcome) {
@@ -323,7 +333,10 @@ export function handledToday(items: Activity[], now = new Date()): number {
 	const day = now.toDateString();
 	// Only runs did something: an approved ask is followed by its own run, a denied one did nothing.
 	return items.filter(
-		(a) => a.decision === "run" && new Date(a.at).toDateString() === day,
+		(a) =>
+			a.decision === "run" &&
+			!a.failed &&
+			new Date(a.at).toDateString() === day,
 	).length;
 }
 

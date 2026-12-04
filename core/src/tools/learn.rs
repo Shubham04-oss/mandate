@@ -656,7 +656,9 @@ impl Learner {
             approval_id: None,
             approved_by: None,
         };
-        store::audit_as(tx, &entry, None, None, Some(p.conversation)).await
+        store::audit_as(tx, &entry, None, None, Some(p.conversation))
+            .await
+            .map(drop)
     }
 }
 

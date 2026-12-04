@@ -473,6 +473,19 @@ async fn outbox(t: &TenantId, kind: &str) -> Vec<Value> {
         .unwrap()
 }
 
+/// The tools of the `run` audit rows marked failed.
+async fn failed_runs(t: &TenantId) -> Vec<String> {
+    sqlx::query_scalar(
+        "select u.tool from tool_failures f join audit u \
+         on u.tenant_id = f.tenant_id and u.id = f.audit_id \
+         where f.tenant_id = $1 and u.decision = 'run' order by u.id",
+    )
+    .bind(t.as_str())
+    .fetch_all(&admin_pool().await)
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 #[ignore]
 async fn each_call_publishes_one_tool_called_and_a_spent_approval_links_its_run() {
@@ -536,6 +549,7 @@ async fn each_call_publishes_one_tool_called_and_a_spent_approval_links_its_run(
         "one event per call, and none from the approval's decision"
     );
     assert!(outbox(&t, "tool.failed.v1").await.is_empty());
+    assert!(failed_runs(&t).await.is_empty());
 }
 
 #[tokio::test]
@@ -567,6 +581,8 @@ async fn a_backend_failure_publishes_ran_then_failed() {
             "agent": "bot", "principal": "member", "member": "ann",
         })]
     );
+    // Marked on the run's own audit row, so Activity reads it as tried, not done (ORY-282).
+    assert_eq!(failed_runs(&t).await, vec!["web.read_page".to_owned()]);
 }
 
 #[tokio::test]

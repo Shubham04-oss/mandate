@@ -316,7 +316,9 @@ async fn audit(
         approval_id: None,
         approved_by: None,
     };
-    store::audit_as(tx, &entry, None, run, conversation).await
+    store::audit_as(tx, &entry, None, run, conversation)
+        .await
+        .map(drop)
 }
 
 /// A new thread, checked and screened by the tool. Its answering conversation is already inserted

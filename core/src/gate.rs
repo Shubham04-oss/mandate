@@ -31,6 +31,8 @@ pub struct Called {
     principal: CallPrincipal,
     member: Option<MemberId>,
     approval: Option<Uuid>,
+    /// The run's audit row, once written: a failure is recorded against it for Activity.
+    audit: Option<i64>,
 }
 
 impl Called {
@@ -50,6 +52,7 @@ impl Called {
             principal,
             member: who.speaker().cloned(),
             approval: None,
+            audit: None,
         }
     }
 
@@ -89,15 +92,26 @@ impl Called {
             reason: reason.to_owned(),
             approval: self.approval,
         };
+        let audit = self.audit;
         let published = async {
             let mut tx = store.begin(&tenant).await?;
+            // So Activity reads the run as tried, not done (ORY-282).
+            if let Some(audit) = audit {
+                sqlx::query(
+                    "insert into tool_failures (tenant_id, audit_id) \
+                     values (current_setting('mandate.tenant'), $1) on conflict do nothing",
+                )
+                .bind(audit)
+                .execute(&mut *tx)
+                .await?;
+            }
             events::publish(&mut tx, event).await?;
             tx.commit().await?;
             Ok::<_, StoreError>(())
         }
         .await;
-        // ponytail: analytics only; the call's `ran` and audit row are already committed, so a
-        // dropped request or a database error here loses only the failure's detail.
+        // ponytail: best effort; the call's `ran` and audit row are already committed, so a dropped
+        // request or a database error here loses only the failure's mark and detail.
         if let Err(error) = published {
             tracing::warn!(%error, "tool.failed not published");
         }
@@ -471,7 +485,7 @@ async fn run_in_tx(
         reason,
         approval,
     };
-    audit(tx, who, tool, hash, row).await?;
+    called.audit = Some(audit(tx, who, tool, hash, row).await?);
     // A run in a drafting conversation is a source of its answer, recorded with the run (ORY-212).
     if let (Outcome::Run, Some(c)) = (&outcome, who.conversation) {
         sources::record(tx, c, tool, effect).await?;
@@ -501,7 +515,7 @@ async fn audit(
     tool: &ToolId,
     args_hash: [u8; 32],
     row: Row<'_>,
-) -> Result<(), StoreError> {
+) -> Result<i64, StoreError> {
     let (approval_id, approved_by) = row.approval.unzip();
     let approved_by = approved_by.flatten();
     let e = AuditEntry {
