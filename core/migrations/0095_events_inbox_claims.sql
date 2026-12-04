@@ -2,6 +2,8 @@
 -- call, so no transaction or pooled connection is held across it. A claim lapses at
 -- `claimed_until`, so an attempt that crashed or failed is taken again; null is done, as is
 -- every row from before this migration.
+-- Bounded wait: the ALTER queues behind open handler transactions, and every inbox insert behind it.
+set local lock_timeout = '10s';
 alter table events_inbox add column claimed_until timestamptz;
 
 -- The app role still only inserts into the inbox; claims move only through these functions, which

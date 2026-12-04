@@ -205,7 +205,9 @@ down and sent to eve once ([tools.md](tools.md), section 5.7).
   `BatchHandler` through `batch_consumer`) run through the consumer kit, registered in `core/src/main.rs`
   under the consumer's name; one entry in `local.consumers` (and `receive_limits` if it calls an
   outside service); its queue URL reaches the core as `MANDATE_QUEUE_<NAME>`. Both alarms cover it
-  without more work.
+  without more work. A batch consumer's redeliveries fail while a crashed attempt's claim is live
+  (5 minutes), so give it `receive_limits` with receives × visibility well past that, or an event
+  reaches its DLQ before it can be taken again.
 
 ## Replay
 
