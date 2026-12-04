@@ -1052,7 +1052,9 @@ async fn guard_audit(
         approval_id: None,
         approved_by: None,
     };
-    store::audit_as(tx, &entry, who.space.as_ref(), who.run, who.conversation).await
+    store::audit_as(tx, &entry, who.space.as_ref(), who.run, who.conversation)
+        .await
+        .map(drop)
 }
 
 /// An eve call id, only if it is a well-formed eve id: anything else is never stored or matched.

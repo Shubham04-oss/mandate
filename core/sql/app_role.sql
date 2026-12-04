@@ -86,6 +86,8 @@ grant select, insert, delete on conversation_shares to :"role";
 grant select, insert on conversation_admin_access to :"role";
 -- The work state last published per agent (ORY-241): one row per agent, moved as its chats change.
 grant select, insert, update (state, updated_at) on agent_states to :"role";
+-- ORY-282: insert-only, like audit.
+grant select, insert on tool_failures to :"role";
 -- Team digests (ORY-218): a tenant's day is claimed and its digests written once; never rewritten.
 grant select, insert on team_digests, team_digest_runs to :"role";
 
