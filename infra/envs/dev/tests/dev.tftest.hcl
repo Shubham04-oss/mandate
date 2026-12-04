@@ -1065,7 +1065,7 @@ run "alarms_cover_every_dlq_and_service_with_no_default_subscriber" {
     condition = (
       aws_cloudwatch_metric_alarm.eve_stuck_workflow_runs.namespace == "Mandate"
       && aws_cloudwatch_metric_alarm.eve_stuck_workflow_runs.metric_name == "StuckWorkflowRuns"
-      && aws_cloudwatch_metric_alarm.eve_stuck_workflow_runs.dimensions == { Service = "eve" }
+      && aws_cloudwatch_metric_alarm.eve_stuck_workflow_runs.dimensions["Service"] == "eve"
       && aws_cloudwatch_metric_alarm.eve_stuck_workflow_runs.threshold == 0
       && aws_cloudwatch_metric_alarm.eve_stuck_workflow_runs.evaluation_periods == 2
       && aws_cloudwatch_metric_alarm.eve_stuck_workflow_runs.treat_missing_data == "notBreaching"
