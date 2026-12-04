@@ -80,7 +80,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `tool.failed.v1` | `tool`, `agent`, `principal`, `reason`, + optional `member`, `approval` | the `/mcp` call path (`mcp.rs`), after a `ran` that did not succeed at the tool | `posthog` |
 | `member.created.v1` | `member`, `actor` | directory sync (`identity`), sign-up and first sign-in (`api::auth`) | `posthog` |
 | `member.updated.v1` | `member`, `actor` | directory sync | `posthog` |
-| `member.removed.v1` | `member`, `actor` | directory sync, WorkOS membership sync, session re-check | `posthog` |
+| `member.removed.v1` | `member`, `actor` | directory sync, WorkOS membership sync, session re-check | `memory-purge`, `posthog` |
 | `member.role_changed.v1` | `member`, `role`, `actor` | sign-in, session re-check, role change | `posthog` |
 | `organization.created.v1` | `actor` | directory sync, sign-up | `posthog` |
 | `member.signed_up.v1` | `member`, `method` | sign-up and first sign-in (`api::auth`) | `posthog` |
