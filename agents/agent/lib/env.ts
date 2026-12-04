@@ -2,6 +2,7 @@
 // Run before the server (Dockerfile CMD): `node agent/lib/env.ts` exits non-zero on any problem.
 import { loadPublicKey } from "#lib/assertion.ts";
 import { posthogConfig } from "#lib/posthog.ts";
+import { stuckMinutes } from "#lib/stuck-runs.ts";
 
 // The core's private URL always: every turn reports to its registry and renews its token there,
 // channels or not (ORY-89).
@@ -56,6 +57,10 @@ export function envProblems(env: NodeJS.ProcessEnv): string[] {
   // Optional too: with a key, a bad host would silently drop every error and model call.
   if (env.POSTHOG_API_KEY && posthogConfig(env) === null) {
     problems.push("POSTHOG_HOST is not an https URL");
+  }
+  // Optional (default 30); a typo would otherwise switch the stuck-run check off.
+  if (stuckMinutes(env) === null) {
+    problems.push("MANDATE_STUCK_RUN_MINUTES is not a whole number of minutes from 1 to 99999");
   }
   if (!env.MANDATE_ASSERTION_PUBLIC_KEY) problems.push("MANDATE_ASSERTION_PUBLIC_KEY is not set");
   else {
