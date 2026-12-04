@@ -7,7 +7,7 @@ import { Route as approvals } from "./approvals.tsx";
 import { Route as approval } from "./approvals_.$approvalId.tsx";
 import { Route as home } from "./index.tsx";
 import { Route as needsYou } from "./needs-you.tsx";
-import { Route as request } from "./requests/$requestId.tsx";
+import { readRequestSearch, Route as request } from "./requests/$requestId.tsx";
 
 /** Where a route's beforeLoad sends the browser, or null when it lets the page load. */
 function goesTo(route: { options: { beforeLoad?: unknown } }, ctx = {}) {
@@ -44,6 +44,26 @@ describe("the old pages", () => {
 
 	it("open a question from its own link (the core's emails) on Needs you", () => {
 		expect(goesTo(request, { params: { requestId: "req_1" } })).toEqual({
+			to: "/",
+			search: { side: "needs", type: "questions", open: "req_1" },
+			replace: true,
+		});
+	});
+
+	it("keep a question's own page for its full request (ORY-279)", () => {
+		expect(
+			goesTo(request, {
+				params: { requestId: "req_1" },
+				search: readRequestSearch({ full: "true" }),
+			}),
+		).toBeNull();
+		// anything else in the address still opens it on Needs you
+		expect(
+			goesTo(request, {
+				params: { requestId: "req_1" },
+				search: readRequestSearch({ full: "yes" }),
+			}),
+		).toEqual({
 			to: "/",
 			search: { side: "needs", type: "questions", open: "req_1" },
 			replace: true,

@@ -21,6 +21,7 @@ import { RequestReply } from "#/components/app/request-reply.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { Button, buttonVariants } from "#/components/ui/button.tsx";
 import {
+	ApiError,
 	type Approval,
 	api,
 	type InboxCount,
@@ -33,6 +34,7 @@ import {
 	approvalOf,
 	inboxTab,
 	inboxType,
+	linkedQuestion,
 	type NeedsYouSearch,
 	type NeedsYouTab,
 	type NeedsYouType,
@@ -50,8 +52,8 @@ import {
 	scrollBehavior,
 	usePref,
 } from "#/lib/preferences.ts";
-import { nameOf, waitsOnMe } from "#/lib/requests.ts";
-import { toActivity, toNeedsYou } from "#/lib/side-panel.ts";
+import { isOpen, nameOf, requestStatus, waitsOnMe } from "#/lib/requests.ts";
+import { toActivity } from "#/lib/side-panel.ts";
 
 const tabs: { id: NeedsYouTab; label: string }[] = [
 	// the panel's toggle already says Needs you
@@ -165,9 +167,18 @@ export function NeedsYouList({
 		return () => clearInterval(t);
 	}, []);
 	const extra = more?.of === firstPage ? more : null;
+	const pinned = usePinnedQuestion(
+		type === "questions" ? open : undefined,
+		firstPage,
+		me,
+	);
 	const seen = new Set<string>();
 	// a repeat across pages (an item that moved while paging) shows once, where it first came
-	const list = [...firstPage, ...(extra?.items ?? [])].filter((i) => {
+	const list = [
+		...(pinned.item ? [pinned.item] : []),
+		...firstPage,
+		...(extra?.items ?? []),
+	].filter((i) => {
 		if (seen.has(i.id)) return false;
 		seen.add(i.id);
 		return true;
@@ -289,6 +300,7 @@ export function NeedsYouList({
 			ref={detail}
 			item={shown}
 			approval={approvalOf(shown, approvals)}
+			request={pinned.item?.id === shown.id ? pinned.request : null}
 			me={me}
 			onDone={done}
 			onCancel={setCancelling}
@@ -389,6 +401,24 @@ export function NeedsYouList({
 						id={`${tabsId}-panel`}
 						aria-labelledby={`${tabsId}-${tab}`}
 					>
+						{pinned.gone ? (
+							<output className="m-0 block pb-2 text-[13.5px] text-faint-foreground">
+								The question that link names is gone, or isn't yours to see.
+							</output>
+						) : pinned.failed ? (
+							<div className="flex flex-wrap items-center gap-3 pb-2 text-[13.5px] text-faint-foreground">
+								<p role="alert" className="m-0">
+									The question that link names couldn't be loaded.
+								</p>
+								<button
+									type="button"
+									onClick={pinned.retry}
+									className={quietLink}
+								>
+									Try again
+								</button>
+							</div>
+						) : null}
 						{list.length === 0 ? (
 							<p className="m-0 py-2 text-[13.5px] text-faint-foreground">
 								{emptyText(tab, type)}
@@ -464,6 +494,53 @@ export function NeedsYouList({
 			<CancelDialog row={cancelling} onClose={() => setCancelling(null)} />
 		</div>
 	);
+}
+
+/**
+ * The question a link names (an email's, a Slack card's, Home's), when the tab's first page doesn't
+ * hold it: one your agent asked, one that settled, or one further down (ORY-279). It's read on its
+ * own and shown first, opened, as its link promised; again whenever the list reloads, so an answer
+ * moves it on.
+ */
+function usePinnedQuestion(
+	id: string | undefined,
+	page: InboxItem[],
+	me: string,
+) {
+	const listed = id ? page.some((i) => i.id === `question:${id}`) : true;
+	const [got, setGot] = useState<{
+		id: string;
+		request: MemberRequest | null;
+		failed: boolean;
+	} | null>(null);
+	const [attempt, retry] = useReducer((n: number) => n + 1, 0);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a reload of the list, or a retry, reads it again
+	useEffect(() => {
+		if (!id || listed) return;
+		let live = true;
+		api.requests.get(id).then(
+			(request) => live && setGot({ id, request, failed: false }),
+			// gone, or not yours: say so rather than open another question
+			(e) =>
+				live &&
+				setGot({
+					id,
+					request: null,
+					failed: !(e instanceof ApiError && e.status === 404),
+				}),
+		);
+		return () => {
+			live = false;
+		};
+	}, [id, listed, page, attempt]);
+	const mine = got && got.id === id && !listed ? got : null;
+	return {
+		item: mine?.request ? linkedQuestion(mine.request, me) : null,
+		request: mine?.request ?? null,
+		gone: !!mine && !mine.request && !mine.failed,
+		failed: !!mine?.failed,
+		retry,
+	};
 }
 
 /**
@@ -583,10 +660,19 @@ type DetailProps = {
  */
 function ItemDetail({
 	approval,
+	request,
 	me,
 	...props
-}: DetailProps & { approval: Approval | null; me: string }) {
+}: DetailProps & {
+	approval: Approval | null;
+	/** The question, when it was already read for its link. */
+	request: MemberRequest | null;
+	me: string;
+}) {
 	const { item, onDone, ref } = props;
+	// a question that settled still shows what was asked and how it ended
+	if (item.type === "question")
+		return <QuestionDetail {...props} known={request} me={me} />;
 	if (item.tab !== "done") {
 		if (approval?.state === "pending")
 			return (
@@ -604,20 +690,24 @@ function ItemDetail({
 					}
 				/>
 			);
-		if (item.type === "question") return <QuestionDetail {...props} me={me} />;
 		if (item.type === "handoff") return <HandoffDetail {...props} />;
 	}
 	return <InfoDetail ref={ref} item={item} />;
 }
 
 /** A question, read from its request when it opens. */
-function QuestionDetail({ me, ...props }: DetailProps & { me: string }) {
+function QuestionDetail({
+	me,
+	known,
+	...props
+}: DetailProps & { me: string; known: MemberRequest | null }) {
 	const { item, ref } = props;
-	const [request, setRequest] = useState<MemberRequest | null>(null);
+	const [request, setRequest] = useState<MemberRequest | null>(known);
 	const [failed, setFailed] = useState(false);
 	const [attempt, retry] = useReducer((n: number) => n + 1, 0);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a retry loads it again
 	useEffect(() => {
+		if (known && attempt === 0) return;
 		let live = true;
 		setFailed(false);
 		api.requests.get(sourceOf(item)).then(
@@ -628,26 +718,13 @@ function QuestionDetail({ me, ...props }: DetailProps & { me: string }) {
 			live = false;
 		};
 	}, [item.id, attempt]);
-	const row = request ? questionRow(request, me) : null;
+	const row =
+		request && isOpen(request.state) ? questionRow(request, me) : null;
 	if (request && row)
 		return <WaitingDetail {...props} row={row} request={request} />;
-	// your agent answered on its own: what went, and the request it went to
-	if (request?.answer?.path === "auto" && request.to.id === me)
-		return (
-			<Shell
-				ref={ref}
-				item={item}
-				title={request.question}
-				who={`${nameOf(request.from)} · ${nameOf(request.agent, "an agent")}`}
-				status="Your agent answered at once: it used nothing private to you"
-			>
-				<p className="m-0 whitespace-pre-wrap text-body [overflow-wrap:anywhere]">
-					{request.answer.text}
-				</p>
-			</Shell>
-		);
-	// settled since the list loaded: what the inbox says
-	if (request) return <InfoDetail ref={ref} item={item} />;
+	// settled, or your agent answered on its own: what was asked and how it ended
+	if (request)
+		return <SettledQuestion ref={ref} item={item} request={request} me={me} />;
 	return (
 		<Shell ref={ref} item={item} title={rowLine(item).title}>
 			{failed ? (
@@ -662,6 +739,66 @@ function QuestionDetail({ me, ...props }: DetailProps & { me: string }) {
 			) : (
 				<p className="m-0 text-body text-muted-foreground">Loading…</p>
 			)}
+		</Shell>
+	);
+}
+
+/** The way from a question's row to the whole of it, on a page of its own (ORY-279). */
+function FullRequestLink({ id }: { id: string }) {
+	return (
+		<Link
+			to="/requests/$requestId"
+			params={{ requestId: id }}
+			search={{ full: true }}
+			className={`${quietLink} self-start`}
+		>
+			Open the full request
+		</Link>
+	);
+}
+
+/** A question that settled (or that your agent answered on its own): what was asked, and the answer. */
+function SettledQuestion({
+	ref,
+	item,
+	request: r,
+	me,
+}: {
+	ref?: Ref<HTMLElement>;
+	item: InboxItem;
+	request: MemberRequest;
+	me: string;
+}) {
+	const askedMe = r.to.id === me;
+	const box = askedMe ? "inbox" : "sent";
+	const answer = r.answer;
+	return (
+		<Shell
+			ref={ref}
+			item={item}
+			title={r.question}
+			who={
+				askedMe
+					? `${nameOf(r.from)} · ${nameOf(r.agent, "an agent")}`
+					: `Your agent asked ${nameOf(r.to, "a teammate")}`
+			}
+			status={
+				// `path` is the asked member's alone
+				askedMe && answer?.path === "auto"
+					? "Your agent answered at once: it used nothing private to you"
+					: requestStatus(r, box)
+			}
+		>
+			{answer ? (
+				<p className="m-0 whitespace-pre-wrap text-body [overflow-wrap:anywhere]">
+					{answer.text}
+				</p>
+			) : (
+				<p className="m-0 text-body text-soft-foreground">
+					{requestStatus(r, box)}.
+				</p>
+			)}
+			<FullRequestLink id={r.id} />
 		</Shell>
 	);
 }
@@ -804,8 +941,9 @@ function TargetLink({ target }: { target: Target }) {
 		case "request":
 			return (
 				<Link
-					to="."
-					search={toNeedsYou({ type: "questions", open: target.id })}
+					to="/requests/$requestId"
+					params={{ requestId: target.id }}
+					search={{ full: true }}
 					className={className}
 				>
 					{label}
@@ -907,6 +1045,8 @@ function WaitingDetail({
 					</div>
 				</>
 			)}
+			{/* a longer answer, or one for the whole thread, is written on the request's own page */}
+			{r ? <FullRequestLink id={r.id} /> : null}
 		</Shell>
 	);
 }

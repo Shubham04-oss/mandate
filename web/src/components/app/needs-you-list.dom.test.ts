@@ -634,8 +634,10 @@ describe("the Needs you page", () => {
 		expect(d.textContent).toContain("In the shared drive.");
 		expect(d.textContent).toContain("Your agent answered at once");
 		expect(button("Send as is", d)).toBeUndefined();
-		// the answer is here; there's no other page to send you to
-		expect(d.querySelector("a")).toBeNull();
+		// the answer is here; only the whole request is a page of its own
+		expect([...d.querySelectorAll("a")].map((a) => a.textContent)).toEqual([
+			"Open the full request",
+		]);
 	});
 
 	it("never shows the asker a draft or what it used", async () => {
@@ -917,5 +919,130 @@ describe("Needs you in the side panel", () => {
 				(b) => b.textContent === "Approve",
 			),
 		).toHaveLength(1);
+	});
+});
+
+const { ApiError } = await import("#/lib/api/index.ts");
+
+describe("a question a link names (ORY-279)", () => {
+	const answered = request("req_answered", {
+		from: { id: "ada", name: "Ada" },
+		to: { id: "kenji", name: "Kenji" },
+		state: "answered",
+		question: "Has legal signed off?",
+		answer: {
+			text: "Yes, signed this morning.\nThe PDF is in the deal room.",
+			audience: "asker",
+			by: "kenji",
+		},
+	});
+	const later = request("req_later", { question: "Can you review the SOW?" });
+	beforeEach(() => {
+		const more = new Map([
+			[answered.id, answered],
+			[later.id, later],
+		]);
+		mocks.getRequest.mockImplementation(async (id: string) => {
+			const r = requests.get(id) ?? more.get(id);
+			if (!r) throw new ApiError("not_found", "Not found", 404);
+			return r;
+		});
+	});
+	const opened = () =>
+		rows().filter((r) => r.getAttribute("aria-expanded") === "true");
+	const fullLink = () =>
+		[...host.querySelectorAll("a")].find(
+			(a) => a.textContent === "Open the full request",
+		);
+
+	it("opens your agent's question, which waits on someone else, in a row of its own", async () => {
+		await show({ narrow: true, type: "questions", open: "req_sent" });
+		expect(mocks.getRequest).toHaveBeenCalledWith("req_sent");
+		expect(titles()).toEqual([
+			"Your agent asked a teammate a question",
+			"A teammate asked you a question",
+		]);
+		expect(opened()).toHaveLength(1);
+		expect(detail()?.getAttribute("aria-label")).toBe("Has legal signed off?");
+		expect(detail()?.textContent).toContain(
+			"Your agent picks this up again once Kenji answers",
+		);
+		// read once for its link, not again when its row opens
+		expect(mocks.getRequest).toHaveBeenCalledTimes(1);
+		expect(fullLink()?.getAttribute("href")).toBe("/requests/req_sent");
+	});
+
+	it("shows a settled question with its whole answer", async () => {
+		await show({ narrow: true, type: "questions", open: "req_answered" });
+		expect(opened()[0].textContent).toContain("Answered by Kenji");
+		expect(detail()?.textContent).toContain(
+			"Yes, signed this morning.\nThe PDF is in the deal room.",
+		);
+		expect(fullLink()?.getAttribute("href")).toBe("/requests/req_answered");
+	});
+
+	it("opens one waiting on you that the first page doesn't hold, to answer it there", async () => {
+		await show({ narrow: true, type: "questions", open: "req_later" });
+		expect(titles()).toEqual([
+			"A teammate asked you a question",
+			"A teammate asked you a question",
+		]);
+		expect(detail()?.getAttribute("aria-label")).toBe(
+			"Can you review the SOW?",
+		);
+		expect(host.querySelector("input[placeholder='Reply to Priya']")).not.toBe(
+			null,
+		);
+	});
+
+	it("reads nothing more for a question the list already holds", async () => {
+		await show({ narrow: true, type: "questions", open: "req_in" });
+		expect(rows()).toHaveLength(1);
+		expect(mocks.getRequest).toHaveBeenCalledTimes(1);
+		expect(detail()?.getAttribute("aria-label")).toBe("Is the Q4 deck final?");
+	});
+
+	it("says so when the question is gone, and keeps the list", async () => {
+		await show({ narrow: true, type: "questions", open: "req_gone" });
+		expect(host.textContent).toContain(
+			"The question that link names is gone, or isn't yours to see.",
+		);
+		expect(titles()).toEqual(["A teammate asked you a question"]);
+		expect(detail()).toBeNull();
+	});
+
+	it("offers to try again when the question couldn't be read", async () => {
+		mocks.getRequest.mockRejectedValueOnce(new Error("offline"));
+		await show({ narrow: true, type: "questions", open: "req_sent" });
+		expect(host.querySelector("[role=alert]")?.textContent).toBe(
+			"The question that link names couldn't be loaded.",
+		);
+		await act(async () => button("Try again")?.click());
+		await act(async () => {});
+		expect(detail()?.getAttribute("aria-label")).toBe("Has legal signed off?");
+	});
+
+	it("shows a settled question's answer in Done, rather than a link back to itself", async () => {
+		await show({
+			narrow: true,
+			tab: "done",
+			items: [
+				inbox("question:req_answered", {
+					tab: "done",
+					summary: "A question your agent asked",
+					link: "/requests/req_answered",
+					resolution: {
+						how: "answered",
+						by: { id: "kenji", name: "Kenji" },
+						at: null,
+					},
+				}),
+			],
+		});
+		await act(async () => rows()[0].click());
+		await act(async () => {});
+		expect(detail()?.textContent).toContain("Yes, signed this morning.");
+		expect(host.textContent).not.toContain("Open the request");
+		expect(fullLink()?.getAttribute("href")).toBe("/requests/req_answered");
 	});
 });

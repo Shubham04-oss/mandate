@@ -12,7 +12,7 @@ import {
 import { held, MAX_ANSWER, nameOf } from "#/lib/requests.ts";
 
 /** Runs one action: what it said goes to `onDone`, and why it failed shows under the form. */
-function useAction(onDone?: (outcome: string) => void) {
+export function useAction(onDone?: (outcome: string) => void) {
 	const router = useRouter();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
