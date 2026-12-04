@@ -620,14 +620,15 @@ async fn no_canary_reaches_telemetry() {
         .merge(registry_routes(conv))
         .layer(axum::middleware::from_fn(mandate::telemetry::http_span));
 
-    // Sign-in: a magic code, refused once as expired, then accepted.
+    // Sign-in: sending the code meets WorkOS's outage, which now says so (ORY-280); then the code
+    // is refused once as expired, and accepted.
     let start = json!({ "email": email });
     let r = send(
         &app,
         web("POST", "/v1/auth/code/start", &ip, None, Some(start)),
     )
     .await;
-    assert_eq!(r.0, StatusCode::ACCEPTED, "{}", r.2);
+    assert_eq!(r.0, StatusCode::SERVICE_UNAVAILABLE, "{}", r.2);
     let code = json!({ "email": email, "code": CODE });
     let r = send(
         &app,

@@ -645,6 +645,8 @@ struct Fake {
     memberships_down: Mutex<bool>,
     /// One-shot: the next `memberships` waits at the first barrier (arrived), then the second.
     memberships_gate: Mutex<Option<(Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>)>>,
+    /// Emails `create_magic_auth` refuses with `MethodOff`; `*` is every email (Magic Auth off).
+    magic_off: Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -782,6 +784,11 @@ impl AuthProvider for Fake {
 
     async fn create_magic_auth(&self, email: &str) -> Result<(), AuthError> {
         self.call(format!("magic {email}"));
+        let off = self.magic_off.lock().unwrap();
+        if off.iter().any(|e| e == "*" || e == email) {
+            return Err(AuthError::MethodOff);
+        }
+        drop(off);
         self.by_email(email).map(|_| ()).ok_or(AuthError::NotFound)
     }
 
@@ -1687,6 +1694,22 @@ async fn code_start_is_202_for_unknown_email() {
     );
     assert_eq!(k, n, "the answer is the same either way");
     assert!(h.fake.called(&format!("magic {}", u.email)));
+}
+
+#[tokio::test]
+#[ignore]
+async fn code_start_reads_as_sent_when_codes_are_off() {
+    let h = Harness::new().await;
+    let u = h.user("member");
+    // One organization's SSO policy and Magic Auth off for everyone look the same from WorkOS, so
+    // both read like a sent code: anything else would say who is in an SSO org (ORY-280).
+    for off in [u.email.clone(), "*".into()] {
+        h.fake.magic_off.lock().unwrap().push(off);
+        let r = h
+            .post("/v1/auth/code/start", json!({ "email": u.email }))
+            .await;
+        assert_eq!(r.status(), StatusCode::ACCEPTED);
+    }
 }
 
 #[tokio::test]
