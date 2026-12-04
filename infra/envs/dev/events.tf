@@ -7,7 +7,8 @@ locals {
   member_request_ends = ["member_request.answered.v1", "member_request.declined.v1", "member_request.expired.v1"]
   consumers = merge({
     # Expiry answers eve deny (docs/channels.md 10.1), so a waiting agent never hangs.
-    "agent-resume" = concat(["approval.decided.v1", "approval.expired.v1"], local.member_request_ends, ["tool_task.completed.v1"])
+    # It also starts the chat a Home inbox item was handed to (ORY-243).
+    "agent-resume" = concat(["approval.decided.v1", "approval.expired.v1"], local.member_request_ends, ["tool_task.completed.v1", "inbox_item.handed.v1"])
     # Ids-only product events to PostHog's /batch. Always here, so the core starts whenever the key appears.
     "posthog" = [
       "approval.requested.v1", "approval.decided.v1", "conversation.started.v1", "conversation.finished.v1",

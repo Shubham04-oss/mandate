@@ -295,6 +295,11 @@ async fn serve() -> Result<()> {
         store.clone(),
         output_guard(&aws),
     )));
+    tools.push(Arc::new(mandate::tools::inbox::InboxAdd::new(
+        store.clone(),
+        screen(&aws, "inbox items are refused"),
+        output_guard(&aws),
+    )));
     let mut catalog = Catalog::new(tools);
     let composio = composio(&store, &aws)?;
     if let Some(c) = &composio {
@@ -471,6 +476,7 @@ async fn serve() -> Result<()> {
     events.extend(email_tasks.into_iter().flatten());
     events.push(mandate::api::approvals::spawn_expiry_sweep(store.clone()));
     events.push(mandate::pending::sweep::spawn_sweep(store.clone()));
+    events.push(mandate::home_inbox::spawn_sweep(store.clone()));
     events.push(mandate::team_digest::spawn(store.clone()));
     if learning.is_some() {
         events.push(mandate::tools::learn::spawn_sweep(store.clone()));
@@ -964,6 +970,13 @@ fn web_api(
             api_state.clone(),
         ));
     }
+    let home_inbox = Arc::new(api::home_inbox::HomeInbox {
+        conversations: conv.clone(),
+    });
+    web = web.merge(api::with_routes(
+        api::home_inbox::routes(home_inbox),
+        api_state.clone(),
+    ));
     let requests = Arc::new(Requests {
         store: state.store.clone(),
         screen: asks.screen.clone(),

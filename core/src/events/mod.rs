@@ -13,6 +13,7 @@ pub use run::start;
 
 pub use crate::channels::ChannelKind;
 use crate::composio::{App, Mode};
+pub use crate::home_inbox::InboxApp;
 use crate::ids::{AgentId, InvitationId, MemberId, SpaceId, TeamId, TenantId, ToolId};
 pub use crate::policy::{Effect, RunMode};
 use crate::store::{StoreError, Tx};
@@ -909,6 +910,45 @@ pub enum Event {
         member: MemberId,
         conversation: Uuid,
     },
+    /// A member's own agent filed a message from their app into their Home inbox (ORY-243).
+    #[serde(rename = "inbox_item.added.v1")]
+    InboxItemAdded {
+        item: Uuid,
+        app: InboxApp,
+        #[schemars(with = "String")]
+        agent: AgentId,
+        #[schemars(with = "String")]
+        member: MemberId,
+    },
+    /// The agent filed the same message again, updating its text or triage note.
+    #[serde(rename = "inbox_item.updated.v1")]
+    InboxItemUpdated {
+        item: Uuid,
+        app: InboxApp,
+        #[schemars(with = "String")]
+        agent: AgentId,
+        #[schemars(with = "String")]
+        member: MemberId,
+    },
+    /// The member marked an inbox item done.
+    #[serde(rename = "inbox_item.done.v1")]
+    InboxItemDone {
+        item: Uuid,
+        app: InboxApp,
+        #[schemars(with = "String")]
+        member: MemberId,
+    },
+    /// The member handed an inbox item to an agent, in a new chat with it attached.
+    #[serde(rename = "inbox_item.handed.v1")]
+    InboxItemHanded {
+        item: Uuid,
+        app: InboxApp,
+        #[schemars(with = "String")]
+        agent: AgentId,
+        #[schemars(with = "String")]
+        member: MemberId,
+        conversation: Uuid,
+    },
     /// The core wrote a screened memory record; `member` or `space` is whose it is.
     #[serde(rename = "memory.written.v1")]
     MemoryWritten {
@@ -1299,6 +1339,10 @@ impl Event {
             Event::EmailComplained { .. } => "email.complained.v1",
             Event::DocumentRecorded { .. } => "document.recorded.v1",
             Event::TodayPrepLinked { .. } => "today.prep_linked.v1",
+            Event::InboxItemAdded { .. } => "inbox_item.added.v1",
+            Event::InboxItemUpdated { .. } => "inbox_item.updated.v1",
+            Event::InboxItemDone { .. } => "inbox_item.done.v1",
+            Event::InboxItemHanded { .. } => "inbox_item.handed.v1",
             Event::MemoryWritten { .. } => "memory.written.v1",
             Event::MemoryRemoved { .. } => "memory.removed.v1",
             Event::MemoryTeamAdded { .. } => "memory.team_added.v1",
@@ -1642,6 +1686,30 @@ pub(crate) fn samples() -> Vec<Event> {
             member: m.clone(),
             conversation: u,
         },
+        Event::InboxItemAdded {
+            item: u,
+            app: InboxApp::Gmail,
+            agent: AgentId::parse("a1").unwrap(),
+            member: m.clone(),
+        },
+        Event::InboxItemUpdated {
+            item: u,
+            app: InboxApp::Slack,
+            agent: AgentId::parse("a1").unwrap(),
+            member: m.clone(),
+        },
+        Event::InboxItemDone {
+            item: u,
+            app: InboxApp::Linear,
+            member: m.clone(),
+        },
+        Event::InboxItemHanded {
+            item: u,
+            app: InboxApp::Github,
+            agent: AgentId::parse("a1").unwrap(),
+            member: m.clone(),
+            conversation: u,
+        },
         Event::MemoryWritten {
             record: u,
             scope: MemoryScope::Member,
@@ -1874,7 +1942,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 92, "add every new variant to samples()");
+        assert_eq!(all.len(), 96, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");
@@ -1988,6 +2056,8 @@ mod tests {
             "pass",
             // today.prep_linked (ORY-242): the link's id; its note stays on the row.
             "prep",
+            // inbox_item.* (ORY-243): the item's id; its text stays on the row.
+            "item",
             // Agent threads (ORY-232): the thread's and the message's ids and which side spoke.
             "thread",
             "message",

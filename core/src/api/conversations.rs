@@ -1461,7 +1461,8 @@ pub(crate) async fn conversation_json(
 /// The `agent-resume` consumer: `approval.decided.v1` and `approval.expired.v1` resume the turns
 /// waiting on the approval (an expired one is answered deny); a settled pending item
 /// (`member_request.answered.v1`, `.declined.v1`, `.expired.v1`, `tool_task.completed.v1`)
-/// wakes the conversation that asked (docs/tools.md 5.4).
+/// wakes the conversation that asked (docs/tools.md 5.4); `inbox_item.handed.v1` starts the chat
+/// an inbox item was handed to (ORY-243).
 pub struct Resume(pub Arc<Conversations>);
 
 #[async_trait]
@@ -1478,9 +1479,42 @@ impl Handler for Resume {
             }) => (approval, Some(decision)),
             Ok(events::Event::ApprovalExpired { approval }) => (approval, None),
             Ok(e) if wake::handles(&e) => return self.0.wake(tx, env, &e).await,
+            Ok(events::Event::InboxItemHanded { conversation, .. }) => {
+                return self.0.start_handed(tx, env, conversation).await;
+            }
             _ => return Ok(()),
         };
         self.0.resume(tx, &env.tenant, approval, decision).await
+    }
+}
+
+impl Conversations {
+    /// Starts the chat an inbox item was handed to, once; an eve outage comes back for the
+    /// redelivery, and a chat already started (or failed) is left as it is.
+    async fn start_handed(
+        self: &Arc<Self>,
+        tx: &mut Tx,
+        env: &Envelope,
+        conversation: Uuid,
+    ) -> Result<(), HandlerError> {
+        let Some(opened) = Self::opened(tx, conversation).await? else {
+            return Ok(());
+        };
+        let span = tracing::info_span!("inbox.hand_start", outcome = tracing::field::Empty);
+        match self
+            .start_internal(&env.tenant, &opened)
+            .instrument(span.clone())
+            .await
+        {
+            Ok(()) => span.record("outcome", "started"),
+            Err(e) if e.status().is_server_error() => {
+                span.record("outcome", "retry");
+                return Err(HandlerError::Retry(format!("agent-resume: {}", e.code())));
+            }
+            // eve refused it: `start_internal` marked the conversation failed.
+            Err(_) => span.record("outcome", "refused"),
+        };
+        Ok(())
     }
 }
 

@@ -13,6 +13,7 @@ pub mod ask_member;
 pub mod browser;
 pub mod code;
 pub mod helpers;
+pub mod inbox;
 pub mod learn;
 pub mod memory;
 pub mod pending;

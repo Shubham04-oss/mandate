@@ -1520,6 +1520,159 @@
       ]
     },
     {
+      "description": "A member's own agent filed a message from their app into their Home inbox (ORY-243).",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "inbox_item.added.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "item": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "app": {
+              "$ref": "#/$defs/InboxApp"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "member": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "item",
+            "app",
+            "agent",
+            "member"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "The agent filed the same message again, updating its text or triage note.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "inbox_item.updated.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "item": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "app": {
+              "$ref": "#/$defs/InboxApp"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "member": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "item",
+            "app",
+            "agent",
+            "member"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "The member marked an inbox item done.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "inbox_item.done.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "item": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "app": {
+              "$ref": "#/$defs/InboxApp"
+            },
+            "member": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "item",
+            "app",
+            "member"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "The member handed an inbox item to an agent, in a new chat with it attached.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "inbox_item.handed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "item": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "app": {
+              "$ref": "#/$defs/InboxApp"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "member": {
+              "type": "string"
+            },
+            "conversation": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "item",
+            "app",
+            "agent",
+            "member",
+            "conversation"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
       "description": "The core wrote a screened memory record; `member` or `space` is whose it is.",
       "type": "object",
       "properties": {
@@ -3321,6 +3474,16 @@
         "approval_requested",
         "member_request",
         "member_request_held"
+      ]
+    },
+    "InboxApp": {
+      "description": "The apps the inbox takes items from; each is also its Composio toolkit slug.",
+      "type": "string",
+      "enum": [
+        "slack",
+        "gmail",
+        "linear",
+        "github"
       ]
     },
     "MemoryScope": {

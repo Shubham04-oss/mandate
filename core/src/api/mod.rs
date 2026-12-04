@@ -14,6 +14,7 @@ pub mod debug;
 pub mod directory;
 pub mod documents;
 pub mod grants;
+pub mod home_inbox;
 pub mod inbox;
 pub mod invites;
 pub mod memory;
