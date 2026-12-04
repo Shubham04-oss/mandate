@@ -194,7 +194,7 @@ Every new field is optional, so tokens minted today still parse.
 | `conversation` | uuid | set on turn and answer tokens once the core knows the conversation |
 | `thread` | uuid of `channel_threads` | forward tokens only |
 | `body` | base64url SHA-256 | forward tokens only; eve recomputes it over the body it received |
-| `purpose` | `turn` (default when absent), `forward`, `answer` | each purpose has exactly one acceptor, below |
+| `purpose` | `turn` (default when absent), `forward`, `answer`, `relay` | each purpose has exactly one acceptor, below |
 | `tier` | `default` (when absent) or `fast` | the token a turn starts with (turn or forward); that turn's model tier (ORY-235). eve reads an unknown value as `default`. Not signed by the core yet: it comes with helpers (ORY-229) |
 
 **Purposes and who accepts them.** A token presented anywhere else is refused (401).
@@ -204,12 +204,14 @@ Every new field is optional, so tokens minted today still parse.
 | `forward` | gateway (inbound), handoff | eve channel routes (Slack verifier, route wrapper, `/mandate/v1/sessions`); the core registry, to exchange for a turn token | 300 s |
 | `turn` | registry, renewal, web conversations | core `/mcp`, eve's HTTP channel (web turns), registry, renewal | 300 s |
 | `answer` | approval resume (`agent-resume`) | eve's HTTP channel, only as an approval answer | 300 s |
+| `relay` | the core's relay (ORY-290); as the run in a run's conversation | eve's HTTP channel, only `GET /eve/v1/session/:id/stream`; never a core route | 300 s |
 
 **Renewal.** A turn longer than 5 minutes keeps its tools: eve renews a turn token through
 `POST /private/v1/assertions/renew` (section 6.3). The registry and renewal accept a token up to
 **2 hours past expiry** (`RENEW_GRACE`), because a turn can wait an hour on an approval and a queued
 turn may start up to 2 hours after its forward token was minted, at most once. Renewal needs a live conversation, a matching
-eve session and an open turn by that member, so a leaked token cannot outlive its turn. *As built:*
+eve session and an open turn by that member started under 2 hours ago (as for a run), so a
+leaked token cannot outlive its turn, even if eve never reports it settled (ORY-290). *As built:*
 a `turn` token reporting `session.started` or `turn.started` must itself be live (no grace),
 since each answer is a fresh turn token and the two could otherwise re-mint each other forever;
 on a conversation bound to a thread it starts nothing at all (403), so a thread's turns start only
@@ -217,7 +219,8 @@ with forward tokens. A `forward` token keeps the grace but starts at most one tu
 `forward_token_uses`, its SHA-256, kept until past the grace; eve retrying the same turn id is not
 a reuse, a second turn is 403; `session.started` spends nothing), so an old one cannot be replayed
 as a new turn; a
-`session.ended` report takes any signed token for its own session (it mints nothing). The registry
+`session.ended` report takes any signed token for its own session (it mints nothing and kicks no
+relay, so no read hands eve a token, ORY-290). The registry
 and renewal run whenever conversations do, channels or not: an approval's answer does not refresh
 eve's held identity (section 17, item 2), so a web turn that waits more than about 4.5 minutes on
 an approval keeps its tools only through renewal, and renewal only knows turns the registry
@@ -381,9 +384,11 @@ mounted whenever the conversations are (`MANDATE_EVE_URL`), channels or not (sec
   this way too). The turn token answered carries the conversation's own space (none on the web),
   never the space the presented token names.
 - `turn.started` inserts `conversation_turns`; `turn.settled` sets `settled_at`; `session.ended`
-  only kicks the relay, which finishes the conversation as it does today. It is accepted with a
-  token of any age, but only for the conversation's current session: it never binds or replaces
-  one.
+  finishes the conversation (`state` `idle`, `conversation.finished.v1` in the same transaction)
+  and kicks no relay (ORY-290). It is accepted with a token of any age, but only for the
+  conversation's current session: it never binds or replaces one.
+- The relay reads eve's stream with a `relay` token (the run's, in a run's conversation), which
+  `/mcp`, the registry and renewal refuse, and never reads a finished conversation.
 - A failed store answers 500 with a fixed message; the database error is logged, never sent.
 
 **The proxy** (section 7 for the guard):
@@ -1126,7 +1131,7 @@ Files (stream C unless marked):
 | `agent/channels/whatsapp.ts` (E) | `wrapChannel(twilioChannel({...}), "whatsapp")`, options below; exports `phoneChannel(kind)` |
 | `agent/channels/sms.ts` (E) | `phoneChannel("sms")`: the same options on route `/eve/v1/sms`, so SMS sessions report as `channel:sms` |
 | `agent/channels/mandate.ts` | `defineChannel` with `POST /mandate/v1/sessions` (6.4) |
-| `agent/channels/eve.ts` | accepts `turn` and `answer` tokens only; sets the section 5 attributes, including `purpose` |
+| `agent/channels/eve.ts` | accepts `turn` and `answer` tokens, and `relay` tokens for a stream read only; sets the section 5 attributes, including `purpose` |
 | `agent/hooks/registry.ts` | on `session.started`, `turn.started`, `turn.settled`, `session.ended`: POST to `/private/v1/sessions/report` with the turn's token, `ctx.session.id`, `ctx.channel.kind`, `ctx.channel.continuationToken`, the turn id, `predecessor`. Stores the returned turn token in session state. Awaited, so a failed report fails the turn before its first model call (`E/docs/guides/hooks.md`, "Execution order") |
 | `agent/lib/state.ts` | `defineState("mandate.turn", ...)`: `{ token, expires_at, member }` |
 | `agent/lib/caller.ts` | identity only from a verified token (signature checked, expiry ignored): the state's turn token when its member is the current caller's, else the `assertion` attribute; `space` and `conversation` kept |
@@ -1342,9 +1347,10 @@ Registry and renewal (A, B):
 - a forward token for thread X cannot register a session whose continuation token is thread Y, or
   another tenant's thread, or another agent;
 - a session already bound to one conversation cannot be bound to another;
-- renewal refuses a finished conversation, a session mismatch, a member with no open turn, a token
-  more than 2 hours expired, and any purpose but `turn`;
-- each purpose is refused by every acceptor but its own (`/mcp` refuses `forward` and `answer`).
+- renewal refuses a finished conversation, a session mismatch, a member with no open turn, a turn
+  started 2 hours ago or more, a token more than 2 hours expired, and any purpose but `turn`;
+- each purpose is refused by every acceptor but its own (`/mcp` refuses `forward`, `answer` and
+  `relay`; eve takes `relay` only for a stream read).
 
 Approvals (B):
 - an approval is spent only by the same agent, tool, arguments, principal and conversation;

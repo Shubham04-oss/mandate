@@ -351,9 +351,10 @@ async fn the_listing_is_ordered_and_tags_each_decision() {
     assert!(seen.windows(2).all(|w| w[0] == w[1]));
 }
 
-/// Only `turn` tokens reach `/mcp`: `forward` and `answer` tokens are 401 before any tool work.
+/// Only `turn` tokens reach `/mcp`: `forward`, `answer` and `relay` tokens are 401 before any
+/// tool work.
 #[tokio::test]
-async fn mcp_refuses_forward_and_answer_tokens() {
+async fn mcp_refuses_forward_answer_and_relay_tokens() {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(std::time::Duration::from_secs(1))
         .connect_lazy("postgres://x:y@127.0.0.1:1/none")
@@ -384,7 +385,11 @@ async fn mcp_refuses_forward_and_answer_tokens() {
         purpose: Some(assertion::Purpose::Answer),
         ..base.clone()
     };
-    for a in [forward, answer] {
+    let relay = Assertion {
+        purpose: Some(assertion::Purpose::Relay),
+        ..base.clone()
+    };
+    for a in [forward, answer, relay] {
         let tok = assertion::sign(&a, &key());
         for method in ["tools/list", "tools/call"] {
             let (status, _) =
@@ -817,7 +822,11 @@ async fn renewal_is_refused_beyond_its_turn() {
         purpose: Some(assertion::Purpose::Answer),
         ..base.clone()
     };
-    for a in [forward, answer] {
+    let relay = Assertion {
+        purpose: Some(assertion::Purpose::Relay),
+        ..base.clone()
+    };
+    for a in [forward, answer, relay] {
         let tok = assertion::sign(&a, &key());
         assert_eq!(
             renew(&app, &tok, "sess_1", EVE).await.0,
@@ -858,8 +867,28 @@ async fn renewal_is_refused_beyond_its_turn() {
     );
     // Still fine here...
     assert_eq!(renew(&app, &live, "sess_1", EVE).await.0, StatusCode::OK);
-    // ...until the turn settles,
     let pool = admin_pool().await;
+    // ...until the turn is 2 h old, so an eve that never reports it settled cannot renew it
+    // forever (ORY-290),
+    sqlx::query(
+        "update conversation_turns set started_at = now() - interval '2 hours 1 minute' \
+         where tenant_id = $1",
+    )
+    .bind(t.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        renew(&app, &live, "sess_1", EVE).await.0,
+        StatusCode::FORBIDDEN
+    );
+    sqlx::query("update conversation_turns set started_at = now() where tenant_id = $1")
+        .bind(t.as_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(renew(&app, &live, "sess_1", EVE).await.0, StatusCode::OK);
+    // or the turn settles,
     sqlx::query("update conversation_turns set settled_at = now() where tenant_id = $1")
         .bind(t.as_str())
         .execute(&pool)

@@ -1109,6 +1109,85 @@ async fn cancel_stops_the_turn() {
     assert_eq!(got[1].event, "done");
 }
 
+/// The relay's stream reads so far.
+fn stream_reads(h: &Harness) -> Vec<Seen> {
+    h.fake
+        .seen()
+        .into_iter()
+        .filter(|s| s.path.ends_with("/stream"))
+        .collect()
+}
+
+/// Kicks the relay and waits for its next stream read.
+async fn read_again(h: &Harness, t: &TenantId, id: &str) -> Seen {
+    let before = stream_reads(h).len();
+    h.conv.kick(t, id.parse().unwrap());
+    for _ in 0..200 {
+        if let Some(read) = stream_reads(h).get(before) {
+            return read.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the relay never read again");
+}
+
+/// ORY-290: the relay reads eve's stream with a `relay` token that no core route takes, as the
+/// run in a run's conversation; a finished conversation is never read, so no token goes to eve.
+#[tokio::test]
+#[ignore]
+async fn the_relay_reads_with_a_relay_token_and_never_reads_a_finished_conversation() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    turn(&h.fake, 0, "hello", "Hi Ann");
+    let id = start(&h, &t, "hello").await;
+    h.settle(&t, &id).await;
+    let conv: Uuid = id.parse().unwrap();
+    let read = stream_reads(&h).pop().unwrap();
+    let a = assertion_of(&read);
+    assert_eq!(a.purpose(), assertion::Purpose::Relay);
+    assert_eq!(a.speaker().map(MemberId::as_str), Some("ann"));
+    assert_eq!(a.conversation, Some(conv));
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    assert_eq!(
+        assertion::verify(read.bearer.as_deref().unwrap(), &key().verifying_key(), now),
+        Err(assertion::AssertionError::WrongPurpose)
+    );
+
+    // A run's conversation reads as its run, never as the member who set it up.
+    let run = Uuid::new_v4();
+    let pool = common::admin_pool().await;
+    sqlx::query(
+        "update conversations set schedule_run = $2 where tenant_id = $1 and id = $3::uuid",
+    )
+    .bind(t.as_str())
+    .bind(run)
+    .bind(&id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let a = assertion_of(&read_again(&h, &t, &id).await);
+    assert_eq!(a.purpose(), assertion::Purpose::Relay);
+    assert_eq!(a.principal(), Some(assertion::Principal::Agent { run }));
+    assert_eq!(a.conversation, Some(conv));
+
+    // Finished: a kick reads nothing, and a conversation left working goes idle.
+    sqlx::query(
+        "update conversations set finished_at = now(), state = 'working' \
+         where tenant_id = $1 and id = $2::uuid",
+    )
+    .bind(t.as_str())
+    .bind(&id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before = stream_reads(&h).len();
+    h.conv.kick(&t, conv);
+    wait_state(&h, &t, &id, "idle").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(stream_reads(&h).len(), before);
+}
+
 /// A helper's conversation is its run's alone (ORY-229): its owner's typed turn is refused.
 #[tokio::test]
 #[ignore]

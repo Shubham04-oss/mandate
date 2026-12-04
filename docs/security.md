@@ -366,7 +366,9 @@ The core is in front of every channel and behind it ([channels.md](channels.md) 
   forwarded; eve's own controls are dropped. A typed "yes" never decides: only a signed decision
   token, from the linked recipient, through a verified provider request.
 - **Each token has one purpose and one acceptor:** `forward` (gateway to eve; the registry trades
-  it for a turn token), `turn` (`/mcp`, the registry, renewal), `answer` (eve's HTTP channel). The
+  it for a turn token), `turn` (`/mcp`, the registry, renewal), `answer` (eve's HTTP channel),
+  `relay` (eve's stream read only; the relay's bearer, so a read eve prompts never hands it a turn
+  token, ORY-290). A member's turn renews only while under 2 hours old, as a run's does. The
   registry accepts a report only for the thread, agent, space, tenant and eve channel the token
   names, and never moves a session from one conversation to another. A forward token starts at
   most one turn, and a thread's turns start only with forward tokens, never a held turn token

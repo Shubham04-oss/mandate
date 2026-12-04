@@ -212,6 +212,8 @@ struct Conv {
     space: Option<SpaceId>,
     /// The scheduled run it was opened for (`conversations.schedule_run`).
     run: Option<Uuid>,
+    /// Its eve session is over (`conversations.finished_at`).
+    finished: bool,
 }
 
 impl Conv {
@@ -333,13 +335,23 @@ impl Conversations {
         sign(&a, &self.app.assertion_signing_key)
     }
 
-    /// A fresh turn token for every eve call: a waiting turn may resume long after the last one
-    /// expired. A longer turn renews its own (`/private/v1/assertions/renew`).
+    /// A fresh turn token for the member's own message or cancel: a waiting turn may resume long
+    /// after the last one expired. A longer turn renews its own (`/private/v1/assertions/renew`).
     fn token(&self, tenant: &TenantId, c: &Conv) -> String {
         sign(
             &self.who(tenant, &c.member, &c.agent, c.at(), Purpose::Turn),
             &self.app.assertion_signing_key,
         )
+    }
+
+    /// The relay's token for reading eve's stream: `relay`, which no core route takes, since eve
+    /// can prompt a read (ORY-290). A run's conversation reads as its run, never its creator.
+    fn relay_token(&self, tenant: &TenantId, c: &Conv) -> String {
+        let who = match c.run {
+            Some(run) => self.run_who(tenant, c, run, Purpose::Relay),
+            None => self.who(tenant, &c.member, &c.agent, c.at(), Purpose::Relay),
+        };
+        sign(&who, &self.app.assertion_signing_key)
     }
 
     /// The signed-in member's turn token for their new web conversation `id`.
@@ -593,10 +605,23 @@ impl Conversations {
         let Some(c) = load(&self.app.store, tenant, id, None).await? else {
             return Ok(true);
         };
+        // Its session is over: nothing to read, so no token goes to eve; one left working idles.
+        if c.finished {
+            let mut tx = self.app.store.begin(tenant).await?;
+            lock(&mut tx, id).await?;
+            if matches!(
+                state_in(&mut tx, id).await?.as_deref(),
+                Some("working" | "waiting")
+            ) {
+                set_state(&mut tx, id, "idle").await?;
+            }
+            tx.commit().await?;
+            return Ok(true);
+        }
         let start = u64::try_from(c.cursor).unwrap_or(0);
         let mut stream = self
             .eve
-            .stream(&self.token(tenant, &c), &c.eve, start)
+            .stream(&self.relay_token(tenant, &c), &c.eve, start)
             .await?;
         while let Some(record) = stream.next().await? {
             match record {
@@ -1266,9 +1291,18 @@ async fn load(
     member: Option<&MemberId>,
 ) -> Result<Option<Conv>, StoreError> {
     let mut tx = store.begin(tenant).await?;
-    type Row = (String, String, String, i64, Option<String>, Option<Uuid>);
+    type Row = (
+        String,
+        String,
+        String,
+        i64,
+        Option<String>,
+        Option<Uuid>,
+        bool,
+    );
     let row: Option<Row> = sqlx::query_as(
-        "select member, agent, eve_session, eve_cursor, space, schedule_run from conversations \
+        "select member, agent, eve_session, eve_cursor, space, schedule_run, \
+         finished_at is not null from conversations \
          where tenant_id = current_setting('mandate.tenant', true) and id = $1 \
          and ($2::text is null or member = $2)",
     )
@@ -1276,12 +1310,13 @@ async fn load(
     .bind(member.map(MemberId::as_str))
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((m, a, e, cursor, space, run)) = row else {
+    let Some((m, a, e, cursor, space, run, finished)) = row else {
         return Ok(None);
     };
     Ok(Some(Conv {
         id,
         run,
+        finished,
         space: space.map(|s| SpaceId::parse(&s)).transpose()?,
         member: MemberId::parse(&m)?,
         agent: AgentId::parse(&a)?,
