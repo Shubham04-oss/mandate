@@ -1081,7 +1081,10 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs a local Chrome; set CHROME to its path if it is not found"]
     async fn navigate_waits_for_the_new_page_and_not_for_a_fragment() {
+        // Its own profile: the other Chrome test runs alongside and holds the default one's lock.
+        let profile = std::env::temp_dir().join(format!("mandate-navigate-{}", Uuid::new_v4()));
         let config = chromiumoxide::BrowserConfig::builder()
+            .user_data_dir(profile)
             .no_sandbox()
             .build()
             .expect("a local Chrome");
