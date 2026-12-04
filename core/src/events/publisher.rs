@@ -64,12 +64,11 @@ impl BusSink {
     }
 }
 
-/// A PutEvents entry error code worth retrying; any other is permanent.
-fn transient(code: &str) -> bool {
-    code.contains("Throttl")
-        || code.contains("Internal")
-        || code.contains("Unavailable")
-        || code.contains("LimitExceeded")
+/// A PutEvents entry error code that no retry can fix: the entry itself is bad.
+/// Anything else (throttling, access, a deploy mid-flight) retries, so a config slip
+/// can't mark every pending row failed at once.
+fn permanent(code: &str) -> bool {
+    code.contains("Malformed") || code.contains("InvalidArgument") || code.contains("Validation")
 }
 
 /// The code as stored: an identifier only, so nothing from the request can ride along.
@@ -85,8 +84,8 @@ fn outcome(out: &PutEventsOutput, k: usize) -> Delivery {
     match out.entries().get(k) {
         Some(r) => match r.error_code() {
             None => Delivery::Sent,
-            Some(c) if transient(c) => Delivery::Retry,
-            Some(c) => Delivery::Refused(code(c)),
+            Some(c) if permanent(c) => Delivery::Refused(code(c)),
+            Some(_) => Delivery::Retry,
         },
         // No result for it: sent only if the call says nothing failed.
         None if out.failed_entry_count() == 0 => Delivery::Sent,
@@ -332,6 +331,9 @@ mod tests {
             Some("ThrottlingException"),
             Some("InternalException"),
             Some("ValidationException"),
+            Some("AccessDeniedException"),
+            Some("ConcurrentModificationException"),
+            Some("MalformedDetail"),
         ]);
         assert_eq!(outcome(&out, 0), Delivery::Sent);
         assert_eq!(outcome(&out, 1), Delivery::Retry);
@@ -339,6 +341,12 @@ mod tests {
         assert_eq!(
             outcome(&out, 3),
             Delivery::Refused("ValidationException".into())
+        );
+        assert_eq!(outcome(&out, 4), Delivery::Retry);
+        assert_eq!(outcome(&out, 5), Delivery::Retry);
+        assert_eq!(
+            outcome(&out, 6),
+            Delivery::Refused("MalformedDetail".into())
         );
     }
 
