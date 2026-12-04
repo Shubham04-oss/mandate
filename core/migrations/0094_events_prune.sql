@@ -2,6 +2,8 @@
 -- prunes only through this function, which deletes only rows sent more than 7 days ago (well past
 -- the 24 h replay window, sign::MAX_AGE), so no caller can erase an unsent or replayable event.
 -- Forced RLS binds the owner too, so the function opts in like the publisher, under this policy.
+-- Bounded wait: CREATE POLICY locks the outbox, and every outbox insert would queue behind it.
+set local lock_timeout = '10s';
 create policy publisher_prunes on outbox for delete
   using (current_setting('mandate.outbox_publisher', true) = 'on' and sent_at is not null);
 
