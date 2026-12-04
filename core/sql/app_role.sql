@@ -59,6 +59,9 @@ grant select, insert on lifecycle_log to :"role";
 -- RLS-free consumer bookkeeping: the core only records; `on conflict do nothing` needs no SELECT.
 grant insert on events_inbox, events_quarantine to :"role";
 grant usage on sequence events_quarantine_id_seq to :"role";
+-- An outside-call consumer's claims (ORY-276), only through these; none can undo a done row.
+grant execute on function claim_events(text, uuid[], integer), finish_events(text, uuid[]),
+  release_events(text, uuid[]) to :"role";
 -- Email (RLS forced on sends): a claim is released (deleted) only when SES refused the send.
 grant select, insert, delete on email_sends to :"role";
 grant update (sent_at) on email_sends to :"role";
