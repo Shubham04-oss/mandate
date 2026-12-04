@@ -382,7 +382,7 @@ export function Section({
 					type="button"
 					onClick={onToggle}
 					aria-expanded={open}
-					className="flex h-9 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-[10px] border-0 bg-transparent px-2 text-left font-medium text-[14px] text-foreground transition-[background-color] duration-140 ease-finish hover:bg-state-hover"
+					className="flex h-9 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-[10px] g2 border-0 bg-transparent px-2 text-left font-medium text-[14px] text-foreground transition-[background-color] duration-140 ease-finish hover:bg-state-hover"
 				>
 					<span aria-hidden="true" className="flex-none text-muted-foreground">
 						{icon}
@@ -490,7 +490,7 @@ function useAppNames(any: boolean) {
 }
 
 const PILL =
-	"flex h-[34px] flex-none cursor-pointer items-center gap-2 whitespace-nowrap rounded-full border-0 px-3 font-semibold text-[13px] transition-[background-color,color] duration-140 ease-finish";
+	"flex h-[34px] flex-none cursor-pointer items-center gap-2 whitespace-nowrap rounded-full g2 border-0 px-3 font-semibold text-[13px] transition-[background-color,color] duration-140 ease-finish";
 
 const TAB_ICON = {
 	agent: "settings",
@@ -613,34 +613,16 @@ export function ToolsPanel({
 		body = (
 			<>
 				<div className="mb-2 flex flex-none items-center gap-2">
-					<div
-						role="tablist"
-						aria-label="Open views"
-						className="flex min-w-0 flex-1 gap-0.5 overflow-x-auto rounded-full bg-state-hover p-[3px]"
-					>
-						{tabs.map((t) => {
-							const on = t.key === front?.key;
-							const icon = TAB_ICON[t.kind];
-							return (
-								<button
-									key={t.key}
-									type="button"
-									role="tab"
-									aria-selected={on}
-									onClick={() => write({ ...search, view: t.key })}
-									className={cn(
-										PILL,
-										on
-											? "bg-glass-on text-foreground"
-											: "bg-transparent text-muted-foreground hover:bg-state-hover",
-									)}
-								>
-									<Icon name={icon} size={16} strokeWidth={1.5} />
-									<span className="max-w-[180px] truncate">{t.label}</span>
-								</button>
-							);
-						})}
-					</div>
+					<PillTabs
+						label="Open views"
+						tabs={tabs.map((t) => ({
+							key: t.key,
+							label: t.label,
+							icon: TAB_ICON[t.kind],
+						}))}
+						on={front?.key}
+						onPick={(key) => write({ ...search, view: key })}
+					/>
 					<button
 						type="button"
 						onClick={() => onWide(false)}
@@ -686,14 +668,85 @@ export function ToolsPanel({
 	}
 
 	return (
+		<PanelFrame
+			label={`${chat?.agent?.name ?? "Your agent"} tools`}
+			onClose={onClose}
+		>
+			{body}
+		</PanelFrame>
+	);
+}
+
+/**
+ * The right panel's pill tabs: the wide viewer's open views, and the side panel's Needs you and
+ * Activity. A tab may carry a count.
+ */
+export function PillTabs<K extends string>({
+	label,
+	tabs,
+	on,
+	onPick,
+	fill = false,
+}: {
+	label: string;
+	tabs: { key: K; label: string; icon?: IconName; count?: ReactNode }[];
+	on: K | undefined;
+	onPick: (key: K) => void;
+	/** A fixed set (the side panel's toggle): the pills share the row evenly, leaving no gap. */
+	fill?: boolean;
+}) {
+	return (
+		<div
+			role="tablist"
+			aria-label={label}
+			className="flex min-w-0 flex-1 gap-0.5 overflow-x-auto rounded-full g2 bg-state-hover p-[3px]"
+		>
+			{tabs.map((t) => {
+				const selected = t.key === on;
+				return (
+					<button
+						key={t.key}
+						type="button"
+						role="tab"
+						aria-selected={selected}
+						onClick={() => onPick(t.key)}
+						className={cn(
+							PILL,
+							fill && "flex-1 justify-center",
+							selected
+								? "bg-glass-on text-foreground"
+								: "bg-transparent text-muted-foreground hover:bg-state-hover",
+						)}
+					>
+						{t.icon ? <Icon name={t.icon} size={16} strokeWidth={1.5} /> : null}
+						<span className="max-w-[180px] truncate">{t.label}</span>
+						{t.count}
+					</button>
+				);
+			})}
+		</div>
+	);
+}
+
+/** The right panel's frame, for the agent's tools and for Activity: its edge, its scroll, Escape. */
+export function PanelFrame({
+	label,
+	onClose,
+	children,
+}: {
+	label: string;
+	onClose: () => void;
+	children: ReactNode;
+}) {
+	return (
 		<aside
-			aria-label={`${chat?.agent?.name ?? "Your agent"} tools`}
+			aria-label={label}
 			onKeyDown={(e) => {
 				if (e.key === "Escape") onClose();
 			}}
-			className="box-border flex h-full min-h-0 w-full flex-col gap-1.5 overflow-y-auto px-3.5 py-5 shadow-[inset_0.5px_0_0_var(--sidebar-edge)]"
+			className="surface-panel box-border flex h-full min-h-0 w-full flex-col gap-1.5 overflow-y-auto px-3.5 py-5"
 		>
-			{body}
+			{children}
 		</aside>
 	);
 }

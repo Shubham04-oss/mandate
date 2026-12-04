@@ -304,7 +304,7 @@ describe("what in a team waits on the viewer", () => {
 		expect(
 			needSearch(item({ id: "approval:apr_1", type: "approval" })),
 		).toEqual({ type: "approvals", open: "apr_1" });
-		expect(needSearch(item({}))).toEqual({ type: "questions" });
+		expect(needSearch(item({}))).toEqual({ type: "questions", open: "req_1" });
 		expect(needSearch(item({ type: "run_blocked" }))).toEqual({});
 	});
 });

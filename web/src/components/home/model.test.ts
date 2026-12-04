@@ -132,9 +132,9 @@ describe("the header", () => {
 		expect(summaryLine(1, 1)).toBe(
 			"Your agents handled 1 thing today. 1 needs you.",
 		);
-		expect(summaryLine(0, 0)).toBe(
-			"Your agents handled 0 things today. Nothing needs you.",
-		);
+		// nothing handled yet says nothing about it
+		expect(summaryLine(0, 0)).toBe("Nothing needs you.");
+		expect(summaryLine(0, 3)).toBe("3 need you.");
 		expect(summaryLine(null, 2)).toBe("2 need you.");
 		expect(summaryLine(5, null)).toBe("Your agents handled 5 things today.");
 		expect(summaryLine(null, null)).toBeNull();
@@ -216,8 +216,8 @@ describe("needs you", () => {
 		expect(card.request).toBeNull();
 		expect(card.face).toEqual({ agent: atlas });
 		expect(card.open).toEqual({
-			to: "/needs-you",
-			search: { type: "approvals", open: "apv_1" },
+			to: "/",
+			search: { side: "needs", type: "approvals", open: "apv_1" },
 		});
 	});
 
@@ -237,8 +237,8 @@ describe("needs you", () => {
 		expect(card.eyebrow).toBe("Kabir Rao asks you");
 		expect(card.face).toEqual({ person: "Kabir Rao" });
 		expect(card.open).toEqual({
-			to: "/requests/$requestId",
-			params: { requestId: "req_1" },
+			to: "/",
+			search: { side: "needs", type: "questions", open: "req_1" },
 		});
 	});
 
@@ -254,8 +254,8 @@ describe("needs you", () => {
 			data,
 		);
 		expect(failed.open).toEqual({
-			to: "/needs-you",
-			search: { type: "runs" },
+			to: "/",
+			search: { side: "needs", type: "runs" },
 		});
 	});
 

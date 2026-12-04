@@ -172,9 +172,9 @@ describe("the needs-you tray", () => {
 		expect(second.textContent).toContain("portal.acme.com");
 		expect(second.querySelector("a")?.textContent).toBe("Take over");
 		expect(third.textContent).toContain("Bo asks");
-		// everything waiting, a link away
+		// everything waiting, one link away
 		expect([...host.querySelectorAll("a")].map((a) => a.textContent)).toContain(
-			"Pending",
+			"All in Needs you",
 		);
 	});
 

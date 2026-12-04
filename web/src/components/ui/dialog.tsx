@@ -56,7 +56,7 @@ function DialogContent({
 				data-slot="dialog-content"
 				data-scene={scene || undefined}
 				className={cn(
-					"fixed top-1/2 left-1/2 z-50 flex w-[420px] max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[28px] bg-popover text-ui text-popover-foreground rim-glass duration-120 ease-finish outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+					"fixed top-1/2 left-1/2 z-50 flex w-[420px] max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[22px] g2 surface-dialog text-ui text-popover-foreground duration-120 ease-finish outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
 					className,
 				)}
 				{...props}
@@ -68,7 +68,8 @@ function DialogContent({
 						render={
 							<Button
 								variant="ghost"
-								className="absolute top-4 right-4 z-10 size-8 text-muted-foreground hover:bg-state-hover hover:text-foreground in-data-[scene=true]:bg-scene-scrim in-data-[scene=true]:text-on-scene in-data-[scene=true]:backdrop-blur-[6px] in-data-[scene=true]:hover:bg-[var(--shade-99)]"
+								// the canvas's close: a small glass square in the corner, over a scene too
+								className="glass absolute top-3 right-3 z-10 size-[30px] rounded-[12px] text-foreground hover:text-foreground"
 								size="icon-sm"
 							/>
 						}
@@ -108,7 +109,7 @@ function DialogScene({
 			data-slot="dialog-scene"
 			className={cn(
 				"relative shrink-0",
-				variant === "hero" ? "h-[200px]" : tall ? "h-[168px]" : "h-28",
+				variant === "hero" ? "h-[230px]" : tall ? "h-[200px]" : "h-[168px]",
 				className,
 			)}
 		>
@@ -134,7 +135,7 @@ function DialogBody({ className, ...props }: React.ComponentProps<"div">) {
 		<div
 			data-slot="dialog-body"
 			className={cn(
-				"relative flex flex-col gap-3.5 px-[22px] pt-5 pb-5 [[data-slot=dialog-scene]+&]:-mt-[34px] [[data-slot=dialog-scene]+&]:pt-0",
+				"relative flex flex-col gap-[18px] px-6 pt-[22px] pb-[22px] [[data-slot=dialog-scene]+&]:-mt-10 [[data-slot=dialog-scene]+&]:pt-0",
 				className,
 			)}
 			{...props}
@@ -148,7 +149,8 @@ function DialogIcon({ className, ...props }: React.ComponentProps<"span">) {
 		<span
 			data-slot="dialog-icon"
 			className={cn(
-				"grid size-10 shrink-0 place-items-center [&_img]:size-6 [&_img]:rounded-full [&_svg:not([class*='size-'])]:size-[18px]",
+				// the canvas's icon tile: a hairline square, the icon in it
+				"grid size-11 shrink-0 place-items-center rounded-[14px] g2 shadow-[inset_0_0_0_0.5px_var(--hair)] [&_img]:size-6 [&_img]:rounded-full [&_svg:not([class*='size-'])]:size-[18px]",
 				className,
 			)}
 			{...props}
@@ -177,7 +179,11 @@ function DialogFooter({
 	return (
 		<div
 			data-slot="dialog-footer"
-			className={cn("flex items-center gap-2 pt-1", className)}
+			// the canvas's foot: a quiet note may lead, the buttons follow at the canvas's size
+			className={cn(
+				"mt-1 flex items-center gap-2 text-[13px] text-faint-foreground [&_[data-slot=button]]:h-[38px] [&_[data-slot=button]]:rounded-[16px] [&_[data-slot=button]]:text-[13.5px]",
+				className,
+			)}
 			{...props}
 		>
 			{children}
@@ -194,7 +200,10 @@ function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
 	return (
 		<DialogPrimitive.Title
 			data-slot="dialog-title"
-			className={cn("m-0 text-title text-balance", className)}
+			className={cn(
+				"m-0 text-balance font-medium text-[20px] text-foreground tracking-[-0.025em]",
+				className,
+			)}
 			{...props}
 		/>
 	);
@@ -208,7 +217,7 @@ function DialogDescription({
 		<DialogPrimitive.Description
 			data-slot="dialog-description"
 			className={cn(
-				"m-0 text-ui text-pretty text-soft-foreground *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground",
+				"m-0 text-[14px] text-pretty text-muted-foreground *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground",
 				className,
 			)}
 			{...props}

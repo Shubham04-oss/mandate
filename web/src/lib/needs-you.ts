@@ -20,7 +20,8 @@ export type NeedsYouType =
 export type NeedsYouTab = "you" | "fyi" | "done";
 /**
  * `view` rather than `tab`, which the app frame keeps for the side panel's tabs. `open` is the
- * approval a channel card's link names (`/approvals/{id}`).
+ * approval a channel card's link names (`/approvals/{id}`), or with `type: "questions"` the
+ * question an email names (`/requests/{id}`).
  */
 export type NeedsYouSearch = {
 	type?: NeedsYouType;
