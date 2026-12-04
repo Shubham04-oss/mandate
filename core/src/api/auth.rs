@@ -534,36 +534,23 @@ async fn code_start(
     State(s): State<Arc<ApiState>>,
     Input(b): Input<EmailOnly>,
 ) -> Result<StatusCode, ApiError> {
-    // Both at once, every time: the probe's answer never costs extra time for one email only.
-    let (r, probe) = tokio::join!(
-        s.auth.create_magic_auth(b.email.as_str()),
-        s.auth.create_magic_auth(CODE_PROBE),
-    );
-    match unsent(everyone(r, probe)) {
+    match unsent(s.auth.create_magic_auth(b.email.as_str()).await) {
         Some(e) => Err(e.into()),
         None => Ok(StatusCode::ACCEPTED),
     }
 }
 
-/// An address no one has (RFC 2606 reserves the domain), asked for a code alongside each request
-/// to tell codes off for everyone from codes off for one organization.
-const CODE_PROBE: &str = "code-probe@example.com";
-
-/// `MethodOff` only when WorkOS refuses the address no one has too: one organization's policy (SSO
-/// turns its other methods off) must read like a sent code, or the answer says who is in it.
-fn everyone(r: Result<(), AuthError>, probe: Result<(), AuthError>) -> Result<(), AuthError> {
-    match (r, probe) {
-        (Err(AuthError::MethodOff), Err(AuthError::MethodOff)) => Err(AuthError::MethodOff),
-        (Err(AuthError::MethodOff), _) => Err(AuthError::NotFound),
-        (r, _) => r,
-    }
-}
-
-/// Why no code went out, when that is true for every email alike: codes turned off or WorkOS down
-/// (ORY-280). Anything about one account stays a quiet 202, so the answer never says who has one.
+/// Why no code went out, when that is true for every email alike: WorkOS down (ORY-280).
+/// Anything about one account stays a quiet 202, so the answer never says who has one.
 fn unsent(r: Result<(), AuthError>) -> Option<AuthError> {
     match r {
-        Err(e @ (AuthError::MethodOff | AuthError::Upstream(_))) => Some(e),
+        Err(e @ AuthError::Upstream(_)) => Some(e),
+        // One organization's SSO policy refuses codes the same way, so this must read like a sent
+        // code; the warning lets us notice codes turned off for everyone.
+        Err(AuthError::MethodOff) => {
+            tracing::warn!("workos refused a magic code: method not allowed");
+            None
+        }
         r => {
             quietly("magic code", r);
             None
@@ -2883,18 +2870,20 @@ mod tests {
     }
 
     #[test]
-    fn code_start_says_when_codes_are_off_but_not_who_has_an_account() {
-        // The live failure (ORY-280): Magic Auth turned off in the WorkOS environment.
+    fn code_start_says_when_workos_is_down_but_not_who_has_an_account() {
+        let r =
+            ApiError::from(unsent(Err(AuthError::Upstream("status 503".into()))).expect("shown"))
+                .into_response();
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+        // Codes off (ORY-280) can be one organization's SSO policy, so it reads like a sent code.
         let off = classify(api_error(
             400,
             json!({ "code": "authentication_method_not_allowed", "message": "ann@x.com" }),
         ));
         assert!(matches!(off, AuthError::MethodOff), "{off:?}");
-        let r = ApiError::from(unsent(Err(off)).expect("shown")).into_response();
-        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert!(unsent(Err(AuthError::Upstream("status 503".into()))).is_some());
         // Per-account answers read like a sent code.
         for quiet in [
+            Err(off),
             Ok(()),
             Err(AuthError::NotFound),
             Err(AuthError::Invalid),
