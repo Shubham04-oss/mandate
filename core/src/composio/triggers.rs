@@ -120,13 +120,14 @@ pub fn summary(data: &Value) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
-/// Over a cap: 10 started runs of this trigger in the last hour, or 60 of the org's triggers.
+/// Over a cap: 10 runs of this trigger in the last hour, or 60 of the org's triggers. Failed runs
+/// count too, or a trigger whose runs fail would start without limit.
 /// Over it, a delivery starts nothing and leaves no row; it is acknowledged, so not retried.
 async fn over_cap(tx: &mut Tx, trigger: Uuid, now: OffsetDateTime) -> Result<bool, StoreError> {
     let (mine, all): (i64, i64) = sqlx::query_as(
         "select count(*) filter (where trigger = $1), count(*) from schedule_runs \
          where tenant_id = current_setting('mandate.tenant', true) and trigger is not null \
-         and outcome = 'started' and started_at > $2",
+         and outcome in ('started', 'failed') and started_at > $2",
     )
     .bind(trigger)
     .bind(now - time::Duration::hours(1))

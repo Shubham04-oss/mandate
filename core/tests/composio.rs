@@ -1288,6 +1288,20 @@ async fn trigger_runs_are_capped_and_a_withheld_summary_still_starts_one() {
         .collect();
     assert_eq!(outcomes.len(), 10, "{outcomes:?}");
     assert!(outcomes.iter().all(|o| o == "started"), "{outcomes:?}");
+    // Runs that failed (agent paused, creator gone) still count: no fresh run past the cap.
+    sqlx::query(
+        "update schedule_runs set outcome = 'failed' where tenant_id = $1 and trigger = $2",
+    )
+    .bind(t.as_str())
+    .bind(trigger)
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    assert_eq!(
+        deliver(&app, SECRET, "msg_11", &trigger_event(&ti, "ca_bob")).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(trigger_runs(&t, trigger).await.len(), 10);
 }
 
 async fn trigger_count(t: &TenantId) -> i64 {
