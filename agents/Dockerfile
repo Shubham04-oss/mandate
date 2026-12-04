@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Build from agents/: docker build -f agents/Dockerfile agents
 # eve runs on Node 26 LTS; CI's agents job uses the same major.
-FROM node:26-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS build
+FROM node:26-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS build
 # eve's CLI sends usage data to Vercel; off in the build and at run time (owner's call, ORY-67).
 ENV EVE_TELEMETRY_DISABLED=1
 WORKDIR /app
@@ -10,7 +10,7 @@ RUN npm ci
 COPY . .
 RUN npm run build && npm prune --omit=dev
 
-FROM node:26-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
+FROM node:26-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389
 ENV NODE_ENV=production PORT=3000 EVE_TELEMETRY_DISABLED=1
 WORKDIR /app
 COPY --from=build --chown=root:root /app /app
