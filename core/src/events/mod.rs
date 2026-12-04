@@ -4,6 +4,7 @@ pub mod consume;
 pub mod contract;
 pub mod email;
 pub mod posthog;
+pub mod prune;
 pub mod publisher;
 pub mod run;
 pub mod sign;

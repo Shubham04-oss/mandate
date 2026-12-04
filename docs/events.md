@@ -226,3 +226,7 @@ receives them too and skips them through its inbox; the new or recovered one han
 
 **Quarantine:** `events_quarantine` keeps only a digest and the reason (forged, wrong source,
 stale, undecodable) of what a consumer refused; the content is never stored.
+
+**Retention** (`events::prune`, hourly): sent outbox rows and `events_inbox` rows go after 7 days,
+well past the 24-hour replay window, and `events_quarantine` rows after 30. The app role deletes
+outbox rows only through `prune_outbox`, which never touches an unsent or recently sent one.
