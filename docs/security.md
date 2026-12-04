@@ -264,7 +264,8 @@ logs go to CloudWatch only, as before.
   provider and API keys), raw paths, URLs and query strings, IP addresses, error messages and panic
   payloads. The core builds every PostHog property field by field from typed ids and enums; the
   web app's `/ingest` proxy forwards no cookies or client IP. The JSON log lines CloudWatch keeps
-  follow the same rule.
+  follow the same rule; eve's stdout prints a logged error as its id, name, status and code frames
+  only, never its message or the model request it holds (`agents/agent/lib/logs.ts`, ORY-247).
 - **Proven by test (ORY-118).** `core/tests/telemetry_privacy.rs` signs a canary person in with a
   magic code, starts a conversation, makes a tool call with arguments and approves it through the
   core's real routes, with WorkOS and eve failing once on the way; it fails if the canary email,

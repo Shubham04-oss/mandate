@@ -478,6 +478,7 @@ async fn serve() -> Result<()> {
     events.extend(email_tasks.into_iter().flatten());
     events.push(mandate::api::approvals::spawn_expiry_sweep(store.clone()));
     events.push(mandate::pending::sweep::spawn_sweep(store.clone()));
+    events.push(mandate::events::prune::spawn_sweep(store.clone()));
     events.push(mandate::home_inbox::spawn_sweep(store.clone()));
     events.push(mandate::team_digest::spawn(store.clone()));
     if learning.is_some() {

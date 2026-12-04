@@ -31,7 +31,7 @@ request ─► core: state change + events::publish(tx) ─► outbox (same tran
    CI enforces this: `events::contract` compares `schema/events/v1.json` with the one on `main`.
 6. **Order per order key only** (ORY-277). The FIFO group is the tenant, narrowed by each type's
    order key: `<tenant>:<key>:<id>`, or the tenant alone. One failing message then holds back only
-   its own group (until it reaches the dead-letter queue: 5 minutes, 50 for `posthog`), not its
+   its own group (until it reaches the dead-letter queue: its receive limit times its visibility timeout, from about 5 minutes to an hour; see `receive_limits` in `events.tf`), not its
    whole organization, and the consumer kit goes on with other groups' messages of the same batch.
    A handler must not assume order across groups: across tenants, nor across two conversations,
    approvals or requests of one tenant. Within a group the order is the outbox's insert order
@@ -272,3 +272,7 @@ update outbox set failed_at = null, failure = null
 stale, undecodable) of what a consumer refused; the content is never stored. The core logs each one
 as `event quarantined` with the consumer and a reason code (`unsigned`, `unknown_key`,
 `bad_signature`, `wrong_source`, `stale`, `undecodable`), which the alarms above count.
+
+**Retention** (`events::prune`, hourly): sent outbox rows and `events_inbox` rows go after 7 days,
+well past the 24-hour replay window, and `events_quarantine` rows after 30. The app role deletes
+event bookkeeping only through `prune_outbox`, `prune_events_inbox` and `prune_events_quarantine`, which hold their cutoffs themselves, so it never touches an unsent, recent or replayable row.

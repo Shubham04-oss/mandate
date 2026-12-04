@@ -51,6 +51,9 @@ grant execute on function ensure_personal_agent(text) to :"role";
 grant select, insert on outbox to :"role";
 grant update (sent_at, failed_at, failure) on outbox to :"role";
 grant usage on sequence outbox_seq_seq to :"role";
+-- Retention deletes only rows sent over 7 days ago, and only through this narrow function.
+grant execute on function prune_outbox(integer), prune_events_inbox(integer),
+  prune_events_quarantine(integer) to :"role";
 -- Append-only: who joined and left is never rewritten.
 grant select, insert on lifecycle_log to :"role";
 -- RLS-free consumer bookkeeping: the core only records; `on conflict do nothing` needs no SELECT.
