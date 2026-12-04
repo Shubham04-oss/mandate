@@ -32,6 +32,10 @@ locals {
       "directory.pick_confirmed.v1", "tool.called.v1", "tool.failed.v1",
       "agent_thread.opened.v1", "agent_message.held.v1", "agent_message.released.v1",
       "agent_message.declined.v1", "agent_thread.closed.v1",
+      "conversation.changed.v1", "conversation.shared.v1", "conversation.unshared.v1",
+      "conversation.admin_accessed.v1", "document.recorded.v1", "today.prep_linked.v1",
+      "inbox_item.added.v1", "inbox_item.updated.v1", "inbox_item.done.v1", "inbox_item.handed.v1",
+      "memory.team_added.v1",
     ]
     # Tells the asked member, and the asker, as a request moves (docs/tools.md 5.2). ask_member has no switch.
     "member-request-notify" = concat(["member_request.created.v1", "member_request.delegated.v1", "member_request.held.v1"], local.member_request_ends, ["member_request.cancelled.v1"])

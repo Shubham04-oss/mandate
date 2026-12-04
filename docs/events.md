@@ -80,7 +80,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `tool.failed.v1` | `tool`, `agent`, `principal`, `reason`, + optional `member`, `approval` | the `/mcp` call path (`mcp.rs`), after a `ran` that did not succeed at the tool | `posthog` |
 | `member.created.v1` | `member`, `actor` | directory sync (`identity`), sign-up and first sign-in (`api::auth`) | `posthog` |
 | `member.updated.v1` | `member`, `actor` | directory sync | `posthog` |
-| `member.removed.v1` | `member`, `actor` | directory sync, WorkOS membership sync, session re-check | `posthog` |
+| `member.removed.v1` | `member`, `actor` | directory sync, WorkOS membership sync, session re-check | `memory-purge`, `posthog` |
 | `member.role_changed.v1` | `member`, `role`, `actor` | sign-in, session re-check, role change | `posthog` |
 | `organization.created.v1` | `actor` | directory sync, sign-up | `posthog` |
 | `member.signed_up.v1` | `member`, `method` | sign-up and first sign-in (`api::auth`) | `posthog` |
@@ -228,6 +228,19 @@ update outbox set sent_at = null
 
 The publisher signs and sends them again within a second. Every other subscriber of those types
 receives them too and skips them through its inbox; the new or recovered one handles them.
+
+**Failed rows** (ORY-273): a row the bus refuses for good (any PutEvents entry error but
+throttling, internal or unavailable ones, which are retried), or that this core cannot read or sign,
+gets `failed_at` and `failure` (the error code only) and is skipped from then on, so it never holds
+up the rows behind it. The core logs `outbox row failed` with the event id and code. Once the cause
+is fixed, and still inside 24 hours, retry it as the migration role:
+
+```sql
+update outbox set failed_at = null, failure = null
+ where failed_at is not null
+   and created_at > now() - interval '23 hours'
+   and id = any(array['<event id>']::uuid[]);
+```
 
 **Quarantine:** `events_quarantine` keeps only a digest and the reason (forged, wrong source,
 stale, undecodable) of what a consumer refused; the content is never stored. The core logs each one

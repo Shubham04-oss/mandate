@@ -44,6 +44,7 @@ test("bad URLs and keys are named without echoing the value", () => {
     ["OTEL_EXPORTER_OTLP_ENDPOINT", "collector:4318", "is not an http(s) URL"],
     ["OTEL_EXPORTER_OTLP_ENDPOINT", "not a url", "is not an http(s) URL"],
     ["POSTHOG_HOST", "http://eu.i.posthog.com", "is not an https URL"],
+    ["MANDATE_STUCK_RUN_MINUTES", "30m", "is not a whole number of minutes"],
     [
       "MANDATE_ASSERTION_PUBLIC_KEY",
       "-----BEGIN PUBLIC KEY-----\nsecretish\n",

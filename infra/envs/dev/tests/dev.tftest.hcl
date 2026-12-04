@@ -835,6 +835,10 @@ run "each_consumer_has_a_fifo_queue_with_a_dead_letter_queue" {
       "tool_trigger.created.v1", "tool_trigger.removed.v1", "tool_trigger.fired.v1", "tool.called.v1", "tool.failed.v1",
       "agent_thread.opened.v1", "agent_message.held.v1", "agent_message.released.v1",
       "agent_message.declined.v1", "agent_thread.closed.v1",
+      "conversation.changed.v1", "conversation.shared.v1", "conversation.unshared.v1",
+      "conversation.admin_accessed.v1", "document.recorded.v1", "today.prep_linked.v1",
+      "inbox_item.added.v1", "inbox_item.updated.v1", "inbox_item.done.v1", "inbox_item.handed.v1",
+      "memory.team_added.v1",
     ]) && awscc_eventsv2_subscriber.consumer["posthog"].filter_configuration.filters[0].scope == "SYSTEM_METADATA"
     error_message = "posthog receives every core event type, matched on the trusted detail type"
   }
@@ -1060,6 +1064,17 @@ run "alarms_cover_every_dlq_and_service_with_no_default_subscriber" {
   assert {
     condition     = aws_cloudwatch_metric_alarm.db_free_storage.threshold == 20 * 0.15 * 1024 * 1024 * 1024
     error_message = "the storage alarm fires below 15% of the allocated 20 GB"
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.eve_stuck_workflow_runs.namespace == "Mandate"
+      && aws_cloudwatch_metric_alarm.eve_stuck_workflow_runs.metric_name == "StuckWorkflowRuns"
+      && aws_cloudwatch_metric_alarm.eve_stuck_workflow_runs.dimensions["Service"] == "eve"
+      && aws_cloudwatch_metric_alarm.eve_stuck_workflow_runs.threshold == 0
+      && aws_cloudwatch_metric_alarm.eve_stuck_workflow_runs.evaluation_periods == 2
+      && aws_cloudwatch_metric_alarm.eve_stuck_workflow_runs.treat_missing_data == "notBreaching"
+    )
+    error_message = "eve's stuck workflow runs alarm reads the EMF metric eve prints (agents/agent/lib/stuck-runs.ts) and fires after two 5-minute periods above zero"
   }
   assert {
     condition = (

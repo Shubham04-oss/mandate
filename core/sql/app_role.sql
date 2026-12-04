@@ -47,9 +47,9 @@ grant update (workos_user_id, neutralised_at) on sign_up_passwords to :"role";
 grant execute on function end_sessions_for_workos_user(text) to :"role";
 -- Sign-in gives a member their personal operator only through this narrow function.
 grant execute on function ensure_personal_agent(text) to :"role";
--- Events. The outbox is written by `publish`; the publisher may only mark rows sent.
+-- Events. The outbox is written by `publish`; the publisher may only mark rows sent or failed.
 grant select, insert on outbox to :"role";
-grant update (sent_at) on outbox to :"role";
+grant update (sent_at, failed_at, failure) on outbox to :"role";
 grant usage on sequence outbox_seq_seq to :"role";
 -- Retention deletes only rows sent over 7 days ago, and only through this narrow function.
 grant execute on function prune_outbox(integer), prune_events_inbox(integer),
