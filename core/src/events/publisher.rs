@@ -186,3 +186,21 @@ pub async fn publish_pending(
     tx.commit().await.map_err(StoreError::from)?;
     Ok(batch.len())
 }
+
+/// How far the publisher is behind: the unsent row count and the oldest unsent row's age in
+/// seconds (0 when none). Consumers refuse envelopes older than `sign::MAX_AGE`, so this alarms.
+pub async fn outbox_lag(store: &Store) -> Result<(i64, i64), StoreError> {
+    let mut tx = store.begin_untenanted().await?;
+    sqlx::query("select set_config('mandate.outbox_publisher', 'on', true)")
+        .execute(&mut *tx)
+        .await?;
+    // Only unsent rows, through the outbox_unsent partial index; a healthy outbox has few.
+    let lag = sqlx::query_as(
+        "select count(*), coalesce(extract(epoch from now() - min(created_at))::bigint, 0) \
+         from outbox where sent_at is null",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(lag)
+}

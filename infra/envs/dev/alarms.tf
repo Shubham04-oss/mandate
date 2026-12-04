@@ -137,3 +137,90 @@ resource "aws_cloudwatch_metric_alarm" "db_free_storage" {
   alarm_actions      = [aws_sns_topic.alarms.arn]
   ok_actions         = [aws_sns_topic.alarms.arn]
 }
+
+# Events a consumer refused (core/src/events/consume.rs logs "event quarantined" with a reason
+# code). Anything not ours (unsigned, unknown key, bad signature, wrong source) or undecodable is
+# a forgery or a broken signing key: one is enough. A few stale ones follow a long outage or a late
+# redrive; many mean the publisher fell behind or a clock is wrong.
+resource "aws_cloudwatch_log_metric_filter" "events_untrusted" {
+  name           = "${local.name}-events-untrusted"
+  log_group_name = aws_cloudwatch_log_group.this["core"].name
+  pattern        = "{ ($.fields.message = \"event quarantined\") && ($.fields.reason != \"stale\") }"
+  metric_transformation {
+    name      = "EventsQuarantinedUntrusted"
+    namespace = "Mandate"
+    value     = "1"
+  }
+}
+
+resource "aws_cloudwatch_log_metric_filter" "events_stale" {
+  name           = "${local.name}-events-stale"
+  log_group_name = aws_cloudwatch_log_group.this["core"].name
+  pattern        = "{ ($.fields.message = \"event quarantined\") && ($.fields.reason = \"stale\") }"
+  metric_transformation {
+    name      = "EventsQuarantinedStale"
+    namespace = "Mandate"
+    value     = "1"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "events_untrusted" {
+  alarm_name          = "${local.name}-events-untrusted"
+  alarm_description   = "A consumer refused a forged, unsigned, wrong-source or undecodable event: check the event keys (reason in the core log)"
+  namespace           = "Mandate"
+  metric_name         = aws_cloudwatch_log_metric_filter.events_untrusted.metric_transformation[0].name
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  # A filter reports only when a line matches; no line is no refusal.
+  treat_missing_data = "notBreaching"
+  alarm_actions      = [aws_sns_topic.alarms.arn]
+  ok_actions         = [aws_sns_topic.alarms.arn]
+}
+
+resource "aws_cloudwatch_metric_alarm" "events_stale" {
+  alarm_name          = "${local.name}-events-stale"
+  alarm_description   = "Consumers refused over 5 events as older than 24 h or from the future: the publisher is behind or a clock is off"
+  namespace           = "Mandate"
+  metric_name         = aws_cloudwatch_log_metric_filter.events_stale.metric_transformation[0].name
+  statistic           = "Sum"
+  period              = 3600
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 5
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  ok_actions          = [aws_sns_topic.alarms.arn]
+}
+
+# Outbox lag: the core logs "outbox lag" with oldest_unsent_seconds once a minute (events/run.rs).
+# Consumers refuse an event 24 h after it was written, so a stalled publisher must be caught early.
+resource "aws_cloudwatch_log_metric_filter" "outbox_lag" {
+  name           = "${local.name}-outbox-lag"
+  log_group_name = aws_cloudwatch_log_group.this["core"].name
+  pattern        = "{ $.fields.message = \"outbox lag\" }"
+  metric_transformation {
+    name      = "OutboxOldestUnsentSeconds"
+    namespace = "Mandate"
+    value     = "$.fields.oldest_unsent_seconds"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "outbox_lag" {
+  alarm_name          = "${local.name}-outbox-lag"
+  alarm_description   = "An event has waited over 5 minutes in the outbox: the publisher is stalled (consumers refuse events older than 24 h)"
+  namespace           = "Mandate"
+  metric_name         = aws_cloudwatch_log_metric_filter.outbox_lag.metric_transformation[0].name
+  statistic           = "Maximum"
+  period              = 60
+  evaluation_periods  = 5
+  datapoints_to_alarm = 5
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 300
+  # No line means the core is not running, which service_down already alarms on.
+  treat_missing_data = "notBreaching"
+  alarm_actions      = [aws_sns_topic.alarms.arn]
+  ok_actions         = [aws_sns_topic.alarms.arn]
+}
