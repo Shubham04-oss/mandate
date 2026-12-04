@@ -401,6 +401,11 @@ The core is in front of every channel and behind it ([channels.md](channels.md) 
   shared number) and a guarded `Body` to a linked phone with a live thread. Media reaches eve only
   as bytes through the proxy. A phone links to one member across all orgs, by a 6-digit code sent to
   it, stored hashed, single use, 10 minutes, 5 tries, and rate limited.
+- **A direct thread is its starter's alone (ORY-287).** In a DM or a phone thread, a message from
+  anyone but the thread's starter (its account linked to someone else since, as a recycled number
+  is) detaches that thread and starts the sender's own, so they never join or read the last
+  owner's conversation. The proxy sends to a phone only in a thread whose conversation is the
+  phone's linked member's.
 - **Ids only past the gateway.** Provider ids, phone numbers, message text and tokens never reach an
   assertion, an event, a span or a log; spaces are `sp-` ids. A member who leaves the org is unlinked
   in the removal's transaction.

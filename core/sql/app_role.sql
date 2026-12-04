@@ -99,7 +99,8 @@ grant update (attempts) on channel_links to :"role";
 grant select, insert on channel_spaces to :"role";
 -- A claim eve never took is deleted so the retry is delivered; RLS limits it to fresh claims.
 grant select, insert, delete on channel_inbound to :"role";
-grant select, insert on channel_threads to :"role";
+-- A direct thread whose account now links to someone else is deleted so it binds anew (ORY-287).
+grant select, insert, delete on channel_threads to :"role";
 grant update (conversation, last_inbound_at) on channel_threads to :"role";
 grant select, insert, delete on channel_messages to :"role";
 grant update (external_ref, sent_at) on channel_messages to :"role";
