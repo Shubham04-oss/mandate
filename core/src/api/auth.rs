@@ -170,6 +170,9 @@ pub enum AuthError {
     /// WorkOS is limiting us; seconds to wait, if it said.
     #[error("workos rate limited")]
     RateLimited(Option<u64>),
+    /// WorkOS has this sign-in method turned off for the environment, for everyone.
+    #[error("sign-in method turned off")]
+    MethodOff,
     /// A 4xx we have no mapping for, by kind only.
     #[error("workos rejected the request: {0}")]
     Rejected(String),
@@ -306,6 +309,14 @@ impl From<AuthError> for ApiError {
                 // The core's own limiter waits a minute; WorkOS's hint is used when it is sane.
                 let secs = secs.filter(|s| (1..=3600).contains(s)).unwrap_or(60);
                 ApiError::rate_limited(secs as i64)
+            }
+            AuthError::MethodOff => {
+                tracing::warn!("workos has this sign-in method turned off");
+                ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "method_off",
+                    "Email codes aren't available right now. Sign in with your password instead.",
+                )
             }
             AuthError::Rejected(kind) => {
                 tracing::warn!(%kind, "workos rejected the request");
@@ -519,12 +530,26 @@ pub(crate) fn routes(state: &Arc<ApiState>) -> Router<Arc<ApiState>> {
         .route("/v1/me", get(me_route))
 }
 
-async fn code_start(State(s): State<Arc<ApiState>>, Input(b): Input<EmailOnly>) -> StatusCode {
-    quietly(
-        "magic code",
-        s.auth.create_magic_auth(b.email.as_str()).await,
-    );
-    StatusCode::ACCEPTED
+async fn code_start(
+    State(s): State<Arc<ApiState>>,
+    Input(b): Input<EmailOnly>,
+) -> Result<StatusCode, ApiError> {
+    match unsent(s.auth.create_magic_auth(b.email.as_str()).await) {
+        Some(e) => Err(e.into()),
+        None => Ok(StatusCode::ACCEPTED),
+    }
+}
+
+/// Why no code went out, when that is true for every email alike: codes turned off or WorkOS down
+/// (ORY-280). Anything about one account stays a quiet 202, so the answer never says who has one.
+fn unsent(r: Result<(), AuthError>) -> Option<AuthError> {
+    match r {
+        Err(e @ (AuthError::MethodOff | AuthError::Upstream(_))) => Some(e),
+        r => {
+            quietly("magic code", r);
+            None
+        }
+    }
 }
 
 async fn code_verify(
@@ -1964,6 +1989,7 @@ fn classify(e: workos::Error) -> AuthError {
         | "too_many_failed_verification_attempts" => AuthError::CodeInvalid,
         "one_time_code_expired" | "email_verification_code_expired" => AuthError::CodeExpired,
         "invalid_pending_authentication_token" => AuthError::PendingExpired,
+        "authentication_method_not_allowed" => AuthError::MethodOff,
         "user_already_exists"
         | "email_not_available"
         | "email_already_in_use"
@@ -2835,6 +2861,29 @@ mod tests {
             classify(net).to_string(),
             "workos request failed: network (Connect)"
         );
+    }
+
+    #[test]
+    fn code_start_says_when_codes_are_off_but_not_who_has_an_account() {
+        // The live failure (ORY-280): Magic Auth turned off in the WorkOS environment.
+        let off = classify(api_error(
+            400,
+            json!({ "code": "authentication_method_not_allowed", "message": "ann@x.com" }),
+        ));
+        assert!(matches!(off, AuthError::MethodOff), "{off:?}");
+        let r = ApiError::from(unsent(Err(off)).expect("shown")).into_response();
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(unsent(Err(AuthError::Upstream("status 503".into()))).is_some());
+        // Per-account answers read like a sent code.
+        for quiet in [
+            Ok(()),
+            Err(AuthError::NotFound),
+            Err(AuthError::Invalid),
+            Err(AuthError::RateLimited(Some(30))),
+            Err(AuthError::Rejected("status 422 x".into())),
+        ] {
+            assert!(unsent(quiet).is_none());
+        }
     }
 
     #[test]

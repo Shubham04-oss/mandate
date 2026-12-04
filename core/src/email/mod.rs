@@ -158,7 +158,8 @@ pub fn address_hash(address: &str) -> Vec<u8> {
 /// "45 minutes", "1 hour", "3 days": whole units, rounded down, never "0 minutes".
 pub fn expires_in(left: Duration) -> String {
     let unit = |n: i64, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
-    let minutes = left.whole_minutes().max(1);
+    // Half a minute of grace: mail sent seconds after a 7-day invite reads "7 days", not "6" (ORY-281).
+    let minutes = (left + Duration::seconds(30)).whole_minutes().max(1);
     if minutes < 60 {
         unit(minutes, "minute")
     } else if minutes < 48 * 60 {
@@ -219,5 +220,14 @@ mod tests {
         assert_eq!(expires_in(Duration::minutes(150)), "2 hours");
         assert_eq!(expires_in(Duration::hours(72)), "3 days");
         assert_eq!(expires_in(Duration::seconds(-5)), "1 minute");
+        // Just sent: the full lifetime, as the invite dialog and the reset page say it (ORY-281).
+        assert_eq!(
+            expires_in(Duration::days(7) - Duration::seconds(3)),
+            "7 days"
+        );
+        assert_eq!(
+            expires_in(Duration::minutes(15) - Duration::seconds(3)),
+            "15 minutes"
+        );
     }
 }

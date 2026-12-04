@@ -34,6 +34,7 @@ const plain: Record<ErrorCode, string | ((e: ApiError) => string) | null> = {
 	email_unverified: null,
 	org_required: null,
 	no_access: null,
+	method_off: null,
 	// phone links word these (lib/phone.ts)
 	not_installed: null,
 	installed: null,
