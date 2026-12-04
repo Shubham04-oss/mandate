@@ -5,7 +5,9 @@ use common::app_store;
 use ed25519_dalek::SigningKey;
 use mandate::events::consume::{Consumer, Outcome};
 use mandate::events::posthog::Posthog;
-use mandate::events::publisher::{InProcessSink, Sink, SinkError, publish_pending};
+use mandate::events::publisher::{
+    Delivery, InProcessSink, Sink, SinkError, outbox_lag, publish_pending,
+};
 use mandate::events::sign::{Keyring, SignedEnvelope, Signer};
 use mandate::events::{
     Actor, Envelope, Event, EventType, Handler, HandlerError, Source, consumer, publish,
@@ -109,9 +111,9 @@ struct Recording(Mutex<Vec<SignedEnvelope>>);
 
 #[async_trait]
 impl Sink for Recording {
-    async fn send(&self, batch: &[SignedEnvelope]) -> Result<(), SinkError> {
+    async fn send(&self, batch: &[SignedEnvelope]) -> Result<Vec<Delivery>, SinkError> {
         self.0.lock().unwrap().extend_from_slice(batch);
-        Ok(())
+        Ok(vec![Delivery::Sent; batch.len()])
     }
 }
 
@@ -119,7 +121,7 @@ struct Failing;
 
 #[async_trait]
 impl Sink for Failing {
-    async fn send(&self, _: &[SignedEnvelope]) -> Result<(), SinkError> {
+    async fn send(&self, _: &[SignedEnvelope]) -> Result<Vec<Delivery>, SinkError> {
         Err(SinkError::Bus("down".into()))
     }
 }
@@ -344,6 +346,181 @@ async fn failed_send_keeps_rows_unsent() {
     );
 }
 
+/// Refuses, for good, the events in `refuse`; delivers everything else.
+struct Refusing(Vec<Uuid>, Recording);
+
+#[async_trait]
+impl Sink for Refusing {
+    async fn send(&self, batch: &[SignedEnvelope]) -> Result<Vec<Delivery>, SinkError> {
+        let mut out = Vec::new();
+        for s in batch {
+            if self.0.contains(&s.envelope.id) {
+                out.push(Delivery::Refused("ValidationException".into()));
+            } else {
+                self.1.0.lock().unwrap().push(s.clone());
+                out.push(Delivery::Sent);
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Delivers the first of tenant `.0`'s events in each batch and asks to retry the rest of them,
+/// like a bus that took the first chunk and then throttled.
+struct Partial(TenantId, Recording);
+
+#[async_trait]
+impl Sink for Partial {
+    async fn send(&self, batch: &[SignedEnvelope]) -> Result<Vec<Delivery>, SinkError> {
+        let mut first = true;
+        let mut out = Vec::new();
+        for s in batch {
+            if s.envelope.tenant == self.0 && !std::mem::take(&mut first) {
+                out.push(Delivery::Retry);
+            } else {
+                self.1.0.lock().unwrap().push(s.clone());
+                out.push(Delivery::Sent);
+            }
+        }
+        Ok(out)
+    }
+}
+
+async fn outbox_ids(store: &Store, t: &TenantId) -> Vec<Uuid> {
+    let mut tx = store.begin(t).await.unwrap();
+    sqlx::query_scalar("select id from outbox order by seq")
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_refused_row_no_longer_blocks_the_rest() {
+    let _one = PUBLISHER.lock().await;
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    let t = tenant();
+    for n in [11, 12, 13] {
+        publish_one(&store, &t, started(n)).await;
+    }
+    let ids = outbox_ids(&store, &t).await;
+    let sink = Refusing(vec![ids[1]], Recording::default());
+    drain(&store, &signer, &sink).await;
+
+    let sent: Vec<Uuid> = sink
+        .1
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| s.envelope.id)
+        .collect();
+    assert!(sent.contains(&ids[0]) && sent.contains(&ids[2]));
+    let mut tx = store.begin(&t).await.unwrap();
+    let rows: Vec<(Uuid, bool, bool, Option<String>)> = sqlx::query_as(
+        "select id, sent_at is not null, failed_at is not null, failure from outbox order by seq",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (ids[0], true, false, None),
+            (ids[1], false, true, Some("ValidationException".into())),
+            (ids[2], true, false, None),
+        ]
+    );
+    drop(tx);
+    // A failed row is not picked again.
+    let again = Recording::default();
+    drain(&store, &signer, &again).await;
+    assert!(
+        again
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|s| s.envelope.id != ids[1])
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_bad_row_is_set_aside() {
+    let _one = PUBLISHER.lock().await;
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    let t = tenant();
+    publish_one(&store, &t, started(21)).await;
+    // A type this core cannot parse, written behind the publisher's back.
+    let bad = Uuid::new_v4();
+    sqlx::query(
+        "insert into outbox (tenant_id, id, type, data) values ($1, $2, 'not a type', '{}')",
+    )
+    .bind(t.as_str())
+    .bind(bad)
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+    publish_one(&store, &t, started(22)).await;
+    let sink = Recording::default();
+    drain(&store, &signer, &sink).await;
+
+    let sent = sink
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.envelope.tenant == t)
+        .count();
+    assert_eq!(sent, 2);
+    let mut tx = store.begin(&t).await.unwrap();
+    let failure: Option<String> = sqlx::query_scalar("select failure from outbox where id = $1")
+        .bind(bad)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(failure.as_deref(), Some("invalid_type"));
+}
+
+#[tokio::test]
+#[ignore]
+async fn delivered_rows_are_marked_sent_when_others_must_retry() {
+    let _one = PUBLISHER.lock().await;
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    let t = tenant();
+    for n in [31, 32, 33] {
+        publish_one(&store, &t, started(n)).await;
+    }
+    let ids = outbox_ids(&store, &t).await;
+    let sink = Partial(t.clone(), Recording::default());
+    assert!(publish_pending(&store, &signer, &sink).await.unwrap() > 0);
+    assert_eq!(
+        count(
+            &store,
+            &t,
+            "select count(*) from outbox where sent_at is null"
+        )
+        .await,
+        2
+    );
+    // The next round sends only what was left, in order, and never the delivered one again.
+    let rest = Recording::default();
+    drain(&store, &signer, &rest).await;
+    let resent: Vec<Uuid> = rest
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.envelope.tenant == t)
+        .map(|s| s.envelope.id)
+        .collect();
+    assert_eq!(resent, ids[1..].to_vec());
+}
+
 #[tokio::test]
 #[ignore]
 async fn in_process_delivery_reaches_the_handler() {
@@ -548,6 +725,76 @@ async fn undecodable_message_is_quarantined() {
     }
     assert_eq!(h.calls.load(Ordering::SeqCst), 0);
     assert_eq!(quarantined(name).await.len(), 3);
+}
+
+#[derive(Clone, Default)]
+struct Lines(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Lines {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_quarantine_logs_the_line_the_alarms_match() {
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    let keys = keys_for(&signer);
+    let name = unique("alarmed");
+    let c = consumer(name, Counting::default());
+    let stranger = Signer::new(Source::core(), key());
+    let foreign = signed(&stranger, &tenant(), &started(1));
+    // The production JSON format; a current-thread runtime keeps the whole call on this thread.
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let traces = opentelemetry_sdk::trace::SdkTracerProvider::builder().build();
+    let subscriber = mandate::telemetry::subscriber(&traces, None, None, move || writer.clone());
+    let _guard = tracing::subscriber::set_default(subscriber);
+    assert_eq!(
+        c.process(&store, &keys, &foreign, OffsetDateTime::now_utc())
+            .await,
+        Outcome::Quarantined
+    );
+    let out = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    let line: serde_json::Value = out
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|l| l["fields"]["message"] == "event quarantined")
+        .expect("a quarantine line");
+    // infra/envs/dev/alarms.tf matches $.fields.message and $.fields.reason.
+    assert_eq!(line["fields"]["reason"], "unknown_key");
+    assert_eq!(line["fields"]["consumer"], name);
+    assert_eq!(line["level"], "WARN");
+}
+
+#[tokio::test]
+#[ignore]
+async fn outbox_lag_reports_the_oldest_unsent_event() {
+    let _one = PUBLISHER.lock().await;
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    drain(&store, &signer, &Recording::default()).await;
+    let t = tenant();
+    publish_one(&store, &t, started(1)).await;
+    // As if the publisher had stalled for an hour.
+    sqlx::query("update outbox set created_at = now() - interval '1 hour' where tenant_id = $1")
+        .bind(t.as_str())
+        .execute(&common::admin_pool().await)
+        .await
+        .unwrap();
+    let (unsent, oldest) = outbox_lag(&store).await.unwrap();
+    assert!(unsent >= 1, "{unsent}");
+    assert!((3600..3700).contains(&oldest), "{oldest}");
+    drain(&store, &signer, &Recording::default()).await;
+    let (unsent, oldest) = outbox_lag(&store).await.unwrap();
+    // Only events other test binaries published since the drain can remain.
+    assert!(oldest < 3600, "{unsent} {oldest}");
 }
 
 #[tokio::test]

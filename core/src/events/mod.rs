@@ -2155,6 +2155,79 @@ mod tests {
         );
     }
 
+    /// Every (type, consumer) the catalog's Subscribers column names, against what `local.consumers`
+    /// in infra/envs/dev/events.tf routes. Conditional consumers count as routed.
+    #[test]
+    fn the_catalog_subscribers_match_the_routing_in_infra() {
+        use std::collections::BTreeSet;
+        // ponytail: line-based text parsing of our own HCL layout, not an HCL parser.
+        let tf = include_str!("../../../infra/envs/dev/events.tf");
+        let quoted = |l: &'static str| l.split('"').skip(1).step_by(2);
+        let request_ends: Vec<&str> = tf
+            .lines()
+            .find(|l| l.trim_start().starts_with("member_request_ends ="))
+            .map(|l| quoted(l).collect())
+            .unwrap_or_default();
+        assert!(
+            !request_ends.is_empty(),
+            "local.member_request_ends not found"
+        );
+        let block = &tf[tf.find("consumers = merge(").unwrap()..tf.find("receive_limits").unwrap()];
+        let mut routed = BTreeSet::new();
+        let mut consumer = "";
+        for line in block.lines().filter(|l| !l.trim_start().starts_with('#')) {
+            let parts: Vec<&str> = line.split('"').collect();
+            for (i, s) in parts.iter().enumerate().skip(1).step_by(2) {
+                if s.contains('.') {
+                    routed.insert((*s, consumer));
+                } else if parts
+                    .get(i + 1)
+                    .is_some_and(|n| n.trim_start().starts_with('='))
+                {
+                    consumer = s;
+                }
+            }
+            if line.contains("local.member_request_ends") {
+                routed.extend(request_ends.iter().map(|t| (*t, consumer)));
+            }
+        }
+
+        let doc = include_str!("../../../docs/events.md");
+        let catalog = &doc[doc.find("## Catalog").unwrap()..doc.find("## Adding").unwrap()];
+        let mut listed = BTreeSet::new();
+        for line in catalog.lines() {
+            let Some(t) = line.strip_prefix("| `").and_then(|l| l.split('`').next()) else {
+                continue;
+            };
+            let cell = line
+                .trim_end()
+                .trim_end_matches('|')
+                .rsplit('|')
+                .next()
+                .unwrap();
+            let parts: Vec<&str> = cell.split('`').collect();
+            for (i, name) in parts.iter().enumerate().skip(1).step_by(2) {
+                // "`posthog` maps it; not routed ..." names a consumer that doesn't take it yet.
+                if !parts[i + 1].starts_with(" maps it") {
+                    listed.insert((t, *name));
+                }
+            }
+        }
+
+        let only = |a: &BTreeSet<(&str, &str)>, b: &BTreeSet<(&str, &str)>| {
+            a.difference(b)
+                .map(|(t, c)| format!("{t} -> {c}"))
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            routed == listed,
+            "events.tf routes but docs/events.md doesn't list: {:#?}\n\
+             docs/events.md lists but events.tf doesn't route: {:#?}",
+            only(&routed, &listed),
+            only(&listed, &routed),
+        );
+    }
+
     #[test]
     fn schema_matches_checked_in_file() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../schema/events/v1.json");

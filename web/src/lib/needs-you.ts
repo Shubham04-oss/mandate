@@ -8,6 +8,7 @@ import type {
 	MemberRequest,
 } from "#/lib/api/index.ts";
 import { type WaitingRow, waitingRows } from "#/lib/pending.ts";
+import { held, isOpen, nameOf } from "#/lib/requests.ts";
 
 /** The type chips; none chosen is All. */
 export type NeedsYouType =
@@ -204,4 +205,59 @@ export function questionRow(r: MemberRequest, me: string): WaitingRow | null {
 					sent: [r],
 				});
 	return you[0] ?? agent[0] ?? null;
+}
+
+/**
+ * A question a link names, as the core's inbox would list it (core/src/api/inbox.rs `questions`):
+ * so one the panel's first page doesn't hold (your agent's, settled, or further down) still opens
+ * in a row of its own (ORY-279).
+ */
+export function linkedQuestion(r: MemberRequest, me: string): InboxItem {
+	const askedMe = r.to.id === me;
+	const auto = r.answer?.path === "auto";
+	const tab: InboxTab =
+		askedMe && (r.state === "waiting" || held(r))
+			? "needs_you"
+			: isOpen(r.state) || (askedMe && r.state === "answered" && auto)
+				? "fyi"
+				: "done";
+	const summary =
+		tab === "needs_you"
+			? held(r)
+				? "Your agent drafted an answer for you to review"
+				: "A teammate asked you a question"
+			: tab === "fyi"
+				? askedMe
+					? auto
+						? "Your agent answered a teammate's question"
+						: "Your agent is drafting an answer"
+					: "Your agent asked a teammate a question"
+				: askedMe
+					? "A question to you"
+					: "A question your agent asked";
+	return {
+		id: `question:${r.id}`,
+		type: "question",
+		tab,
+		created_at: r.created_at,
+		expires_at: r.expires_at,
+		agent: { id: r.agent.id, name: nameOf(r.agent, "An agent") },
+		owner: { id: r.from.id, name: nameOf(r.from) },
+		team: null,
+		summary,
+		tool: null,
+		grant: null,
+		link: `/requests/${r.id}`,
+		resolution: isOpen(r.state)
+			? null
+			: {
+					how: r.state,
+					// only an answer has someone who settled it: the asked member
+					by:
+						r.state === "answered" && r.answer
+							? { id: r.to.id, name: nameOf(r.to) }
+							: null,
+					at: null,
+				},
+	};
 }
