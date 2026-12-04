@@ -1,8 +1,11 @@
+import type { DynamicToolUIPart } from "ai";
 import { describe, expect, it } from "vitest";
 import type { Approval, ConversationEvent } from "#/lib/api/index.ts";
 import {
 	approvalsById,
 	groupParts,
+	runSteps,
+	runSummary,
 	toMessages,
 	toolPart,
 } from "./chat-messages.ts";
@@ -212,5 +215,56 @@ describe("a page the agent read", () => {
 		expect(groups).toHaveLength(1);
 		expect(groups[0]).toMatchObject({ type: "tool-run", documents: [doc] });
 		expect("type" in groups[0] && groups[0].parts).toHaveLength(2);
+	});
+});
+
+describe("a run of tool calls in the chat", () => {
+	const call = (
+		id: string,
+		tool: string,
+		state: "input-available" | "output-available" | "output-error",
+	) =>
+		({
+			type: "dynamic-tool",
+			toolCallId: id,
+			toolName: tool,
+			input: {},
+			state,
+			...(state === "output-error" ? { errorText: "failed" } : {}),
+			...(state === "output-available" ? { output: null } : {}),
+		}) as DynamicToolUIPart;
+
+	it("reads each call as a step, running until it ends", () => {
+		const steps = runSteps({
+			parts: [
+				call("a", "web.search", "output-available"),
+				call("b", "web.read_page", "output-error"),
+				call("c", "web.read_page", "input-available"),
+			],
+		});
+		expect(steps.map((s) => s.status)).toEqual([
+			"completed",
+			"failed",
+			"running",
+		]);
+	});
+
+	it("says what it did, each kind once with how often, then how many more", () => {
+		const done = (tool: string) => ({ tool, status: "completed" }) as const;
+		expect(
+			runSummary([
+				done("web.search"),
+				done("web.search"),
+				done("web.read_page"),
+			]),
+		).toBe("Searched the web ×2 · Read a web page");
+		expect(
+			runSummary([
+				done("web.search"),
+				done("web.read_page"),
+				done("memory.recall"),
+				done("composio.github.create_release"),
+			]),
+		).toBe("Searched the web · Read a web page · 2 more");
 	});
 });

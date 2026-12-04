@@ -59,7 +59,7 @@ export function ContinueHere({
 	};
 
 	return (
-		<div className="rim-lift flex flex-wrap items-center gap-3 rounded-window bg-raised py-3 pr-3 pl-[18px]">
+		<div className="flex flex-wrap items-center gap-3 rounded-[22px] g2 surface-card py-3 pr-3 pl-5 [&_[data-slot=button]]:h-[38px] [&_[data-slot=button]]:rounded-[16px]">
 			<div className="flex min-w-0 flex-1 basis-48 flex-col gap-1">
 				<span className="text-ui text-soft-foreground leading-normal">
 					{why(reason, conversation.channel)}

@@ -58,6 +58,7 @@ import {
 	revokeAll,
 } from "#/lib/grants.ts";
 import { clock, usePref } from "#/lib/preferences.ts";
+import { toNeedsYou } from "#/lib/side-panel.ts";
 import {
 	type AgentCard,
 	botStatus,
@@ -264,7 +265,7 @@ function NeedsBlock({ items }: { items: InboxItem[] }) {
 			title="Needs you"
 			count={items.length}
 			action={
-				<Link to="/needs-you" className={quietLink}>
+				<Link to="." search={toNeedsYou()} className={quietLink}>
 					All
 				</Link>
 			}
@@ -296,8 +297,8 @@ function NeedsBlock({ items }: { items: InboxItem[] }) {
 							</span>
 							<span className="flex justify-end gap-1.5">
 								<Link
-									to="/needs-you"
-									search={needSearch(item)}
+									to="."
+									search={toNeedsYou(needSearch(item))}
 									aria-label={`Open ${words.title}`}
 									className={cn("g2", smPrimary)}
 								>

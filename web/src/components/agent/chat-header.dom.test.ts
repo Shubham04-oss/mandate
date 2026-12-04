@@ -14,7 +14,7 @@ vi.mock("#/components/agent/tools-panel.tsx", () => ({
 	}),
 }));
 
-const { ChatHeader, chatStateLabel } = await import("./chat-header.tsx");
+const { ChatHeader } = await import("./chat-header.tsx");
 
 (
 	globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -36,24 +36,53 @@ afterEach(() => {
 	host.remove();
 });
 
-const render = (state: string) =>
+const rename = vi.fn(async (_: string) => {});
+const render = (state: string, title?: string) =>
 	act(() =>
 		root.render(
 			createElement(ChatHeader, {
 				name: "Ledger",
 				character: "moon-fox",
 				status: runState(state),
+				...(title ? { title, onRename: rename } : {}),
 			}),
 		),
 	);
 const pill = () => host.querySelector("button") as HTMLButtonElement;
 
 describe("the chat's head", () => {
-	it("names the agent and how it stands", () => {
+	it("names the agent, with no state word: its character shows how it stands", () => {
 		render("working");
 		expect(pill().getAttribute("aria-label")).toBe("Ledger tools");
-		expect(pill().textContent).toContain("Ledger");
-		expect(pill().textContent).toContain("Working");
+		expect(pill().textContent).toBe("Ledger");
+		render("idle");
+		expect(pill().textContent).not.toContain("Done");
+	});
+
+	it("shows the chat's name and renames it in place", async () => {
+		rename.mockClear();
+		render("idle", "Refund policy summary");
+		const name = host.querySelector<HTMLButtonElement>(
+			'button[aria-label="Rename Refund policy summary"]',
+		);
+		expect(name?.textContent).toBe("Refund policy summary");
+		act(() => name?.click());
+		const field = host.querySelector<HTMLInputElement>(
+			'input[aria-label="Chat title"]',
+		);
+		act(() => {
+			Object.getOwnPropertyDescriptor(
+				HTMLInputElement.prototype,
+				"value",
+			)?.set?.call(field, "Refunds");
+			field?.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+		await act(async () => {
+			field?.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+			);
+		});
+		expect(rename).toHaveBeenCalledWith("Refunds");
 	});
 
 	it("toggles the agent's panel, and says whether it is open", () => {
@@ -64,18 +93,5 @@ describe("the chat's head", () => {
 		panel.open = true;
 		render("idle");
 		expect(pill().getAttribute("aria-expanded")).toBe("true");
-	});
-});
-
-describe("the head's state word", () => {
-	it("says Working while it runs and Done once finished", () => {
-		expect(chatStateLabel(runState("working"))).toBe("Working");
-		expect(chatStateLabel(runState("idle"))).toBe("Done");
-	});
-
-	it("says Idle for every other run, as the artboard has only three states", () => {
-		expect(chatStateLabel(runState("waiting"))).toBe("Idle");
-		expect(chatStateLabel(runState("failed"))).toBe("Idle");
-		expect(chatStateLabel(runState("expired"))).toBe("Idle");
 	});
 });

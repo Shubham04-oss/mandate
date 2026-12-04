@@ -5,7 +5,9 @@ use common::app_store;
 use ed25519_dalek::SigningKey;
 use mandate::events::consume::{Consumer, Outcome};
 use mandate::events::posthog::Posthog;
-use mandate::events::publisher::{Delivery, InProcessSink, Sink, SinkError, publish_pending};
+use mandate::events::publisher::{
+    Delivery, InProcessSink, Sink, SinkError, outbox_lag, publish_pending,
+};
 use mandate::events::sign::{Keyring, SignedEnvelope, Signer};
 use mandate::events::{
     Actor, Envelope, Event, EventType, Handler, HandlerError, Source, consumer, publish,
@@ -723,6 +725,76 @@ async fn undecodable_message_is_quarantined() {
     }
     assert_eq!(h.calls.load(Ordering::SeqCst), 0);
     assert_eq!(quarantined(name).await.len(), 3);
+}
+
+#[derive(Clone, Default)]
+struct Lines(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Lines {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_quarantine_logs_the_line_the_alarms_match() {
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    let keys = keys_for(&signer);
+    let name = unique("alarmed");
+    let c = consumer(name, Counting::default());
+    let stranger = Signer::new(Source::core(), key());
+    let foreign = signed(&stranger, &tenant(), &started(1));
+    // The production JSON format; a current-thread runtime keeps the whole call on this thread.
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let traces = opentelemetry_sdk::trace::SdkTracerProvider::builder().build();
+    let subscriber = mandate::telemetry::subscriber(&traces, None, None, move || writer.clone());
+    let _guard = tracing::subscriber::set_default(subscriber);
+    assert_eq!(
+        c.process(&store, &keys, &foreign, OffsetDateTime::now_utc())
+            .await,
+        Outcome::Quarantined
+    );
+    let out = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    let line: serde_json::Value = out
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|l| l["fields"]["message"] == "event quarantined")
+        .expect("a quarantine line");
+    // infra/envs/dev/alarms.tf matches $.fields.message and $.fields.reason.
+    assert_eq!(line["fields"]["reason"], "unknown_key");
+    assert_eq!(line["fields"]["consumer"], name);
+    assert_eq!(line["level"], "WARN");
+}
+
+#[tokio::test]
+#[ignore]
+async fn outbox_lag_reports_the_oldest_unsent_event() {
+    let _one = PUBLISHER.lock().await;
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    drain(&store, &signer, &Recording::default()).await;
+    let t = tenant();
+    publish_one(&store, &t, started(1)).await;
+    // As if the publisher had stalled for an hour.
+    sqlx::query("update outbox set created_at = now() - interval '1 hour' where tenant_id = $1")
+        .bind(t.as_str())
+        .execute(&common::admin_pool().await)
+        .await
+        .unwrap();
+    let (unsent, oldest) = outbox_lag(&store).await.unwrap();
+    assert!(unsent >= 1, "{unsent}");
+    assert!((3600..3700).contains(&oldest), "{oldest}");
+    drain(&store, &signer, &Recording::default()).await;
+    let (unsent, oldest) = outbox_lag(&store).await.unwrap();
+    // Only events other test binaries published since the drain can remain.
+    assert!(oldest < 3600, "{unsent} {oldest}");
 }
 
 #[tokio::test]

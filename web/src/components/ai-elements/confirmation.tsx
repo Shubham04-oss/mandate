@@ -20,22 +20,23 @@ export function Confirmation({
 	const timeFormat = usePref(clock);
 	if (part.state !== "approval-requested") return null;
 	return (
-		<div className="flex flex-col gap-3 rounded-section bg-raised px-4 py-3 shadow-card">
-			<div className="flex items-start gap-2">
-				<span className="grid size-5 flex-none place-items-center">
+		// the canvas's card, with Home's gold hairline where it waits on you
+		<div className="flex flex-col gap-4 rounded-[22px] g2 bg-raised px-5 py-[18px] shadow-[inset_0_0_0_0.5px_var(--gold-hair)]">
+			<div className="flex items-center gap-3">
+				<span className="grid size-11 flex-none place-items-center rounded-[14px] g2 shadow-[inset_0_0_0_0.5px_var(--hair)]">
 					<StatusMark mark="needs-you" label="Needs your OK" size={18} />
 				</span>
 				<div className="flex min-w-0 flex-col gap-0.5">
-					<span className="font-label text-body text-foreground">
+					<span className="font-medium text-[16px] text-foreground tracking-[-0.015em]">
 						{toolTitle(part.toolName)}
 					</span>
-					<span className="text-meta text-muted-foreground tabular-nums">
+					<span className="text-[13px] text-muted-foreground tabular-nums">
 						Needs your OK · waits until{" "}
 						{formatWhen(approval.expires_at, timeFormat)}
 					</span>
 				</div>
 			</div>
-			<div className="flex flex-col gap-3 pl-7">
+			<div className="flex flex-col gap-3 [&_[data-slot=button]]:h-[38px] [&_[data-slot=button]]:rounded-[16px]">
 				<Decide approval={approval} />
 			</div>
 		</div>

@@ -41,6 +41,20 @@ pub enum VerifyError {
     Stale,
 }
 
+impl VerifyError {
+    /// A stable code for logs and alarms; the Display text may change.
+    pub fn code(self) -> &'static str {
+        match self {
+            VerifyError::Undecodable => "undecodable",
+            VerifyError::Unsigned => "unsigned",
+            VerifyError::UnknownKey => "unknown_key",
+            VerifyError::BadSignature => "bad_signature",
+            VerifyError::WrongSource => "wrong_source",
+            VerifyError::Stale => "stale",
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum KeyError {
     #[error("{0}: {1}")]
@@ -457,5 +471,22 @@ mod tests {
             ring.verify(&serde_json::to_vec(&v).unwrap(), now()),
             Err(VerifyError::Undecodable)
         );
+    }
+
+    #[test]
+    fn verify_errors_have_stable_codes() {
+        use VerifyError::*;
+        // The alarms in infra/envs/dev/alarms.tf match these exact strings.
+        let codes = [
+            (Undecodable, "undecodable"),
+            (Unsigned, "unsigned"),
+            (UnknownKey, "unknown_key"),
+            (BadSignature, "bad_signature"),
+            (WrongSource, "wrong_source"),
+            (Stale, "stale"),
+        ];
+        for (e, code) in codes {
+            assert_eq!(e.code(), code);
+        }
     }
 }

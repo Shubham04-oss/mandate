@@ -34,7 +34,7 @@ const doneStep = (id: string) =>
 	}) as const;
 
 describe("the chat, as the artboard draws it", () => {
-	it("shows the words and leaves every step to the panel", () => {
+	it("shows the words, and what the agent did as one folded line between them", () => {
 		const html = render([
 			{
 				id: "1",
@@ -48,6 +48,8 @@ describe("the chat, as the artboard draws it", () => {
 			},
 		]);
 		expect(html).toContain("Where does it stand?");
-		expect(html).not.toMatch(/browser|didn(&#x27;|')t finish/i);
+		// one line for the run, folded: the step timeline opens only when asked
+		expect(html.match(/aria-expanded="false"/g)).toHaveLength(1);
+		expect(html).not.toContain("<ol");
 	});
 });

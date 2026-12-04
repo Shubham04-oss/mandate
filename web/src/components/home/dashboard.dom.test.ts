@@ -288,9 +288,9 @@ describe("Needs you", () => {
 		const open = [...card().querySelectorAll("a")].find(
 			(a) => a.textContent === "Open",
 		);
-		expect(open?.getAttribute("href")).toBe("/needs-you");
+		expect(open?.getAttribute("href")).toBe("/");
 		expect(open?.getAttribute("data-search")).toBe(
-			JSON.stringify({ type: "approvals", open: "apv_1" }),
+			JSON.stringify({ side: "needs", type: "approvals", open: "apv_1" }),
 		);
 		expect(button("Approve", card())).toBeUndefined();
 		expect(button("Deny", card())).toBeUndefined();
@@ -319,10 +319,9 @@ describe("Needs you", () => {
 		expect(card().dataset.item).toBe("question:req_1");
 	});
 
-	it("says you're all caught up when nothing waits", () => {
+	it("isn't there when nothing waits; the header line says so", () => {
 		render(data({ needs: [], needsCount: 0 }));
-		expect(card()).toBeNull();
-		expect(section("Needs you").textContent).toContain("You're all caught up");
+		expect(section("Needs you")).toBeNull();
 		expect(text()).toContain("Nothing needs you.");
 	});
 });
@@ -344,16 +343,21 @@ describe("the feed", () => {
 		expect(link?.textContent).toContain("Atlas · Working");
 	});
 
-	it("has a quiet line for each empty tab", () => {
-		render(data({ chats: [], activity: [] }));
-		const feed = section("Feed");
-		expect(feed.textContent).toContain("Nothing new since you were last here.");
-		click(button("Chats", feed));
-		expect(feed.textContent).toContain("No chats yet.");
+	it("shows only the tabs with something in them", () => {
+		render(data({ activity: [] }));
+		const tabs = [...section("Feed").querySelectorAll("[role=tab]")];
+		expect(tabs.map((t) => t.textContent)).toEqual(["Chats"]);
+		expect(section("Feed").querySelector("[role=tabpanel] a")).not.toBeNull();
 	});
 
-	it("says when activity didn't load", () => {
+	it("leaves activity that didn't load out, like an empty tab", () => {
 		render(data({ activity: null }));
-		expect(section("Feed").textContent).toContain("Activity couldn't load.");
+		const tabs = [...section("Feed").querySelectorAll("[role=tab]")];
+		expect(tabs.map((t) => t.textContent)).toEqual(["Chats"]);
+	});
+
+	it("isn't there when there's nothing to show", () => {
+		render(data({ chats: [], activity: [] }));
+		expect(section("Feed")).toBeNull();
 	});
 });

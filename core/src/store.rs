@@ -1,5 +1,6 @@
 use crate::ids::{AgentId, MemberId, SpaceId, TeamId, TenantId, ToolId};
 use crate::policy::Parent;
+use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Postgres, Row};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
@@ -71,10 +72,62 @@ pub struct ApprovalDetails {
 const SYNC_LOCK: i64 = 0x6d61_6e64_7379_6e63;
 const APPROVAL_TTL: Duration = Duration::seconds(3600);
 
+/// The core's connection pool. The API, the outbox publisher and every event consumer share it,
+/// and a consumer holds its connection for the whole handler (ORY-271).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolSize {
+    pub max: u32,
+    /// How long a request waits for a free connection before it fails.
+    pub acquire_timeout: std::time::Duration,
+}
+
+impl Default for PoolSize {
+    /// 25 leaves room on a `db.t4g.micro` (about 80 connections) for a second task during a
+    /// rolling deploy, eve's workflow pool and the migrator.
+    fn default() -> PoolSize {
+        PoolSize {
+            max: 25,
+            acquire_timeout: std::time::Duration::from_secs(10),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("MANDATE_DB_POOL_MAX must be a whole number from 2 to 200, got {0:?}")]
+pub struct PoolSizeError(String);
+
+impl PoolSize {
+    /// `MANDATE_DB_POOL_MAX`, or the default when it is unset or blank.
+    pub fn parse(max: Option<&str>) -> Result<PoolSize, PoolSizeError> {
+        let Some(raw) = max.map(str::trim).filter(|v| !v.is_empty()) else {
+            return Ok(PoolSize::default());
+        };
+        match raw.parse::<u32>() {
+            // One connection would deadlock a handler that opens a second while holding the first.
+            Ok(n) if (2..=200).contains(&n) => Ok(PoolSize {
+                max: n,
+                ..PoolSize::default()
+            }),
+            _ => Err(PoolSizeError(raw.to_owned())),
+        }
+    }
+}
+
 impl Store {
     /// Refuses a role that bypasses RLS: tenant isolation would silently not apply.
     pub async fn connect(url: &str) -> Result<Store, StoreError> {
-        let store = Self::connect_for_migration(url).await?;
+        Self::connect_sized(url, PoolSize::default()).await
+    }
+
+    /// As `connect`, with an explicit pool size.
+    pub async fn connect_sized(url: &str, size: PoolSize) -> Result<Store, StoreError> {
+        let store = Store {
+            pool: PgPoolOptions::new()
+                .max_connections(size.max)
+                .acquire_timeout(size.acquire_timeout)
+                .connect(url)
+                .await?,
+        };
         let unsafe_role: bool = sqlx::query_scalar(
             "select rolsuper or rolbypassrls from pg_roles where rolname = current_user",
         )
@@ -754,4 +807,30 @@ pub async fn audit_as(
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod pool_size_tests {
+    use super::PoolSize;
+
+    #[test]
+    fn unset_or_blank_is_the_default() {
+        assert_eq!(PoolSize::parse(None).unwrap(), PoolSize::default());
+        assert_eq!(PoolSize::parse(Some("  ")).unwrap(), PoolSize::default());
+        assert_eq!(PoolSize::default().max, 25);
+    }
+
+    #[test]
+    fn a_number_in_range_sets_the_max() {
+        assert_eq!(PoolSize::parse(Some(" 40 ")).unwrap().max, 40);
+        assert_eq!(PoolSize::parse(Some("2")).unwrap().max, 2);
+        assert_eq!(PoolSize::parse(Some("200")).unwrap().max, 200);
+    }
+
+    #[test]
+    fn anything_else_is_refused() {
+        for bad in ["0", "1", "201", "-5", "ten", "2.5"] {
+            assert!(PoolSize::parse(Some(bad)).is_err(), "{bad}");
+        }
+    }
 }

@@ -54,35 +54,16 @@ export function ChatList({
 	query?: string;
 }) {
 	const timeFormat = usePref(clock);
-	const router = useRouter();
-	const [renaming, setRenaming] = useState<string | null>(null);
-	// the new title while it saves, so the old one doesn't come back until the list reloads
-	const [saving, setSaving] = useState<{ id: string; title: string } | null>(
-		null,
-	);
-	const [archiving, setArchiving] = useState<Conversation | null>(null);
-	const field = useRef<HTMLInputElement>(null);
-
-	const change = async (
-		c: Conversation,
-		to: ConversationChange,
-		said?: string,
-	) => {
-		try {
-			await api.conversations.update(c.id, to);
-			if (said) toast(said);
-			await router.invalidate();
-		} catch (e) {
-			toast(chatChangeError(e));
-		}
-	};
-	const rename = async (c: Conversation, title: string | null) => {
-		setRenaming(null);
-		if (!title) return;
-		setSaving({ id: c.id, title });
-		await change(c, { title });
-		setSaving(null);
-	};
+	const {
+		renaming,
+		setRenaming,
+		saving,
+		archiving,
+		setArchiving,
+		field,
+		change,
+		rename,
+	} = useChatActions();
 
 	const sections = archived
 		? chatGroups(conversations)
@@ -151,44 +132,13 @@ export function ChatList({
 											Unarchive
 										</Button>
 									) : (
-										<DropdownMenu>
-											<DropdownMenuTrigger
-												render={
-													<Button
-														variant="ghost"
-														size="icon-sm"
-														aria-label={`Options for ${c.title}`}
-													/>
-												}
-											>
-												<Icon name="ellipsis" aria-hidden="true" />
-											</DropdownMenuTrigger>
-											<DropdownMenuContent
-												align="end"
-												className="w-44"
-												// Rename puts a field where the title was; focus goes there, not back here
-												finalFocus={() => field.current ?? true}
-											>
-												<DropdownMenuItem onClick={() => setRenaming(c.id)}>
-													<Icon name="pencil" size={14} strokeWidth={1.8} />
-													Rename
-												</DropdownMenuItem>
-												<DropdownMenuItem
-													onClick={() => void change(c, { pinned: !c.pinned })}
-												>
-													{c.pinned ? (
-														<Icon name="pin-off" aria-hidden="true" />
-													) : (
-														<Icon name="pin" aria-hidden="true" />
-													)}
-													{c.pinned ? "Unpin" : "Pin"}
-												</DropdownMenuItem>
-												<DropdownMenuItem onClick={() => setArchiving(c)}>
-													<Icon name="archive" aria-hidden="true" />
-													Archive
-												</DropdownMenuItem>
-											</DropdownMenuContent>
-										</DropdownMenu>
+										<ChatMenu
+											chat={c}
+											field={field}
+											onRename={() => setRenaming(c.id)}
+											onPin={() => void change(c, { pinned: !c.pinned })}
+											onArchive={() => setArchiving(c)}
+										/>
 									)}
 								</li>
 							);
@@ -201,8 +151,111 @@ export function ChatList({
 	);
 }
 
+/**
+ * Renaming, pinning and archiving a chat, wherever chats are listed (the chats page, the sidebar):
+ * which row is being renamed, the title while it saves, the chat waiting on the archive confirm.
+ */
+export function useChatActions() {
+	const router = useRouter();
+	const [renaming, setRenaming] = useState<string | null>(null);
+	// the new title while it saves, so the old one doesn't come back until the list reloads
+	const [saving, setSaving] = useState<{ id: string; title: string } | null>(
+		null,
+	);
+	const [archiving, setArchiving] = useState<Conversation | null>(null);
+	const field = useRef<HTMLInputElement>(null);
+	const change = async (
+		c: Conversation,
+		to: ConversationChange,
+		said?: string,
+	) => {
+		try {
+			await api.conversations.update(c.id, to);
+			if (said) toast(said);
+			await router.invalidate();
+		} catch (e) {
+			toast(chatChangeError(e));
+		}
+	};
+	const rename = async (c: Conversation, title: string | null) => {
+		setRenaming(null);
+		if (!title) return;
+		setSaving({ id: c.id, title });
+		await change(c, { title });
+		setSaving(null);
+	};
+	return {
+		renaming,
+		setRenaming,
+		saving,
+		archiving,
+		setArchiving,
+		field,
+		change,
+		rename,
+	};
+}
+
+/** A chat's ⋯ menu: Rename, Pin or Unpin, Archive. */
+export function ChatMenu({
+	chat,
+	field,
+	onRename,
+	onPin,
+	onArchive,
+	className,
+}: {
+	chat: Conversation;
+	/** The rename field, which takes focus when the menu closes onto it. */
+	field: React.RefObject<HTMLInputElement | null>;
+	onRename: () => void;
+	onPin: () => void;
+	onArchive: () => void;
+	className?: string;
+}) {
+	return (
+		<DropdownMenu>
+			<DropdownMenuTrigger
+				render={
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						aria-label={`Options for ${chat.title}`}
+						className={className}
+					/>
+				}
+			>
+				<Icon name="ellipsis" aria-hidden="true" />
+			</DropdownMenuTrigger>
+			<DropdownMenuContent
+				align="end"
+				className="w-44"
+				// Rename puts a field where the title was; focus goes there, not back here
+				finalFocus={() => field.current ?? true}
+			>
+				<DropdownMenuItem onClick={onRename}>
+					<Icon name="pencil" size={14} strokeWidth={1.8} />
+					Rename
+				</DropdownMenuItem>
+				<DropdownMenuItem onClick={onPin}>
+					{chat.pinned ? (
+						<Icon name="pin-off" aria-hidden="true" />
+					) : (
+						<Icon name="pin" aria-hidden="true" />
+					)}
+					{chat.pinned ? "Unpin" : "Pin"}
+				</DropdownMenuItem>
+				<DropdownMenuItem onClick={onArchive}>
+					<Icon name="archive" aria-hidden="true" />
+					Archive
+				</DropdownMenuItem>
+			</DropdownMenuContent>
+		</DropdownMenu>
+	);
+}
+
 /** Archiving asks first: the chat leaves the list, though nothing in it is deleted. */
-function ArchiveDialog({
+export function ArchiveDialog({
 	chat,
 	onClose,
 }: {

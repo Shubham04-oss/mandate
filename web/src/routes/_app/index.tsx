@@ -17,7 +17,7 @@ const appRoute = getRouteApi("/_app");
 
 export const Route = createFileRoute("/_app/")({
 	head: () => ({ meta: [{ title: `Home · ${brand.name}` }] }),
-	staticData: { title: "Home" },
+	staticData: { title: "Home", headsItself: true },
 	// The session cookie belongs to the API host, so only the browser can load this.
 	ssr: false,
 	// ponytail: the newest page of activity (50 rows); today's count and the away feed reach no further.

@@ -11,6 +11,7 @@ import {
 	ItemTitle,
 } from "#/components/ui/item.tsx";
 import { type RunState, runStateWords } from "#/lib/run-state.ts";
+import { toNeedsYou } from "#/lib/side-panel.ts";
 
 export type Row = {
 	id: string;
@@ -49,14 +50,16 @@ function RowMark({ kind }: { kind: string }) {
 
 /** One line of what happened: a link when it opens a conversation or an approval, otherwise a row. */
 export function RowItem({ row }: { row: Row }) {
-	// ponytail: Approvals has no page per approval, so an approval's row opens the list
 	const link = row.conversationId ? (
 		<Link
 			to="/agent/$conversationId"
 			params={{ conversationId: row.conversationId }}
 		/>
 	) : row.approvalId ? (
-		<Link to="/approvals" />
+		<Link
+			to="."
+			search={toNeedsYou({ type: "approvals", open: row.approvalId })}
+		/>
 	) : undefined;
 	return (
 		<Item
