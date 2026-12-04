@@ -609,6 +609,8 @@ export type ErrorCode =
 	| "not_found"
 	| "conflict"
 	| "internal"
+	// WorkOS has email codes turned off, for everyone (core/src/api/auth.rs, ORY-280).
+	| "method_off"
 	// Apps aren't set up, or Composio could not be reached (core/src/api/tools.rs).
 	| "unavailable"
 	// Channels and phone links (core/src/channels/identity.rs, twilio.rs).
