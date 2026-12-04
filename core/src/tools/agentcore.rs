@@ -1046,17 +1046,57 @@ mod tests {
         page.evaluate(script).await.unwrap().into_value().unwrap()
     }
 
-    #[tokio::test]
-    #[ignore = "needs a local Chrome; set CHROME to its path if it is not found"]
-    async fn submit_form_sets_each_kind_of_field() {
-        let config = chromiumoxide::BrowserConfig::builder()
+    /// A local headless Chrome, the task pumping its CDP events, and its own profile directory.
+    async fn local_chrome(
+        config: chromiumoxide::browser::BrowserConfigBuilder,
+    ) -> (Browser, AbortOnDrop, tempfile::TempDir) {
+        // chromiumoxide's default profile is one fixed path, which a second Chrome can't lock.
+        let profile = tempfile::tempdir().unwrap();
+        // Chrome's start waits on the system D-Bus, which a CI runner can be slow to answer
+        // (ORY-283); headless needs nothing from it, so every connect fails at once instead.
+        let config = config
+            .user_data_dir(profile.path())
+            .env("DBUS_SYSTEM_BUS_ADDRESS", "disabled:")
             .no_sandbox()
             .build()
             .expect("a local Chrome");
-        let (mut browser, mut handler) = Browser::launch(config).await.unwrap();
-        let _pump = AbortOnDrop(tokio::spawn(async move {
+        let (browser, mut handler) = Browser::launch(config).await.unwrap();
+        let pump = AbortOnDrop(tokio::spawn(async move {
             while handler.next().await.is_some() {}
         }));
+        (browser, pump, profile)
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a local Chrome; set CHROME to its path if it is not found"]
+    async fn local_chrome_starts_while_the_system_bus_stalls() {
+        // A system D-Bus that takes connections and never answers, like a busy CI runner's.
+        let dir = tempfile::tempdir().unwrap();
+        let bus = dir.path().join("system_bus_socket");
+        let _listener = std::os::unix::net::UnixListener::bind(&bus).unwrap();
+        let config = chromiumoxide::BrowserConfig::builder().env(
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            format!("unix:path={}", bus.display()),
+        );
+        let started = tokio::time::timeout(Duration::from_secs(60), async {
+            let (mut browser, _pump, _profile) = local_chrome(config).await;
+            let page = browser
+                .new_page(CreateTargetParams::new("about:blank"))
+                .await
+                .unwrap();
+            page.set_content(FORM).await.unwrap();
+            browser.close().await.unwrap();
+            browser.wait().await.unwrap();
+        })
+        .await;
+        assert!(started.is_ok(), "Chrome waited on the system bus");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a local Chrome; set CHROME to its path if it is not found"]
+    async fn submit_form_sets_each_kind_of_field() {
+        let (mut browser, _pump, _profile) =
+            local_chrome(chromiumoxide::BrowserConfig::builder()).await;
         let page = browser
             .new_page(CreateTargetParams::new("about:blank"))
             .await
