@@ -8,6 +8,7 @@
 //! addresses are never stored, logged or put in an event or span; only ids are.
 use super::templates::Templates;
 use super::{Mail, MailError, Mailer, Names, address_hash, expires_in};
+use crate::api::ratelimit;
 use crate::store::{Store, StoreError};
 use async_trait::async_trait;
 use std::sync::Arc;
@@ -40,6 +41,14 @@ pub const TEMPLATES: &[(&str, &[&str])] = &[
 /// expired, and an old invitation must not be emailed again.
 const FIRST_LOOK_BACK: time::Duration = time::Duration::minutes(2);
 const TICK: Duration = Duration::from_secs(2);
+
+/// Auth emails one address gets at most in an hour and in a UTC day, whatever asked for them, so
+/// the sign-in form can't flood an inbox.
+pub const PER_ADDRESS_PER_HOUR: i32 = 10;
+pub const PER_ADDRESS_PER_DAY: i32 = 30;
+/// Auth emails to everyone in an hour. Past it they stop until the hour ends and an error is
+/// reported, so sends sprayed at made-up addresses can't bounce SES into pausing every tenant's mail.
+pub const ALL_PER_HOUR: i32 = 1000;
 
 /// A WorkOS event, as far as the loop needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,6 +226,10 @@ impl AuthMail {
         if suppressed {
             return skip("address suppressed");
         }
+        // ponytail: counted before the claim, so a retry after a throttled send counts twice.
+        if let Some(why) = self.over_budget(&m.email, now).await? {
+            return skip(why);
+        }
         let Some(values) = self.values(&m, now).await? else {
             return skip("invitation to no organization");
         };
@@ -334,6 +347,39 @@ impl AuthMail {
 }
 
 impl AuthMail {
+    /// Counts this email against the address's budgets, then everyone's (so a refused address
+    /// spends nothing of everyone's); which one it is over, if any.
+    async fn over_budget(
+        &self,
+        to: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<&'static str>, AuthMailError> {
+        let to = to.trim().to_lowercase();
+        let hour = format!("auth-email-hour:{to}");
+        if ratelimit::hit_window(&self.store, &hour, PER_ADDRESS_PER_HOUR, 3600, now)
+            .await?
+            .is_some()
+        {
+            return Ok(Some("address over its hourly budget"));
+        }
+        let day = format!("auth-email-day:{to}");
+        if ratelimit::day_count(&self.store, &day, 1).await? > PER_ADDRESS_PER_DAY {
+            return Ok(Some("address over its daily budget"));
+        }
+        let all = ratelimit::count_window(&self.store, "auth-email-all", 3600, now).await?;
+        if all > ALL_PER_HOUR {
+            if all == ALL_PER_HOUR + 1 {
+                // The alert: errors reach error tracking, once an hour here.
+                tracing::error!(
+                    ceiling = ALL_PER_HOUR,
+                    "auth emails stopped for the hour: ceiling reached"
+                );
+            }
+            return Ok(Some("hourly ceiling reached"));
+        }
+        Ok(None)
+    }
+
     async fn record_sent(&self, event: &str) -> Result<(), AuthMailError> {
         let mut tx = self.store.begin_untenanted().await?;
         sqlx::query("update auth_email_sends set sent_at = now() where workos_event = $1")

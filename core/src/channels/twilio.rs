@@ -1290,47 +1290,12 @@ async fn limit(api: &ApiState, key: &str, max: i32) -> Result<(), ApiError> {
     }
 }
 
-/// Today's count of `key` after adding `add` (0 only reads).
-// ponytail: kept in `rate_limits` under the end of the UTC day, so `ratelimit::hit`'s sweep of past
-// windows keeps it until then (no migration); a fixed day, so a cap can be met twice across midnight.
-async fn day_count(store: &Store, key: &str, add: i32) -> Result<i32, StoreError> {
-    let end = OffsetDateTime::now_utc()
-        .date()
-        .next_day()
-        .ok_or_else(|| sqlx::Error::Protocol("clock out of range".into()))?
-        .midnight()
-        .assume_utc();
-    let mut tx = store.begin_untenanted().await?;
-    let count: i32 = if add == 0 {
-        sqlx::query_scalar(
-            "select coalesce(max(count), 0) from rate_limits where key = $1 and window_start = $2",
-        )
-        .bind(hash(key).as_slice())
-        .bind(end)
-        .fetch_one(&mut *tx)
-        .await?
-    } else {
-        sqlx::query_scalar(
-            "insert into rate_limits (key, window_start, count) values ($1, $2, $3) \
-             on conflict (key, window_start) do update set count = rate_limits.count + $3 \
-             returning count",
-        )
-        .bind(hash(key).as_slice())
-        .bind(end)
-        .bind(add)
-        .fetch_one(&mut *tx)
-        .await?
-    };
-    tx.commit().await?;
-    Ok(count)
-}
-
 fn fails_key(phone: &ExternalId) -> String {
     format!("phone-fails:{}", phone.as_str())
 }
 
 async fn locked(store: &Store, phone: &ExternalId) -> Result<bool, StoreError> {
-    Ok(day_count(store, &fails_key(phone), 0).await? >= PHONE_FAILS_PER_DAY)
+    Ok(ratelimit::day_count(store, &fails_key(phone), 0).await? >= PHONE_FAILS_PER_DAY)
 }
 
 /// Counts a code about to be sent against each daily cap, the phone's first, so a refused phone
@@ -1359,7 +1324,7 @@ async fn charge_send(
         ),
     ];
     for (cap, key, max) in caps {
-        if day_count(store, &key, 1).await? > max {
+        if ratelimit::day_count(store, &key, 1).await? > max {
             tracing::warn!(cap, "daily phone code cap reached");
             return Err(DAILY_LIMIT);
         }
@@ -1509,7 +1474,7 @@ async fn link_verify(
     let right = code.len() == 6
         && bool::from(code_hash(body.pending, &phone, code).ct_eq(stored.as_slice()));
     if !right {
-        day_count(&api.store, &fails_key(&phone), 1).await?;
+        ratelimit::day_count(&api.store, &fails_key(&phone), 1).await?;
         if attempts + 1 >= CODE_TRIES {
             spend(&mut tx, body.pending).await?;
         } else {

@@ -1,4 +1,5 @@
-//! Rate limits, counted in Postgres per fixed window (a minute for sign-in): no extra service.
+//! Rate limits, counted in Postgres per fixed window (a minute for sign-in, up to an hour, or a
+//! UTC day): no extra service.
 use super::{ApiError, ApiState};
 use crate::store::{Store, StoreError};
 use axum::body::{Body, to_bytes};
@@ -37,6 +38,20 @@ pub async fn hit_window(
     now: OffsetDateTime,
 ) -> Result<Option<i64>, StoreError> {
     let window = window_secs.clamp(1, MAX_WINDOW_SECS);
+    let count = count_window(store, key, window, now).await?;
+    let t = now.unix_timestamp();
+    Ok((count > limit).then(|| (window - t.rem_euclid(window)).max(1)))
+}
+
+/// Counts one attempt against `key` in its fixed window of `window_secs` (at most an hour), and
+/// returns the window's count with it.
+pub async fn count_window(
+    store: &Store,
+    key: &str,
+    window_secs: i64,
+    now: OffsetDateTime,
+) -> Result<i32, StoreError> {
+    let window = window_secs.clamp(1, MAX_WINDOW_SECS);
     let t = now.unix_timestamp();
     let start = OffsetDateTime::from_unix_timestamp(t - t.rem_euclid(window))
         .map_err(|_| sqlx::Error::Protocol("clock out of range".into()))?;
@@ -55,7 +70,43 @@ pub async fn hit_window(
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok((count > limit).then(|| (window - t.rem_euclid(window)).max(1)))
+    Ok(count)
+}
+
+/// Today's count of `key` after adding `add` (0 only reads; a negative gives back).
+// ponytail: kept in `rate_limits` under the end of the UTC day, so `hit`'s sweep of past windows
+// keeps it until then (no migration); a fixed day, so a cap can be met twice across midnight.
+pub async fn day_count(store: &Store, key: &str, add: i32) -> Result<i32, StoreError> {
+    let end = OffsetDateTime::now_utc()
+        .date()
+        .next_day()
+        .ok_or_else(|| sqlx::Error::Protocol("clock out of range".into()))?
+        .midnight()
+        .assume_utc();
+    let digest: [u8; 32] = Sha256::digest(key.as_bytes()).into();
+    let mut tx = store.begin_untenanted().await?;
+    let count: i32 = if add == 0 {
+        sqlx::query_scalar(
+            "select coalesce(max(count), 0) from rate_limits where key = $1 and window_start = $2",
+        )
+        .bind(digest.as_slice())
+        .bind(end)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            "insert into rate_limits (key, window_start, count) values ($1, $2, $3) \
+             on conflict (key, window_start) do update set count = rate_limits.count + $3 \
+             returning count",
+        )
+        .bind(digest.as_slice())
+        .bind(end)
+        .bind(add)
+        .fetch_one(&mut *tx)
+        .await?
+    };
+    tx.commit().await?;
+    Ok(count)
 }
 
 /// Cloudflare's `CF-Connecting-IP` when `trust_cf` and the peer is loopback (the cloudflared
