@@ -14,13 +14,16 @@ import {
 	CodeInput,
 	InviteCard,
 	PasswordInput,
+	PasswordRules,
+	StrengthMeter,
 } from "#/components/auth/parts.tsx";
 import { StartAgain } from "#/components/auth/start-again.tsx";
 import { field, useSignIn } from "#/components/auth/use-sign-in.ts";
-import { Field, FieldLabel } from "#/components/ui/field.tsx";
+import { Field, FieldError, FieldLabel } from "#/components/ui/field.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { ApiError, api } from "#/lib/api/index.ts";
 import { brand } from "#/lib/brand.ts";
+import { type JoinField, joinProblems } from "#/lib/password.ts";
 import { errorMessage } from "#/lib/sign-in-flow.ts";
 
 const gone = { not_found: "This invitation was used or withdrawn." };
@@ -58,6 +61,10 @@ function Invite() {
 	const { token } = Route.useSearch();
 	const { invitation, problem } = Route.useLoaderData();
 	const [step, setStep] = useState<"start" | "code" | "password">("start");
+	const [password, setPassword] = useState("");
+	const [problems, setProblems] = useState<Partial<Record<JoinField, string>>>(
+		{},
+	);
 	const { busy, error, run, act } = useSignIn(gone);
 
 	if (!token) return <StartAgain />;
@@ -78,6 +85,18 @@ function Invite() {
 	}
 
 	const email = invitation.email;
+	// Said per field before sending: the core refuses a missing name only as "check what you entered".
+	const join = (data: FormData) => {
+		const name = field(data, "name");
+		const found = joinProblems({ name, password });
+		setProblems(found);
+		const first = (["name", "password"] as const).find((f) => found[f]);
+		if (first) {
+			document.getElementById(first)?.focus();
+			return;
+		}
+		run(() => api.auth.acceptInvite(token, { name, password }), { email });
+	};
 	return (
 		<AuthLayout scenes="sign-up">
 			<AuthForm
@@ -90,14 +109,7 @@ function Invite() {
 								{ email },
 							)
 						: step === "password"
-							? run(
-									() =>
-										api.auth.acceptInvite(token, {
-											name: field(data, "name"),
-											password: String(data.get("password") ?? ""),
-										}),
-									{ email },
-								)
+							? join(data)
 							: act(
 									() => api.auth.codeStart(email),
 									() => setStep("code"),
@@ -121,7 +133,15 @@ function Invite() {
 					<>
 						<Field className="gap-1.5">
 							<FieldLabel htmlFor="name">Your name</FieldLabel>
-							<Input id="name" name="name" autoComplete="name" />
+							<Input
+								id="name"
+								name="name"
+								autoComplete="name"
+								required
+								aria-invalid={problems.name ? true : undefined}
+								aria-describedby={problems.name ? "name-error" : undefined}
+							/>
+							<FieldError id="name-error">{problems.name}</FieldError>
 						</Field>
 						<Field className="gap-1.5">
 							<FieldLabel htmlFor="password">Choose a password</FieldLabel>
@@ -129,8 +149,18 @@ function Invite() {
 								id="password"
 								name="password"
 								autoComplete="new-password"
+								required
+								aria-invalid={problems.password ? true : undefined}
+								aria-describedby={
+									problems.password ? "password-error" : undefined
+								}
+								value={password}
+								onChange={(e) => setPassword(e.target.value)}
 							/>
+							<StrengthMeter password={password} />
+							<FieldError id="password-error">{problems.password}</FieldError>
 						</Field>
+						<PasswordRules password={password} />
 					</>
 				) : null}
 

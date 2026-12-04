@@ -71,6 +71,10 @@
   and the invitation email path: no response, event, log or span carries them. WorkOS's own
   invitation email must stay switched off in its dashboard (it is, since 2026-11-29); the invitation
   email comes from Mandate's email path (ORY-60), so no one gets two.
+- Accepting an invitation with a name and password says why it failed, to the invitation token's
+  holder only: WorkOS refused the password (400 with the rules), or the invited email already has
+  an account and this isn't its password (409; enter it, or reset it). The earlier "do not match"
+  already told the same, and the token reached that inbox (ORY-285).
 
 ## Teams (ORY-93 step 4)
 

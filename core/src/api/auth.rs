@@ -336,6 +336,24 @@ fn no_access() -> ApiError {
     )
 }
 
+/// WorkOS refused a new account's password; the token holder hears its rules.
+fn weak_password() -> ApiError {
+    ApiError::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_input",
+        "Choose a stronger password: at least 10 characters, hard to guess, and not one you use elsewhere.",
+    )
+}
+
+/// A new password for an invited email that already has an account (told only to the token holder).
+fn account_exists() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "This email already has an account. Enter its password to join, or reset it with Forgot password on the sign-in page.",
+    )
+}
+
 fn pending_expired() -> ApiError {
     ApiError::new(
         StatusCode::BAD_REQUEST,
@@ -1379,15 +1397,22 @@ async fn invite_accept(
     });
     let r = match (b.password, b.name, b.code) {
         (Some(password), Some(name), None) => {
-            match s.auth.create_user(&inv.email, &password.0, &name.0).await {
-                Ok(_) | Err(AuthError::Conflict) => {}
+            // The invitation fixes the email, so a create WorkOS refuses is its password rules.
+            let existed = match s.auth.create_user(&inv.email, &password.0, &name.0).await {
+                Ok(_) => false,
+                Err(AuthError::Conflict) => true,
+                Err(AuthError::Invalid) => return Err(weak_password()),
                 Err(e) => return Err(e.into()),
-            }
+            };
             let r = s
                 .auth
                 .authenticate_with_password(&inv.email, &password.0, Some(&token))
                 .await;
-            guard_password(&s, &inv.email, r).await?
+            match guard_password(&s, &inv.email, r).await? {
+                // "New here?" for an email that has an account: say so, not "do not match".
+                Err(AuthError::InvalidCredentials) if existed => return Err(account_exists()),
+                r => r,
+            }
         }
         (None, None, Some(code)) => {
             s.auth

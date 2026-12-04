@@ -57,23 +57,38 @@ export function passwordProblem(pw: string): string | null {
 
 export type SignUpField = "name" | "email" | "org" | "password";
 
+const nameProblem = (v: string, what: string) =>
+	!v.trim()
+		? `Enter ${what}.`
+		: [...v.trim()].length > maxName
+			? `Keep it under ${maxName} characters.`
+			: null;
+
 /** What's wrong with each sign-up field, before anything is sent. Empty when all is well. */
 export function signUpProblems(
 	input: Record<SignUpField, string>,
 ): Partial<Record<SignUpField, string>> {
 	const problems: Partial<Record<SignUpField, string>> = {};
-	const name = (v: string, what: string) =>
-		!v.trim()
-			? `Enter ${what}.`
-			: [...v.trim()].length > maxName
-				? `Keep it under ${maxName} characters.`
-				: null;
-	const n = name(input.name, "your name");
+	const n = nameProblem(input.name, "your name");
 	if (n) problems.name = n;
 	if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email.trim()))
 		problems.email = "Enter an email address like you@company.com.";
-	const o = name(input.org, "your organization's name");
+	const o = nameProblem(input.org, "your organization's name");
 	if (o) problems.org = o;
+	const p = passwordProblem(input.password);
+	if (p) problems.password = p;
+	return problems;
+}
+
+export type JoinField = "name" | "password";
+
+/** What's wrong with joining from an invitation with a name and password, before anything is sent. */
+export function joinProblems(
+	input: Record<JoinField, string>,
+): Partial<Record<JoinField, string>> {
+	const problems: Partial<Record<JoinField, string>> = {};
+	const n = nameProblem(input.name, "your name");
+	if (n) problems.name = n;
 	const p = passwordProblem(input.password);
 	if (p) problems.password = p;
 	return problems;
