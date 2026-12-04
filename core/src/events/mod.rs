@@ -9,7 +9,7 @@ pub mod publisher;
 pub mod run;
 pub mod sign;
 
-pub use consume::{Consumer, Handler, HandlerError, consumer};
+pub use consume::{BatchHandler, Consumer, Handler, HandlerError, batch_consumer, consumer};
 pub use run::start;
 
 pub use crate::channels::ChannelKind;

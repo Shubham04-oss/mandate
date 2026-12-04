@@ -24,7 +24,14 @@ request ─► core: state change + events::publish(tx) ─► outbox (same tran
    failing feature never blocks another.
 4. **Handlers are idempotent.** The consumer kit (`core/src/events/consume.rs`) dedupes through
    `events_inbox` in the handler's own transaction; a side effect outside the database (email,
-   PostHog) uses the event id as its key.
+   PostHog) uses the event id as its key. A consumer that only calls out (`batch_consumer`, so far
+   `posthog`) holds no transaction across the call (ORY-276): the kit claims the received batch in
+   the inbox and commits, hands it to the handler in one call, then marks it done, or on failure
+   releases the claims so the redelivery takes them again. Database writes stay exactly once; the
+   outside call is at least once, keyed by event id. A claim lapses after 5 minutes, so one left
+   by a crashed attempt is taken again; a delivery that meets a live claim is retried, not acked.
+   Such a consumer's failed messages are retried after later ones were acked, so it must not need
+   order.
 5. **The contract only grows.** Types are `<entity>.<verb>.v<N>`. `data` carries ids and enum
    values only, never text, addresses, arguments or tokens. A change may add event types, optional
    fields and enum values; removing or retyping a field, or making one required, is a new version.
@@ -220,10 +227,13 @@ down and sent to eve once ([tools.md](tools.md), section 5.7).
 
 - **An event:** add the variant to `Event` (ids and enums only) and to `samples()`, publish it in
   the transaction that makes the change, regenerate the schema, and add its row above.
-- **A subscriber:** a `Handler` run through the consumer kit, registered in `core/src/main.rs`
+- **A subscriber:** a `Handler` (or, for one that only calls an outside service, a
+  `BatchHandler` through `batch_consumer`) run through the consumer kit, registered in `core/src/main.rs`
   under the consumer's name; one entry in `local.consumers` (and `receive_limits` if it calls an
   outside service); its queue URL reaches the core as `MANDATE_QUEUE_<NAME>`. Both alarms cover it
-  without more work.
+  without more work. A batch consumer's redeliveries fail while a crashed attempt's claim is live
+  (5 minutes), so give it `receive_limits` with receives × visibility well past that, or an event
+  reaches its DLQ before it can be taken again.
 
 ## Replay
 

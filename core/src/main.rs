@@ -694,7 +694,7 @@ fn posthog() -> Result<Option<mandate::events::Consumer>> {
         tracing::info!("POSTHOG_API_KEY not set: product events stay in the core");
         return Ok(None);
     };
-    Ok(Some(mandate::events::consumer("posthog", handler)))
+    Ok(Some(mandate::events::batch_consumer("posthog", handler)))
 }
 
 /// A PostHog client when `POSTHOG_API_KEY` is set; `POSTHOG_HOST` defaults to the EU region.

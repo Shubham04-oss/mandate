@@ -28,7 +28,7 @@ use mandate::eve::EveClient;
 use mandate::events::posthog::Posthog;
 use mandate::events::publisher::{InProcessSink, Sink};
 use mandate::events::sign::{Keyring, Signer};
-use mandate::events::{Envelope, EventType, Role, Source, TraceParent, consumer};
+use mandate::events::{Envelope, EventType, Role, Source, TraceParent, batch_consumer};
 use mandate::exceptions::{ExceptionLayer, Reporter};
 use mandate::guard::{Guard, GuardError, Verdict};
 use mandate::ids::{AgentId, InvitationId, MemberId, TenantId};
@@ -507,7 +507,7 @@ async fn ship_events(store: &Store, t: &TenantId) -> (String, Vec<Value>) {
     let mut keys = Keyring::default();
     keys.add(Source::core(), signer.verifying_key());
     let (url, got) = fake_posthog().await;
-    let posthog = consumer(
+    let posthog = batch_consumer(
         "posthog",
         Posthog::at(url, "phc_privacy_test".into()).unwrap(),
     );
