@@ -6,6 +6,7 @@ use super::{Envelope, EventType, TraceParent};
 use crate::ids::TenantId;
 use crate::store::{Store, StoreError};
 use async_trait::async_trait;
+use aws_sdk_eventbridgev2::operation::put_events::PutEventsOutput;
 use aws_sdk_eventbridgev2::types::{PutEventsRequestEntry, PutEventsSystemMetadata};
 use std::sync::Arc;
 use time::OffsetDateTime;
@@ -29,14 +30,23 @@ pub enum PublishError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Sink(#[from] SinkError),
-    #[error("outbox row {0} is invalid")]
-    Row(Uuid),
+}
+
+/// What became of one envelope a sink was given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Delivery {
+    Sent,
+    /// Not taken this time (throttled, a service error); the row is resent next round.
+    Retry,
+    /// Never will be: the row is set aside as failed with this error code (never content).
+    Refused(String),
 }
 
 #[async_trait]
 pub trait Sink: Send + Sync {
-    /// All or nothing from the caller's view: on error every row stays unsent and is resent.
-    async fn send(&self, batch: &[SignedEnvelope]) -> Result<(), SinkError>;
+    /// One `Delivery` per envelope, in order. An error means nothing was delivered: every row
+    /// stays unsent and is resent.
+    async fn send(&self, batch: &[SignedEnvelope]) -> Result<Vec<Delivery>, SinkError>;
 }
 
 /// PutEvents to the enhanced custom bus: one ordered group per tenant, deduplicated by id.
@@ -54,41 +64,98 @@ impl BusSink {
     }
 }
 
+/// A PutEvents entry error code worth retrying; any other is permanent.
+fn transient(code: &str) -> bool {
+    code.contains("Throttl")
+        || code.contains("Internal")
+        || code.contains("Unavailable")
+        || code.contains("LimitExceeded")
+}
+
+/// The code as stored: an identifier only, so nothing from the request can ride along.
+fn code(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        .take(64)
+        .collect()
+}
+
+/// The `k`th entry's outcome. The results come back in request order.
+fn outcome(out: &PutEventsOutput, k: usize) -> Delivery {
+    match out.entries().get(k) {
+        Some(r) => match r.error_code() {
+            None => Delivery::Sent,
+            Some(c) if transient(c) => Delivery::Retry,
+            Some(c) => Delivery::Refused(code(c)),
+        },
+        // No result for it: sent only if the call says nothing failed.
+        None if out.failed_entry_count() == 0 => Delivery::Sent,
+        None => Delivery::Retry,
+    }
+}
+
+fn entry(s: &SignedEnvelope) -> Result<PutEventsRequestEntry, &'static str> {
+    let detail = serde_json::to_string(s).map_err(|_| "encode")?;
+    PutEventsRequestEntry::builder()
+        .source(s.envelope.source.as_str())
+        .detail_type(s.envelope.r#type.as_str())
+        .detail(detail)
+        .system_metadata(
+            PutEventsSystemMetadata::builder()
+                .event_group_id(s.envelope.tenant.as_str())
+                .deduplication_id(s.envelope.id.to_string())
+                .build(),
+        )
+        .build()
+        .map_err(|_| "entry")
+}
+
 #[async_trait]
 impl Sink for BusSink {
-    async fn send(&self, batch: &[SignedEnvelope]) -> Result<(), SinkError> {
+    async fn send(&self, batch: &[SignedEnvelope]) -> Result<Vec<Delivery>, SinkError> {
+        let mut out: Vec<Delivery> = Vec::with_capacity(batch.len());
+        let mut stalled = false;
         for chunk in batch.chunks(PUT_EVENTS_MAX) {
-            let mut req = self.client.put_events().event_bus_arn(&self.bus);
-            for s in chunk {
-                let detail = serde_json::to_string(s).map_err(|e| SinkError::Bus(e.to_string()))?;
-                let entry = PutEventsRequestEntry::builder()
-                    .source(s.envelope.source.as_str())
-                    .detail_type(s.envelope.r#type.as_str())
-                    .detail(detail)
-                    .system_metadata(
-                        PutEventsSystemMetadata::builder()
-                            .event_group_id(s.envelope.tenant.as_str())
-                            .deduplication_id(s.envelope.id.to_string())
-                            .build(),
-                    )
-                    .build()
-                    .map_err(|e| SinkError::Bus(e.to_string()))?;
-                req = req.entries(entry);
+            let start = out.len();
+            out.resize(start + chunk.len(), Delivery::Retry);
+            // After a retry, later chunks wait too, so no tenant's later event overtakes it.
+            if stalled {
+                continue;
             }
-            let out = req
-                .send()
-                .await
+            let mut req = self.client.put_events().event_bus_arn(&self.bus);
+            let mut asked = Vec::with_capacity(chunk.len());
+            for (i, s) in chunk.iter().enumerate() {
+                match entry(s) {
+                    Ok(e) => {
+                        req = req.entries(e);
+                        asked.push(start + i);
+                    }
+                    Err(c) => out[start + i] = Delivery::Refused(c.into()),
+                }
+            }
+            if asked.is_empty() {
+                continue;
+            }
+            let res = match req.send().await {
+                Ok(res) => res,
                 // The SDK error's kind only; its text can carry request details.
-                .map_err(|e| SinkError::Bus(format!("{e}")))?;
-            if out.failed_entry_count() > 0 {
-                return Err(SinkError::Bus(format!(
-                    "{} of {} entries failed",
-                    out.failed_entry_count(),
-                    chunk.len()
-                )));
+                Err(e) if !out.contains(&Delivery::Sent) => {
+                    return Err(SinkError::Bus(format!("{e}")));
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "event bus call failed; the rest is resent");
+                    stalled = true;
+                    continue;
+                }
+            };
+            // ponytail: a retried entry can still be overtaken by a later one of its tenant in
+            // the same call; PutEvents gives no way to stop that.
+            for (k, pos) in asked.into_iter().enumerate() {
+                out[pos] = outcome(&res, k);
+                stalled |= out[pos] == Delivery::Retry;
             }
         }
-        Ok(())
+        Ok(out)
     }
 }
 
@@ -112,25 +179,36 @@ impl InProcessSink {
 
 #[async_trait]
 impl Sink for InProcessSink {
-    async fn send(&self, batch: &[SignedEnvelope]) -> Result<(), SinkError> {
+    async fn send(&self, batch: &[SignedEnvelope]) -> Result<Vec<Delivery>, SinkError> {
+        let mut out = Vec::with_capacity(batch.len());
         for s in batch {
             let raw = serde_json::to_vec(s).map_err(|_| SinkError::Bus("encode".into()))?;
             for c in &self.consumers {
-                let out = c
+                let res = c
                     .process(&self.store, &self.keys, &raw, OffsetDateTime::now_utc())
                     .await;
-                if out == Outcome::Failed {
-                    return Err(SinkError::Consumer(c.name()));
+                if res == Outcome::Failed {
+                    if out.is_empty() {
+                        return Err(SinkError::Consumer(c.name()));
+                    }
+                    // What went before is delivered; this and the rest are resent, in order.
+                    tracing::warn!(
+                        consumer = c.name(),
+                        "event consumer failed; the rest is resent"
+                    );
+                    out.resize(batch.len(), Delivery::Retry);
+                    return Ok(out);
                 }
             }
+            out.push(Delivery::Sent);
         }
-        Ok(())
+        Ok(out)
     }
 }
 
-/// One round: sign and send up to `BATCH` unsent rows in order, then mark them sent. Returns
-/// how many were sent. Rows stay locked while sending, so a second publisher waits instead of
-/// sending them again.
+/// One round: sign and send up to `BATCH` unsent rows in order, mark what was delivered sent and
+/// set aside, as failed, what never can be. Returns how many rows it settled either way. Rows
+/// stay locked while sending, so a second publisher waits instead of sending them again.
 pub async fn publish_pending(
     store: &Store,
     signer: &Signer,
@@ -152,7 +230,7 @@ pub async fn publish_pending(
     );
     let rows: Vec<Row> = sqlx::query_as(
         "select tenant_id, id, type, data, created_at, traceparent from outbox \
-         where sent_at is null order by seq limit $1 for update",
+         where sent_at is null and failed_at is null order by seq limit $1 for update",
     )
     .bind(BATCH)
     .fetch_all(&mut *tx)
@@ -163,26 +241,116 @@ pub async fn publish_pending(
     }
     let mut batch = Vec::with_capacity(rows.len());
     let mut ids = Vec::with_capacity(rows.len());
+    let mut failed: Vec<(Uuid, String)> = Vec::new();
     for (tenant, id, ty, data, at, traceparent) in rows {
+        let Ok(r#type) = EventType::parse(&ty) else {
+            failed.push((id, "invalid_type".into()));
+            continue;
+        };
+        let Ok(tenant) = TenantId::parse(&tenant) else {
+            failed.push((id, "invalid_tenant".into()));
+            continue;
+        };
         let env = Envelope {
             id,
             source: signer.source().clone(),
-            r#type: EventType::parse(&ty).map_err(|_| PublishError::Row(id))?,
-            tenant: TenantId::parse(&tenant).map_err(|_| PublishError::Row(id))?,
+            r#type,
+            tenant,
             occurred_at: at,
             data,
             // Telemetry never holds up an event: a bad one only loses the trace.
             traceparent: traceparent.and_then(|t| TraceParent::parse(&t).ok()),
         };
-        batch.push(signer.sign(env).ok_or(PublishError::Row(id))?);
+        let Some(signed) = signer.sign(env) else {
+            failed.push((id, "unsigned".into()));
+            continue;
+        };
+        batch.push(signed);
         ids.push(id);
     }
-    sink.send(&batch).await?;
+    let delivered = if batch.is_empty() {
+        Vec::new()
+    } else {
+        sink.send(&batch).await?
+    };
+    let mut sent = Vec::with_capacity(ids.len());
+    // A sink that answers for fewer entries than it was given leaves the rest to retry.
+    for (id, d) in ids.into_iter().zip(delivered) {
+        match d {
+            Delivery::Sent => sent.push(id),
+            Delivery::Retry => {}
+            Delivery::Refused(c) => failed.push((id, c)),
+        }
+    }
     sqlx::query("update outbox set sent_at = now() where id = any($1) and sent_at is null")
-        .bind(&ids)
+        .bind(&sent)
         .execute(&mut *tx)
         .await
         .map_err(StoreError::from)?;
+    for (id, failure) in &failed {
+        sqlx::query(
+            "update outbox set failed_at = now(), failure = $2 \
+             where id = $1 and sent_at is null and failed_at is null",
+        )
+        .bind(id)
+        .bind(failure)
+        .execute(&mut *tx)
+        .await
+        .map_err(StoreError::from)?;
+    }
     tx.commit().await.map_err(StoreError::from)?;
-    Ok(batch.len())
+    for (id, failure) in &failed {
+        tracing::error!(event = %id, code = %failure, "outbox row failed; it will not be sent");
+    }
+    Ok(sent.len() + failed.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aws_sdk_eventbridgev2::types::PutEventsResultEntry;
+
+    fn result(codes: &[Option<&str>]) -> PutEventsOutput {
+        let mut b = PutEventsOutput::builder()
+            .failed_entry_count(codes.iter().filter(|c| c.is_some()).count() as i32);
+        for c in codes {
+            let mut e = PutEventsResultEntry::builder();
+            if let Some(c) = c {
+                e = e
+                    .error_code(*c)
+                    .error_message("detail that must not be kept");
+            }
+            b = b.entries(e.build());
+        }
+        b.build()
+    }
+
+    #[test]
+    fn entries_are_sent_retried_or_refused_by_their_code() {
+        let out = result(&[
+            None,
+            Some("ThrottlingException"),
+            Some("InternalException"),
+            Some("ValidationException"),
+        ]);
+        assert_eq!(outcome(&out, 0), Delivery::Sent);
+        assert_eq!(outcome(&out, 1), Delivery::Retry);
+        assert_eq!(outcome(&out, 2), Delivery::Retry);
+        assert_eq!(
+            outcome(&out, 3),
+            Delivery::Refused("ValidationException".into())
+        );
+    }
+
+    #[test]
+    fn a_missing_result_is_sent_only_when_nothing_failed() {
+        assert_eq!(outcome(&result(&[]), 0), Delivery::Sent);
+        assert_eq!(outcome(&result(&[Some("X")]), 1), Delivery::Retry);
+    }
+
+    #[test]
+    fn a_stored_code_is_an_identifier_only() {
+        assert_eq!(code("Bad Request: {\"to\":\"a@b\"}"), "BadRequesttoab");
+        assert_eq!(code(&"A".repeat(100)).len(), 64);
+    }
 }
