@@ -68,6 +68,13 @@ pub struct Gateway {
 /// What happened to one inbound request, for its span.
 type Outcome = &'static str;
 
+/// A signed delivery from a workspace with no live installation: dropped, logged and answered 200,
+/// since a provider that sees enough failures turns the app's events off for every workspace.
+fn unrouted() -> (Outcome, Response) {
+    tracing::warn!("signed delivery from an unrouted workspace dropped");
+    ("unrouted", StatusCode::OK.into_response())
+}
+
 impl Gateway {
     pub fn new(
         store: Store,
@@ -170,7 +177,10 @@ impl Gateway {
                 let Some(inst) =
                     identity::resolve(&self.store, kind, &install, Some(&sender)).await?
                 else {
-                    return Ok(("refused", StatusCode::NOT_FOUND.into_response()));
+                    return Ok(match install {
+                        InstallKey::Team(_) => unrouted(),
+                        InstallKey::Shared => ("refused", StatusCode::NOT_FOUND.into_response()),
+                    });
                 };
                 crate::telemetry::record_tenant(inst.tenant.as_str());
                 let mut tx = self.store.begin(&inst.tenant).await?;
@@ -239,7 +249,7 @@ impl Gateway {
                     ("unlinked", self.prompt(adapter.as_ref(), None, u).await)
                 }
                 (InstallKey::Shared, _) => ("refused", StatusCode::FORBIDDEN.into_response()),
-                _ => ("refused", StatusCode::NOT_FOUND.into_response()),
+                (InstallKey::Team(_), _) => unrouted(),
             });
         };
         crate::telemetry::record_tenant(inst.tenant.as_str());

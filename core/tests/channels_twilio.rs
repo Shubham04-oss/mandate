@@ -36,6 +36,7 @@ use mandate::store::Store;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use time::OffsetDateTime;
 use tower::ServiceExt;
@@ -62,6 +63,8 @@ struct FakeTwilio {
     gets: Mutex<Vec<String>>,
     /// What a GET of a message answers as its `to`.
     to: Mutex<String>,
+    /// Refuses every send, as Twilio does an unreachable number.
+    refuse: AtomicBool,
 }
 
 impl FakeTwilio {
@@ -79,6 +82,9 @@ impl TwilioApi for FakeTwilio {
     async fn post(&self, path: &str, form: &Form) -> Result<(u16, Bytes), ChannelError> {
         let mut posts = self.posts.lock().unwrap();
         posts.push((path.to_owned(), form.clone()));
+        if self.refuse.load(Ordering::SeqCst) {
+            return Ok((400, Bytes::from(json!({ "code": 21211 }).to_string())));
+        }
         let sid = format!("SM{:032x}", posts.len());
         Ok((201, Bytes::from(json!({ "sid": sid }).to_string())))
     }
@@ -193,13 +199,29 @@ async fn env() -> Env {
 /// Sets today's count of a daily phone-code cap, which the core keeps in `rate_limits` under the
 /// end of the UTC day.
 async fn set_day(key: &str, count: i32) {
-    let end = OffsetDateTime::now_utc()
+    set_count(key, day_end(), count).await;
+}
+
+fn day_end() -> OffsetDateTime {
+    OffsetDateTime::now_utc()
         .date()
         .next_day()
         .unwrap()
         .midnight()
-        .assume_utc();
-    set_count(key, end, count).await;
+        .assume_utc()
+}
+
+/// Today's count of a daily phone-code cap.
+async fn day(key: &str) -> i32 {
+    let digest: [u8; 32] = Sha256::digest(key.as_bytes()).into();
+    sqlx::query_scalar(
+        "select coalesce(max(count), 0) from rate_limits where key = $1 and window_start = $2",
+    )
+    .bind(digest.as_slice())
+    .bind(day_end())
+    .fetch_one(&common::admin_pool().await)
+    .await
+    .unwrap()
 }
 
 /// Sets `key`'s count for this clock minute and the next, as `ratelimit::hit` windows it, so a
@@ -1016,6 +1038,39 @@ async fn an_org_and_the_twilio_account_stop_sending_codes_at_their_daily_caps() 
     .await;
     start_link(&e, "bob", "whatsapp", &new_phone()).await;
     refused_start(&e, "ann", &new_phone(), "daily_limit").await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn only_codes_twilio_accepts_count_against_the_org_and_the_account() {
+    // A fresh fake account, so no other test's codes count against it.
+    let sid = format!("AC{}", Uuid::new_v4().simple());
+    let mut cfg = config(None);
+    cfg.account_sid = sid.clone();
+    let e = env_with(cfg, fake_eve(200).await).await;
+    let org = format!("phone-codes-org:{}", e.t.as_str());
+    let account = format!("phone-codes-account:{sid}");
+    e.api.refuse.store(true, Ordering::SeqCst);
+    let (status, v) = call(
+        &e,
+        "POST",
+        "/v1/channels/whatsapp/link",
+        "ann",
+        Some(json!({ "phone": new_phone() })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!((day(&org).await, day(&account).await), (0, 0));
+    e.api.refuse.store(false, Ordering::SeqCst);
+    start_link(&e, "ann", "whatsapp", &new_phone()).await;
+    assert_eq!((day(&org).await, day(&account).await), (1, 1));
+    // A send the account's cap refuses spends nothing of the org's.
+    set_day(&account, ACCOUNT_CODES_PER_DAY).await;
+    refused_start(&e, "bob", &new_phone(), "daily_limit").await;
+    assert_eq!(
+        (day(&org).await, day(&account).await),
+        (1, ACCOUNT_CODES_PER_DAY)
+    );
 }
 
 #[tokio::test]

@@ -877,10 +877,12 @@ async fn decide_clicks_go_to_core_actions_and_eve_input_is_dropped() {
 
 #[tokio::test]
 #[ignore]
-async fn an_unknown_team_or_an_uninstalled_app_forwards_nothing() {
+async fn an_unknown_team_or_an_uninstalled_app_is_answered_200_and_forwards_nothing() {
     let e = env().await;
+    // 200, not 404: Slack turns off the app's events for every workspace if too many fail.
+    let unknown = team();
     let other = json!({
-        "type": "event_callback", "team_id": team(), "event_id": "Ev7a",
+        "type": "event_callback", "team_id": unknown, "event_id": "Ev7a",
         "event": mention("UANN", "7.1"),
     });
     let (status, _) = post_signed(
@@ -892,7 +894,20 @@ async fn an_unknown_team_or_an_uninstalled_app_forwards_nothing() {
         SIGNING_SECRET,
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::OK);
+    let click = interaction(&unknown, "mandate:decide", "d1.token.mac");
+    let form = "application/x-www-form-urlencoded";
+    let (status, _) = post_signed(
+        &e,
+        "/v1/channels/slack/interactions",
+        form,
+        click,
+        0,
+        SIGNING_SECRET,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(e.actions.0.lock().unwrap().is_empty());
     // Slack uninstalls the app: off in the same transaction as its event.
     let gone = json!({ "type": "app_uninstalled" });
     assert_eq!(event(&e, gone, "Ev7b").await, StatusCode::OK);
@@ -915,7 +930,7 @@ async fn an_unknown_team_or_an_uninstalled_app_forwards_nothing() {
     assert_eq!(removed[0].1["actor"]["kind"], "system");
     assert_eq!(
         event(&e, mention("UANN", "7.2"), "Ev7c").await,
-        StatusCode::NOT_FOUND
+        StatusCode::OK
     );
     assert!(forwarded(&e).is_empty());
 }
