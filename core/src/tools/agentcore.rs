@@ -659,11 +659,43 @@ async fn perform(
             if !allowed(&url, hosts) {
                 return Err(backend("url is not on this session's hosts"));
             }
-            page.goto(url.as_str()).await.map_err(backend)?;
+            navigate(page, &url).await?;
         }
     }
     final_url(page, hosts).await.map(drop)
 }
+
+/// Navigates a session's tab from its own script and waits for the new page to load (ORY-282).
+/// On a tab attached over a later connection chromiumoxide never sees a navigation end, so `goto`
+/// (and `Page.navigate`, which it routes the same way) wait out their 30 s timeout.
+async fn navigate(page: &chromiumoxide::Page, url: &Url) -> Result<(), ToolError> {
+    page.evaluate(format!("({NAVIGATE_JS})({})", json!(url.as_str())))
+        .await
+        .map_err(backend)?;
+    let loaded = async {
+        loop {
+            // Mid-swap the old document's context is gone; that is "not yet", not a failure.
+            let state = page.evaluate(LOADED_JS).await.ok();
+            if state.and_then(|v| v.into_value::<String>().ok()).as_deref() == Some("loaded") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    tokio::time::timeout(NAV_TIMEOUT, loaded)
+        .await
+        .map_err(|_| backend("page load timed out"))
+}
+
+// Marks the old document unless only the fragment changes (the document stays), then leaves it.
+const NAVIGATE_JS: &str = r#"(url) => {
+  const to = new URL(url), here = new URL(location.href);
+  to.hash = here.hash = '';
+  window.__mandateLeaving = to.href !== here.href;
+  location.assign(url);
+}"#;
+const LOADED_JS: &str =
+    "window.__mandateLeaving ? 'old' : document.readyState === 'complete' ? 'loaded' : 'loading'";
 
 /// Gives an action's navigation, if any, a moment to land before the page is read.
 // ponytail: a navigation that starts later than SETTLE is read before it lands.
@@ -754,7 +786,7 @@ impl SessionBackend for AgentCoreBrowser {
         let url = url.clone();
         let hosts_owned = hosts.to_vec();
         self.on_tab(s, hosts, move |page| async move {
-            page.goto(url.as_str()).await.map_err(backend)?;
+            navigate(&page, &url).await?;
             final_url(&page, &hosts_owned).await.map(drop)
         })
         .await
@@ -1044,6 +1076,53 @@ mod tests {
              }})({FILL_JS}, {f})"
         );
         page.evaluate(script).await.unwrap().into_value().unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a local Chrome; set CHROME to its path if it is not found"]
+    async fn navigate_waits_for_the_new_page_and_not_for_a_fragment() {
+        let config = chromiumoxide::BrowserConfig::builder()
+            .no_sandbox()
+            .build()
+            .expect("a local Chrome");
+        let (browser, mut handler) = Browser::launch(config).await.unwrap();
+        let _pump = AbortOnDrop(tokio::spawn(async move {
+            while handler.next().await.is_some() {}
+        }));
+        let page = browser
+            .new_page(CreateTargetParams::new("about:blank"))
+            .await
+            .unwrap();
+        // Two pages on a local server: Chrome refuses a script's navigation to a data: URL.
+        let app = axum::Router::new().route(
+            "/{name}",
+            axum::routing::get(
+                |axum::extract::Path(n): axum::extract::Path<String>| async move {
+                    axum::response::Html(format!("<title>{n}</title>"))
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let title = || async {
+            let v = page.evaluate("document.title").await.unwrap();
+            v.into_value::<String>().unwrap()
+        };
+        navigate(&page, &Url::parse(&format!("{base}/a")).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(title().await, "a");
+        navigate(&page, &Url::parse(&format!("{base}/b")).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(title().await, "b");
+        // The same document under a new fragment: loaded at once, not after NAV_TIMEOUT.
+        let start = std::time::Instant::now();
+        navigate(&page, &Url::parse(&format!("{base}/b#x")).unwrap())
+            .await
+            .unwrap();
+        assert!(start.elapsed() < SETTLE, "{:?}", start.elapsed());
     }
 
     #[tokio::test]

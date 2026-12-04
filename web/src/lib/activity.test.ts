@@ -54,6 +54,16 @@ describe("activityRow", () => {
 		});
 	});
 
+	it("describes a run whose tool failed as an attempt, not as done (ORY-282)", () => {
+		expect(
+			activityRow(entry({ tool: "web.session.open", failed: true })),
+		).toMatchObject({
+			kind: "refused",
+			title: "Ops bot tried to open a page",
+			detail: "It didn't work",
+		});
+	});
+
 	it("describes a refusal as an attempt, with the reason", () => {
 		expect(
 			activityRow(
@@ -182,6 +192,8 @@ describe("handledToday", () => {
 			entry({ at: "2026-11-21T10:40:00", decision: "ask", outcome: "pending" }),
 			entry({ at: "2026-11-21T11:00:00", decision: "refuse" }),
 			entry({ at: "2026-11-20T11:00:00", decision: "run" }),
+			// Ran, but the tool failed: nothing was handled (ORY-282).
+			entry({ at: "2026-11-21T12:00:00", decision: "run", failed: true }),
 		];
 		expect(handledToday(items, now)).toBe(2);
 	});
@@ -277,6 +289,31 @@ describe("foldActivity", () => {
 		});
 		expect(feedRow(feed[0], raya.id).detail).toBe("You approved");
 		expect(feedOutcome(feed[0])).toBe("done");
+	});
+
+	it("files an approved run whose tool failed as tried, not done (ORY-282)", () => {
+		const feed = foldActivity([
+			read({
+				id: "2",
+				at: at(2),
+				decision: "run",
+				approval_id: "ap",
+				failed: true,
+			}),
+			read({
+				id: "1",
+				at: at(1),
+				decision: "ask",
+				approval_id: "ap",
+				outcome: "approved",
+			}),
+		]);
+		expect(feed).toHaveLength(1);
+		expect(feedRow(feed[0], ada.id)).toMatchObject({
+			kind: "refused",
+			title: "Ops bot tried to read a page",
+		});
+		expect(feedOutcome(feed[0])).toBe("other");
 	});
 
 	it("shows a denied ask as one row that says denied", () => {

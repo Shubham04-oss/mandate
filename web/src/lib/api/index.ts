@@ -137,6 +137,8 @@ export type Activity = {
 	approved_by?: Person;
 	/** How an ask's approval ended; null for runs, refusals and asks from before it was recorded. */
 	outcome?: "approved" | "denied" | "expired" | "pending" | null;
+	/** A run the gate allowed whose tool then failed (ORY-282). */
+	failed?: boolean;
 	/** An unattended run's call: started by a schedule or a Composio trigger. */
 	started_by?: "schedule" | "trigger" | null;
 	/** Where it happened: set only when the viewer may open that conversation. */

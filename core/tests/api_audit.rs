@@ -460,3 +460,37 @@ async fn every_read_and_export_is_audited_by_ids_only() {
         "{v}"
     );
 }
+
+#[tokio::test]
+#[ignore]
+async fn activity_reads_a_failed_run_as_failed() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    let seeded = seed(&s, &t).await;
+    // The first run's tool failed after the gate let it run (ORY-282).
+    sqlx::query("insert into tool_failures (tenant_id, audit_id) values ($1, $2)")
+        .bind(t.as_str())
+        .bind(seeded.ids[0])
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+    let app = app(s.clone());
+    let (_, v) = call(&app, "GET", "/v1/activity", Some((&t, "ann")), None).await;
+    let failed: Vec<(i64, bool)> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["decision"] == "run")
+        .map(|i| {
+            (
+                i["id"].as_str().unwrap().parse().unwrap(),
+                i["failed"] == true,
+            )
+        })
+        .collect();
+    assert_eq!(
+        failed,
+        vec![(seeded.ids[4], false), (seeded.ids[0], true)],
+        "{v}"
+    );
+}
