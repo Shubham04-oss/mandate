@@ -74,14 +74,22 @@ vi.mock("@tanstack/react-router", async (real) => ({
 		children: ReactNode;
 		to: string;
 		params?: Record<string, string>;
-		search?: Record<string, string>;
+		search?:
+			| Record<string, string>
+			| ((prev: object) => Record<string, string | undefined>);
 	}) =>
 		createElement(
 			"a",
 			{
 				href:
 					to.replace(/\$(\w+)/g, (_, k: string) => params[k] ?? "") +
-					(search ? `?${new URLSearchParams(search)}` : ""),
+					(search
+						? `?${new URLSearchParams(
+								Object.entries(
+									typeof search === "function" ? search({}) : search,
+								).filter((e): e is [string, string] => e[1] !== undefined),
+							)}`
+						: ""),
 			},
 			children,
 		),
@@ -335,7 +343,8 @@ describe("agents' work and asks in a room (ORY-237 proposal)", () => {
 		]);
 		expect(links).toEqual([
 			["Open chat", "/agent/cnv_release"],
-			["Open", "/needs-you?type=approvals&open=apv_ship"],
+			// Needs you in the side panel, over the room
+			["Open", ".?side=needs&type=approvals&open=apv_ship"],
 		]);
 		expect(card?.querySelector("button")).toBeNull();
 	});
@@ -574,7 +583,7 @@ describe("an ask for an OK in the chat beside a thread", () => {
 		);
 		expect(host.textContent).not.toContain("Approve");
 		expect(host.querySelector("a")?.getAttribute("href")).toBe(
-			"/needs-you?type=approvals&open=apv_1",
+			".?side=needs&type=approvals&open=apv_1",
 		);
 	});
 });

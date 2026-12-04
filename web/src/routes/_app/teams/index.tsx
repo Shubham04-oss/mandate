@@ -9,7 +9,7 @@ const appRoute = getRouteApi("/_app");
 
 export const Route = createFileRoute("/_app/teams/")({
 	head: () => ({ meta: [{ title: `Teams · ${brand.name}` }] }),
-	staticData: { title: "Teams" },
+	staticData: { title: "Teams", headsItself: true },
 	// The session cookie belongs to the API host, so only the browser can load this.
 	ssr: false,
 	loader: keepOnFailedRefresh(async () => ({

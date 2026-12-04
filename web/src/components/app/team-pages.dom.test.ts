@@ -568,9 +568,9 @@ describe("a team's space", () => {
 		const open = [...(block?.querySelectorAll("a") ?? [])].find(
 			(a) => a.textContent === "Open",
 		);
-		expect(open?.getAttribute("href")).toBe("/needs-you");
+		expect(open?.getAttribute("href")).toBe(".");
 		expect(open?.getAttribute("data-search")).toBe(
-			JSON.stringify({ type: "approvals", open: "apr_1" }),
+			JSON.stringify({ side: "needs", type: "approvals", open: "apr_1" }),
 		);
 		// nothing waits: no block
 		await act(async () => root.unmount());

@@ -10,7 +10,7 @@ import { cantSend, type Mate, nextSendTo, type SendTo } from "./threads.ts";
 
 /** A quiet square icon button, as on the panel's headings. */
 export const ICON_BUTTON =
-	"grid size-8 flex-none cursor-pointer place-items-center rounded-[10px] border-0 bg-transparent p-0 text-muted-foreground transition-[background-color,color] duration-140 ease-finish hover:bg-state-hover hover:text-foreground";
+	"grid size-8 flex-none cursor-pointer place-items-center rounded-[10px] g2 border-0 bg-transparent p-0 text-muted-foreground transition-[background-color,color] duration-140 ease-finish hover:bg-state-hover hover:text-foreground";
 
 /** The muted tones a teammate's initial sits on, after the design; picked by their id. */
 const TONES = ["#6b5246", "#5a4a63", "#4a4a52", "#4d4650"];

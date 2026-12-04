@@ -1,6 +1,8 @@
 import { Link, useRouter } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useState } from "react";
+import { Page } from "#/components/app/page.tsx";
+import { sceneUrl } from "#/components/auth/auth-layout.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import {
@@ -27,7 +29,12 @@ import {
 	type Team,
 	type TeamDetail,
 } from "#/lib/api/index.ts";
-import { type TeamTab, teamAgents, teammates } from "#/lib/team-space.ts";
+import {
+	type TeamTab,
+	teamAgents,
+	teammates,
+	teamScene,
+} from "#/lib/team-space.ts";
 import {
 	approvalsLabel,
 	canCreate,
@@ -40,14 +47,7 @@ import {
  * change from its Bots tab and grants from its Mandates tab. The core decides what each viewer sees; these only show it.
  */
 
-const page = "flex flex-1 flex-col items-center px-4 pt-8 pb-12";
-const column = "flex w-full max-w-[640px] flex-col gap-6";
-const card =
-	"m-0 flex list-none flex-col rounded-card bg-raised p-0 shadow-hair";
-const empty =
-	"m-0 rounded-card bg-raised px-4 py-3.5 text-muted-foreground text-ui shadow-hair";
-
-/** Every team in the org, each opening its own page. */
+/** Every team in the org as its painted tile, your own first, each opening its own page. */
 export function TeamsList({
 	teams,
 	me,
@@ -61,59 +61,66 @@ export function TeamsList({
 	// The role is only a hint; once the core refuses a create, the button goes.
 	const [refused, setRefused] = useState(false);
 	const mayCreate = canCreate(me.role) && !refused;
+	const mine = new Set(me.teams.map((t) => t.id));
+	// your own teams first, then the rest of the org's
+	const sorted = [...teams].sort(
+		(x, y) => Number(mine.has(y.id)) - Number(mine.has(x.id)),
+	);
 	return (
-		<div className={page}>
-			<section aria-labelledby="teams-h" className={column}>
-				<div className="flex flex-wrap items-center gap-2">
-					<h2 id="teams-h" className="m-0 text-title">
-						Teams
-					</h2>
-					<span className="text-meta text-muted-foreground tabular-nums">
-						{teams.length || null}
-					</span>
-					{mayCreate ? (
-						<Button className="ml-auto" onClick={() => setCreating(true)}>
-							New team
-						</Button>
-					) : null}
-				</div>
-				{teams.length === 0 ? (
-					<p className={empty}>No teams yet.</p>
-				) : (
-					<ul className={`${card} overflow-hidden`}>
-						{teams.map((t) => (
-							<li
-								key={t.id}
-								className="border-border border-t first:border-t-0"
+		<Page
+			title="Teams"
+			line={
+				teams.length
+					? `${teams.length} ${teams.length === 1 ? "team" : "teams"} in ${me.org.name}.`
+					: mayCreate
+						? "No teams yet. A team shares its agents, bots, rooms and approvals."
+						: "No teams yet. An org owner or admin creates them."
+			}
+			actions={
+				mayCreate ? (
+					<Button onClick={() => setCreating(true)}>New team</Button>
+				) : null
+			}
+		>
+			{teams.length ? (
+				<ul className="m-0 grid list-none grid-cols-1 gap-4 p-0 sm:grid-cols-2 lg:grid-cols-3">
+					{sorted.map((t) => (
+						<li key={t.id}>
+							<Link
+								to="/teams/$teamId"
+								params={{ teamId: t.id }}
+								className="relative flex h-[148px] flex-col overflow-hidden rounded-[18px] bg-[#111] no-underline shadow-[inset_0_0_0_0.5px_var(--hair)] outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
 							>
-								<Link
-									to="/teams/$teamId"
-									params={{ teamId: t.id }}
-									className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-left no-underline outline-none transition-[background-color] duration-140 ease-finish hover:bg-state-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
-								>
-									<span className="flex min-w-0 flex-1 basis-[200px] flex-col gap-0.5">
-										<span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-											<b className="font-label text-foreground text-ui [overflow-wrap:anywhere]">
-												{t.name}
-											</b>
-											{t.source === "directory" ? <DirectoryBadge /> : null}
-										</span>
-										<span className="text-meta text-muted-foreground tabular-nums">
-											{memberCount(t.members)} · {approvalsLabel[t.approvals]}
-											{t.is_admin ? " · You're a team admin" : ""}
-										</span>
+								<img
+									src={sceneUrl(teamScene(t.id), "narrow")}
+									alt=""
+									loading="lazy"
+									className="absolute inset-0 size-full object-cover opacity-75"
+								/>
+								<span
+									aria-hidden="true"
+									className="absolute inset-0 bg-black/40"
+								/>
+								<span className="relative flex flex-1 flex-col items-center justify-center gap-1 px-4 text-center">
+									<b className="font-bold text-[20px] text-white tracking-[-0.02em] [overflow-wrap:anywhere] [text-shadow:0_1px_12px_#000000a6]">
+										{t.name}
+									</b>
+									<small className="text-[#d4d4d8] text-[12.5px] tabular-nums [text-shadow:0_1px_8px_#000000a6]">
+										{memberCount(t.members)} · {approvalsLabel[t.approvals]}
+										{t.is_admin ? " · You're a team admin" : ""}
+									</small>
+									{t.source === "directory" ? <DirectoryBadge /> : null}
+								</span>
+								{mine.has(t.id) ? null : (
+									<span className="relative mb-3 self-center text-[#a1a1a6] text-[12px]">
+										Not one of yours
 									</span>
-									<Icon
-										name="chevron-right"
-										size={14}
-										className="ml-auto text-muted-foreground"
-									/>
-								</Link>
-							</li>
-						))}
-					</ul>
-				)}
-			</section>
+								)}
+							</Link>
+						</li>
+					))}
+				</ul>
+			) : null}
 			{creating ? (
 				<NameDialog
 					title="Create a team"
@@ -134,7 +141,7 @@ export function TeamsList({
 					}}
 				/>
 			) : null}
-		</div>
+		</Page>
 	);
 }
 

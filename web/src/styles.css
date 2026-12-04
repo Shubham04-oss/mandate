@@ -514,10 +514,31 @@
 	}
 }
 
+/* The canvas's dialog (Cards board): the overlay ground, a hairline and a deep shadow under it. */
+@utility surface-dialog {
+	background: var(--overlay);
+	box-shadow:
+		inset 0 0 0 0.5px var(--hair),
+		0 40px 80px -24px var(--lift-overlay);
+}
+
+/* The canvas's card in a page or a chat (Cards board's panel and empty state): raised, a hairline. */
+@utility surface-card {
+	background: var(--raised);
+	box-shadow: inset 0 0 0 0.5px var(--hair);
+}
+
 /* The shell's two grounds: the sidebar, and the main area beside it. */
 @utility surface-sidebar {
 	background: var(--sidebar-bg);
 	box-shadow: inset -0.5px 0 0 var(--sidebar-edge);
+}
+
+/* The right panel's ground, for the agent's tools, Activity and Atlas beside a room: a soft lift at
+   the top that fades into the page, and a hairline where it meets it. */
+@utility surface-panel {
+	background: linear-gradient(180deg, var(--overlay) 0%, transparent 70%);
+	box-shadow: inset 0.5px 0 0 var(--hair);
 }
 
 /* The main area: black with the starfield showing faintly at the top and fading out by 360px, as

@@ -25,7 +25,7 @@ use mandate::pending::notify::RequestNotify;
 use mandate::policy::Policy;
 use mandate::schedules::run::Run;
 use mandate::schedules::sync::{EventBridgeScheduler, ScheduleSync, Scheduler};
-use mandate::store::Store;
+use mandate::store::{PoolSize, Store};
 use mandate::tools::agentcore::AgentCoreBrowser;
 use mandate::tools::ask_member::Asks;
 use mandate::tools::browser::{BrowserBackend, ReadPage, SubmitForm};
@@ -221,7 +221,9 @@ async fn serve() -> Result<()> {
     let policy = Policy::load(Path::new(&dir))?;
     let signing = signing_key()?;
     let browser_id = env("MANDATE_BROWSER_ID")?;
-    let store = Store::connect(&env("DATABASE_URL")?).await?;
+    let pool = PoolSize::parse(std::env::var("MANDATE_DB_POOL_MAX").ok().as_deref())?;
+    let store = Store::connect_sized(&env("DATABASE_URL")?, pool).await?;
+    tracing::info!(max = pool.max, "database pool");
 
     let aws = aws_config::load_defaults(aws_config::BehaviorVersion::latest()).await;
     let browser = Arc::new(AgentCoreBrowser::new(&aws, browser_id));

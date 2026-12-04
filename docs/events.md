@@ -32,6 +32,10 @@ request ─► core: state change + events::publish(tx) ─► outbox (same tran
 6. **Order per tenant only** (FIFO group = tenant); a handler must not assume order across tenants.
 7. **Every subscriber is observable:** an alarm when its dead-letter queue holds anything, and one
    when its oldest message is older than 15 minutes (a consumer that is stuck, not only failing).
+   Two more watch the whole pipeline from the core's log (ORY-272): `events-untrusted` fires on any
+   event a consumer quarantines as unsigned, forged, from an unknown key or the wrong source, or
+   undecodable, and `events-stale` on more than 5 stale ones in an hour; `outbox-lag` fires when
+   an event has waited in the outbox over 5 minutes, 5 minutes running (a stalled publisher).
 
 **One trace.** `events::publish` stores the current span's W3C `traceparent` with the event (ORY-117);
 the publisher signs it into the envelope, and the consumer kit runs each handler in a span named
@@ -203,7 +207,8 @@ was written to the outbox, so every replay below works only inside that window. 
 days, but an event older than a day is quarantined by every consumer if it comes back; rebuilding a
 subscriber from older history means reading the database, not the bus.
 
-**A dead-letter queue** (after an outage, once the cause is fixed):
+**A dead-letter queue** (after an outage, once the cause is fixed) must be redriven within 24 hours
+of the events being written, or every consumer quarantines them as stale (and `events-stale` fires):
 
 ```sh
 aws sqs start-message-move-task --source-arn <mandate-dev-<name>-dlq.fifo ARN>
@@ -225,7 +230,9 @@ The publisher signs and sends them again within a second. Every other subscriber
 receives them too and skips them through its inbox; the new or recovered one handles them.
 
 **Quarantine:** `events_quarantine` keeps only a digest and the reason (forged, wrong source,
-stale, undecodable) of what a consumer refused; the content is never stored.
+stale, undecodable) of what a consumer refused; the content is never stored. The core logs each one
+as `event quarantined` with the consumer and a reason code (`unsigned`, `unknown_key`,
+`bad_signature`, `wrong_source`, `stale`, `undecodable`), which the alarms above count.
 
 **Retention** (`events::prune`, hourly): sent outbox rows and `events_inbox` rows go after 7 days,
 well past the 24-hour replay window, and `events_quarantine` rows after 30. The app role deletes

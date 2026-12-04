@@ -138,7 +138,12 @@ impl Consumer {
 
     /// Records why, never the content: a forged message is attacker text.
     async fn quarantine(&self, store: &Store, raw: &[u8], reason: VerifyError) -> Outcome {
-        tracing::warn!(consumer = self.name, %reason, "event quarantined");
+        // Fixed message and code: the quarantine alarms (infra/envs/dev/alarms.tf) match on them.
+        tracing::warn!(
+            consumer = self.name,
+            reason = reason.code(),
+            "event quarantined"
+        );
         match self.record_quarantine(store, raw, reason).await {
             Ok(()) => Outcome::Quarantined,
             // Not recorded: deliver again rather than drop it silently.

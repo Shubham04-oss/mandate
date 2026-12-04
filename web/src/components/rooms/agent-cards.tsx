@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { buttonVariants } from "#/components/ui/button.tsx";
 import type { MessageAsk, MessageWork } from "#/lib/api/index.ts";
+import { toNeedsYou } from "#/lib/side-panel.ts";
 
 // naked, as the board: one hairline, no fill
 const CARD = "mt-2.5 max-w-[440px] rounded-[14px] g2 px-4 py-3.5 shadow-hair";
@@ -97,8 +98,8 @@ export function AskCard({
 			<div className="mt-3 flex justify-end gap-1.5">
 				{conversation ? <ChatLink conversation={conversation} /> : null}
 				<Link
-					to="/needs-you"
-					search={{ type: "approvals", open: ask.approval }}
+					to="."
+					search={toNeedsYou({ type: "approvals", open: ask.approval })}
 					aria-label={`Open “${ask.title}” on Needs you`}
 					className={buttonVariants({ size: "sm" })}
 				>

@@ -4148,9 +4148,59 @@ export async function standIn(
 	await new Promise((r) => setTimeout(r, 250)); // feel like a network round trip
 	for (const [m, pattern, handle] of routes) {
 		const match = path.match(pattern);
-		if (m === method && match) return handle(match, (body ?? {}) as Body);
+		if (m === method && match) {
+			const res = await handle(match, (body ?? {}) as Body);
+			return method === "GET" && emptyWorkspace() ? emptied(path, res) : res;
+		}
 	}
 	return fail(404, "not_found", "Not found.");
+}
+
+// ── A brand-new workspace, for seeing the app with nothing in it ───────────────────────────────
+
+// ponytail: `?standin=empty` (and `?standin=full` to undo) only empties what Ada reads; writes
+// still land in the sample data underneath.
+const emptyKey = "standin:empty";
+function emptyWorkspace(): boolean {
+	if (typeof window === "undefined") return false;
+	// tests stub a window with no address
+	const asked = new URLSearchParams(window.location?.search ?? "").get(
+		"standin",
+	);
+	try {
+		if (asked === "empty") store()?.setItem(emptyKey, "1");
+		if (asked === "full") store()?.removeItem(emptyKey);
+		return store()?.getItem(emptyKey) === "1";
+	} catch {
+		return asked === "empty";
+	}
+}
+
+// the lists a new account has nothing in yet
+const newlyEmpty =
+	/^\/v1\/(org\/teams|approvals|inbox|pending|requests\?|activity|conversations(\?|$)|rooms$|dms$|grants)/;
+
+/** The same answer with no teams, chats, asks or history in it. */
+async function emptied(path: string, res: Response): Promise<Response> {
+	if (!res.ok) return res;
+	const body = await res.json();
+	if (/^\/v1\/me$/.test(path)) return json(200, { ...body, teams: [] });
+	if (/^\/v1\/agents$/.test(path))
+		return json(200, {
+			...body,
+			items: body.items.filter((a: Agent) => a.kind !== "team"),
+		});
+	if (/^\/v1\/inbox\/count$/.test(path))
+		return json(200, {
+			needs_you: 0,
+			fyi: 0,
+			done: 0,
+			needs_you_by_type: Object.fromEntries(inboxTypes.map((k) => [k, 0])),
+		});
+	if (!newlyEmpty.test(path)) return json(res.status, body);
+	const out = { ...body };
+	for (const key of ["items", "requests"]) if (key in out) out[key] = [];
+	return json(res.status, out);
 }
 
 // ── Team bots (ORY-193) ─────────────────────────────────────────────────────────────────────────

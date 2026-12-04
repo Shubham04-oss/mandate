@@ -1,13 +1,13 @@
 import { isRedirect } from "@tanstack/react-router";
 import { describe, expect, it } from "vitest";
+import { Route as activity } from "./activity.tsx";
 import { Route as agent } from "./agents/$agentId.tsx";
 import { Route as agents } from "./agents/index.tsx";
 import { Route as approvals } from "./approvals.tsx";
 import { Route as approval } from "./approvals_.$approvalId.tsx";
 import { Route as home } from "./index.tsx";
-import { Route as pending } from "./pending.tsx";
+import { Route as needsYou } from "./needs-you.tsx";
 import { Route as request } from "./requests/$requestId.tsx";
-import { Route as requests } from "./requests/index.tsx";
 
 /** Where a route's beforeLoad sends the browser, or null when it lets the page load. */
 function goesTo(route: { options: { beforeLoad?: unknown } }, ctx = {}) {
@@ -26,35 +26,28 @@ function goesTo(route: { options: { beforeLoad?: unknown } }, ctx = {}) {
 }
 
 describe("the old pages", () => {
-	it("send Approvals, Pending and Requests to Needs you, on the type they held", () => {
+	it("send Approvals to Needs you in the panel, on approvals (the core's emails)", () => {
 		expect(goesTo(approvals)).toEqual({
-			to: "/needs-you",
-			search: { type: "approvals" },
-			replace: true,
-		});
-		expect(goesTo(pending)).toEqual({
-			to: "/needs-you",
-			search: undefined,
-			replace: true,
-		});
-		expect(goesTo(requests)).toEqual({
-			to: "/needs-you",
-			search: { type: "questions" },
+			to: "/",
+			search: { side: "needs", type: "approvals" },
 			replace: true,
 		});
 	});
 
 	it("open an approval from its own link (Slack and Twilio cards) on Needs you", () => {
 		expect(goesTo(approval, { params: { approvalId: "apv_1" } })).toEqual({
-			to: "/needs-you",
-			search: { type: "approvals", open: "apv_1" },
+			to: "/",
+			search: { side: "needs", type: "approvals", open: "apv_1" },
 			replace: true,
 		});
 	});
 
-	it("still open a request from its own link (the core's emails)", () => {
-		expect(goesTo(request)).toBeNull();
-		expect(request.options.component).toBeDefined();
+	it("open a question from its own link (the core's emails) on Needs you", () => {
+		expect(goesTo(request, { params: { requestId: "req_1" } })).toEqual({
+			to: "/",
+			search: { side: "needs", type: "questions", open: "req_1" },
+			replace: true,
+		});
 	});
 });
 
@@ -68,6 +61,23 @@ describe("the old agent pages", () => {
 		expect(goesTo(agents)).toEqual({
 			to: "/agent",
 			search: undefined,
+			replace: true,
+		});
+	});
+});
+
+describe("Needs you and Activity", () => {
+	it("have no pages: each opens its side of the right panel, over Home", () => {
+		expect(goesTo(activity)).toEqual({
+			to: "/",
+			search: { side: "activity" },
+			replace: true,
+		});
+		expect(
+			goesTo(needsYou, { search: { type: "approvals", open: "apv_1" } }),
+		).toEqual({
+			to: "/",
+			search: { side: "needs", type: "approvals", open: "apv_1" },
 			replace: true,
 		});
 	});

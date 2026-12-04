@@ -1,4 +1,5 @@
 import { createFileRoute, getRouteApi } from "@tanstack/react-router";
+import { useEffect } from "react";
 import {
 	keepOnFailedRefresh,
 	type RefreshCtx,
@@ -11,6 +12,7 @@ import {
 } from "#/components/rooms/thread-page.tsx";
 import { api } from "#/lib/api/index.ts";
 import { brand } from "#/lib/brand.ts";
+import { sidebarTeam, sidebarView, writePref } from "#/lib/preferences.ts";
 import { notServed } from "#/lib/rooms.ts";
 
 const appRoute = getRouteApi("/_app");
@@ -54,6 +56,16 @@ export const Route = createFileRoute("/_app/rooms/$roomId")({
 function RoomRoute() {
 	const data = Route.useLoaderData();
 	const { me, agents } = appRoute.useLoaderData();
+	const team =
+		data.state === "ready" && data.target.kind === "room"
+			? data.target.room.team?.id
+			: undefined;
+	// the sidebar follows the room, as it follows a team page: its team's view
+	useEffect(() => {
+		if (!team || !me.teams.some((t) => t.id === team)) return;
+		writePref(sidebarTeam(me.person.id), team);
+		writePref(sidebarView(me.person.id), "team");
+	}, [team, me]);
 	if (data.state !== "ready") return <ThreadEmpty state={data.state} />;
 	return (
 		<ThreadPage target={data.target} page={data.page} me={me} agents={agents} />

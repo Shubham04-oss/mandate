@@ -27,7 +27,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
 			}
 			toastOptions={{
 				classNames: {
-					toast: "cn-toast !min-h-16 !rounded-card rim-glass! !font-sans",
+					toast: "cn-toast !min-h-16 !rounded-[18px] g2 rim-glass! !font-sans",
 					title: "!text-ui !font-label",
 					description: "!text-meta !text-muted-foreground",
 				},
@@ -59,7 +59,7 @@ function SceneToast({
 	return (
 		<div
 			className={cn(
-				"relative flex min-h-16 w-[380px] items-center gap-3 overflow-hidden rounded-card bg-overlay py-2.5 pr-3 font-sans text-foreground rim-glass",
+				"relative flex min-h-16 w-[400px] max-w-[calc(100vw-2rem)] items-center gap-3 overflow-hidden rounded-[18px] g2 bg-overlay py-3 pr-3 font-sans text-foreground rim-glass",
 				scene ? "pl-[74px]" : "pl-3.5",
 				className,
 			)}

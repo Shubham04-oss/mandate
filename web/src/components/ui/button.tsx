@@ -7,9 +7,10 @@ const buttonVariants = cva(
 	{
 		variants: {
 			variant: {
-				// near-white on dark: the one strong action in a view, with one short press (shadow-press)
+				// the one strong action in a view, with one short press (shadow-press); on dark, the
+				// canvas's white gradient with a lit top edge
 				default:
-					"bg-primary text-primary-foreground shadow-press hover:bg-primary/88",
+					"bg-primary text-primary-foreground shadow-press hover:bg-primary/88 dark:bg-[linear-gradient(180deg,#fff,#e4e4e7)] dark:shadow-[inset_0_1px_0_#fff] dark:hover:brightness-[0.94]",
 				// a quiet pill: one hairline, no shadow
 				outline:
 					"bg-transparent text-foreground shadow-field hover:bg-state-hover aria-expanded:bg-state-hover",
