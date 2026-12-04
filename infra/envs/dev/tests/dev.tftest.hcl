@@ -1062,6 +1062,17 @@ run "alarms_cover_every_dlq_and_service_with_no_default_subscriber" {
     error_message = "the storage alarm fires below 15% of the allocated 20 GB"
   }
   assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.eve_stuck_workflow_runs.namespace == "Mandate"
+      && aws_cloudwatch_metric_alarm.eve_stuck_workflow_runs.metric_name == "StuckWorkflowRuns"
+      && aws_cloudwatch_metric_alarm.eve_stuck_workflow_runs.dimensions == { Service = "eve" }
+      && aws_cloudwatch_metric_alarm.eve_stuck_workflow_runs.threshold == 0
+      && aws_cloudwatch_metric_alarm.eve_stuck_workflow_runs.evaluation_periods == 2
+      && aws_cloudwatch_metric_alarm.eve_stuck_workflow_runs.treat_missing_data == "notBreaching"
+    )
+    error_message = "eve's stuck workflow runs alarm reads the EMF metric eve prints (agents/agent/lib/stuck-runs.ts) and fires after two 5-minute periods above zero"
+  }
+  assert {
     condition     = strcontains(jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].healthCheck.command[3], "http://127.0.0.1:3000/eve/v1/health")
     error_message = "eve's health check probes its own health route"
   }

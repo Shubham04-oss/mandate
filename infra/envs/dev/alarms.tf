@@ -137,3 +137,23 @@ resource "aws_cloudwatch_metric_alarm" "db_free_storage" {
   alarm_actions      = [aws_sns_topic.alarms.arn]
   ok_actions         = [aws_sns_topic.alarms.arn]
 }
+
+# eve's workflow runs that should be moving but have not for 30 minutes (ORY-275): eve prints the
+# count every 5 minutes as an EMF line (agents/agent/lib/stuck-runs.ts), and CloudWatch Logs turns
+# it into this metric. docs/eve-workflows.md says how to find, retry or cancel one.
+resource "aws_cloudwatch_metric_alarm" "eve_stuck_workflow_runs" {
+  alarm_name          = "${local.name}-eve-stuck-workflow-runs"
+  alarm_description   = "eve has workflow runs unfinished and not moving for 30+ minutes: see docs/eve-workflows.md"
+  namespace           = "Mandate"
+  metric_name         = "StuckWorkflowRuns"
+  dimensions          = { Service = "eve" }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 2
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  # No line means eve is down (service_down covers that) or the check failed (a warning in its logs).
+  treat_missing_data = "notBreaching"
+  alarm_actions      = [aws_sns_topic.alarms.arn]
+  ok_actions         = [aws_sns_topic.alarms.arn]
+}
