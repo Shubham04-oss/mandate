@@ -516,9 +516,28 @@ async fn code_start(
     State(s): State<Arc<ApiState>>,
     Input(b): Input<EmailOnly>,
 ) -> Result<StatusCode, ApiError> {
-    match unsent(s.auth.create_magic_auth(b.email.as_str()).await) {
+    let r = s.auth.create_magic_auth(b.email.as_str()).await;
+    match unsent(everyone(s.auth.as_ref(), r).await) {
         Some(e) => Err(e.into()),
         None => Ok(StatusCode::ACCEPTED),
+    }
+}
+
+/// An address no one has (RFC 2606 reserves the domain), asked for a code only to tell codes off
+/// for everyone from codes off for one organization.
+const CODE_PROBE: &str = "code-probe@example.com";
+
+/// `MethodOff` only when WorkOS refuses an address no one has too: one organization's policy (SSO
+/// turns its other methods off) must read like a sent code, or the answer says who is in it.
+// ponytail: the probe adds one WorkOS round trip for such a member, a timing difference; a cached
+// environment-wide check is the upgrade if that matters.
+async fn everyone(auth: &dyn AuthProvider, r: Result<(), AuthError>) -> Result<(), AuthError> {
+    match r {
+        Err(AuthError::MethodOff) => match auth.create_magic_auth(CODE_PROBE).await {
+            Err(AuthError::MethodOff) => Err(AuthError::MethodOff),
+            _ => Err(AuthError::NotFound),
+        },
+        r => r,
     }
 }
 
