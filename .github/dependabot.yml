@@ -13,6 +13,11 @@ updates:
     directories: [/core, /agents]
     schedule:
       interval: weekly
+    # LTS Node majors only: 25 was the last odd, never-LTS one (end of life 2026-03-31).
+    # ponytail: from 27 every major goes LTS after six months; close a 27 PR before Oct 2027 by hand.
+    ignore:
+      - dependency-name: node
+        versions: ["~> 25.0"]
     groups:
       docker:
         patterns: ["*"]
