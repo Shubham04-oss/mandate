@@ -72,10 +72,22 @@ impl ApiBody {
             });
         }
         if !form {
-            return match serde_json::from_slice(body) {
-                Ok(Value::Object(fields)) => Ok(ApiBody::json(fields)),
-                _ => Err(ChannelError::Malformed),
+            let Ok(Value::Object(mut fields)) = serde_json::from_slice(body) else {
+                return Err(ChannelError::Malformed);
             };
+            // Slack also reads a JSON-encoded string here; parse it so the guard walks its blocks.
+            for k in STRUCTURED {
+                let parsed = match fields.get(*k) {
+                    None | Some(Value::Array(_) | Value::Object(_)) => continue,
+                    Some(Value::String(v)) => match serde_json::from_str::<Value>(v) {
+                        Ok(j @ (Value::Array(_) | Value::Object(_))) => j,
+                        _ => return Err(ChannelError::Malformed),
+                    },
+                    Some(_) => return Err(ChannelError::Malformed),
+                };
+                fields.insert((*k).to_owned(), parsed);
+            }
+            return Ok(ApiBody::json(fields));
         }
         let pairs: Vec<(String, String)> =
             serde_urlencoded::from_bytes(body).map_err(|_| ChannelError::Malformed)?;
@@ -1474,6 +1486,27 @@ mod tests {
         assert!(again == b);
         let bad = serde_urlencoded::to_string([("blocks", "not json")]).unwrap();
         assert!(ApiBody::parse(Some("application/x-www-form-urlencoded"), bad.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn json_bodies_parse_structured_strings_so_the_guard_sees_their_blocks() {
+        let button = r#"[{"type":"actions","elements":[{"type":"button","action_id":"mandate:decide","value":"d1.x","text":{"type":"plain_text","text":"Deny"}}]}]"#;
+        let raw = json!({ "channel": "C1", "text": "hi", "blocks": button }).to_string();
+        let b = ApiBody::parse(Some("application/json"), raw.as_bytes()).unwrap();
+        assert!(b.fields["blocks"].is_array());
+        let a = adapter();
+        let fields = Value::Object(b.fields.clone());
+        assert!(a.visible_text("chat.postMessage", &fields).is_err());
+        for bad in [json!("not json"), json!("\"a string\""), json!(7)] {
+            let raw = json!({ "channel": "C1", "attachments": bad }).to_string();
+            assert!(
+                ApiBody::parse(Some("application/json"), raw.as_bytes()).is_err(),
+                "{bad}"
+            );
+        }
+        let raw = json!({ "channel": "C1", "blocks": [{ "type": "divider" }] }).to_string();
+        let b = ApiBody::parse(Some("application/json"), raw.as_bytes()).unwrap();
+        assert_eq!(b.fields["blocks"][0]["type"], "divider");
     }
 
     #[test]

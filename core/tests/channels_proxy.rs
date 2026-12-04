@@ -1014,3 +1014,54 @@ async fn the_planted_token_never_appears_in_a_log_or_debug() {
     let got = creds.get(&key).await.unwrap();
     assert!(!format!("{got:?}").contains(REAL_TOKEN));
 }
+
+#[tokio::test]
+#[ignore]
+async fn an_edit_cannot_attach_other_files_and_an_upload_name_is_guarded() {
+    let e = env().await;
+    let v = api(
+        &e,
+        "chat.update",
+        json!({ "channel": "C1", "ts": "5.5", "text": "see attached", "file_ids": ["F9"] }),
+    )
+    .await;
+    assert_eq!(v["ok"], true, "{v}");
+    let calls = e.slack.calls();
+    assert!(
+        calls.iter().all(|c| !c.fields.contains_key("file_ids")),
+        "file_ids reached Slack"
+    );
+    e.slack.answer(
+        "files.getUploadURLExternal",
+        json!({ "ok": true, "file_id": "F1", "upload_url": "https://files.slack.com/upload/v1/abc" }),
+    );
+    for name in ["the SECRET.txt", "GUARDFAIL.txt", &format!("{EMAIL}.txt")] {
+        let v = api(
+            &e,
+            "files.getUploadURLExternal",
+            json!({ "filename": name, "alt_txt": "SECRET", "length": 5 }),
+        )
+        .await;
+        assert_eq!(v["ok"], true, "{v}");
+    }
+    let names: Vec<Value> = e
+        .slack
+        .calls()
+        .into_iter()
+        .filter(|c| c.method == "files.getUploadURLExternal")
+        .map(|c| {
+            assert!(!c.fields.contains_key("alt_txt"));
+            c.fields["filename"].clone()
+        })
+        .collect();
+    assert_eq!(names, vec![json!("reply.txt"); 3]);
+    // A plain name goes through as it is.
+    api(
+        &e,
+        "files.getUploadURLExternal",
+        json!({ "filename": "notes.md", "length": 5 }),
+    )
+    .await;
+    let last = e.slack.calls().pop().unwrap();
+    assert_eq!(last.fields["filename"], "notes.md");
+}

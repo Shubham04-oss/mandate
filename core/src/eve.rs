@@ -11,6 +11,8 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 // eve sends heartbeats while a stream is quiet, so a silent read this long means it is gone.
 const READ_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
+// eve's answers to calls are small receipts; eve is untrusted, so a bigger body is refused unread.
+const MAX_ANSWER_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EveError {
@@ -121,7 +123,7 @@ async fn failure(res: reqwest::Response) -> EveError {
         410 => true,
         // A busy or waiting turn's 409 names another code, or none.
         409 => {
-            let body = res.json::<Value>().await.ok();
+            let body = capped_json(res).await.ok();
             let code = body.as_ref().and_then(|v| v["code"].as_str());
             matches!(code, Some("session_not_active" | "session_stranded"))
         }
@@ -132,6 +134,24 @@ async fn failure(res: reqwest::Response) -> EveError {
     } else {
         EveError::Status(status)
     }
+}
+
+/// An answer's JSON body, read chunk by chunk and refused past MAX_ANSWER_BYTES.
+async fn capped_json(mut res: reqwest::Response) -> Result<Value, EveError> {
+    if res
+        .content_length()
+        .is_some_and(|n| n > MAX_ANSWER_BYTES as u64)
+    {
+        return Err(EveError::Malformed);
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(EveError::Request)? {
+        if buf.len() + chunk.len() > MAX_ANSWER_BYTES {
+            return Err(EveError::Malformed);
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&buf).map_err(|_| EveError::Malformed)
 }
 
 /// The current span's `traceparent`, so eve's spans join this request's trace.
@@ -179,7 +199,7 @@ impl EveClient {
         if !res.status().is_success() {
             return Err(failure(res).await);
         }
-        res.json().await.map_err(|_| EveError::Malformed)
+        capped_json(res).await
     }
 
     // eve 1.5.0, docs/channels/eve.mdx "Start and continue a session": a create without a message

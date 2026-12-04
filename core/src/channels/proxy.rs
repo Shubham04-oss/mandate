@@ -42,7 +42,18 @@ const UPLOAD_TTL: Duration = Duration::from_secs(10 * 60);
 const STREAM_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 const UPLOADS_PATH: &str = "/private/v1/channels/slack/uploads/";
 // Fields that would let a message pass as someone else, or make Slack fetch a URL the model chose.
-const STRIPPED: &[&str] = &["username", "icon_url", "icon_emoji", "as_user", "token"];
+// `file_ids` would share any file the bot can read; eve's own uploads go by completeUploadExternal.
+const STRIPPED: &[&str] = &[
+    "username",
+    "icon_url",
+    "icon_emoji",
+    "as_user",
+    "token",
+    "file_ids",
+];
+// An upload's name stands in for one the guard would not pass; its alt text is never sent.
+const UPLOAD_NAME: &str = "reply.txt";
+const UPLOAD_UNSHOWN: &[&str] = &["alt_txt", "alt_text"];
 const UNFURLS: &[&str] = &["chat.postMessage", "chat.postEphemeral", "chat.update"];
 // Every key a Slack method names its target channel by (`channels` is a comma-separated list).
 const CHANNEL_KEYS: &[&str] = &["channel", "channel_id", "channels"];
@@ -343,6 +354,18 @@ impl Proxy {
                     self.send(inst, rule.name, body).await?;
                 }
                 return Ok(("withheld", refused("withheld")));
+            }
+        }
+        if rule.name == "files.getUploadURLExternal" {
+            for f in UPLOAD_UNSHOWN {
+                body.fields.remove(*f);
+            }
+            // Slack shows the name in the channel when no title is given.
+            let name = body.str("filename").map(str::to_owned);
+            if let Some(n) = name
+                && !matches!(screen(self.guard.as_ref(), &n).await, Ok(None))
+            {
+                body.fields.insert("filename".into(), json!(UPLOAD_NAME));
             }
         }
         let mut answer = self.send(inst, rule.name, body).await?;
