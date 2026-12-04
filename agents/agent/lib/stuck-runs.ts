@@ -14,9 +14,11 @@ const STUCK_MINUTES_ENV = "MANDATE_STUCK_RUN_MINUTES";
 /**
  * Unfinished runs with no progress (run row, newest event, newest step) for `$1` minutes. A run
  * parked on a hook or a future wait with nothing owed is idle, not stuck: every open eve session
- * waits that way between turns. "Parked" is the world's own test (createRecoverableRunsList in
- * @workflow/world-postgres), so a run the world would not recover is not counted either.
+ * waits that way between turns. "Parked" follows the world's createRecoverableRunsList in
+ * @workflow/world-postgres, without its spec-version clause, so old idle runs never alarm.
  */
+// ponytail: max(created_at) scans every event of each unfinished run; filter parked runs first
+// if the check starts timing out as sessions grow.
 export const STUCK_RUNS_SQL = `
 SELECT count(*)::int AS stuck
 FROM workflow.workflow_runs r
@@ -73,11 +75,14 @@ export async function countStuckRuns(connectionString: string, minutes: number):
     application_name: "eve-stuck-runs",
     connectionTimeoutMillis: 10_000,
     statement_timeout: 10_000,
+    // A half-open connection never sees statement_timeout; without these the check hangs silently.
+    query_timeout: 15_000,
+    keepAlive: true,
   });
   // A dropped connection emits `error`; unhandled, that would end the process.
   client.on("error", () => {});
-  await client.connect();
   try {
+    await client.connect();
     await client.query("BEGIN READ ONLY");
     const { rows } = await client.query<{ stuck: number }>(STUCK_RUNS_SQL, [minutes]);
     await client.query("COMMIT");

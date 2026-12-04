@@ -143,5 +143,8 @@ This is the world's own terminal write without the SDK's follow-ups (`cancelRun`
 address starts a fresh session; a parent waiting on a cancelled subagent may need cancelling too.
 
 Cancelling is irreversible: the run's work is lost and an approval waiting in it can never resume.
-**Clearing the two runs found stuck since 29 November 2026 needs Shubham's OK first.** Record what
-you found (run ids, the jobs' attempts and the error class in eve's logs) on ORY-275 before acting.
+**Cancel a run in production only with the owner's OK.** Record what you found (run ids, the jobs'
+attempts and the error class in eve's logs) on the Linear issue before acting.
+
+A step that legitimately runs over the threshold without writing an event also counts as stuck;
+raise `MANDATE_STUCK_RUN_MINUTES` if that becomes normal.
