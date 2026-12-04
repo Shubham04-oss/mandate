@@ -246,3 +246,7 @@ update outbox set failed_at = null, failure = null
 stale, undecodable) of what a consumer refused; the content is never stored. The core logs each one
 as `event quarantined` with the consumer and a reason code (`unsigned`, `unknown_key`,
 `bad_signature`, `wrong_source`, `stale`, `undecodable`), which the alarms above count.
+
+**Retention** (`events::prune`, hourly): sent outbox rows and `events_inbox` rows go after 7 days,
+well past the 24-hour replay window, and `events_quarantine` rows after 30. The app role deletes
+event bookkeeping only through `prune_outbox`, `prune_events_inbox` and `prune_events_quarantine`, which hold their cutoffs themselves, so it never touches an unsent, recent or replayable row.
