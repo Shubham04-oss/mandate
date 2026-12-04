@@ -4,8 +4,10 @@ use super::Envelope;
 use super::sign::{Keyring, VerifyError};
 use crate::store::{Store, StoreError, Tx};
 use async_trait::async_trait;
+use aws_sdk_sqs::types::MessageSystemAttributeName;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 use time::OffsetDateTime;
@@ -172,7 +174,7 @@ impl Consumer {
 
     /// Long-polls the consumer's SQS FIFO queue until the task is aborted. Handled, skipped and
     /// quarantined messages are deleted; failed ones stay for redelivery and, past the queue's
-    /// receive limit, its dead-letter queue.
+    /// receive limit, its dead-letter queue, holding back the rest of their group in the batch.
     pub async fn run_sqs(
         self: Arc<Self>,
         store: Store,
@@ -184,6 +186,7 @@ impl Consumer {
             let received = sqs
                 .receive_message()
                 .queue_url(&queue)
+                .message_system_attribute_names(MessageSystemAttributeName::MessageGroupId)
                 .max_number_of_messages(10)
                 .wait_time_seconds(20)
                 .send()
@@ -196,16 +199,24 @@ impl Consumer {
                     continue;
                 }
             };
+            let mut held = Held::default();
             for m in messages {
                 let (Some(body), Some(handle)) = (m.body(), m.receipt_handle()) else {
                     continue;
                 };
+                let group = m
+                    .attributes()
+                    .and_then(|a| a.get(&MessageSystemAttributeName::MessageGroupId))
+                    .map(String::as_str);
+                if held.holds(group) {
+                    continue;
+                }
                 let outcome = self
                     .process(&store, &keys, body.as_bytes(), OffsetDateTime::now_utc())
                     .await;
                 if outcome == Outcome::Failed {
-                    // FIFO: the rest of this batch shares the group order; let it all redeliver.
-                    break;
+                    held.hold(group);
+                    continue;
                 }
                 if let Err(e) = sqs
                     .delete_message()
@@ -217,6 +228,33 @@ impl Consumer {
                     tracing::error!(consumer = self.name, error = %e, "delete failed");
                 }
             }
+        }
+    }
+}
+
+/// The groups of a received batch with a failed message: their later messages are left to
+/// redeliver behind it, in order, while other groups' messages go on (docs/events.md rule 6).
+#[derive(Debug, Default)]
+struct Held {
+    groups: HashSet<String>,
+    /// A failed message without a group: hold everything after it, as before groups narrowed.
+    all: bool,
+}
+
+impl Held {
+    fn holds(&self, group: Option<&str>) -> bool {
+        match group {
+            Some(g) => self.all || self.groups.contains(g),
+            None => self.all || !self.groups.is_empty(),
+        }
+    }
+
+    fn hold(&mut self, group: Option<&str>) {
+        match group {
+            Some(g) => {
+                self.groups.insert(g.to_owned());
+            }
+            None => self.all = true,
         }
     }
 }
@@ -271,6 +309,19 @@ mod tests {
         let mut spans = exporter.get_finished_spans().unwrap();
         assert_eq!(spans.len(), 1, "{spans:?}");
         spans.remove(0)
+    }
+
+    #[test]
+    fn a_failed_message_holds_only_its_own_group() {
+        let mut held = Held::default();
+        assert!(!held.holds(Some("t:conversation:1")));
+        held.hold(Some("t:conversation:1"));
+        assert!(held.holds(Some("t:conversation:1")));
+        assert!(!held.holds(Some("t:conversation:2")));
+        // A message whose group is unknown might be in the held one.
+        assert!(held.holds(None));
+        held.hold(None);
+        assert!(held.holds(Some("t:conversation:2")));
     }
 
     #[test]

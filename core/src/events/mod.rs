@@ -1410,6 +1410,149 @@ impl Event {
     }
 }
 
+/// The narrowest scope a type's consumers need in order, inside its tenant (docs/events.md
+/// rule 6): the publisher's FIFO group. `Tenant` where a consumer relies on order across entities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderKey {
+    Tenant,
+    Approval(Uuid),
+    Conversation(Uuid),
+    Installation(Uuid),
+    Trigger(Uuid),
+    Item(Uuid),
+    Schedule(Uuid),
+    Request(Uuid),
+    Task(Uuid),
+    Thread(Uuid),
+}
+
+impl OrderKey {
+    /// The scope's name and id; `None` for the tenant itself.
+    pub fn scope(self) -> Option<(&'static str, Uuid)> {
+        Some(match self {
+            OrderKey::Tenant => return None,
+            OrderKey::Approval(id) => ("approval", id),
+            OrderKey::Conversation(id) => ("conversation", id),
+            OrderKey::Installation(id) => ("installation", id),
+            OrderKey::Trigger(id) => ("trigger", id),
+            OrderKey::Item(id) => ("item", id),
+            OrderKey::Schedule(id) => ("schedule", id),
+            OrderKey::Request(id) => ("request", id),
+            OrderKey::Task(id) => ("task", id),
+            OrderKey::Thread(id) => ("thread", id),
+        })
+    }
+}
+
+impl Event {
+    /// Exhaustive, so a new type must choose; the tenant unless its consumers only need order
+    /// within one entity.
+    pub fn order_key(&self) -> OrderKey {
+        use OrderKey as K;
+        match self {
+            Event::ApprovalRequested { approval, .. }
+            | Event::ApprovalDecided { approval, .. }
+            | Event::ApprovalExpired { approval } => K::Approval(*approval),
+            Event::ConversationStarted { conversation, .. }
+            | Event::ConversationSessionReplaced { conversation }
+            | Event::ConversationJoined { conversation, .. }
+            | Event::ConversationFinished { conversation }
+            | Event::ConversationChanged { conversation, .. }
+            | Event::ConversationShared { conversation, .. }
+            | Event::ConversationUnshared { conversation, .. }
+            | Event::ConversationAdminAccessed { conversation, .. }
+            | Event::DocumentRecorded { conversation, .. }
+            | Event::TodayPrepLinked { conversation, .. } => K::Conversation(*conversation),
+            Event::ChannelInstalled { installation, .. }
+            | Event::ChannelUpdated { installation, .. }
+            | Event::ChannelRemoved { installation, .. } => K::Installation(*installation),
+            // A trigger's runs start in the order its events arrived.
+            Event::ToolTriggerCreated { trigger, .. }
+            | Event::ToolTriggerRemoved { trigger, .. }
+            | Event::ToolTriggerFired { trigger, .. } => K::Trigger(*trigger),
+            Event::InboxItemAdded { item, .. }
+            | Event::InboxItemUpdated { item, .. }
+            | Event::InboxItemDone { item, .. }
+            | Event::InboxItemHanded { item, .. } => K::Item(*item),
+            Event::ScheduleCreated { schedule, .. }
+            | Event::ScheduleUpdated { schedule, .. }
+            | Event::ScheduleRemoved { schedule, .. }
+            | Event::ScheduleFired { schedule, .. } => K::Schedule(*schedule),
+            Event::MemberRequestCreated { request, .. }
+            | Event::MemberRequestDelegated { request, .. }
+            | Event::MemberRequestAnswered { request, .. }
+            | Event::MemberRequestHeld { request, .. }
+            | Event::MemberRequestDeclined { request, .. }
+            | Event::MemberRequestExpired { request }
+            | Event::MemberRequestCancelled { request, .. } => K::Request(*request),
+            Event::ToolTaskCreated { task, .. }
+            | Event::ToolTaskCompleted { task, .. }
+            | Event::ToolTaskUpdated { task } => K::Task(*task),
+            Event::AgentThreadOpened { thread, .. }
+            | Event::AgentMessagePosted { thread, .. }
+            | Event::AgentMessageHeld { thread, .. }
+            | Event::AgentMessageReleased { thread, .. }
+            | Event::AgentMessageDeclined { thread, .. }
+            | Event::AgentThreadClosed { thread, .. } => K::Thread(*thread),
+            // memory-purge takes memory.removed with member.removed; a learning pass merges
+            // across its member's records; grants, members, teams and settings change in sequences
+            // that span entities.
+            Event::ChannelIdentityLinked { .. }
+            | Event::ChannelIdentityUnlinked { .. }
+            | Event::NotificationSent { .. }
+            | Event::MessageWithheld { .. }
+            | Event::GrantCreated { .. }
+            | Event::GrantRevoked { .. }
+            | Event::StandingSuggestionCreated { .. }
+            | Event::StandingSuggestionConfirmed { .. }
+            | Event::StandingSuggestionDeclined { .. }
+            | Event::ToolAppEnabled { .. }
+            | Event::ToolAppUpdated { .. }
+            | Event::ToolAppDisabled { .. }
+            | Event::ToolConnectionCreated { .. }
+            | Event::ToolConnectionRemoved { .. }
+            | Event::MemberCreated { .. }
+            | Event::MemberUpdated { .. }
+            | Event::MemberRemoved { .. }
+            | Event::MemberRoleChanged { .. }
+            | Event::OrganizationCreated { .. }
+            | Event::MemberSignedUp { .. }
+            | Event::MemberSignedIn { .. }
+            | Event::OrganizationChosen { .. }
+            | Event::SettingChanged { .. }
+            | Event::EmailSent { .. }
+            | Event::EmailBounced { .. }
+            | Event::EmailComplained { .. }
+            | Event::MemoryWritten { .. }
+            | Event::MemoryRemoved { .. }
+            | Event::MemoryTeamAdded { .. }
+            | Event::MemoryLearnRequested { .. }
+            | Event::MemoryLearned { .. }
+            | Event::MemoryMerged { .. }
+            | Event::MemorySuperseded { .. }
+            | Event::MemoryRetired { .. }
+            | Event::MemoryRestored { .. }
+            | Event::InviteSent { .. }
+            | Event::InviteResent { .. }
+            | Event::InviteRevoked { .. }
+            | Event::DirectoryPickConfirmed { .. }
+            | Event::AgentRenamed { .. }
+            | Event::AgentCreated { .. }
+            | Event::AgentUpdated { .. }
+            | Event::AgentDisabled { .. }
+            | Event::AgentStateChanged { .. }
+            | Event::TeamCreated { .. }
+            | Event::TeamUpdated { .. }
+            | Event::TeamDeleted { .. }
+            | Event::TeamMemberAdded { .. }
+            | Event::TeamMemberRemoved { .. }
+            | Event::TeamDigestReady { .. }
+            | Event::ToolCalled { .. }
+            | Event::ToolFailed { .. } => K::Tenant,
+        }
+    }
+}
+
 impl Event {
     /// The member and actor of a people-lifecycle event, which `publish` also records in
     /// `lifecycle_log`; `None` for every other event. Invites are not joins or leaves (the
@@ -2137,6 +2280,93 @@ mod tests {
             // Absent optional fields stay absent on the way back out.
             assert_eq!(e.data(), data, "{t}");
         }
+    }
+
+    /// Rule 6's table in docs/events.md, against `order_key`: the table says what each type is
+    /// ordered by, so it can't drift from the code.
+    #[test]
+    fn order_keys_match_the_docs_table() {
+        let doc = include_str!("../../../docs/events.md");
+        let rule = &doc[doc.find("6. **Order").unwrap()..doc.find("7. **Every").unwrap()];
+        let mut rows: Vec<(&str, Vec<&str>)> = Vec::new();
+        for line in rule.lines().map(str::trim) {
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            let [_, key, types, _] = cells[..] else {
+                continue;
+            };
+            let Some(key) = key.strip_prefix('`').and_then(|k| k.strip_suffix('`')) else {
+                continue;
+            };
+            rows.push((key, types.split('`').skip(1).step_by(2).collect()));
+        }
+        assert!(rows.len() > 5, "rule 6's table not found");
+        for e in samples() {
+            let t = e.event_type();
+            let matches = |p: &&str| match p.strip_suffix('*') {
+                Some(prefix) => t.starts_with(prefix),
+                None => *p == t,
+            };
+            let listed = rows
+                .iter()
+                .find(|(_, types)| types.iter().any(matches))
+                .map_or("tenant", |(k, _)| *k);
+            let got = e.order_key().scope().map_or("tenant", |(k, _)| k);
+            assert_eq!(got, listed, "{t}");
+        }
+    }
+
+    #[test]
+    fn cross_entity_consumers_stay_on_the_tenant() {
+        let m = MemberId::parse("m1").unwrap();
+        // memory-purge takes both, and a member's removal spans their records.
+        for e in [
+            Event::MemberRemoved {
+                member: m.clone(),
+                actor: Actor::Directory,
+            },
+            Event::MemoryRemoved {
+                record: Uuid::from_u128(1),
+                actor: Actor::System,
+            },
+            Event::GrantRevoked {
+                grant: Uuid::from_u128(2),
+            },
+        ] {
+            assert_eq!(e.order_key(), OrderKey::Tenant, "{}", e.event_type());
+        }
+    }
+
+    #[test]
+    fn an_entitys_events_share_its_key() {
+        let a = Uuid::from_u128(3);
+        let m = MemberId::parse("m1").unwrap();
+        assert_eq!(
+            Event::ApprovalExpired { approval: a }.order_key(),
+            Event::ApprovalDecided {
+                approval: a,
+                decision: Decision::Approved,
+                by: m,
+                via: None,
+            }
+            .order_key()
+        );
+        assert_eq!(
+            Event::ConversationFinished { conversation: a }.order_key(),
+            OrderKey::Conversation(a)
+        );
+        assert_eq!(
+            Event::AgentMessagePosted {
+                thread: a,
+                message: Uuid::from_u128(4),
+                side: ThreadSide::Asker,
+            }
+            .order_key(),
+            Event::AgentThreadClosed {
+                thread: a,
+                reason: ThreadEnd::Closed,
+            }
+            .order_key()
+        );
     }
 
     #[test]

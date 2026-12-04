@@ -2,7 +2,7 @@
 //! process when no bus is configured. At least once; consumers deduplicate.
 use super::consume::{Consumer, Outcome};
 use super::sign::{Keyring, SignedEnvelope, Signer};
-use super::{Envelope, EventType, TraceParent};
+use super::{Envelope, Event, EventType, TraceParent};
 use crate::ids::TenantId;
 use crate::store::{Store, StoreError};
 use async_trait::async_trait;
@@ -49,7 +49,7 @@ pub trait Sink: Send + Sync {
     async fn send(&self, batch: &[SignedEnvelope]) -> Result<Vec<Delivery>, SinkError>;
 }
 
-/// PutEvents to the enhanced custom bus: one ordered group per tenant, deduplicated by id.
+/// PutEvents to the enhanced custom bus: ordered by `group_id`, deduplicated by id.
 pub struct BusSink {
     client: aws_sdk_eventbridgev2::Client,
     bus: String,
@@ -93,6 +93,20 @@ fn outcome(out: &PutEventsOutput, k: usize) -> Delivery {
     }
 }
 
+/// The FIFO message group: the tenant, narrowed by the type's order key (docs/events.md rule 6).
+/// Derived from the signed `data` at send time, so the envelope and its signature don't change.
+/// Ids only: a tenant id (no `:`), a scope name and a uuid, at most 114 characters.
+pub fn group_id(env: &Envelope) -> String {
+    let scope = Event::from_envelope(env)
+        .ok()
+        .and_then(|e| e.order_key().scope());
+    match scope {
+        Some((name, id)) => format!("{}:{name}:{id}", env.tenant.as_str()),
+        // Data this core can't decode keeps the widest order rather than guess.
+        None => env.tenant.as_str().to_owned(),
+    }
+}
+
 fn entry(s: &SignedEnvelope) -> Result<PutEventsRequestEntry, &'static str> {
     let detail = serde_json::to_string(s).map_err(|_| "encode")?;
     PutEventsRequestEntry::builder()
@@ -101,7 +115,7 @@ fn entry(s: &SignedEnvelope) -> Result<PutEventsRequestEntry, &'static str> {
         .detail(detail)
         .system_metadata(
             PutEventsSystemMetadata::builder()
-                .event_group_id(s.envelope.tenant.as_str())
+                .event_group_id(group_id(&s.envelope))
                 .deduplication_id(s.envelope.id.to_string())
                 .build(),
         )
@@ -117,7 +131,7 @@ impl Sink for BusSink {
         for chunk in batch.chunks(PUT_EVENTS_MAX) {
             let start = out.len();
             out.resize(start + chunk.len(), Delivery::Retry);
-            // After a retry, later chunks wait too, so no tenant's later event overtakes it.
+            // After a retry, later chunks wait too, so no group's later event overtakes it.
             if stalled {
                 continue;
             }
@@ -147,7 +161,7 @@ impl Sink for BusSink {
                     continue;
                 }
             };
-            // ponytail: a retried entry can still be overtaken by a later one of its tenant in
+            // ponytail: a retried entry can still be overtaken by a later one of its group in
             // the same call; PutEvents gives no way to stop that.
             for (k, pos) in asked.into_iter().enumerate() {
                 out[pos] = outcome(&res, k);
@@ -376,6 +390,71 @@ mod tests {
     fn a_missing_result_is_sent_only_when_nothing_failed() {
         assert_eq!(outcome(&result(&[]), 0), Delivery::Sent);
         assert_eq!(outcome(&result(&[Some("X")]), 1), Delivery::Retry);
+    }
+
+    fn envelope(tenant: &str, e: &crate::events::Event) -> Envelope {
+        Envelope {
+            id: Uuid::from_u128(9),
+            source: crate::events::Source::core(),
+            r#type: EventType::parse(e.event_type()).unwrap(),
+            tenant: TenantId::parse(tenant).unwrap(),
+            occurred_at: OffsetDateTime::UNIX_EPOCH,
+            data: e.data(),
+            traceparent: None,
+        }
+    }
+
+    #[test]
+    fn the_group_is_the_tenant_narrowed_by_the_order_key() {
+        use crate::events::Event;
+        let c = Uuid::from_u128(1);
+        let started = Event::ConversationStarted {
+            conversation: c,
+            channel: None,
+            handoff_from: None,
+        };
+        let finished = Event::ConversationFinished { conversation: c };
+        let other = Event::ConversationFinished {
+            conversation: Uuid::from_u128(2),
+        };
+        let g = group_id(&envelope("acme", &started));
+        assert_eq!(g, format!("acme:conversation:{c}"));
+        assert_eq!(g, group_id(&envelope("acme", &finished)));
+        assert_ne!(g, group_id(&envelope("acme", &other)));
+        // The same conversation id in another tenant is another group.
+        assert_ne!(g, group_id(&envelope("beta", &started)));
+        let removed = Event::MemberRemoved {
+            member: crate::ids::MemberId::parse("m1").unwrap(),
+            actor: crate::events::Actor::Directory,
+        };
+        assert_eq!(group_id(&envelope("acme", &removed)), "acme");
+    }
+
+    #[test]
+    fn data_that_does_not_decode_keeps_the_tenant_group() {
+        let mut env = envelope(
+            "acme",
+            &crate::events::Event::ApprovalExpired {
+                approval: Uuid::from_u128(1),
+            },
+        );
+        env.data = serde_json::json!({ "approval": "not a uuid" });
+        assert_eq!(group_id(&env), "acme");
+    }
+
+    /// SQS: at most 128 characters, alphanumerics and punctuation; ours are ids only.
+    #[test]
+    fn every_group_fits_sqs() {
+        let tenant = "t".repeat(64);
+        for e in crate::events::samples() {
+            let g = group_id(&envelope(&tenant, &e));
+            assert!(g.len() <= 128, "{g}");
+            assert!(
+                g.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':')),
+                "{g}"
+            );
+        }
     }
 
     #[test]

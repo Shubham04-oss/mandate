@@ -7,7 +7,7 @@ in its own subscriber, with its own queue, retries and dead-letter queue.
 ```
 request ─► core: state change + events::publish(tx) ─► outbox (same transaction)
                                                        └─► publisher: sign, PutEvents
-                                                           (group = tenant, dedupe = event id)
+                                                           (group = tenant + order key, dedupe = event id)
                                                            └─► EventBridge v2 bus (7-day retention)
                                                                ├─► agent-resume  SQS FIFO + DLQ
                                                                ├─► posthog       SQS FIFO + DLQ
@@ -29,7 +29,33 @@ request ─► core: state change + events::publish(tx) ─► outbox (same tran
    values only, never text, addresses, arguments or tokens. A change may add event types, optional
    fields and enum values; removing or retyping a field, or making one required, is a new version.
    CI enforces this: `events::contract` compares `schema/events/v1.json` with the one on `main`.
-6. **Order per tenant only** (FIFO group = tenant); a handler must not assume order across tenants.
+6. **Order per order key only** (ORY-277). The FIFO group is the tenant, narrowed by each type's
+   order key: `<tenant>:<key>:<id>`, or the tenant alone. One failing message then holds back only
+   its own group (until it reaches the dead-letter queue: 5 minutes, 50 for `posthog`), not its
+   whole organization, and the consumer kit goes on with other groups' messages of the same batch.
+   A handler must not assume order across groups: across tenants, nor across two conversations,
+   approvals or requests of one tenant. Within a group the order is the outbox's insert order
+   (`seq`), not commit order: two transactions can commit in the other order. The key is
+   `Event::order_key` (exhaustive, so a new type must choose), derived by the publisher from the
+   signed `data` at send time; the envelope and its signature do not change, and data it can't
+   decode keeps the tenant group. A key is narrowed only where no consumer of the type needs
+   order across entities; this table is checked against the code by a test.
+
+   | Key | Types |
+   | --- | --- |
+   | `approval` | `approval.*` |
+   | `conversation` | `conversation.*`, `document.recorded.v1`, `today.prep_linked.v1` |
+   | `installation` | `channel.*` |
+   | `trigger` | `tool_trigger.*` (a trigger's runs start in the order they fired) |
+   | `item` | `inbox_item.*` |
+   | `schedule` | `schedule.*` (its firings too) |
+   | `request` | `member_request.*` |
+   | `task` | `tool_task.*` |
+   | `thread` | `agent_thread.*`, `agent_message.*` |
+   | tenant | every other type. `member.*` and `memory.removed.v1` (`memory-purge` takes both, and a member's removal spans their records); `memory.learn_requested.v1` (a learning pass merges across its member's records, so two passes must not run at once); `grant.*`, `standing_suggestion.*`, `tool_app.*`, `tool_connection.*`, `team.*`, `agent.*`, `setting.changed.v1` (sequences that span entities); the rest name no single entity (`tool.called.v1`, `notification.sent.v1`…) |
+
+   Follow-up: `posthog` needs no order at all (each event carries its `timestamp`), so a standard
+   queue would let nothing hold it back; that recreates the queue, so it is left for later.
 7. **Every subscriber is observable:** an alarm when its dead-letter queue holds anything, and one
    when its oldest message is older than 15 minutes (a consumer that is stuck, not only failing).
    Two more watch the whole pipeline from the core's log (ORY-272): `events-untrusted` fires on any
