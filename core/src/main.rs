@@ -277,6 +277,19 @@ async fn serve() -> Result<()> {
     if helpers_on {
         tools.extend(mandate::tools::helpers::tools(store.clone()));
     }
+    // ponytail: likewise agent threads need the agent-thread queue on the bus (ORY-232); without it
+    // they are not offered, rather than opened and never delivered.
+    let threads_on = env("MANDATE_EVENT_BUS").is_err()
+        || env(&mandate::events::run::queue_var("agent-thread")).is_ok();
+    if threads_on {
+        tools.extend(mandate::tools::agent_threads::tools(Arc::new(
+            mandate::tools::agent_threads::Threads {
+                store: store.clone(),
+                screen: asks.screen.clone(),
+                guard: asks.guard.clone(),
+            },
+        )));
+    }
     tools.extend(mandate::directory::tools(store.clone()));
     tools.push(Arc::new(mandate::tools::today::Prepare::new(
         store.clone(),
@@ -326,6 +339,14 @@ async fn serve() -> Result<()> {
     if helpers_on {
         consumers.extend(conv.clone().map(|c| {
             mandate::events::consumer("helper-run", mandate::api::conversations::HelperRun(c))
+        }));
+    }
+    if threads_on {
+        consumers.extend(conv.clone().map(|c| {
+            mandate::events::consumer(
+                "agent-thread",
+                mandate::api::conversations::AgentThreadRun(c),
+            )
         }));
     }
     let channels = match &channels_config {
@@ -964,6 +985,15 @@ fn web_api(
     });
     web = web.merge(api::with_routes(
         api::requests::routes(requests),
+        api_state.clone(),
+    ));
+    let threads = Arc::new(api::agent_threads::AgentThreads {
+        store: state.store.clone(),
+        screen: asks.screen.clone(),
+        guard: asks.guard.clone(),
+    });
+    web = web.merge(api::with_routes(
+        api::agent_threads::routes(threads),
         api_state.clone(),
     ));
     web = web.merge(api::with_routes(

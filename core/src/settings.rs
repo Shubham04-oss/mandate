@@ -50,10 +50,11 @@ pub enum Name {
     ToolsComposioSkills,
     ToolsCode,
     AgentsHelpersMax,
+    ToolsAgentThreads,
 }
 
 impl Name {
-    pub const ALL: [Name; 20] = [
+    pub const ALL: [Name; 21] = [
         Name::ChannelsEnabled,
         Name::ChannelsAgent,
         Name::ChannelsStreaming,
@@ -74,6 +75,7 @@ impl Name {
         Name::ToolsComposioSkills,
         Name::ToolsCode,
         Name::AgentsHelpersMax,
+        Name::ToolsAgentThreads,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -90,6 +92,7 @@ impl Name {
             Name::ToolsComposioSkills => "tools.composio_skills",
             Name::ToolsCode => "tools.code",
             Name::AgentsHelpersMax => "agents.helpers_max",
+            Name::ToolsAgentThreads => "tools.agent_threads",
             Name::ToolsMemory => "tools.memory",
             Name::MemorySpaces => "memory.spaces",
             Name::MemoryLearning => "memory.learning",
@@ -117,7 +120,8 @@ impl Name {
             | Name::ToolsAskMember
             | Name::ToolsSchedules
             | Name::ToolsComposioSkills
-            | Name::ToolsCode => &[Scope::Org],
+            | Name::ToolsCode
+            | Name::ToolsAgentThreads => &[Scope::Org],
             Name::AgentsHelpersMax => &[Scope::Org],
             Name::ThreadsMultiplayer
             | Name::SpacesGuestToolCalls
@@ -152,6 +156,7 @@ impl Name {
             Name::ToolsComposioSkills => Some(events::Setting::ComposioSkills),
             Name::ToolsCode => Some(events::Setting::Code),
             Name::AgentsHelpersMax => Some(events::Setting::HelpersMax),
+            Name::ToolsAgentThreads => Some(events::Setting::AgentThreads),
             Name::ToolsMemory => Some(events::Setting::Memory),
             Name::MemorySpaces => Some(events::Setting::SpaceMemory),
             Name::MemoryLearning => Some(events::Setting::MemoryLearning),
@@ -262,6 +267,7 @@ impl Name {
                 | Name::ToolsSchedules
                 | Name::ToolsComposioSkills
                 | Name::ToolsCode
+                | Name::ToolsAgentThreads
         )
     }
 
@@ -307,6 +313,8 @@ impl Name {
             Name::ThreadsMultiplayer => serde_json::to_value(Multiplayer::default()),
             Name::SpacesGuestToolCalls => serde_json::to_value(GuestToolCalls::default()),
             Name::ApprovalsThreadCards => serde_json::to_value(ThreadCards::default()),
+            // Agents talking to each other is off until an admin turns it on (ORY-232).
+            Name::ToolsAgentThreads => serde_json::to_value(Switch::Off),
             // Off until an org turns it on: a code sandbox costs per session (docs/tools.md 20).
             Name::ToolsCode => serde_json::to_value(Switch::Off),
             n if n.is_switch() => serde_json::to_value(Switch::default()),
@@ -336,7 +344,8 @@ impl Name {
             | Name::AskMemberAccept
             | Name::ToolsSchedules
             | Name::ToolsComposioSkills
-            | Name::ToolsCode => is::<Switch>(v),
+            | Name::ToolsCode
+            | Name::ToolsAgentThreads => is::<Switch>(v),
             Name::SchedulesCreation => is::<Creation>(v),
             Name::SchedulesRunMode => is::<RunMode>(v),
             Name::AgentsHelpersMax => v.as_u64().is_some_and(|n| n <= u64::from(HELPERS_LIMIT)),
@@ -922,10 +931,14 @@ mod tests {
         assert_eq!(Multiplayer::default(), Multiplayer::Join);
         assert_eq!(GuestToolCalls::default(), GuestToolCalls::Ask);
         assert_eq!(ThreadCards::default(), ThreadCards::Status);
-        // Agent tools: on by default but the code sandbox, schedule creation asks, the run-mode
-        // ceiling is writes_ask.
+        // Agent tools: on by default but the code sandbox and agent threads, schedule creation
+        // asks, the run-mode ceiling is writes_ask.
         for n in Name::ALL.into_iter().filter(|n| n.is_switch()) {
-            let want = if n == Name::ToolsCode { "off" } else { "on" };
+            let want = if matches!(n, Name::ToolsCode | Name::ToolsAgentThreads) {
+                "off"
+            } else {
+                "on"
+            };
             assert_eq!(n.default_value(None), json!(want), "{n:?}");
         }
         assert_eq!(Name::SchedulesCreation.default_value(None), json!("ask"));

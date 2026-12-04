@@ -168,23 +168,27 @@ pub async fn create_manual(tx: &mut Tx, name: &str, actor: Actor) -> Result<Team
     Ok(team)
 }
 
-/// Renames a locked team and/or sets its approvals rule; publishes `team.updated.v1` if either
-/// changed. True if so.
+/// Renames a locked team, sets its approvals rule and/or whether its bots answer agents from the
+/// rest of the org (ORY-232); publishes `team.updated.v1` if anything changed. True if so.
 pub async fn update(
     tx: &mut Tx,
     team: &Team,
     name: Option<&str>,
     approvals: Option<Approvals>,
+    bots_answer_org: Option<bool>,
     actor: Actor,
 ) -> Result<bool, TeamError> {
     let changed = sqlx::query(
-        "update teams set name = coalesce($2, name), approvals = coalesce($3, approvals) \
+        "update teams set name = coalesce($2, name), approvals = coalesce($3, approvals), \
+         bots_answer_org = coalesce($4, bots_answer_org) \
          where tenant_id = current_setting('mandate.tenant', true) and id = $1 \
-         and (name is distinct from coalesce($2, name) or approvals <> coalesce($3, approvals))",
+         and (name is distinct from coalesce($2, name) or approvals <> coalesce($3, approvals) \
+           or bots_answer_org <> coalesce($4, bots_answer_org))",
     )
     .bind(team.id.as_str())
     .bind(name)
     .bind(approvals.map(Approvals::as_str))
+    .bind(bots_answer_org)
     .execute(&mut **tx)
     .await
     .map_err(classify)?
@@ -199,6 +203,19 @@ pub async fn update(
         events::publish(tx, event).await?;
     }
     Ok(changed)
+}
+
+/// Whether the team's bots answer agents of members outside the team (ORY-232); off by default,
+/// and off for a team this tenant does not have.
+pub async fn bots_answer_org(tx: &mut Tx, team: &TeamId) -> Result<bool, StoreError> {
+    let on: Option<bool> = sqlx::query_scalar(
+        "select bots_answer_org from teams where tenant_id = current_setting('mandate.tenant', true) \
+         and id = $1",
+    )
+    .bind(team.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(on.unwrap_or(false))
 }
 
 /// What the team's admins tell its bots (ORY-211), if anything.
@@ -298,7 +315,7 @@ pub async fn add_member(
         };
         events::publish(tx, event).await?;
         if approver {
-            update(tx, team, None, Some(Approvals::Approvers), actor).await?;
+            update(tx, team, None, Some(Approvals::Approvers), None, actor).await?;
         }
     }
     Ok(added)
@@ -361,7 +378,7 @@ pub async fn set_member(
         events::publish(tx, event).await?;
     }
     if approver == Some(true) {
-        update(tx, team, None, Some(Approvals::Approvers), actor).await?;
+        update(tx, team, None, Some(Approvals::Approvers), None, actor).await?;
     }
     Ok(Some(changed))
 }

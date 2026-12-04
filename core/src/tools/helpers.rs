@@ -90,6 +90,14 @@ async fn parent(
             if is_helper(tx, run).await? {
                 return Err(ToolError::Refused("helper_depth"));
             }
+            // An agent thread's answering side only reads and replies (ORY-232).
+            if crate::pending::threads::load(tx, run, false)
+                .await
+                .map_err(db)?
+                .is_some()
+            {
+                return Err(ToolError::Refused("agent_thread"));
+            }
             let live = schedules::live_run(tx, &who.agent, run, OffsetDateTime::now_utc())
                 .await
                 .map_err(db)?

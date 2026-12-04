@@ -137,6 +137,12 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `tool_task.created.v1` | `task`, `kind`, `agent` | `tools::session` (handoff), `tools::helpers` (create; `kind` is `helper`) | `helper-run`, `posthog` |
 | `tool_task.updated.v1` | `task` | `tools::helpers` (update: new instructions for a running helper) | `helper-run` |
 | `tool_task.completed.v1` | `task`, `outcome` | `api::browser` (release), `tools::session` (close, the session sweep), `tools::helpers` (delete), `api::conversations` (a helper's turn settles), directory sync (member removed) | `agent-resume`, `helper-run`, `posthog` |
+| `agent_thread.opened.v1` | `thread`, `agent`, `target`, `hop` | `tools::agent_threads` (`agents.ask`; ORY-232) | `posthog` |
+| `agent_message.posted.v1` | `thread`, `message`, `side` (`asker`, `target`) | `tools::agent_threads` (`agents.ask`, `agents.reply` when nothing private was used) | `agent-thread` |
+| `agent_message.held.v1` | `thread`, `message` | `tools::agent_threads` (`agents.reply` on the answering side, when the thread used something private or unknown) | `posthog` |
+| `agent_message.released.v1` | `thread`, `message`, `by`, `path` (`send`, `edit`) | `api::agent_threads` (the owner sends a held reply) | `agent-thread`, `posthog` |
+| `agent_message.declined.v1` | `thread`, `message`, `by` | `api::agent_threads` (the owner declines a held reply) | `agent-thread`, `posthog` |
+| `agent_thread.closed.v1` | `thread`, `reason` (`closed`, `expired`, `cancelled`) | `tools::agent_threads` (`agents.close`), the pending sweep, directory sync (member removed) | `agent-thread`, `posthog` |
 
 `tool.called.v1` (ORY-142) is the busiest type, one per gated call, so most of the `posthog`
 queue's volume. It is published in the gate's transaction with the call's audit row, so every

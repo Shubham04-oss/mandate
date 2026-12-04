@@ -282,6 +282,14 @@ override_resource {
   values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-helper-run-dlq.fifo" }
 }
 override_resource {
+  target = aws_sqs_queue.consumer["agent-thread"]
+  values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-agent-thread.fifo", url = "https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-agent-thread.fifo" }
+}
+override_resource {
+  target = aws_sqs_queue.dead_letter["agent-thread"]
+  values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-agent-thread-dlq.fifo" }
+}
+override_resource {
   target = aws_sqs_queue.dead_letter["schedule-run"]
   values = { arn = "arn:aws:sqs:ap-south-1:000000000000:mandate-dev-schedule-run-dlq.fifo" }
 }
@@ -825,6 +833,8 @@ run "each_consumer_has_a_fifo_queue_with_a_dead_letter_queue" {
       "tool_app.enabled.v1", "tool_app.updated.v1", "tool_app.disabled.v1",
       "tool_connection.created.v1", "tool_connection.removed.v1", "directory.pick_confirmed.v1",
       "tool_trigger.created.v1", "tool_trigger.removed.v1", "tool_trigger.fired.v1", "tool.called.v1", "tool.failed.v1",
+      "agent_thread.opened.v1", "agent_message.held.v1", "agent_message.released.v1",
+      "agent_message.declined.v1", "agent_thread.closed.v1",
     ]) && awscc_eventsv2_subscriber.consumer["posthog"].filter_configuration.filters[0].scope == "SYSTEM_METADATA"
     error_message = "posthog receives every core event type, matched on the trusted detail type"
   }
@@ -1932,8 +1942,8 @@ run "agent_tools_are_off_by_default_and_change_nothing" {
       && length(aws_sqs_queue.schedule_fire) == 0 && length(aws_sqs_queue.schedule_fire_dead_letter) == 0
       && length(aws_sqs_queue.schedule_deliver_dead_letter) == 0 && length(aws_sqs_queue_policy.schedule_fire) == 0
       && length(aws_cloudwatch_metric_alarm.schedule_dlq) == 0 && !contains(keys(aws_cloudwatch_metric_alarm.consumer_stuck), "schedule-fire")
-      && length(setintersection(toset(keys(aws_sqs_queue.consumer)), toset(["memory-purge", "memory-learn", "schedule-sync", "schedule-run", "trigger-run", "helper-run"]))) == 0
-      && length(setintersection(toset(keys(awscc_eventsv2_subscriber.consumer)), toset(["memory-purge", "memory-learn", "schedule-sync", "schedule-run", "trigger-run", "helper-run"]))) == 0
+      && length(setintersection(toset(keys(aws_sqs_queue.consumer)), toset(["memory-purge", "memory-learn", "schedule-sync", "schedule-run", "trigger-run", "helper-run", "agent-thread"]))) == 0
+      && length(setintersection(toset(keys(awscc_eventsv2_subscriber.consumer)), toset(["memory-purge", "memory-learn", "schedule-sync", "schedule-run", "trigger-run", "helper-run", "agent-thread"]))) == 0
     )
     error_message = "with memory, web search, the code sandbox and schedules off there is no memory, interpreter, scheduler, fire queue, tool consumer or tool permission"
   }
@@ -2247,6 +2257,36 @@ run "helpers_get_their_own_queue" {
       for e in jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].environment : e.name
     ], "MANDATE_QUEUE_HELPER_RUN")
     error_message = "eve never gets the helper queue"
+  }
+}
+
+run "agent_threads_get_their_own_queue" {
+  command = apply
+  variables {
+    agent_threads_enabled = true
+  }
+
+  assert {
+    condition = [
+      for e in jsondecode(aws_ecs_task_definition.core.container_definitions)[0].environment : e.value if e.name == "MANDATE_QUEUE_AGENT_THREAD"
+    ] == ["https://sqs.ap-south-1.amazonaws.com/000000000000/mandate-dev-agent-thread.fifo"]
+    error_message = "the core gets the agent-thread queue while agent_threads_enabled is on"
+  }
+  assert {
+    condition = jsondecode(awscc_eventsv2_subscriber.consumer["agent-thread"].filter_configuration.filters[0].pattern) == {
+      "aws:DetailType" = ["agent_message.posted.v1", "agent_message.released.v1", "agent_message.declined.v1", "agent_thread.closed.v1"]
+    }
+    error_message = "agent-thread takes only the agent-thread message and close events"
+  }
+  assert {
+    condition     = aws_sqs_queue.consumer["agent-thread"].redrive_policy != null && aws_sqs_queue.dead_letter["agent-thread"].fifo_queue
+    error_message = "agent-thread has its own dead-letter queue"
+  }
+  assert {
+    condition = !contains([
+      for e in jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].environment : e.name
+    ], "MANDATE_QUEUE_AGENT_THREAD")
+    error_message = "eve never gets the agent-thread queue"
   }
 }
 

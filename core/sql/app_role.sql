@@ -173,3 +173,11 @@ grant update (conversation, note, created_at, expires_at) on today_preps to :"ro
 grant select, insert, delete on home_inbox_items to :"role";
 grant update (agent, sender, subject, body, note, url, received_at, updated_at, state, settled_at,
   conversation) on home_inbox_items to :"role";
+-- Agent threads (ORY-232): a thread is opened once and only closes; a message is posted once, and
+-- a held reply is decided once and delivered once. Sources are appended by the gate, never rewritten.
+grant select, insert on agent_threads to :"role";
+grant update (state, closed_at) on agent_threads to :"role";
+grant select, insert on agent_messages to :"role";
+grant update (text, draft, state, path, decided_by, decided_at, delivered_at) on agent_messages to :"role";
+grant select, insert on agent_thread_sources to :"role";
+grant usage on sequence agent_thread_sources_id_seq to :"role";

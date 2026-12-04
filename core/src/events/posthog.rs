@@ -691,6 +691,58 @@ fn capture(env: &Envelope, event: &Event) -> Value {
             props.insert("task_id".into(), id(task));
             ("tool_task_updated", None)
         }
+        Event::AgentThreadOpened {
+            thread,
+            agent,
+            target,
+            hop,
+        } => {
+            props.insert("thread_id".into(), id(thread));
+            props.insert("agent_id".into(), agent.as_str().into());
+            props.insert("target_agent_id".into(), target.as_str().into());
+            props.insert("hop".into(), (*hop).into());
+            ("agent_thread_opened", None)
+        }
+        Event::AgentMessagePosted {
+            thread,
+            message,
+            side,
+        } => {
+            props.insert("thread_id".into(), id(thread));
+            props.insert("message_id".into(), id(message));
+            props.insert("side".into(), side.as_str().into());
+            ("agent_message_posted", None)
+        }
+        Event::AgentMessageHeld { thread, message } => {
+            props.insert("thread_id".into(), id(thread));
+            props.insert("message_id".into(), id(message));
+            ("agent_message_held", None)
+        }
+        Event::AgentMessageReleased {
+            thread,
+            message,
+            by,
+            path,
+        } => {
+            props.insert("thread_id".into(), id(thread));
+            props.insert("message_id".into(), id(message));
+            props.insert("answer_path".into(), path.as_str().into());
+            ("agent_message_released", Some(by.as_str()))
+        }
+        Event::AgentMessageDeclined {
+            thread,
+            message,
+            by,
+        } => {
+            props.insert("thread_id".into(), id(thread));
+            props.insert("message_id".into(), id(message));
+            ("agent_message_declined", Some(by.as_str()))
+        }
+        Event::AgentThreadClosed { thread, reason } => {
+            props.insert("thread_id".into(), id(thread));
+            props.insert("reason".into(), reason.as_str().into());
+            ("agent_thread_closed", None)
+        }
         Event::InviteSent {
             invitation,
             role,

@@ -100,6 +100,7 @@ in `settings::Name` and changed through `/v1/settings`; what enforces each lands
 | `tools.composio_skills` | org | `on`, `off` | `on` | org admins | `gate` (the built-in grant of `skills.find`, tools.md 18.9) | `setting.changed.v1` (`composio_skills`) |
 | `tools.code` | org | `on`, `off` | `off`: a sandbox session costs while it runs, so an org turns it on | org admins | `gate` (the built-in grant of `code.run`, tools.md 20) | `setting.changed.v1` (`code`) |
 | `agents.helpers_max` | org | a whole number, 0 to 10; 0 turns helpers off | `3` | org admins | `gate` (the built-in grant of `helpers.*`); `helpers.create` (helpers running at once for one conversation, tools.md 19) | `setting.changed.v1` (`helpers_max`) |
+| `tools.agent_threads` | org | `on`, `off` | `off` | org admins | `gate` (the built-in grant of `agents.*`, tools.md 21); `schedules::live_run` (an answering side's turns stop while off) | `setting.changed.v1` (`agent_threads`) |
 
 `schedules.run_mode` is a ceiling at both scopes: an agent value narrows the org's and never widens
 it (unlike other settings, where the most specific value wins). The modes, strictest first:

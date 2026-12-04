@@ -141,6 +141,8 @@ locals {
     MANDATE_QUEUE_TRIGGER_RUN    = aws_sqs_queue.consumer["trigger-run"].url
     } : {}, var.helpers_enabled ? {
     MANDATE_QUEUE_HELPER_RUN = aws_sqs_queue.consumer["helper-run"].url
+    } : {}, var.agent_threads_enabled ? {
+    MANDATE_QUEUE_AGENT_THREAD = aws_sqs_queue.consumer["agent-thread"].url
   } : {})
   core_environment = merge({
     RDS_CA_PEM         = local.rds_ca_pem

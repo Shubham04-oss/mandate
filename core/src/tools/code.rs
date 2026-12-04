@@ -709,6 +709,18 @@ impl Tool for CodeRun {
     }
     async fn call(&self, who: &Assertion, v: Value) -> Result<Value, ToolError> {
         let a = args(&v)?;
+        // An agent thread's answering side only reads and replies: the sandbox could carry the
+        // owner's data out for someone else (ORY-232).
+        if let Some(run) = who.run {
+            let mut tx = self.store.begin(&who.tenant).await.map_err(db)?;
+            if crate::pending::threads::load(&mut tx, run, false)
+                .await
+                .map_err(db)?
+                .is_some()
+            {
+                return Err(ToolError::Refused("agent_thread"));
+            }
+        }
         // Ids, counts and outcomes only: never code, a path, a file or output.
         let span = tracing::info_span!(
             "code.run",
