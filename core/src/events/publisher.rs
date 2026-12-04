@@ -191,6 +191,10 @@ pub async fn publish_pending(
 /// seconds (0 when none). Consumers refuse envelopes older than `sign::MAX_AGE`, so this alarms.
 pub async fn outbox_lag(store: &Store) -> Result<(i64, i64), StoreError> {
     let mut tx = store.begin_untenanted().await?;
+    // Read only, so the publisher opt-in here can never mark a row.
+    sqlx::query("set transaction read only")
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("select set_config('mandate.outbox_publisher', 'on', true)")
         .execute(&mut *tx)
         .await?;

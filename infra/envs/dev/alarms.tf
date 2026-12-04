@@ -182,7 +182,7 @@ resource "aws_cloudwatch_metric_alarm" "events_untrusted" {
 
 resource "aws_cloudwatch_metric_alarm" "events_stale" {
   alarm_name          = "${local.name}-events-stale"
-  alarm_description   = "Consumers refused over 5 events as older than 24 h or from the future: the publisher is behind or a clock is off"
+  alarm_description   = "Over 5 stale refusals in an hour (one per consumer, so about 2 events): the publisher is behind, a DLQ was redriven late, or a clock is off"
   namespace           = "Mandate"
   metric_name         = aws_cloudwatch_log_metric_filter.events_stale.metric_transformation[0].name
   statistic           = "Sum"
@@ -210,12 +210,12 @@ resource "aws_cloudwatch_log_metric_filter" "outbox_lag" {
 
 resource "aws_cloudwatch_metric_alarm" "outbox_lag" {
   alarm_name          = "${local.name}-outbox-lag"
-  alarm_description   = "An event has waited over 5 minutes in the outbox: the publisher is stalled (consumers refuse events older than 24 h)"
+  alarm_description   = "An event has waited over 5 minutes in the outbox for 5 of the last 6 minutes: the publisher is stalled (consumers refuse events older than 24 h)"
   namespace           = "Mandate"
   metric_name         = aws_cloudwatch_log_metric_filter.outbox_lag.metric_transformation[0].name
   statistic           = "Maximum"
   period              = 60
-  evaluation_periods  = 5
+  evaluation_periods  = 6
   datapoints_to_alarm = 5
   comparison_operator = "GreaterThanThreshold"
   threshold           = 300
