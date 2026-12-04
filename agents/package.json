@@ -31,9 +31,9 @@
     "@opentelemetry/instrumentation-undici": "0.33.0",
     "@opentelemetry/resources": "2.12.1",
     "@opentelemetry/sdk-logs": "0.223.2",
-    "@workflow/world-postgres": "5.5.0",
+    "@workflow/world-postgres": "5.5.3",
     "ai": "7.0.172",
-    "eve": "1.5.0",
+    "eve": "1.8.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
