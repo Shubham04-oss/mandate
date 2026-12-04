@@ -77,7 +77,7 @@ async fn add_member(store: &Store, t: &TenantId, m: &MemberId, admin: bool) {
 
 async fn new_session(store: &Store, t: &TenantId, m: &MemberId, now: OffsetDateTime) -> String {
     let mut tx = store.begin(t).await.unwrap();
-    let token = session::create(&mut tx, t, m, &json!({}), now)
+    let token = session::create(&mut tx, t, m, &format!("user_{m}"), &json!({}), now)
         .await
         .unwrap();
     tx.commit().await.unwrap();

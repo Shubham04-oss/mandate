@@ -1068,10 +1068,14 @@ async fn email_change_ends_the_old_users_sessions_and_channel_links() {
     let old = "directory_user_ANN@example.com";
     sync_directory(&s, &next(old), &users).await.unwrap();
     let t = tenant_of(&s, &o).await;
-    assert_eq!(member_row(&s, &t, ann.as_str()).await.1.as_deref(), Some("user_ann"));
+    assert_eq!(
+        member_row(&s, &t, ann.as_str()).await.1.as_deref(),
+        Some("user_ann")
+    );
     // Signed in on the web and linked to Slack as user_ann.
     let mut tx = s.begin(&t).await.unwrap();
-    mandate::api::session::create(&mut tx, &t, &ann, &json!({}), OffsetDateTime::now_utc())
+    let now = OffsetDateTime::now_utc();
+    mandate::api::session::create(&mut tx, &t, &ann, "user_ann", &json!({}), now)
         .await
         .unwrap();
     let slack = mandate::channels::ExternalUser {
@@ -1089,7 +1093,8 @@ async fn email_change_ends_the_old_users_sessions_and_channel_links() {
         let count = |table: &'static str| {
             let (admin, t, ann) = (admin.clone(), t.clone(), ann.clone());
             async move {
-                let sql = format!("select count(*) from {table} where tenant_id = $1 and member = $2");
+                let sql =
+                    format!("select count(*) from {table} where tenant_id = $1 and member = $2");
                 sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
                     .bind(t.as_str())
                     .bind(ann.as_str())

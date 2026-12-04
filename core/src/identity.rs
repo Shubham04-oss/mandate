@@ -814,6 +814,20 @@ pub async fn remove_member(
     Ok(existed)
 }
 
+/// The directory moved the member off its AuthKit user (an email change): the web sessions and
+/// channel accounts that user signed in to or linked end with the link (ORY-293).
+async fn end_old_link(tx: &mut store::Tx, member: &MemberId) -> Result<(), StoreError> {
+    sqlx::query(
+        "delete from sessions where tenant_id = current_setting('mandate.tenant', true) and member = $1",
+    )
+    .bind(member.as_str())
+    .execute(&mut **tx)
+    .await?;
+    crate::channels::identity::unlink_all(tx, member, Actor::Directory).await?;
+    tracing::info!(member = %member, "authkit link moved; its sessions and channel links ended");
+    Ok(())
+}
+
 /// A member's directory name; `None` keeps the stored one: an event without one must not erase it.
 /// Team names are set by `teams::sync_directory_team`.
 async fn set_name(tx: &mut store::Tx, id: &str, name: Option<&str>) -> Result<(), StoreError> {
@@ -882,7 +896,7 @@ async fn apply(
             name,
         } => {
             let existed = member_exists(&mut tx, &id).await?;
-            store::upsert_member(
+            let relinked = store::upsert_member(
                 &mut tx,
                 &id,
                 &directory_user,
@@ -890,6 +904,9 @@ async fn apply(
                 workos_user.as_deref(),
             )
             .await?;
+            if relinked {
+                end_old_link(&mut tx, &id).await?;
+            }
             set_name(&mut tx, id.as_str(), name.as_deref()).await?;
             store::ensure_personal_agent(&mut tx, &id).await?;
             let actor = Actor::Directory;
@@ -932,7 +949,7 @@ async fn apply(
             name,
         } => {
             let existed = member_exists(&mut tx, &member).await?;
-            store::upsert_member(
+            let relinked = store::upsert_member(
                 &mut tx,
                 &member,
                 &directory_user,
@@ -940,6 +957,9 @@ async fn apply(
                 workos_user.as_deref(),
             )
             .await?;
+            if relinked {
+                end_old_link(&mut tx, &member).await?;
+            }
             set_name(&mut tx, member.as_str(), name.as_deref()).await?;
             store::ensure_personal_agent(&mut tx, &member).await?;
             if teams::sync_directory_team(&mut tx, &team, &group, team_name.as_deref()).await? {
