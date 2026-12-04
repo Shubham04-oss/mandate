@@ -313,8 +313,19 @@ impl Gateway {
             Sender::Bot => return Ok(dropped()),
         };
         let mut tx = self.store.begin(&inst.tenant).await?;
+        let linked = identity::member_for(&mut tx, user).await?;
+        let mut bound = bound_thread(&mut tx, inst.id, &m.thread).await?;
+        // A direct space's thread is its starter's alone: an account linked to someone else since
+        // (a recycled phone) starts a new thread, never joins the last owner's (ORY-287).
+        if m.space.1 == SpaceKind::Direct
+            && let (Some(b), Some(who)) = (&bound, &linked)
+            && b.starter.as_ref() != Some(who)
+        {
+            detach_thread(&mut tx, b.id).await?;
+            tracing::info!("a direct thread passed to its account's new owner was detached");
+            bound = None;
+        }
         // Outside a mention, a DM and a bound thread, nothing is forwarded (nor anyone prompted).
-        let bound = bound_thread(&mut tx, inst.id, &m.thread).await?;
         if bound.is_none() && !m.opens {
             return Ok(dropped());
         }
@@ -329,7 +340,6 @@ impl Gateway {
             }
             _ => None,
         };
-        let linked = identity::member_for(&mut tx, user).await?;
         let unlinked = linked.is_none();
         let allowed = |who: &MemberId| only.as_ref().is_none_or(|s| s.as_ref() == Some(who));
         let Some(member) = linked.filter(allowed) else {
@@ -596,6 +606,7 @@ async fn unclaim(
 }
 
 struct Bound {
+    id: Uuid,
     agent: AgentId,
     space: SpaceId,
     /// Who opened the thread (`channel_threads.opener`), else who started its conversation once
@@ -608,8 +619,8 @@ async fn bound_thread(
     installation: Uuid,
     key: &ThreadKey,
 ) -> Result<Option<Bound>, StoreError> {
-    let row: Option<(String, String, Option<String>)> = sqlx::query_as(
-        "select t.agent, t.space, coalesce(t.opener, c.member) from channel_threads t \
+    let row: Option<(Uuid, String, String, Option<String>)> = sqlx::query_as(
+        "select t.id, t.agent, t.space, coalesce(t.opener, c.member) from channel_threads t \
          left join conversations c on c.tenant_id = t.tenant_id and c.id = t.conversation \
          where t.tenant_id = current_setting('mandate.tenant', true) \
            and t.installation = $1 and t.thread_key = $2",
@@ -618,14 +629,30 @@ async fn bound_thread(
     .bind(key.as_str())
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((agent, space, starter)) = row else {
+    let Some((id, agent, space, starter)) = row else {
         return Ok(None);
     };
     Ok(Some(Bound {
+        id,
         agent: AgentId::parse(&agent)?,
         space: SpaceId::parse(&space)?,
         starter: starter.map(|s| MemberId::parse(&s)).transpose()?,
     }))
+}
+
+/// Removes a thread's binding so its key binds anew. Its conversation keeps its history but is no
+/// longer reached from the channel.
+// ponytail: eve keeps one session per phone address, so the new owner's turns are refused (409)
+// until the last owner's eve session ends (30 idle days); ending it here is an ORY-287 follow-up.
+async fn detach_thread(tx: &mut Tx, id: Uuid) -> Result<(), StoreError> {
+    sqlx::query(
+        "delete from channel_threads where tenant_id = current_setting('mandate.tenant', true) \
+         and id = $1",
+    )
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// `sp-` and 32 random hex characters.

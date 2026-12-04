@@ -1222,7 +1222,8 @@ eve's Twilio channel verifies `X-Twilio-Signature` with `authToken` and `webhook
   shared sender for `To`'s kind) and `Body`; `StatusCallback` is dropped and any other field
   (`MediaUrl`, `ContentSid`, `ContentVariables`, `MessagingServiceSid`) is `400`: eve never sends
   them, so they are refused rather than guarded. `To` must be a linked phone with a thread on that
-  kind that heard from it in 24 hours (`403 mandate_channel_not_bound`). A withheld `Body` is audited
+  kind that heard from it in 24 hours and whose conversation is the phone's linked member's
+  (ORY-287) (`403 mandate_channel_not_bound`). A withheld `Body` is audited
   and published as for Slack, the notice is sent in its place, and eve gets `403 mandate_withheld`.
   Refusals are Twilio-shaped: `{ "code": 0, "message": "mandate_<reason>", "status" }`.
 - **Cards.** A WhatsApp card with buttons uses `MANDATE_TWILIO_APPROVAL_TEMPLATE` whenever it is set

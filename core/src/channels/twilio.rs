@@ -952,7 +952,8 @@ impl TwilioProxy {
     }
 
     /// The phone's linked member, and their thread on this kind that heard from them in the last
-    /// 24 hours (the only place eve may write).
+    /// 24 hours (the only place eve may write). The thread's conversation must be that member's,
+    /// so a phone linked to someone else since never gets the last owner's (ORY-287).
     async fn live_thread(
         &self,
         kind: ChannelKind,
@@ -968,22 +969,27 @@ impl TwilioProxy {
             return Ok(None);
         };
         let mut tx = self.store.begin(&inst.tenant).await?;
-        let member = identity::member_for(&mut tx, &user).await?;
+        let Some(member) = identity::member_for(&mut tx, &user).await? else {
+            return Ok(None);
+        };
         let row: Option<(String, String, Option<Uuid>)> = sqlx::query_as(sqlx::AssertSqlSafe(
             format!(
                 "select t.agent, t.space, t.conversation from channel_spaces s join channel_threads t \
                    on t.tenant_id = s.tenant_id and t.space = s.id \
+                 join conversations c on c.tenant_id = t.tenant_id and c.id = t.conversation \
                  where s.tenant_id = current_setting('mandate.tenant', true) and s.installation = $1 \
                    and s.external_id = $2 and t.last_inbound_at > now() - interval '{LIVE_THREAD}' \
+                   and c.member = $3 \
                  order by t.last_inbound_at desc limit 1"
             ),
         ))
         .bind(inst.id)
         .bind(phone.as_str())
+        .bind(member.as_str())
         .fetch_optional(&mut *tx)
         .await?;
         tx.commit().await?;
-        let (Some(member), Some((agent, space, conversation))) = (member, row) else {
+        let Some((agent, space, conversation)) = row else {
             return Ok(None);
         };
         Ok(Some(LiveThread {
