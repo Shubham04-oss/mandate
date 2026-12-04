@@ -9,6 +9,7 @@ import type {
 import {
 	approvalOf,
 	chipOf,
+	linkedQuestion,
 	questionRow,
 	readNeedsYouSearch,
 	rowLine,
@@ -284,5 +285,67 @@ describe("an opened question", () => {
 				"ada",
 			),
 		).toBeNull();
+	});
+});
+
+describe("a question a link names, read on its own (ORY-279)", () => {
+	const sent = (more: Partial<MemberRequest> = {}) =>
+		request("req_sent", {
+			from: { id: "ada", name: "Ada" },
+			to: { id: "kenji", name: "Kenji" },
+			...more,
+		});
+
+	it("lands in the tab the core's inbox would list it under", () => {
+		const tab = (r: MemberRequest) => linkedQuestion(r, "ada").tab;
+		expect(tab(request("req_in"))).toBe("needs_you");
+		expect(
+			tab(
+				request("req_in", {
+					state: "working",
+					draft: { text: "Yes.", audience: "asker" },
+				}),
+			),
+		).toBe("needs_you");
+		expect(tab(request("req_in", { state: "working" }))).toBe("fyi");
+		expect(tab(sent())).toBe("fyi");
+		expect(tab(sent({ state: "working" }))).toBe("fyi");
+		const answer = { text: "Yes.", audience: "asker" as const, by: "ada" };
+		expect(
+			tab(
+				request("req_in", {
+					state: "answered",
+					answer: { ...answer, path: "auto" },
+				}),
+			),
+		).toBe("fyi");
+		expect(tab(request("req_in", { state: "answered", answer }))).toBe("done");
+		expect(tab(sent({ state: "answered", answer }))).toBe("done");
+		expect(tab(sent({ state: "expired" }))).toBe("done");
+	});
+
+	it("is the question's own item, with how it settled and who answered", () => {
+		const item = linkedQuestion(
+			sent({
+				state: "answered",
+				answer: { text: "Signed.", audience: "asker", by: "kenji" },
+			}),
+			"ada",
+		);
+		expect(item).toMatchObject({
+			id: "question:req_sent",
+			type: "question",
+			summary: "A question your agent asked",
+			link: "/requests/req_sent",
+			resolution: { how: "answered", by: { id: "kenji", name: "Kenji" } },
+		});
+		expect(settledLine(item)).toBe("Answered by Kenji");
+		expect(linkedQuestion(sent(), "ada")).toMatchObject({
+			summary: "Your agent asked a teammate a question",
+			resolution: null,
+		});
+		expect(
+			linkedQuestion(sent({ state: "declined" }), "ada").resolution,
+		).toEqual({ how: "declined", by: null, at: null });
 	});
 });
