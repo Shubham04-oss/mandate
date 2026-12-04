@@ -6,7 +6,7 @@ use ed25519_dalek::SigningKey;
 use mandate::events::consume::{Consumer, Outcome};
 use mandate::events::posthog::Posthog;
 use mandate::events::publisher::{
-    Delivery, InProcessSink, Sink, SinkError, outbox_lag, publish_pending,
+    Delivery, InProcessSink, Sink, SinkError, group_id, outbox_lag, publish_pending,
 };
 use mandate::events::sign::{Keyring, SignedEnvelope, Signer};
 use mandate::events::{
@@ -313,6 +313,50 @@ async fn publisher_sends_in_order_per_tenant() {
             .unwrap()
             .iter()
             .all(|s| s.envelope.tenant != a && s.envelope.tenant != b)
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn each_conversation_of_a_tenant_is_its_own_group() {
+    let _one = PUBLISHER.lock().await;
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    let t = tenant();
+    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let removed = Event::MemberRemoved {
+        member: member("m1"),
+        actor: Actor::Directory,
+    };
+    for e in [
+        started(a.as_u128()),
+        started(b.as_u128()),
+        Event::ConversationFinished { conversation: a },
+        removed,
+    ] {
+        publish_one(&store, &t, e).await;
+    }
+    let sink = Recording::default();
+    drain(&store, &signer, &sink).await;
+
+    let groups: Vec<(String, String)> = sink
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.envelope.tenant == t)
+        .map(|s| (s.envelope.r#type.to_string(), group_id(&s.envelope)))
+        .collect();
+    let ga = format!("{t}:conversation:{a}");
+    let gb = format!("{t}:conversation:{b}");
+    assert_eq!(
+        groups,
+        vec![
+            ("conversation.started.v1".into(), ga.clone()),
+            ("conversation.started.v1".into(), gb),
+            ("conversation.finished.v1".into(), ga),
+            ("member.removed.v1".into(), t.to_string()),
+        ]
     );
 }
 

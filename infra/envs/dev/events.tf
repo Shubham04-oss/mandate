@@ -149,7 +149,8 @@ resource "awscc_eventsv2_subscriber" "consumer" {
   invoke_configuration = {
     target_arn = aws_sqs_queue.consumer[each.key].arn
     role_arn   = aws_iam_role.subscriber.arn
-    # The core publishes with EventGroupId = tenant and DeduplicationId = event id (spec 6a).
+    # The core publishes with EventGroupId = the tenant narrowed by the type's order key (docs/events.md
+    # rule 6) and DeduplicationId = event id (spec 6a).
     sqs_parameters = {
       message_group_id         = "{% $events.SystemMetadata.EventGroupId %}"
       message_deduplication_id = "{% $events.SystemMetadata.DeduplicationId %}"
