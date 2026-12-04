@@ -1,10 +1,16 @@
 //! The consumer kit: verify the signature, deduplicate through `events_inbox` in the handler's
-//! own transaction, run the handler, and quarantine what cannot be trusted or decoded.
+//! own transaction, run the handler, and quarantine what cannot be trusted or decoded. A consumer
+//! whose work is a call to an outside service claims its events instead and calls with no
+//! transaction open (ORY-276).
 use super::Envelope;
 use super::sign::{Keyring, VerifyError};
 use crate::store::{Store, StoreError, Tx};
 use async_trait::async_trait;
-use aws_sdk_sqs::types::{ChangeMessageVisibilityBatchRequestEntry, Message, QueueAttributeName};
+use aws_sdk_sqs::types::{
+    ChangeMessageVisibilityBatchRequestEntry, DeleteMessageBatchRequestEntry, Message,
+    QueueAttributeName,
+};
+use opentelemetry::trace::TraceContextExt;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -12,6 +18,7 @@ use std::time::Duration;
 use time::OffsetDateTime;
 use tracing::{Instrument, Span};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
+use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HandlerError {
@@ -29,6 +36,20 @@ pub trait Handler: Send + Sync {
     async fn handle(&self, tx: &mut Tx, env: &Envelope) -> Result<(), HandlerError>;
 }
 
+/// A consumer whose work is a call to an outside service, which must deduplicate by event id.
+#[async_trait]
+pub trait BatchHandler: Send + Sync {
+    /// Runs with no transaction open, once the kit has claimed every event in `envs` (up to an
+    /// SQS receive, 10). At least once per event: an error releases them all for redelivery.
+    async fn handle_batch(&self, envs: &[Envelope]) -> Result<(), HandlerError>;
+}
+
+/// How long a claim keeps a concurrent delivery of its event away; well past any outside call's
+/// timeout, so it only lapses for an attempt that crashed before finishing or releasing.
+// ponytail: a call that outlives this can be repeated by a concurrent duplicate; harmless while
+// the service deduplicates by event id, which a `BatchHandler` must.
+const CLAIM_LEASE_SECS: i32 = 5 * 60;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Handled,
@@ -40,16 +61,46 @@ pub enum Outcome {
     Failed,
 }
 
+enum Kind {
+    One(Box<dyn Handler>),
+    Batch(Box<dyn BatchHandler>),
+}
+
 pub struct Consumer {
     name: &'static str,
-    handler: Box<dyn Handler>,
+    handler: Kind,
 }
 
 /// `name` keys the consumer's inbox and its queue (`MANDATE_QUEUE_<NAME>`).
 pub fn consumer(name: &'static str, handler: impl Handler + 'static) -> Consumer {
     Consumer {
         name,
-        handler: Box::new(handler),
+        handler: Kind::One(Box::new(handler)),
+    }
+}
+
+/// A consumer that calls out: each received batch is claimed, committed, then handed over whole.
+pub fn batch_consumer(name: &'static str, handler: impl BatchHandler + 'static) -> Consumer {
+    Consumer {
+        name,
+        handler: Kind::Batch(Box::new(handler)),
+    }
+}
+
+/// An inbox claim's answer for one event (migration 0095).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Claim {
+    Claimed,
+    Done,
+    /// Another attempt's live claim: deliver again rather than ack an event that may yet fail.
+    Held,
+}
+
+fn claim_state(s: &str) -> Claim {
+    match s {
+        "claimed" => Claim::Claimed,
+        "done" => Claim::Done,
+        _ => Claim::Held,
     }
 }
 
@@ -77,15 +128,31 @@ impl Consumer {
         raw: &[u8],
         now: OffsetDateTime,
     ) -> Outcome {
-        let verified = envelope_bytes(raw)
-            .ok_or(VerifyError::Undecodable)
-            .and_then(|b| keys.verify(&b, now));
-        let env = match verified {
+        match &self.handler {
+            Kind::One(h) => self.process_one(h.as_ref(), store, keys, raw, now).await,
+            Kind::Batch(h) => {
+                let out = self
+                    .process_claimed(h.as_ref(), store, keys, &[raw], now)
+                    .await;
+                out.first().copied().unwrap_or(Outcome::Failed)
+            }
+        }
+    }
+
+    async fn process_one(
+        &self,
+        handler: &dyn Handler,
+        store: &Store,
+        keys: &Keyring,
+        raw: &[u8],
+        now: OffsetDateTime,
+    ) -> Outcome {
+        let env = match verify(keys, raw, now) {
             Ok(env) => env,
             Err(reason) => return self.quarantine(store, raw, reason).await,
         };
         async {
-            match self.handle(store, &env).await {
+            match self.handle(handler, store, &env).await {
                 Ok(o) => o,
                 Err(e) => {
                     tracing::warn!(consumer = self.name, event = %env.id, error = %e, "event handler failed");
@@ -115,7 +182,12 @@ impl Consumer {
         span
     }
 
-    async fn handle(&self, store: &Store, env: &Envelope) -> Result<Outcome, HandlerError> {
+    async fn handle(
+        &self,
+        handler: &dyn Handler,
+        store: &Store,
+        env: &Envelope,
+    ) -> Result<Outcome, HandlerError> {
         let mut tx = store.begin(&env.tenant).await?;
         // Concurrent deliveries wait on the key; the loser then sees the winner's row.
         let fresh = sqlx::query(
@@ -131,9 +203,174 @@ impl Consumer {
         if !fresh {
             return Ok(Outcome::Skipped);
         }
-        self.handler.handle(&mut tx, env).await?;
+        handler.handle(&mut tx, env).await?;
         tx.commit().await.map_err(StoreError::from)?;
         Ok(Outcome::Handled)
+    }
+
+    /// Delivered messages, as received, with one outcome each in order. A batch consumer's
+    /// verified events are claimed and committed, handed over in one call, then marked done or
+    /// released; any other consumer takes them one by one.
+    pub async fn process_batch(
+        &self,
+        store: &Store,
+        keys: &Keyring,
+        raws: &[&[u8]],
+        now: OffsetDateTime,
+    ) -> Vec<Outcome> {
+        let handler = match &self.handler {
+            Kind::Batch(h) => h.as_ref(),
+            Kind::One(h) => {
+                let mut out = Vec::with_capacity(raws.len());
+                for raw in raws {
+                    out.push(self.process_one(h.as_ref(), store, keys, raw, now).await);
+                }
+                return out;
+            }
+        };
+        self.process_claimed(handler, store, keys, raws, now).await
+    }
+
+    async fn process_claimed(
+        &self,
+        handler: &dyn BatchHandler,
+        store: &Store,
+        keys: &Keyring,
+        raws: &[&[u8]],
+        now: OffsetDateTime,
+    ) -> Vec<Outcome> {
+        let mut out = vec![Outcome::Failed; raws.len()];
+        let mut envs = Vec::new();
+        for (i, raw) in raws.iter().enumerate() {
+            match verify(keys, raw, now) {
+                Ok(env) => envs.push((i, env)),
+                Err(reason) => out[i] = self.quarantine(store, raw, reason).await,
+            }
+        }
+        if envs.is_empty() {
+            return out;
+        }
+        let verified: Vec<&Envelope> = envs.iter().map(|(_, e)| e).collect();
+        let outcomes = self
+            .handle_batch(handler, store, &verified)
+            .instrument(self.batch_span(&verified))
+            .await;
+        for ((i, _), o) in envs.iter().zip(outcomes) {
+            out[*i] = o;
+        }
+        out
+    }
+
+    /// One outcome per envelope, in order. Nothing is held open while `handler` runs.
+    async fn handle_batch(
+        &self,
+        handler: &dyn BatchHandler,
+        store: &Store,
+        envs: &[&Envelope],
+    ) -> Vec<Outcome> {
+        let ids: Vec<Uuid> = envs.iter().map(|e| e.id).collect();
+        let states = match self.claim(store, &ids).await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(consumer = self.name, error = %e, "event claim failed");
+                return vec![Outcome::Failed; envs.len()];
+            }
+        };
+        let state = |id: &Uuid| states.iter().find(|(i, _)| i == id).map(|(_, s)| *s);
+        // The first copy of each claimed event; a repeat within the batch rides along with it.
+        let mut claimed: Vec<Envelope> = Vec::new();
+        let mut first = vec![false; envs.len()];
+        for (k, env) in envs.iter().enumerate() {
+            if state(&env.id) == Some(Claim::Claimed) && !claimed.iter().any(|c| c.id == env.id) {
+                claimed.push((*env).clone());
+                first[k] = true;
+            }
+        }
+        let sent = claimed.is_empty() || self.call(handler, store, &claimed).await;
+        envs.iter()
+            .enumerate()
+            .map(|(k, env)| match state(&env.id) {
+                Some(Claim::Claimed) if sent && first[k] => Outcome::Handled,
+                Some(Claim::Claimed) if sent => Outcome::Skipped,
+                Some(Claim::Done) => Outcome::Skipped,
+                _ => Outcome::Failed,
+            })
+            .collect()
+    }
+
+    /// Claims `ids` in one committed statement; the state of each.
+    async fn claim(&self, store: &Store, ids: &[Uuid]) -> Result<Vec<(Uuid, Claim)>, StoreError> {
+        let mut tx = store.begin_untenanted().await?;
+        let rows: Vec<(Uuid, String)> =
+            sqlx::query_as("select event_id, state from claim_events($1, $2, $3)")
+                .bind(self.name)
+                .bind(ids)
+                .bind(CLAIM_LEASE_SECS)
+                .fetch_all(&mut *tx)
+                .await?;
+        tx.commit().await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, s)| (id, claim_state(&s)))
+            .collect())
+    }
+
+    /// Hands the claimed events over, then marks them done or releases them; true once done.
+    async fn call(&self, handler: &dyn BatchHandler, store: &Store, claimed: &[Envelope]) -> bool {
+        let ids: Vec<Uuid> = claimed.iter().map(|e| e.id).collect();
+        if let Err(e) = handler.handle_batch(claimed).await {
+            tracing::warn!(consumer = self.name, events = ids.len(), error = %e, "event handler failed");
+            if let Err(e) = self
+                .settle(store, "select release_events($1, $2)", &ids)
+                .await
+            {
+                // The claims lapse on their own after the lease.
+                tracing::warn!(consumer = self.name, error = %e, "event release failed");
+            }
+            return false;
+        }
+        match self
+            .settle(store, "select finish_events($1, $2)", &ids)
+            .await
+        {
+            Ok(()) => true,
+            // Sent but not marked: redelivered once the claims lapse, and deduplicated outside.
+            Err(e) => {
+                tracing::warn!(consumer = self.name, error = %e, "event finish failed");
+                false
+            }
+        }
+    }
+
+    /// Runs `sql`, `finish_events` or `release_events`, for `ids` and commits.
+    async fn settle(
+        &self,
+        store: &Store,
+        sql: &'static str,
+        ids: &[Uuid],
+    ) -> Result<(), StoreError> {
+        let mut tx = store.begin_untenanted().await?;
+        sqlx::query(sql)
+            .bind(self.name)
+            .bind(ids)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// One span per batch; it links each event's publishing span, as it can have one parent only.
+    fn batch_span(&self, envs: &[&Envelope]) -> Span {
+        let span = tracing::info_span!(
+            "event.consume",
+            otel.name = %format_args!("{} batch", self.name),
+            otel.kind = "consumer",
+            "event.count" = envs.len(),
+        );
+        for tp in envs.iter().filter_map(|e| e.traceparent.as_ref()) {
+            span.add_link(tp.context().span().span_context().clone());
+        }
+        span
     }
 
     /// Records why, never the content: a forged message is attacker text.
@@ -214,6 +451,11 @@ impl Consumer {
                     continue;
                 }
             };
+            if matches!(self.handler, Kind::Batch(_)) {
+                self.take_batch(&store, &keys, &sqs, &queue, visibility, &messages)
+                    .await;
+                continue;
+            }
             for (i, m) in messages.iter().enumerate() {
                 let (Some(body), Some(handle)) = (m.body(), m.receipt_handle()) else {
                     continue;
@@ -252,16 +494,86 @@ impl Consumer {
         }
     }
 
+    /// A batch consumer's receive, handled in one go while every message stays hidden. Failed
+    /// ones stay hidden until their timeout; the rest are deleted, so order is not kept.
+    async fn take_batch(
+        &self,
+        store: &Store,
+        keys: &Keyring,
+        sqs: &aws_sdk_sqs::Client,
+        queue: &str,
+        visibility: i32,
+        messages: &[Message],
+    ) {
+        let taken: Vec<&Message> = messages
+            .iter()
+            .filter(|m| m.body().is_some() && m.receipt_handle().is_some())
+            .collect();
+        let raws: Vec<&[u8]> = taken
+            .iter()
+            .map(|m| m.body().unwrap_or_default().as_bytes())
+            .collect();
+        let work = self.process_batch(store, keys, &raws, OffsetDateTime::now_utc());
+        let outcomes = heartbeat(work, heartbeat_every(visibility), || {
+            self.set_visibility(sqs, queue, messages, visibility)
+        })
+        .await;
+        let entries: Vec<_> = taken
+            .iter()
+            .zip(&outcomes)
+            .enumerate()
+            .filter(|(_, (_, o))| **o != Outcome::Failed)
+            .filter_map(|(i, (m, _))| {
+                DeleteMessageBatchRequestEntry::builder()
+                    .id(i.to_string())
+                    .set_receipt_handle(m.receipt_handle().map(str::to_owned))
+                    .build()
+                    .ok()
+            })
+            .collect();
+        if entries.is_empty() {
+            return;
+        }
+        match sqs
+            .delete_message_batch()
+            .queue_url(queue)
+            .set_entries(Some(entries))
+            .send()
+            .await
+        {
+            Ok(r) if !r.failed().is_empty() => {
+                tracing::error!(
+                    consumer = self.name,
+                    failed = r.failed().len(),
+                    "delete partly failed"
+                )
+            }
+            Ok(_) => {}
+            Err(e) => tracing::error!(consumer = self.name, error = %e, "delete failed"),
+        }
+    }
+
     /// Makes received but unprocessed messages visible again at once.
     async fn release(&self, sqs: &aws_sdk_sqs::Client, queue: &str, rest: &[Message]) {
-        let entries: Vec<_> = rest
+        self.set_visibility(sqs, queue, rest, 0).await;
+    }
+
+    /// Sets `messages`' visibility timeout to `secs` from now, in one call.
+    async fn set_visibility(
+        &self,
+        sqs: &aws_sdk_sqs::Client,
+        queue: &str,
+        messages: &[Message],
+        secs: i32,
+    ) {
+        let entries: Vec<_> = messages
             .iter()
             .enumerate()
             .filter_map(|(i, m)| {
                 ChangeMessageVisibilityBatchRequestEntry::builder()
                     .id(i.to_string())
                     .set_receipt_handle(m.receipt_handle().map(str::to_owned))
-                    .visibility_timeout(0)
+                    .visibility_timeout(secs)
                     .build()
                     .ok()
             })
@@ -280,14 +592,24 @@ impl Consumer {
                 tracing::warn!(
                     consumer = self.name,
                     failed = r.failed().len(),
-                    "release partly failed"
+                    secs,
+                    "visibility change partly failed"
                 )
             }
             Ok(_) => {}
             // They reappear after their timeout instead.
-            Err(e) => tracing::warn!(consumer = self.name, error = %e, "release failed"),
+            Err(e) => {
+                tracing::warn!(consumer = self.name, error = %e, secs, "visibility change failed")
+            }
         }
     }
+}
+
+/// The envelope in a delivery, once its signature, source and age check out.
+fn verify(keys: &Keyring, raw: &[u8], now: OffsetDateTime) -> Result<Envelope, VerifyError> {
+    envelope_bytes(raw)
+        .ok_or(VerifyError::Undecodable)
+        .and_then(|b| keys.verify(&b, now))
 }
 
 /// SQS's default, used when the queue's own timeout can't be read.

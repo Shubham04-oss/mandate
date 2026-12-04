@@ -10,7 +10,8 @@ use mandate::events::publisher::{
 };
 use mandate::events::sign::{Keyring, SignedEnvelope, Signer};
 use mandate::events::{
-    Actor, Envelope, Event, EventType, Handler, HandlerError, Source, consumer, publish,
+    Actor, Envelope, Event, EventType, Handler, HandlerError, Source, batch_consumer, consumer,
+    publish,
 };
 use mandate::ids::{AgentId, MemberId, TenantId};
 use mandate::store::{Store, Tx};
@@ -823,17 +824,44 @@ struct FakePosthog {
     url: url::Url,
     got: Arc<Mutex<Vec<serde_json::Value>>>,
     status: Arc<AtomicU16>,
+    /// At each call, how many of its events' inbox rows were committed, claimed and held by no
+    /// transaction (other tests run in parallel, so only this call's own rows are looked at).
+    open: Arc<Mutex<Vec<i64>>>,
 }
 
 async fn fake_posthog() -> FakePosthog {
     let got = Arc::new(Mutex::new(Vec::new()));
     let status = Arc::new(AtomicU16::new(200));
-    let (seen, answer) = (got.clone(), status.clone());
+    let open = Arc::new(Mutex::new(Vec::new()));
+    let admin = common::admin_pool().await;
+    let (seen, answer, during) = (got.clone(), status.clone(), open.clone());
     let app = axum::Router::new().route(
         "/batch/",
         axum::routing::post(move |axum::Json(v): axum::Json<serde_json::Value>| {
-            let (seen, answer) = (seen.clone(), answer.clone());
+            let (seen, answer, during, admin) =
+                (seen.clone(), answer.clone(), during.clone(), admin.clone());
             async move {
+                let ids: Vec<Uuid> = v["batch"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| Uuid::parse_str(c["uuid"].as_str().unwrap()).unwrap())
+                    .collect();
+                // `nowait` fails if any transaction still holds a row; uncommitted rows are unseen.
+                let mut tx = admin.begin().await.unwrap();
+                let free: Result<Vec<Uuid>, _> = sqlx::query_scalar(
+                    "select event_id from events_inbox where consumer = 'posthog' \
+                     and event_id = any($1) and claimed_until is not null for update nowait",
+                )
+                .bind(&ids)
+                .fetch_all(&mut *tx)
+                .await;
+                drop(tx);
+                let n = free.map_or(-1, |r| i64::try_from(r.len()).unwrap());
+                during
+                    .lock()
+                    .unwrap()
+                    .push(n - i64::try_from(ids.len()).unwrap());
                 seen.lock().unwrap().push(v);
                 axum::http::StatusCode::from_u16(answer.load(Ordering::SeqCst)).unwrap()
             }
@@ -846,25 +874,38 @@ async fn fake_posthog() -> FakePosthog {
         url: format!("http://{addr}/batch/").parse().unwrap(),
         got,
         status,
+        open,
     }
 }
 
 impl FakePosthog {
     fn consumer(&self) -> Consumer {
-        consumer(
+        batch_consumer(
             "posthog",
             Posthog::at(self.url.clone(), "phc_test".into()).unwrap(),
         )
     }
 
-    /// The PostHog event uuid of each batch received, in order.
-    fn uuids(&self) -> Vec<String> {
+    /// The PostHog event uuids of each call, in order.
+    fn calls(&self) -> Vec<Vec<String>> {
         self.got
             .lock()
             .unwrap()
             .iter()
-            .map(|b| b["batch"][0]["uuid"].as_str().unwrap().to_owned())
+            .map(|b| {
+                b["batch"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|e| e["uuid"].as_str().unwrap().to_owned())
+                    .collect()
+            })
             .collect()
+    }
+
+    /// Every PostHog event uuid received, in order.
+    fn uuids(&self) -> Vec<String> {
+        self.calls().concat()
     }
 }
 
@@ -926,6 +967,167 @@ async fn posthog_leaves_a_failed_send_for_redelivery() {
     assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Skipped);
     // Three attempts, one event: PostHog drops a repeated uuid, so it counts once.
     assert_eq!(ph.uuids(), vec![id_of(&raw); 3]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn posthog_holds_no_transaction_during_the_call() {
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    let keys = keys_for(&signer);
+    let ph = fake_posthog().await;
+    let c = ph.consumer();
+    let raw = signed(&signer, &tenant(), &started(1));
+    let now = OffsetDateTime::now_utc();
+    ph.status.store(503, Ordering::SeqCst);
+    assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Failed);
+    ph.status.store(200, Ordering::SeqCst);
+    assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Handled);
+    // The claim committed before each call, and nothing else stayed open across it.
+    assert_eq!(*ph.open.lock().unwrap(), vec![0, 0]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn posthog_sends_a_received_batch_in_one_call() {
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    let keys = keys_for(&signer);
+    let ph = fake_posthog().await;
+    let c = ph.consumer();
+    let t = tenant();
+    let fresh: Vec<Vec<u8>> = (1..=4).map(|n| signed(&signer, &t, &started(n))).collect();
+    let done = signed(&signer, &t, &started(5));
+    // Handled before the claims existed: its inbox row has no claim, so it is done.
+    sqlx::query("insert into events_inbox (consumer, event_id) values ('posthog', $1)")
+        .bind(Uuid::parse_str(&id_of(&done)).unwrap())
+        .execute(&common::admin_pool().await)
+        .await
+        .unwrap();
+    let mut forged: serde_json::Value = serde_json::from_slice(&fresh[0]).unwrap();
+    forged["tenant"] = "t-other".into();
+    let forged = serde_json::to_vec(&forged).unwrap();
+    let mut raws: Vec<&[u8]> = fresh.iter().map(Vec::as_slice).collect();
+    raws.extend([done.as_slice(), forged.as_slice(), fresh[1].as_slice()]);
+    let now = OffsetDateTime::now_utc();
+    use Outcome::*;
+    assert_eq!(
+        c.process_batch(&store, &keys, &raws, now).await,
+        [
+            Handled,
+            Handled,
+            Handled,
+            Handled,
+            Skipped,
+            Quarantined,
+            Skipped
+        ]
+    );
+    // One call with each fresh event once; nothing for the done, forged or repeated copy.
+    assert_eq!(
+        ph.calls(),
+        vec![fresh.iter().map(|r| id_of(r)).collect::<Vec<_>>()]
+    );
+    assert_eq!(
+        c.process_batch(&store, &keys, &raws[..4], now).await,
+        [Skipped; 4]
+    );
+    assert_eq!(ph.calls().len(), 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn posthog_retries_a_failed_batch_and_then_sends_it_once() {
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    let keys = keys_for(&signer);
+    let ph = fake_posthog().await;
+    let c = ph.consumer();
+    let t = tenant();
+    let fresh: Vec<Vec<u8>> = (1..=3).map(|n| signed(&signer, &t, &started(n))).collect();
+    let raws: Vec<&[u8]> = fresh.iter().map(Vec::as_slice).collect();
+    let ids: Vec<String> = fresh.iter().map(|r| id_of(r)).collect();
+    let now = OffsetDateTime::now_utc();
+    ph.status.store(503, Ordering::SeqCst);
+    // The claims committed before the call; the failure releases them, so the retry isn't skipped.
+    assert_eq!(
+        c.process_batch(&store, &keys, &raws, now).await,
+        [Outcome::Failed; 3]
+    );
+    ph.status.store(200, Ordering::SeqCst);
+    assert_eq!(
+        c.process_batch(&store, &keys, &raws, now).await,
+        [Outcome::Handled; 3]
+    );
+    assert_eq!(
+        c.process_batch(&store, &keys, &raws, now).await,
+        [Outcome::Skipped; 3]
+    );
+    assert_eq!(ph.calls(), vec![ids.clone(), ids]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn posthog_waits_out_a_live_claim_and_takes_a_lapsed_one() {
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    let keys = keys_for(&signer);
+    let ph = fake_posthog().await;
+    let c = ph.consumer();
+    let raw = signed(&signer, &tenant(), &started(1));
+    let id = Uuid::parse_str(&id_of(&raw)).unwrap();
+    let admin = common::admin_pool().await;
+    // Another attempt holds it (or crashed holding it): neither skipped nor sent twice at once.
+    sqlx::query("select claim_events('posthog', $1, 300)")
+        .bind(vec![id])
+        .execute(&admin)
+        .await
+        .unwrap();
+    let now = OffsetDateTime::now_utc();
+    assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Failed);
+    assert!(ph.uuids().is_empty());
+    sqlx::query(
+        "update events_inbox set claimed_until = now() - interval '1 second' \
+         where consumer = 'posthog' and event_id = $1",
+    )
+    .bind(id)
+    .execute(&admin)
+    .await
+    .unwrap();
+    assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Handled);
+    assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Skipped);
+    assert_eq!(ph.uuids(), vec![id.to_string()]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_app_role_cannot_undo_a_handled_event() {
+    let store = app_store().await;
+    let signer = Signer::new(Source::core(), key());
+    let keys = keys_for(&signer);
+    let ph = fake_posthog().await;
+    let c = ph.consumer();
+    let raw = signed(&signer, &tenant(), &started(1));
+    let id = Uuid::parse_str(&id_of(&raw)).unwrap();
+    let now = OffsetDateTime::now_utc();
+    assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Handled);
+    let mut tx = store.begin_untenanted().await.unwrap();
+    // Neither a release nor the table itself turns a done row back into a claim.
+    sqlx::query("select release_events('posthog', $1)")
+        .bind(vec![id])
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let mut tx = store.begin_untenanted().await.unwrap();
+    let update = sqlx::query("update events_inbox set claimed_until = now() where event_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await;
+    assert!(update.is_err());
+    drop(tx);
+    assert_eq!(c.process(&store, &keys, &raw, now).await, Outcome::Skipped);
+    assert_eq!(ph.uuids(), vec![id.to_string()]);
 }
 
 /// The dev bus and its test queue; `None` (skipped) without them or without AWS credentials.

@@ -2,11 +2,10 @@
 //! than in the browser. Ids and enums only: every property below is built field by field, never
 //! by copying `data`, so a new field can't reach PostHog without being added here.
 use super::{
-    Actor, AnswerVia, Audience, CallPrincipal, Decision, Envelope, Event, Handler, HandlerError,
-    MemoryScope, ScheduleState, Source, TaskKind, TaskOutcome,
+    Actor, AnswerVia, Audience, BatchHandler, CallPrincipal, Decision, Envelope, Event,
+    HandlerError, MemoryScope, ScheduleState, Source, TaskKind, TaskOutcome,
 };
 use crate::ids::ToolId;
-use crate::store::Tx;
 use async_trait::async_trait;
 use serde_json::{Map, Value, json};
 use std::time::Duration;
@@ -882,25 +881,27 @@ fn actor_member<'a>(actor: &'a Actor, props: &mut Map<String, Value>) -> Option<
     member
 }
 
+/// The kit claims each received batch and calls with no transaction open (ORY-276).
 #[async_trait]
-impl Handler for Posthog {
-    // ponytail: the HTTP call runs inside the kit's inbox transaction, holding a pooled connection for
-    // up to TIMEOUT per event; fine at our volume, send before the transaction if it ever matters.
-    async fn handle(&self, _: &mut Tx, env: &Envelope) -> Result<(), HandlerError> {
-        self.send(env).await
+impl BatchHandler for Posthog {
+    async fn handle_batch(&self, envs: &[Envelope]) -> Result<(), HandlerError> {
+        self.send(envs).await
     }
 }
 
 impl Posthog {
-    async fn send(&self, env: &Envelope) -> Result<(), HandlerError> {
+    /// The batch's product events in one `/batch/` call.
+    async fn send(&self, envs: &[Envelope]) -> Result<(), HandlerError> {
         // App events and data that doesn't decode are not product usage; retrying won't change that.
-        if env.source != Source::core() {
+        let batch: Vec<Value> = envs
+            .iter()
+            .filter(|env| env.source == Source::core())
+            .filter_map(|env| Some(capture(env, &Event::from_envelope(env).ok()?)))
+            .collect();
+        if batch.is_empty() {
             return Ok(());
         }
-        let Ok(event) = Event::from_envelope(env) else {
-            return Ok(());
-        };
-        self.post(&[capture(env, &event)])
+        self.post(&batch)
             .await
             .map_err(|e| HandlerError::Retry(e.to_string()))
     }
@@ -1412,7 +1413,7 @@ pub(crate) mod tests {
         let event = Event::GrantCreated { grant: Uuid::nil() };
         let (url, got) = fake(http::StatusCode::OK).await;
         let p = Posthog::at(url, "phc_test".into()).unwrap();
-        p.send(&env(&event)).await.unwrap();
+        p.send(&[env(&event)]).await.unwrap();
         let body = got.lock().unwrap().pop().unwrap();
         assert_eq!(body["api_key"], "phc_test");
         assert_eq!(body["batch"][0]["event"], "grant_created");
@@ -1420,9 +1421,39 @@ pub(crate) mod tests {
         let (url, _) = fake(http::StatusCode::SERVICE_UNAVAILABLE).await;
         let p = Posthog::at(url, "k".into()).unwrap();
         assert!(matches!(
-            p.send(&env(&event)).await,
+            p.send(&[env(&event)]).await,
             Err(HandlerError::Retry(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_batch_is_one_call_without_what_is_not_product_usage() {
+        let (url, got) = fake(http::StatusCode::OK).await;
+        let p = Posthog::at(url, "k".into()).unwrap();
+        let mut envs: Vec<Envelope> = (1..=3)
+            .map(|n| {
+                let mut e = env(&Event::GrantCreated {
+                    grant: Uuid::from_u128(n),
+                });
+                e.id = Uuid::from_u128(n);
+                e
+            })
+            .collect();
+        envs[1].source = Source::parse("mandate.app.slack").unwrap();
+        p.send(&envs).await.unwrap();
+        let bodies = got.lock().unwrap().clone();
+        assert_eq!(bodies.len(), 1);
+        let uuids: Vec<&str> = bodies[0]["batch"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["uuid"].as_str().unwrap())
+            .collect();
+        let (one, three) = (
+            Uuid::from_u128(1).to_string(),
+            Uuid::from_u128(3).to_string(),
+        );
+        assert_eq!(uuids, vec![one.as_str(), three.as_str()]);
     }
 
     #[tokio::test]
@@ -1432,10 +1463,9 @@ pub(crate) mod tests {
         let event = Event::GrantCreated { grant: Uuid::nil() };
         let mut app = env(&event);
         app.source = Source::parse("mandate.app.slack").unwrap();
-        p.send(&app).await.unwrap();
         let mut bad = env(&event);
         bad.data = json!({ "grant": "not a uuid" });
-        p.send(&bad).await.unwrap();
+        p.send(&[app, bad]).await.unwrap();
         assert!(got.lock().unwrap().is_empty());
     }
 
