@@ -50,7 +50,7 @@ function AlertDialogContent({
 				data-slot="alert-dialog-content"
 				data-size={size}
 				className={cn(
-					"group/alert-dialog-content fixed top-1/2 left-1/2 z-50 flex w-[380px] max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-3.5 rounded-[28px] bg-popover px-[22px] py-5 text-ui text-popover-foreground rim-glass duration-120 ease-finish outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+					"group/alert-dialog-content fixed top-1/2 left-1/2 z-50 flex w-[380px] max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-[18px] rounded-[22px] g2 surface-dialog px-6 py-[22px] text-ui text-popover-foreground duration-120 ease-finish outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
 					className,
 				)}
 				{...props}
@@ -79,7 +79,10 @@ function AlertDialogFooter({
 	return (
 		<div
 			data-slot="alert-dialog-footer"
-			className={cn("flex items-center justify-end gap-2 pt-1", className)}
+			className={cn(
+				"mt-1 flex items-center justify-end gap-2 [&_[data-slot=button]]:h-[38px] [&_[data-slot=button]]:rounded-[16px] [&_[data-slot=button]]:text-[13.5px]",
+				className,
+			)}
 			{...props}
 		/>
 	);
@@ -93,7 +96,8 @@ function AlertDialogMedia({
 		<div
 			data-slot="alert-dialog-media"
 			className={cn(
-				"grid size-10 place-items-center *:[svg:not([class*='size-'])]:size-[18px]",
+				// the canvas's icon tile: a hairline square, the icon in it
+				"grid size-11 place-items-center rounded-[14px] g2 shadow-[inset_0_0_0_0.5px_var(--hair)] *:[svg:not([class*='size-'])]:size-[18px]",
 				className,
 			)}
 			{...props}
@@ -108,7 +112,10 @@ function AlertDialogTitle({
 	return (
 		<AlertDialogPrimitive.Title
 			data-slot="alert-dialog-title"
-			className={cn("m-0 text-title text-balance", className)}
+			className={cn(
+				"m-0 text-balance font-medium text-[20px] text-foreground tracking-[-0.025em]",
+				className,
+			)}
 			{...props}
 		/>
 	);
@@ -122,7 +129,7 @@ function AlertDialogDescription({
 		<AlertDialogPrimitive.Description
 			data-slot="alert-dialog-description"
 			className={cn(
-				"m-0 text-ui text-pretty text-soft-foreground *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground",
+				"m-0 text-[14px] text-pretty text-muted-foreground *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground",
 				className,
 			)}
 			{...props}

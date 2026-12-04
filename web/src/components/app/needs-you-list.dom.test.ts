@@ -314,6 +314,7 @@ async function show(
 		tab?: NeedsYouTab;
 		type?: NeedsYouType;
 		open?: string;
+		narrow?: boolean;
 	} = {},
 ) {
 	const all = props.items ?? everything;
@@ -337,6 +338,7 @@ async function show(
 				tab,
 				...(props.type ? { type: props.type } : {}),
 				...(props.open ? { open: props.open } : {}),
+				...(props.narrow ? { narrow: true } : {}),
 			}),
 		),
 	);
@@ -344,7 +346,12 @@ async function show(
 	await act(async () => {});
 }
 
-const rows = () => [...host.querySelectorAll<HTMLButtonElement>("li > button")];
+// each row's own button, not the quick Approve and Deny under it
+const rows = () => [
+	...host.querySelectorAll<HTMLButtonElement>(
+		"li > div > button[aria-expanded]",
+	),
+];
 const titles = () =>
 	rows().map((r) => r.querySelector("span > span")?.textContent);
 const button = (text: string, within: ParentNode = host) =>
@@ -368,7 +375,7 @@ describe("the Needs you page", () => {
 		expect(browser.textContent).toContain("Atlas");
 		expect(question.textContent).toContain("Priya's agent");
 		const tab = host.querySelector('[role=tab][aria-selected="true"]');
-		expect(tab?.textContent).toBe("Needs you3");
+		expect(tab?.textContent).toBe("Waiting on you3");
 		// nothing but the shown approval's words is read for the list
 		expect(mocks.getRequest).not.toHaveBeenCalled();
 		expect(mocks.getBrowser).not.toHaveBeenCalled();
@@ -380,8 +387,8 @@ describe("the Needs you page", () => {
 		});
 		const badge = (id: string) =>
 			host.querySelector(`[data-tab="${id}"]`)?.textContent;
-		expect(badge("you")).toBe("Needs you12");
-		expect(badge("fyi")).toBe("For your information4");
+		expect(badge("you")).toBe("Waiting on you12");
+		expect(badge("fyi")).toBe("Waiting on others4");
 		// what settled needs nothing
 		expect(badge("done")).toBe("Done");
 	});
@@ -455,17 +462,36 @@ describe("the Needs you page", () => {
 		expect(link("Renew in Settings")).toBeDefined();
 	});
 
-	it("narrows the list to a type chip, and keeps tab and chip in the address", async () => {
+	it("narrows the list to a linked type, with a way back to everything", async () => {
 		await show({ type: "questions" });
 		expect(titles()).toEqual(["A teammate asked you a question"]);
-		expect(button("Questions")?.getAttribute("aria-pressed")).toBe("true");
-		await act(async () => button("Approvals")?.click());
-		expect(onView).toHaveBeenLastCalledWith({ type: "approvals" });
-		await act(async () => button("All")?.click());
+		expect(host.textContent).toContain("Only questions");
+		await act(async () => button("Show everything")?.click());
 		expect(onView).toHaveBeenLastCalledWith({});
 		const fyi = host.querySelector<HTMLButtonElement>('[data-tab="fyi"]');
 		await act(async () => fyi?.click());
 		expect(onView).toHaveBeenLastCalledWith({ type: "questions", view: "fyi" });
+	});
+
+	it("shows only the tabs with something in them, and the one open", async () => {
+		await show({
+			counts: { needs_you: 3, fyi: 0, done: 0 } as InboxCount,
+		});
+		expect(host.querySelector('[role="tablist"]')).toBeNull();
+		await act(async () => root.unmount());
+		host.remove();
+		await show({
+			counts: { needs_you: 3, fyi: 0, done: 5 } as InboxCount,
+		});
+		const tabs = [...host.querySelectorAll("[role=tab]")].map((t) =>
+			t.getAttribute("data-tab"),
+		);
+		expect(tabs).toEqual(["you", "done"]);
+	});
+
+	it("opens a question an email links to", async () => {
+		await show({ type: "questions", open: "req_in" });
+		expect(mocks.getRequest).toHaveBeenCalledWith("req_in");
 	});
 
 	it("approves from the page and says so", async () => {
@@ -577,11 +603,6 @@ describe("the Needs you page", () => {
 		expect(mocks.toast).toHaveBeenLastCalledWith(
 			"Your agent is drafting an answer.",
 		);
-		// the request's own page still opens, for an answer to the whole thread
-		const full = [...(detail()?.querySelectorAll("a") ?? [])].find(
-			(a) => a.textContent === "Open the full request",
-		);
-		expect(full?.getAttribute("href")).toBe("/requests/req_in");
 	});
 
 	it("shows a draft held for you, what it used, and sends it from the page", async () => {
@@ -601,26 +622,20 @@ describe("the Needs you page", () => {
 			expect(button(label, d)).toBeDefined();
 		// it waits on you, not on your agent's chat
 		expect(d.textContent).not.toContain("Your agent is drafting");
-		const full = [...d.querySelectorAll("a")].find(
-			(a) => a.textContent === "Open the full request",
-		);
-		expect(full?.getAttribute("href")).toBe("/requests/req_held");
 		await act(async () => button("Send as is", d)?.click());
 		expect(mocks.answer).toHaveBeenCalledWith("req_held", { action: "send" });
 		expect(mocks.toast).toHaveBeenLastCalledWith("You answered Priya.");
 	});
 
-	it("tells you your agent answered on its own, what went, and links the request", async () => {
+	it("tells you your agent answered on its own, and what went", async () => {
 		await show({ items: [autoItem], tab: "fyi" });
 		const d = detail() ?? host;
 		expect(d.querySelector("h3")?.textContent).toBe("Where is the Q4 deck?");
 		expect(d.textContent).toContain("In the shared drive.");
 		expect(d.textContent).toContain("Your agent answered at once");
 		expect(button("Send as is", d)).toBeUndefined();
-		const open = [...d.querySelectorAll("a")].find(
-			(a) => a.textContent === "Open the request",
-		);
-		expect(open?.getAttribute("href")).toBe("/requests/req_auto");
+		// the answer is here; there's no other page to send you to
+		expect(d.querySelector("a")).toBeNull();
 	});
 
 	it("never shows the asker a draft or what it used", async () => {
@@ -851,5 +866,56 @@ describe("the Needs you page on a phone (375 px)", () => {
 		);
 		expect(list()?.hidden).toBe(false);
 		expect(detail()).toBeNull();
+	});
+});
+
+describe("Needs you in the side panel", () => {
+	it("approves from the row itself, without opening it", async () => {
+		mocks.approve.mockResolvedValue(approval("apv_1", { state: "approved" }));
+		await show({ narrow: true });
+		// nothing opens until asked
+		expect(detail()).toBeNull();
+		const row = rows()[0].closest("li") as HTMLElement;
+		expect(button("Deny", row)).toBeDefined();
+		await act(async () => button("Approve", row)?.click());
+		expect(mocks.approve).toHaveBeenCalledWith("apv_1");
+		expect(mocks.toast.mock.calls.at(-1)).toEqual([
+			"Approved. Support bot will carry on.",
+		]);
+	});
+
+	it("offers no quick choice on what the viewer can't decide, or what isn't an approval", async () => {
+		await show({ narrow: true });
+		const [, browser, question] = rows().map(
+			(r) => r.closest("li") as HTMLElement,
+		);
+		expect(button("Approve", browser)).toBeUndefined();
+		expect(button("Approve", question)).toBeUndefined();
+	});
+
+	it("opens an item in its own row, and folds it again", async () => {
+		await show({ narrow: true });
+		const question = rows()[2];
+		await act(async () => question.click());
+		await act(async () => {});
+		const li = question.closest("li") as HTMLElement;
+		expect(question.getAttribute("aria-expanded")).toBe("true");
+		// the card sits in the row, under it, and the list stays
+		expect(li.querySelector("article")).not.toBeNull();
+		expect(rows()).toHaveLength(3);
+		expect(host.textContent).not.toContain("Back to the list");
+		await act(async () => question.click());
+		expect(li.querySelector("article")).toBeNull();
+	});
+
+	it("drops the quick choice once the approval's row is open, as its card has it", async () => {
+		await show({ narrow: true });
+		await act(async () => rows()[0].click());
+		const li = rows()[0].closest("li") as HTMLElement;
+		expect(
+			[...li.querySelectorAll("button")].filter(
+				(b) => b.textContent === "Approve",
+			),
+		).toHaveLength(1);
 	});
 });

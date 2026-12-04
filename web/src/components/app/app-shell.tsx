@@ -21,6 +21,7 @@ import {
 import { HeaderBar } from "#/components/app/header-bar.tsx";
 import { HeaderSlot } from "#/components/app/header-slot.tsx";
 import { useLiveRefresh } from "#/components/app/live-refresh.ts";
+import { SidePanel, useSidePanel } from "#/components/app/side-panel.tsx";
 import {
 	type Place,
 	places,
@@ -71,6 +72,8 @@ declare module "@tanstack/react-router" {
 	interface StaticDataRouteOption {
 		/** The page name shown in the header. */
 		title?: string;
+		/** The page shows its own large title (Page), so a phone's header bar leaves it out. */
+		headsItself?: boolean;
 	}
 }
 
@@ -89,6 +92,7 @@ function PageTitle({
 	chat: boolean;
 	slot: (node: HTMLElement | null) => void;
 }) {
+	if (title === undefined) return null;
 	if (!chat)
 		return (
 			<h1 className="m-0 truncate font-label text-body text-foreground">
@@ -435,7 +439,14 @@ export function AppShell({ children }: { children: ReactNode }) {
 		select: (matches) =>
 			[...matches].reverse().find((m) => m.staticData.title)?.staticData.title,
 	});
-	const title = chat ? chatPageTitle(chat, agents) : pageTitle;
+	const headsItself = useMatches({
+		select: (matches) => matches.some((m) => m.staticData.headsItself),
+	});
+	const title = chat
+		? chatPageTitle(chat, agents)
+		: headsItself
+			? undefined
+			: pageTitle;
 	// Settings is a pop-up kept in the address (?settings=appearance), so it survives a reload and
 	// Back closes it.
 	const settings = useSearch({ strict: false, select: (s) => s.settings });
@@ -459,18 +470,6 @@ export function AppShell({ children }: { children: ReactNode }) {
 					m.routeId === "/_app/agent/",
 			),
 	});
-	// a room or a DM heads itself, as a chat does (ORY-238)
-	const onRoom = useMatches({
-		select: (matches) =>
-			matches.some(
-				(m) =>
-					m.routeId === "/_app/rooms/$roomId" ||
-					m.routeId === "/_app/dms/$dmId" ||
-					// the team page and Home have their own headers, as on the artboards
-					m.routeId === "/_app/teams/$teamId" ||
-					m.routeId === "/_app/",
-			),
-	});
 	// a chat puts its own title and switcher where the page title would be
 	const inChat = useMatches({
 		select: (matches) =>
@@ -478,7 +477,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 	});
 	const [slot, setSlot] = useState<HTMLElement | null>(null);
 	const panel = useAgentPanel();
-	const panelOn = onChat && panel.open;
+	const sideOn = useSidePanel().side !== null;
+	const panelOn = onChat && panel.open && !sideOn;
 	const wide = panelOn && panel.wide;
 	const collapsed = usePref(sidebarCollapsed);
 	// the wide panel takes the room, so the sidebar folds to the strip without forgetting ⌘B's choice
@@ -541,7 +541,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 
 				<div className="surface-main flex min-h-0 min-w-0 flex-1 flex-col">
 					<HeaderBar
-						bare={onChat || onRoom}
+						// every page heads itself (components/app/page.tsx), as Home and chats do
+						bare
 						menu={
 							<HeaderMenu
 								me={me}
@@ -572,12 +573,18 @@ export function AppShell({ children }: { children: ReactNode }) {
 						<ChatActivityProvider>
 							<HeaderSlot.Provider value={slot}>
 								<div
-									// a phone has no panel beside the chat, so the chat keeps the width there
-									className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto ${wide ? "split:w-[460px] split:flex-none" : ""}`}
+									// a phone has no panel beside the chat, so the chat keeps the width there;
+									// the side panel, though, takes a phone's screen until it's closed
+									className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto ${wide ? "split:w-[460px] split:flex-none" : ""} ${sideOn ? "max-split:hidden" : ""}`}
 								>
 									{children}
 								</div>
-								{panelOn ? (
+								{/* Needs you and Activity take the right panel's place, beside any page */}
+								{sideOn ? (
+									<div className="flex min-h-0 flex-1 split:w-[340px] split:flex-none">
+										<SidePanel me={me.person.id} />
+									</div>
+								) : panelOn ? (
 									<div
 										className={`hidden min-h-0 split:flex ${wide ? "min-w-0 flex-1" : "w-[340px] flex-none"}`}
 									>

@@ -1,8 +1,9 @@
 import type { DynamicToolUIPart, UIMessage } from "ai";
-import type { Approval, DocumentRef } from "#/lib/api/index.ts";
+import type { Approval, DocumentRef, ToolStatus } from "#/lib/api/index.ts";
 import {
 	approvalState,
 	type Step,
+	stepLabel,
 	type View,
 	WITHHELD,
 } from "#/lib/conversation.ts";
@@ -166,3 +167,46 @@ export function groupParts(
 /** Everything an agent message said, for what it points to. */
 export const replyText = (m: ChatMessage) =>
 	m.parts.map((p) => (p.type === "text" ? p.text : "")).join("\n");
+
+/** A run's calls as steps, as the panel's timeline draws them. */
+export function runSteps(
+	run: Pick<ToolRun, "parts">,
+): { key: string; tool: string; status: ToolStatus }[] {
+	return run.parts.map((p) => ({
+		key: p.toolCallId,
+		tool: p.toolName,
+		status:
+			p.state === "output-available"
+				? "completed"
+				: p.state === "output-error"
+					? "failed"
+					: p.state === "output-denied"
+						? "denied"
+						: "running",
+	}));
+}
+
+/** How many of a run's different things show by name before "N more". */
+const RUN_NAMED = 2;
+
+/**
+ * A finished run in one line: what it did, each kind once, in order ("Read a web page · Searched
+ * the web · 2 more"). A kind done more than once says how often.
+ */
+export function runSummary(
+	steps: { tool: string; status: ToolStatus }[],
+): string {
+	const seen = new Map<string, number>();
+	for (const s of steps) {
+		const label = stepLabel(s);
+		seen.set(label, (seen.get(label) ?? 0) + 1);
+	}
+	const kinds = [...seen].map(([label, n]) =>
+		n > 1 ? `${label} ×${n}` : label,
+	);
+	const more = kinds.length - RUN_NAMED;
+	return [
+		...kinds.slice(0, RUN_NAMED),
+		...(more > 0 ? [`${more} more`] : []),
+	].join(" · ");
+}

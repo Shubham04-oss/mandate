@@ -16,25 +16,19 @@ export function ApprovalDetails({ approval }: { approval: Approval }) {
 	return <ArgRows rows={approvalRows(approval, timeFormat)} />;
 }
 
-/** What a waiting approval would do, and Approve / Deny for someone who can decide it. */
-export function Decide({
-	approval,
-	onDecided,
-}: {
-	approval: Approval;
-	/** Told what was said once the decision holds, e.g. to move focus when this card goes. */
-	onDecided?: (outcome: string, approved: boolean) => void;
-}) {
+/**
+ * Approving or denying one approval: busy while it goes, what was said once it holds, the core's
+ * reason when it refuses. The full card and a row's quick buttons both decide through this.
+ */
+export function useDecide(
+	approval: Approval,
+	onDecided?: (outcome: string, approved: boolean) => void,
+) {
 	const router = useRouter();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	// Said at once, so the buttons can't be pressed again before the stream or the reload catches up.
 	const [outcome, setOutcome] = useState<string | null>(null);
-	const said = useRef<HTMLOutputElement>(null);
-	// The buttons are gone, so focus goes to what replaced them rather than to the top of the page.
-	useEffect(() => {
-		if (outcome) said.current?.focus();
-	}, [outcome]);
 	useEffect(() => {
 		if (shownApprovals.has(approval.id)) return;
 		shownApprovals.add(approval.id);
@@ -65,6 +59,65 @@ export function Decide({
 			);
 		}
 	};
+	return { busy, error, outcome, decide };
+}
+
+/** Approve and Deny as two small buttons, for a row in a list; the row's own card has the rest. */
+export function QuickDecide({
+	approval,
+	onDecided,
+}: {
+	approval: Approval;
+	onDecided?: (outcome: string, approved: boolean) => void;
+}) {
+	const { busy, error, outcome, decide } = useDecide(approval, onDecided);
+	if (outcome)
+		return (
+			<output className="text-meta text-muted-foreground">{outcome}</output>
+		);
+	return (
+		<span className="flex flex-wrap items-center gap-1.5">
+			<Button
+				size="xs"
+				disabled={busy}
+				onClick={() => decide(true)}
+				aria-label={`Approve: ${approval.tool}`}
+			>
+				Approve
+			</Button>
+			<Button
+				size="xs"
+				variant="outline"
+				disabled={busy}
+				onClick={() => decide(false)}
+				aria-label={`Deny: ${approval.tool}`}
+			>
+				Deny
+			</Button>
+			{error ? (
+				<span role="alert" className="text-danger-text text-meta">
+					{error}
+				</span>
+			) : null}
+		</span>
+	);
+}
+
+/** What a waiting approval would do, and Approve / Deny for someone who can decide it. */
+export function Decide({
+	approval,
+	onDecided,
+}: {
+	approval: Approval;
+	/** Told what was said once the decision holds, e.g. to move focus when this card goes. */
+	onDecided?: (outcome: string, approved: boolean) => void;
+}) {
+	const { busy, error, outcome, decide } = useDecide(approval, onDecided);
+	const said = useRef<HTMLOutputElement>(null);
+	// The buttons are gone, so focus goes to what replaced them rather than to the top of the page.
+	useEffect(() => {
+		if (outcome) said.current?.focus();
+	}, [outcome]);
 
 	// an ask to act in the agent's browser can be watched before it's decided
 	const browser =

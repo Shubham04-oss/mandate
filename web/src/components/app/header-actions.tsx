@@ -13,6 +13,7 @@ import { timeLeft } from "#/lib/approvals.ts";
 import { handoffs as takeable } from "#/lib/pending.ts";
 import { clock, formatTime, usePref } from "#/lib/preferences.ts";
 import { nameOf } from "#/lib/requests.ts";
+import { toNeedsYou } from "#/lib/side-panel.ts";
 import { RequestReply } from "./request-reply.tsx";
 
 /** How many items the tray shows at once; the rest are a link away. */
@@ -268,25 +269,12 @@ export function NeedsYouAction({
 					</span>
 				) : null}
 				<Link
-					to="/approvals"
+					to="."
+					search={toNeedsYou()}
 					className="tap-target relative flex items-center gap-1 text-muted-foreground no-underline transition-[color] duration-120 ease-finish hover:text-foreground"
 				>
-					Approvals
+					All in Needs you
 					<Icon name="chevron-right" size={14} />
-				</Link>
-				<Link
-					to="/requests"
-					className="tap-target relative flex items-center gap-1 text-muted-foreground no-underline transition-[color] duration-120 ease-finish hover:text-foreground"
-				>
-					Requests
-					<Icon name="chevron-right" size={14} />
-				</Link>
-				<Link
-					to="/pending"
-					className="tap-target relative flex items-center gap-1 text-muted-foreground no-underline hover:text-foreground"
-				>
-					Pending
-					<Icon name="chevron-right" size={13} />
 				</Link>
 			</div>
 		</HeaderAction>

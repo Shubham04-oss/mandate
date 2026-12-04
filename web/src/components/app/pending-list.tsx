@@ -16,6 +16,7 @@ import { Button, buttonVariants } from "#/components/ui/button.tsx";
 import { api, type MemberRequest, type PendingItem } from "#/lib/api/index.ts";
 import { timeLeft } from "#/lib/approvals.ts";
 import { cancelError, type WaitingRow, waitingRows } from "#/lib/pending.ts";
+import { toNeedsYou } from "#/lib/side-panel.ts";
 
 /**
  * Everything that's waiting, in one place: what waits on you (a browser your agent handed you, a
@@ -195,8 +196,8 @@ export function RowAction({
 		case "request":
 			return (
 				<Link
-					to="/requests/$requestId"
-					params={{ requestId: a.request }}
+					to="."
+					search={toNeedsYou({ type: "questions", open: a.request })}
 					aria-label={`Answer ${row.name}`}
 					className={strong}
 				>

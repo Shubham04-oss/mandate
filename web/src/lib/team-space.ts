@@ -277,7 +277,9 @@ export function needSearch(item: InboxItem): NeedsYouSearch {
 	const type = chipOf(item.type);
 	return {
 		...(type ? { type } : {}),
-		...(item.type === "approval" ? { open: sourceOf(item) } : {}),
+		...(item.type === "approval" || item.type === "question"
+			? { open: sourceOf(item) }
+			: {}),
 	};
 }
 

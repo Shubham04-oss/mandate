@@ -1073,6 +1073,33 @@ run "alarms_cover_every_dlq_and_service_with_no_default_subscriber" {
     error_message = "eve's stuck workflow runs alarm reads the EMF metric eve prints (agents/agent/lib/stuck-runs.ts) and fires after two 5-minute periods above zero"
   }
   assert {
+    condition = (
+      aws_cloudwatch_log_metric_filter.events_untrusted.log_group_name == "/mandate-dev/core"
+      && aws_cloudwatch_log_metric_filter.events_untrusted.pattern == "{ ($.fields.message = \"event quarantined\") && ($.fields.reason != \"stale\") }"
+      && aws_cloudwatch_log_metric_filter.events_stale.pattern == "{ ($.fields.message = \"event quarantined\") && ($.fields.reason = \"stale\") }"
+      && aws_cloudwatch_metric_alarm.events_untrusted.metric_name == "EventsQuarantinedUntrusted"
+      && aws_cloudwatch_metric_alarm.events_untrusted.namespace == "Mandate"
+      && aws_cloudwatch_metric_alarm.events_untrusted.comparison_operator == "GreaterThanOrEqualToThreshold"
+      && aws_cloudwatch_metric_alarm.events_untrusted.threshold == 1 && aws_cloudwatch_metric_alarm.events_untrusted.period == 300
+      && aws_cloudwatch_metric_alarm.events_stale.metric_name == "EventsQuarantinedStale"
+      && aws_cloudwatch_metric_alarm.events_stale.threshold == 5 && aws_cloudwatch_metric_alarm.events_stale.period == 3600
+    )
+    error_message = "one untrusted quarantined event in 5 minutes alarms, and over 5 stale ones in an hour (core log lines, core/src/events/consume.rs)"
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_log_metric_filter.outbox_lag.log_group_name == "/mandate-dev/core"
+      && aws_cloudwatch_log_metric_filter.outbox_lag.pattern == "{ $.fields.message = \"outbox lag\" }"
+      && one(aws_cloudwatch_log_metric_filter.outbox_lag.metric_transformation).value == "$.fields.oldest_unsent_seconds"
+      && aws_cloudwatch_metric_alarm.outbox_lag.metric_name == "OutboxOldestUnsentSeconds"
+      && aws_cloudwatch_metric_alarm.outbox_lag.statistic == "Maximum"
+      && aws_cloudwatch_metric_alarm.outbox_lag.threshold == 300
+      && aws_cloudwatch_metric_alarm.outbox_lag.period == 60 && aws_cloudwatch_metric_alarm.outbox_lag.datapoints_to_alarm == 5
+      && aws_cloudwatch_metric_alarm.outbox_lag.treat_missing_data == "notBreaching"
+    )
+    error_message = "an event unsent for over 5 minutes, 5 minutes running, alarms (the core's outbox lag log line, core/src/events/run.rs)"
+  }
+  assert {
     condition     = strcontains(jsondecode(aws_ecs_task_definition.eve.container_definitions)[0].healthCheck.command[3], "http://127.0.0.1:3000/eve/v1/health")
     error_message = "eve's health check probes its own health route"
   }

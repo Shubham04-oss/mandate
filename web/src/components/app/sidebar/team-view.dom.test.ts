@@ -63,6 +63,8 @@ vi.mock("@tanstack/react-router", async (real) => ({
 		),
 	useRouter: () => ({ invalidate: mocks.invalidate }),
 	useNavigate: () => mocks.navigate,
+	// Activity's icon reads the address; nothing is open here
+	useSearch: ({ select }: { select: (s: object) => unknown }) => select({}),
 	// not on a team's page unless a test says so
 	useMatches: ({
 		select,
@@ -352,11 +354,24 @@ describe("the sidebar's Team view", () => {
 		});
 	});
 
-	it("says rooms are on their way while the core doesn't serve them", async () => {
+	it("leaves Rooms and DMs out while there are none to show", async () => {
+		writePref(sidebarTeam(ada.id), "team_platform");
 		await render(data({ rooms: null, dms: null }));
-		expect(section("Rooms")?.textContent).toContain("Rooms are on their way");
-		expect(section("Direct messages")?.textContent).toContain(
-			"Direct messages are on their way",
-		);
+		expect(section("Rooms")).toBeNull();
+		expect(section("Direct messages")).toBeNull();
+		await act(async () => root.unmount());
+		host.remove();
+		// no DMs yet still lists the teammates, to start one
+		await render(data({ rooms: [], dms: [] }));
+		expect(section("Rooms")).toBeNull();
+		expect(section("Direct messages")?.textContent).toContain("Kenji Sato");
+	});
+
+	it("offers to create or join a team to someone who has none", async () => {
+		await render(data({ me: { ...me, teams: [] }, rooms: [], dms: [] }));
+		const join = host.querySelector('a[href="/teams"]');
+		expect(join?.textContent).toBe("Create or join a team");
+		expect(host.querySelector('button[aria-label^="Team:"]')).toBeNull();
+		expect(section("Agents")?.textContent).toContain("Atlas");
 	});
 });

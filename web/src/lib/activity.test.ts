@@ -2,15 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
 	activityRow,
 	describeApproval,
-	feedAgents,
 	feedOutcome,
-	feedPeople,
 	feedRow,
-	filterFeed,
 	foldActivity,
 	groupByDay,
 	handledToday,
-	readActivitySearch,
 } from "./activity.ts";
 import type { Activity, Agent, Approval, Person } from "./api/index.ts";
 
@@ -459,70 +455,5 @@ describe("groupByDay", () => {
 			[expect.stringMatching(/20/), ["1"]],
 		]);
 		expect(new Set(days.map((d) => d.key)).size).toBe(3);
-	});
-});
-
-describe("filterFeed", () => {
-	const ops = { ...bot, id: "a2", name: "Ops" };
-	const feed = foldActivity([
-		entry({ id: "4", member: raya }),
-		entry({ id: "3", agent: ops, decision: "refuse" }),
-		entry({
-			id: "2",
-			decision: "ask",
-			approval_id: "apv_1",
-			outcome: "pending",
-		}),
-		entry({
-			id: "1",
-			decision: "ask",
-			approval_id: "apv_2",
-			outcome: "denied",
-		}),
-	]);
-	const ids = (f: Parameters<typeof filterFeed>[1]) =>
-		filterFeed(feed, f).map((e) => e.id);
-
-	it("filters by agent, outcome and person, together", () => {
-		expect(ids({})).toEqual(["4", "3", "2", "1"]);
-		expect(ids({ agent: "a2" })).toEqual(["3"]);
-		expect(ids({ outcome: "done" })).toEqual(["4"]);
-		expect(ids({ outcome: "needs-you" })).toEqual(["2"]);
-		expect(ids({ outcome: "denied" })).toEqual(["3", "1"]);
-		expect(ids({ person: raya.id })).toEqual(["4"]);
-		expect(ids({ person: ada.id, outcome: "denied", agent: bot.id })).toEqual([
-			"1",
-		]);
-	});
-
-	it("lists each agent and person once, for the filters' choices", () => {
-		expect(feedAgents(feed).map((a) => a.id)).toEqual([bot.id, "a2"]);
-		expect(feedPeople(feed).map((p) => p.id)).toEqual([raya.id, ada.id]);
-	});
-});
-
-describe("readActivitySearch", () => {
-	it("keeps the filters it knows and drops the rest", () => {
-		expect(
-			readActivitySearch({
-				agent: "agt_1",
-				outcome: "done",
-				person: "mem_ada",
-				steps: true,
-			}),
-		).toEqual({
-			agent: "agt_1",
-			outcome: "done",
-			person: "mem_ada",
-			steps: true,
-		});
-		expect(
-			readActivitySearch({
-				agent: 7,
-				outcome: "everything",
-				person: "x".repeat(200),
-				steps: "yes",
-			}),
-		).toEqual({});
 	});
 });

@@ -1,7 +1,9 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
+	createContext,
 	type ReactNode,
 	type Ref,
+	useContext,
 	useEffect,
 	useId,
 	useReducer,
@@ -10,11 +12,13 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
+import { AgentAvatar } from "#/components/agent/agent-avatar.tsx";
+import { QuickDecide } from "#/components/agent/decide.tsx";
 import { AskDetail } from "#/components/app/approval-list.tsx";
+import { quietLink } from "#/components/app/page.tsx";
 import { CancelDialog, RowAction } from "#/components/app/pending-list.tsx";
 import { RequestReply } from "#/components/app/request-reply.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
-import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { Button, buttonVariants } from "#/components/ui/button.tsx";
 import {
 	type Approval,
@@ -24,6 +28,7 @@ import {
 	type MemberRequest,
 } from "#/lib/api/index.ts";
 import { arrowTab, decidedLine, timeLeft } from "#/lib/approvals.ts";
+import { avatarFor } from "#/lib/avatars.ts";
 import {
 	approvalOf,
 	inboxTab,
@@ -46,20 +51,13 @@ import {
 	usePref,
 } from "#/lib/preferences.ts";
 import { nameOf, waitsOnMe } from "#/lib/requests.ts";
+import { toActivity, toNeedsYou } from "#/lib/side-panel.ts";
 
 const tabs: { id: NeedsYouTab; label: string }[] = [
-	{ id: "you", label: "Needs you" },
-	{ id: "fyi", label: "For your information" },
+	// the panel's toggle already says Needs you
+	{ id: "you", label: "Waiting on you" },
+	{ id: "fyi", label: "Waiting on others" },
 	{ id: "done", label: "Done" },
-];
-
-const chips: { id: NeedsYouType | undefined; label: string }[] = [
-	{ id: undefined, label: "All" },
-	{ id: "approvals", label: "Approvals" },
-	{ id: "questions", label: "Questions" },
-	{ id: "handoffs", label: "Handoffs" },
-	{ id: "runs", label: "Failed runs" },
-	{ id: "grants", label: "Grants ending" },
 ];
 
 const plural: Record<NeedsYouType, string> = {
@@ -99,6 +97,9 @@ function emptyText(tab: NeedsYouTab, type?: NeedsYouType): string {
 		: "Nothing is waiting on your agent or on anyone else.";
 }
 
+/** Set where the detail opens in its own row (the side panel): a smaller card, no frame. */
+const Compact = createContext(false);
+
 /** When an item became what it is: settled for done, asked otherwise. */
 const atOf = (item: InboxItem) => item.resolution?.at ?? item.created_at;
 
@@ -118,6 +119,7 @@ export function NeedsYouList({
 	type,
 	open,
 	onView,
+	narrow = false,
 }: {
 	/** The tab's first page, narrowed to the chip's type. */
 	items: InboxItem[];
@@ -131,15 +133,19 @@ export function NeedsYouList({
 	me: string;
 	tab: NeedsYouTab;
 	type?: NeedsYouType;
-	/** The approval to show, from its own link (a Slack or Twilio card's Open). */
+	/** The item a link names: an approval (a Slack or Twilio card), or a question with `type`. */
 	open?: string;
 	/** Moves to another tab or chip, in the address. */
 	onView: (view: NeedsYouSearch) => void;
+	/** In the side panel: always the list, then a picked item on its own with the way back. */
+	narrow?: boolean;
 }) {
 	const navigate = useNavigate();
-	const [chosen, setChosen] = useState<string | null>(
-		open ? `approval:${open}` : null,
-	);
+	// a link names an approval, or a question with the Questions type (an email's /requests/{id})
+	const linked = open
+		? `${type === "questions" ? "question" : "approval"}:${open}`
+		: null;
+	const [chosen, setChosen] = useState<string | null>(linked);
 	// Where the handled item was, so the next one in its place is shown once it leaves the list.
 	const [at, setAt] = useState(0);
 	const [said, setSaid] = useState("");
@@ -198,14 +204,16 @@ export function NeedsYouList({
 	const listBox = useRef<HTMLElement>(null);
 	const detail = useRef<HTMLElement>(null);
 	const single = useRef<HTMLDivElement>(null);
-	const wide = useWide();
-	// Below lg a picked item takes the list's place, as its own view with the way back above it.
-	const alone = !wide && shown !== null && shown.id === chosen;
+	const wide = useWide() && !narrow;
+	// Below lg a picked item takes the list's place, as its own view with the way back above it; in
+	// the panel it opens in its own row instead.
+	const alone = !wide && !narrow && shown !== null && shown.id === chosen;
 	const reveal = () => {
 		if (wide) return;
 		requestAnimationFrame(() => {
-			single.current?.scrollIntoView({
-				block: "start",
+			(narrow ? detail.current : single.current)?.scrollIntoView({
+				// in its own row, only as far as it takes to see it
+				block: narrow ? "nearest" : "start",
 				behavior: scrollBehavior(),
 			});
 			// the tapped row is hidden now, so focus goes to what took its place
@@ -219,7 +227,7 @@ export function NeedsYouList({
 		// to the row it came from, which is still the one marked current
 		requestAnimationFrame(() =>
 			listBox.current
-				?.querySelector<HTMLElement>('li > button[aria-current="true"]')
+				?.querySelector<HTMLElement>('li button[aria-current="true"]')
 				?.focus(),
 		);
 	};
@@ -227,10 +235,10 @@ export function NeedsYouList({
 	// hold (decided, expired, not yours) leaves the list as it is.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: only a new link moves the choice
 	useEffect(() => {
-		if (!open) return;
-		setChosen(`approval:${open}`);
-		if (list.some((i) => i.id === `approval:${open}`)) reveal();
-	}, [open]);
+		if (!linked) return;
+		setChosen(linked);
+		if (list.some((i) => i.id === linked)) reveal();
+	}, [linked]);
 	// Set once something is done: when the next item takes its place, focus goes to its heading.
 	const refocus = useRef(false);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: it must run when the shown item changes
@@ -284,206 +292,285 @@ export function NeedsYouList({
 			me={me}
 			onDone={done}
 			onCancel={setCancelling}
+			compact={narrow}
 		/>
 	) : null;
 
+	// a tab with nothing in it isn't there, unless it's the one open; Done counts nothing waiting
+	const shownTabs = tabs
+		.filter(
+			(t) =>
+				t.id === tab ||
+				counts === null ||
+				(t.id === "done" ? counts.done > 0 : badges[t.id] > 0),
+		)
+		.map((t) => ({ ...t, n: t.id === "done" ? 0 : badges[t.id] }));
+
 	return (
-		<div className="flex flex-1 flex-col gap-4 p-3 sm:p-5 lg:flex-row lg:items-start">
-			<section
-				ref={listBox}
-				hidden={alone}
-				aria-labelledby="needs-you-h"
-				className="flex w-full min-w-0 flex-none flex-col gap-3 lg:sticky lg:top-5 lg:w-[340px]"
+		<div className="flex min-w-0 flex-col gap-4">
+			{type ? (
+				<p className="m-0 flex items-center gap-2 text-[13.5px] text-muted-foreground">
+					Only {plural[type]}
+					<span aria-hidden="true">·</span>
+					<button
+						type="button"
+						onClick={() => view({ type: undefined })}
+						className={quietLink}
+					>
+						Show everything
+					</button>
+				</p>
+			) : null}
+			<div
+				className={
+					narrow
+						? "flex flex-col gap-4"
+						: "flex flex-col gap-8 lg:flex-row lg:items-start lg:gap-12"
+				}
 			>
-				<h2 id="needs-you-h" className="sr-only">
-					Needs you
-				</h2>
-				<div
-					ref={tabList}
-					role="tablist"
-					aria-label="Whose turn"
-					// arrow keys move between the tabs, as on Approvals
-					onKeyDown={(e) => {
-						const next = arrowTab(
-							tabs.map((t) => t.id),
-							tab,
-							e.key,
-						);
-						if (!next) return;
-						e.preventDefault();
-						view({ tab: next });
-						tabList.current
-							?.querySelector<HTMLElement>(`[data-tab="${next}"]`)
-							?.focus();
-					}}
-					className="inline-flex max-w-full gap-0.5 self-start rounded-full bg-state-hover p-[3px] shadow-hair"
+				<section
+					ref={listBox}
+					hidden={alone}
+					aria-labelledby="needs-you-h"
+					className={`flex w-full min-w-0 flex-none flex-col gap-4 ${narrow ? "" : "lg:sticky lg:top-8 lg:w-[360px]"}`}
 				>
-					{tabs.map((t) => (
-						<button
-							key={t.id}
-							type="button"
-							role="tab"
-							id={`${tabsId}-${t.id}`}
-							data-tab={t.id}
-							aria-selected={t.id === tab}
-							aria-controls={`${tabsId}-panel`}
-							tabIndex={t.id === tab ? 0 : -1}
-							onClick={() => view({ tab: t.id })}
-							className={`flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border-0 px-2.5 font-label text-ui transition-[background-color,color,box-shadow] duration-140 ease-finish ${t.id === tab ? "bg-raised text-foreground shadow-raised" : "bg-transparent text-muted-foreground hover:text-foreground"}`}
+					<h2 id="needs-you-h" className="sr-only">
+						Needs you
+					</h2>
+					{/* the panel shows each view as its own section instead */}
+					{!narrow && shownTabs.length > 1 ? (
+						<div
+							ref={tabList}
+							role="tablist"
+							aria-label="Whose turn"
+							// arrow keys move between the tabs shown
+							onKeyDown={(e) => {
+								const next = arrowTab(
+									shownTabs.map((t) => t.id),
+									tab,
+									e.key,
+								);
+								if (!next) return;
+								e.preventDefault();
+								view({ tab: next });
+								tabList.current
+									?.querySelector<HTMLElement>(`[data-tab="${next}"]`)
+									?.focus();
+							}}
+							className="flex items-center"
 						>
-							{t.label}
-							{/* what settled needs nothing, so Done has no badge */}
-							{t.id !== "done" && badges[t.id] ? (
-								<span
-									className={`grid h-4 min-w-4 place-items-center rounded-full px-1 text-micro tabular-nums leading-none ${t.id === "you" ? "bg-gold-solid text-gold-ink" : "bg-state-selected text-soft-foreground"}`}
+							{shownTabs.map((t) => (
+								<button
+									key={t.id}
+									type="button"
+									role="tab"
+									id={`${tabsId}-${t.id}`}
+									data-tab={t.id}
+									aria-selected={t.id === tab}
+									aria-controls={`${tabsId}-panel`}
+									tabIndex={t.id === tab ? 0 : -1}
+									onClick={() => view({ tab: t.id })}
+									className={`mr-[22px] flex h-[30px] cursor-pointer items-center gap-1.5 whitespace-nowrap border-0 bg-transparent p-0 font-medium text-[14px] outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring/60 ${t.id === tab ? "text-foreground shadow-[inset_0_-1.5px_0_var(--text)] dark:text-white" : "text-faint-foreground hover:text-soft-foreground dark:text-[#5c5c61] dark:hover:text-[#c7c7cc]"}`}
 								>
-									{badges[t.id]}
-								</span>
-							) : null}
-						</button>
-					))}
-				</div>
-				<fieldset className="m-0 flex flex-wrap gap-1.5 border-0 p-0">
-					<legend className="sr-only">Show</legend>
-					{chips.map((c) => (
-						<button
-							key={c.label}
-							type="button"
-							aria-pressed={c.id === type}
-							onClick={() => view({ type: c.id })}
-							className={`flex h-7 cursor-pointer items-center rounded-full border-0 px-3 font-label text-meta transition-[background-color,color,box-shadow] duration-140 ease-finish ${c.id === type ? "bg-selected text-foreground shadow-hair" : "bg-transparent text-muted-foreground shadow-hair hover:bg-hover hover:text-foreground"}`}
-						>
-							{c.label}
-						</button>
-					))}
-				</fieldset>
-				<div
-					role="tabpanel"
-					id={`${tabsId}-panel`}
-					aria-labelledby={`${tabsId}-${tab}`}
-				>
-					{list.length === 0 ? (
-						<p className="m-0 px-3 py-4 text-muted-foreground text-ui">
-							{emptyText(tab, type)}
-						</p>
-					) : (
-						<ul className="m-0 flex list-none flex-col gap-0.5 p-0">
-							{list.map((item, i) => (
-								<li key={item.id}>
-									<ItemRow
-										item={item}
-										approval={approvalOf(item, approvals)}
-										on={item.id === shown?.id}
-										onPick={() => {
-											setChosen(item.id);
-											setAt(i);
-											refocus.current = false;
-											reveal();
-										}}
-									/>
-								</li>
+									{t.label}
+									{t.n ? (
+										<span
+											className={`text-[12px] tabular-nums ${t.id === "you" ? "text-gold-text" : "text-faint-foreground dark:text-[#4e4e53]"}`}
+										>
+											{t.n}
+										</span>
+									) : null}
+								</button>
 							))}
-						</ul>
-					)}
-					{next ? (
-						<div className="flex flex-wrap items-center gap-2 px-3 pt-2">
-							<Button
-								size="xs"
-								variant="outline"
-								disabled={loadingMore}
-								onClick={() => void showMore()}
-							>
-								Show more
-							</Button>
-							{moreFailed ? (
-								<p role="alert" className="m-0 text-meta text-muted-foreground">
-									More couldn't be loaded. Try again.
-								</p>
-							) : null}
 						</div>
 					) : null}
-				</div>
-			</section>
-			{/* outlives the item it came from, and the list it sat in, so what was done is still announced */}
-			<output className="sr-only">{said}</output>
-			{alone ? (
-				<div ref={single} className="flex min-w-0 flex-col gap-3">
-					<Button
-						variant="ghost"
-						size="sm"
-						onClick={back}
-						className="-ml-1.5 self-start pl-1.5 text-soft-foreground"
+					<div
+						role="tabpanel"
+						id={`${tabsId}-panel`}
+						aria-labelledby={`${tabsId}-${tab}`}
 					>
-						<Icon name="chevron-right" className="rotate-180" />
-						Back to the list
-					</Button>
-					{shownDetail}
-				</div>
-			) : wide ? (
-				shownDetail
-			) : null}
+						{list.length === 0 ? (
+							<p className="m-0 py-2 text-[13.5px] text-faint-foreground">
+								{emptyText(tab, type)}
+							</p>
+						) : (
+							<ul className="-mx-3 m-0 flex list-none flex-col gap-0.5 p-0">
+								{list.map((item, i) => (
+									<li key={item.id}>
+										<ItemRow
+											item={item}
+											approval={approvalOf(item, approvals)}
+											me={me}
+											on={narrow ? item.id === chosen : item.id === shown?.id}
+											onPick={() => {
+												// in the panel a second tap folds the row again
+												if (narrow && item.id === chosen) return back();
+												setChosen(item.id);
+												setAt(i);
+												refocus.current = false;
+												reveal();
+											}}
+											onDone={done}
+										>
+											{/* the panel opens an item in its own row, not a view of its own */}
+											{narrow && item.id === chosen ? (
+												<Compact.Provider value>{shownDetail}</Compact.Provider>
+											) : null}
+										</ItemRow>
+									</li>
+								))}
+							</ul>
+						)}
+						{next ? (
+							<div className="flex flex-wrap items-center gap-3 pt-3">
+								<button
+									type="button"
+									disabled={loadingMore}
+									onClick={() => void showMore()}
+									className={quietLink}
+								>
+									Show more
+								</button>
+								{moreFailed ? (
+									<p
+										role="alert"
+										className="m-0 text-meta text-muted-foreground"
+									>
+										More couldn't be loaded. Try again.
+									</p>
+								) : null}
+							</div>
+						) : null}
+					</div>
+				</section>
+				{/* outlives the item it came from, and the list it sat in, so what was done is still announced */}
+				<output className="sr-only">{said}</output>
+				{alone ? (
+					<div ref={single} className="flex min-w-0 flex-1 flex-col gap-3">
+						<button
+							type="button"
+							onClick={back}
+							className={`${quietLink} self-start`}
+						>
+							<Icon name="chevron-right" size={14} className="rotate-180" />
+							Back to the list
+						</button>
+						{shownDetail}
+					</div>
+				) : wide ? (
+					shownDetail
+				) : null}
+			</div>
 			<CancelDialog row={cancelling} onClose={() => setCancelling(null)} />
 		</div>
 	);
 }
 
-/** One item in the list: what it's for, who it's from and when, and its time left. */
+/**
+ * One item in the list: what it's for, who it's from and when, and its time left. An approval the
+ * viewer can decide has Approve and Deny at hand, until its row is open with the whole card.
+ */
 function ItemRow({
 	item,
 	approval,
+	me,
 	on,
 	onPick,
+	onDone,
+	children,
 }: {
 	item: InboxItem;
 	approval: Approval | null;
+	me: string;
 	on: boolean;
 	onPick: () => void;
+	onDone: (outcome: string, conversation?: string | null) => void;
+	/** The item opened in this same slot, in the panel. */
+	children?: ReactNode;
 }) {
 	const timeFormat = usePref(clock);
 	const line = rowLine(item, approval);
 	const detail = [line.who, line.status, formatWhen(atOf(item), timeFormat)]
 		.filter(Boolean)
 		.join(" · ");
+	const quick =
+		!on &&
+		item.tab === "needs_you" &&
+		approval?.state === "pending" &&
+		approval.can_decide
+			? approval
+			: null;
 	return (
-		<button
-			type="button"
-			aria-current={on ? "true" : undefined}
-			onClick={onPick}
-			// chosen: a raised row; the title keeps its weight, so nothing reflows
-			className={`flex min-h-13 w-full cursor-pointer items-center gap-3 rounded-row border-0 px-3 py-2 text-left transition-[background-color] duration-140 ease-finish ${on ? "bg-raised shadow-raised" : "bg-transparent hover:bg-hover"}`}
+		<div
+			className={`rounded-[14px] g2 transition-[background-color] duration-140 ease-finish ${on ? "bg-glass-on" : "hover:bg-state-hover"}`}
 		>
-			{/* gold only where the person is the one who has to act */}
-			<StatusMark
-				mark={
-					item.tab === "needs_you"
-						? "needs-you"
-						: item.tab === "done"
-							? "done"
-							: "working"
-				}
-				size={18}
-				className="flex-none"
-			/>
-			<span className="flex min-w-0 flex-1 flex-col gap-0.5">
-				<span className="truncate font-label text-foreground text-ui">
-					{line.title}
+			<button
+				type="button"
+				aria-current={on ? "true" : undefined}
+				aria-expanded={on}
+				onClick={onPick}
+				// chosen: a raised row; the title keeps its weight, so nothing reflows
+				className="flex min-h-14 w-full cursor-pointer items-center gap-3 rounded-[14px] g2 border-0 bg-transparent px-3 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+			>
+				<RowFace item={item} />
+				<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+					<span className="truncate font-medium text-[14px] text-foreground">
+						{line.title}
+					</span>
+					<span className="truncate text-[12.5px] text-faint-foreground tabular-nums dark:text-[#5c5c61]">
+						{detail}
+					</span>
 				</span>
-				<span className="truncate text-meta text-muted-foreground tabular-nums">
-					{detail}
-				</span>
-			</span>
-			{line.expires_at ? (
-				<span className="flex-none text-meta text-muted-foreground tabular-nums">
-					{timeLeft(line.expires_at)}
-				</span>
+				{line.expires_at ? (
+					<span className="flex-none text-[12px] text-faint-foreground tabular-nums">
+						{timeLeft(line.expires_at)}
+					</span>
+				) : null}
+			</button>
+			{quick ? (
+				<div className="-mt-1 pr-3 pb-2.5 pl-[50px]">
+					<QuickDecide
+						approval={quick}
+						onDecided={(_, approved) =>
+							onDone(
+								decidedLine(quick, approved),
+								quick.requested_by.id === me ? quick.conversation : null,
+							)
+						}
+					/>
+				</div>
 			) : null}
-		</button>
+			{children ? <div className="px-3 pt-1 pb-3.5">{children}</div> : null}
+		</div>
+	);
+}
+
+/** Who an item is from, as Home's queue draws it: a teammate's initial, else its agent's character. */
+function RowFace({ item }: { item: InboxItem }) {
+	const settled = item.tab === "done" ? "opacity-55" : "";
+	if (item.type === "question" && item.owner)
+		return (
+			<span
+				aria-hidden="true"
+				className={`grid size-[26px] flex-none place-items-center rounded-full bg-glass-on font-semibold text-[10px] text-foreground shadow-[inset_0_0_0_0.5px_var(--hair)] ${settled}`}
+			>
+				{item.owner.name[0]?.toUpperCase() ?? "?"}
+			</span>
+		);
+	return (
+		<AgentAvatar
+			character={avatarFor(item.agent ?? { id: item.id })}
+			size={26}
+			className={`flex-none ${settled}`}
+		/>
 	);
 }
 
 type DetailProps = {
 	ref?: Ref<HTMLElement>;
 	item: InboxItem;
+	/** Opened in its own row in the panel: a smaller card. */
+	compact?: boolean;
 	onDone: (outcome: string, conversation?: string | null) => void;
 	onCancel: (row: WaitingRow) => void;
 };
@@ -505,6 +592,7 @@ function ItemDetail({
 			return (
 				<AskDetail
 					ref={ref}
+					compact={props.compact}
 					approval={approval}
 					mine={approval.requested_by.id === me}
 					onDecided={(_, approved) =>
@@ -556,9 +644,6 @@ function QuestionDetail({ me, ...props }: DetailProps & { me: string }) {
 				<p className="m-0 whitespace-pre-wrap text-body [overflow-wrap:anywhere]">
 					{request.answer.text}
 				</p>
-				<div>
-					<TargetLink target={{ to: "request", id: request.id }} />
-				</div>
 			</Shell>
 		);
 	// settled since the list loaded: what the inbox says
@@ -637,16 +722,23 @@ function Shell({
 	children: ReactNode;
 }) {
 	const timeFormat = usePref(clock);
+	const compact = useContext(Compact);
 	const line = rowLine(item);
 	const expires = line.expires_at;
 	return (
 		<article
 			ref={ref}
 			aria-label={title}
-			className="rim flex min-w-0 flex-1 flex-col gap-6 rounded-window bg-raised p-5 sm:p-7"
+			// Home's Needs you card: gold only where it's the viewer's turn; in a row, only what the row
+			// doesn't already say
+			className={
+				compact
+					? "flex min-w-0 flex-col gap-3"
+					: `flex min-w-0 flex-1 flex-col gap-6 rounded-[28px] g2 px-5 py-6 sm:px-[30px] sm:pt-7 sm:pb-[26px] ${item.tab === "needs_you" ? "shadow-[inset_0_0_0_0.5px_var(--gold-hair)]" : "shadow-[inset_0_0_0_0.5px_var(--hair)]"}`
+			}
 		>
 			<header className="flex flex-col gap-4">
-				<div className="flex items-center gap-3">
+				<div hidden={compact} className="flex items-center gap-3">
 					<div className="flex min-w-0 flex-1 flex-col">
 						<span className="truncate font-label text-foreground text-ui">
 							{who ?? line.who}
@@ -668,14 +760,12 @@ function Shell({
 				{/* focused after something is done brings this item into the last one's place */}
 				<h3
 					tabIndex={-1}
-					className="m-0 whitespace-pre-wrap text-title [overflow-wrap:anywhere]"
+					className={`m-0 whitespace-pre-wrap font-medium text-foreground tracking-[-0.025em] outline-none [overflow-wrap:anywhere] dark:text-white ${compact ? "text-[15px] leading-[1.35]" : "text-[22px] leading-[1.25]"}`}
 				>
 					{title}
 				</h3>
 			</header>
-			<section className="flex flex-col gap-3 border-border border-t pt-5">
-				{children}
-			</section>
+			<section className="flex flex-col gap-3">{children}</section>
 		</article>
 	);
 }
@@ -714,8 +804,8 @@ function TargetLink({ target }: { target: Target }) {
 		case "request":
 			return (
 				<Link
-					to="/requests/$requestId"
-					params={{ requestId: target.id }}
+					to="."
+					search={toNeedsYou({ type: "questions", open: target.id })}
 					className={className}
 				>
 					{label}
@@ -733,7 +823,7 @@ function TargetLink({ target }: { target: Target }) {
 			);
 		case "activity":
 			return (
-				<Link to="/activity" className={className}>
+				<Link to="." search={toActivity} className={className}>
 					{label}
 				</Link>
 			);
@@ -806,18 +896,7 @@ function WaitingDetail({
 			status={row.status}
 		>
 			{answerable && r ? (
-				<>
-					<RequestReply request={r} onDone={onDone} />
-					{/* answering the whole thread, or at length, is on the request's own page */}
-					<Link
-						to="/requests/$requestId"
-						params={{ requestId: r.id }}
-						aria-label={`Open ${nameOf(r.from)}'s request in full`}
-						className="w-fit text-soft-foreground text-ui underline underline-offset-2 transition-[color] duration-120 ease-finish hover:text-foreground"
-					>
-						Open the full request
-					</Link>
-				</>
+				<RequestReply request={r} onDone={onDone} />
 			) : (
 				<>
 					{note ? (

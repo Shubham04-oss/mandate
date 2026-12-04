@@ -55,7 +55,7 @@ export const sidebarMainAgent = (viewer: string): Pref<string> => ({
  * person on this device.
  */
 export const sidebarGroupOpen = (
-	group: "projects" | "pins" | "teams" | "team-projects",
+	group: "projects" | "pins" | "recent" | "teams" | "team-projects",
 	viewer: string,
 ): Pref<boolean> => ({
 	key: `mandate.sidebar-group.${group}.${viewer}`,
