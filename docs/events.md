@@ -236,4 +236,4 @@ as `event quarantined` with the consumer and a reason code (`unsigned`, `unknown
 
 **Retention** (`events::prune`, hourly): sent outbox rows and `events_inbox` rows go after 7 days,
 well past the 24-hour replay window, and `events_quarantine` rows after 30. The app role deletes
-outbox rows only through `prune_outbox`, which never touches an unsent or recently sent one.
+event bookkeeping only through `prune_outbox`, `prune_events_inbox` and `prune_events_quarantine`, which hold their cutoffs themselves, so it never touches an unsent, recent or replayable row.

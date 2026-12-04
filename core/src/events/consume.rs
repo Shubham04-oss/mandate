@@ -305,7 +305,11 @@ fn heartbeat_every(visibility: i32) -> Duration {
     Duration::from_secs(u64::try_from(visibility / 2).unwrap_or(0).max(1))
 }
 
-/// Runs `work`, calling `extend` every `every` until it finishes.
+/// The longest a handler keeps its message hidden: a hung one lets it reappear (and, after its
+/// receive count, reach the DLQ) instead of holding its tenant's FIFO group for SQS's 12 hours.
+const MAX_HOLD: Duration = Duration::from_secs(15 * 60);
+
+/// Runs `work`, calling `extend` every `every` until it finishes or `MAX_HOLD` has passed.
 async fn heartbeat<T, F>(
     work: impl Future<Output = T>,
     every: Duration,
@@ -315,13 +319,15 @@ where
     F: Future<Output = ()>,
 {
     tokio::pin!(work);
+    let beats = MAX_HOLD.as_secs() / every.as_secs().max(1);
     let beat = async {
         let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
+        for _ in 0..beats {
             tick.tick().await;
             extend().await;
         }
+        std::future::pending::<()>().await;
     };
     tokio::select! {
         out = &mut work => out,
@@ -437,6 +443,18 @@ mod tests {
         assert_eq!(beats.load(std::sync::atomic::Ordering::SeqCst), 3);
         tokio::time::sleep(Duration::from_secs(120)).await;
         assert_eq!(beats.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hung_handler_stops_extending_after_the_max_hold() {
+        let beats = std::sync::atomic::AtomicUsize::new(0);
+        let work = tokio::time::sleep(Duration::from_secs(3600));
+        heartbeat(work, Duration::from_secs(30), || async {
+            beats.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })
+        .await;
+        // 15 minutes of 30-second beats, then none for the rest of the hour.
+        assert_eq!(beats.load(std::sync::atomic::Ordering::SeqCst), 30);
     }
 
     #[tokio::test(start_paused = true)]

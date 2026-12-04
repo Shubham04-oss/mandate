@@ -52,15 +52,13 @@ grant select, insert on outbox to :"role";
 grant update (sent_at) on outbox to :"role";
 grant usage on sequence outbox_seq_seq to :"role";
 -- Retention deletes only rows sent over 7 days ago, and only through this narrow function.
-grant execute on function prune_outbox(integer) to :"role";
+grant execute on function prune_outbox(integer), prune_events_inbox(integer),
+  prune_events_quarantine(integer) to :"role";
 -- Append-only: who joined and left is never rewritten.
 grant select, insert on lifecycle_log to :"role";
 -- RLS-free consumer bookkeeping: the core only records; `on conflict do nothing` needs no SELECT.
 grant insert on events_inbox, events_quarantine to :"role";
 grant usage on sequence events_quarantine_id_seq to :"role";
--- The prune sweep reads only keys and times, never a quarantined digest or reason.
-grant select (consumer, event_id, at), delete on events_inbox to :"role";
-grant select (id, at), delete on events_quarantine to :"role";
 -- Email (RLS forced on sends): a claim is released (deleted) only when SES refused the send.
 grant select, insert, delete on email_sends to :"role";
 grant update (sent_at) on email_sends to :"role";

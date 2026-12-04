@@ -85,7 +85,7 @@ async fn prune_keeps_recent_and_unsent_rows() {
     }
 
     // As the app role, so the grants and the outbox's RLS apply.
-    let deleted = prune(&store, now).await.unwrap();
+    let deleted = prune(&store).await.unwrap();
     // 5,001 inbox rows, one outbox row, one quarantine row, and whatever else had aged out.
     assert!(deleted >= 5003, "{deleted}");
 
@@ -138,6 +138,14 @@ async fn the_app_role_deletes_outbox_rows_only_through_the_prune_function() {
     let code = err.as_database_error().and_then(|e| e.code());
     assert_eq!(code.as_deref(), Some("42501"), "{err}");
     drop(tx);
+
+    // Nor on the consumer inbox or the quarantine log: a bug can't erase a dedupe or forensic row.
+    for sql in ["delete from events_inbox", "delete from events_quarantine"] {
+        let mut tx = store.begin_untenanted().await.unwrap();
+        let err = sqlx::query(sql).execute(&mut *tx).await.unwrap_err();
+        let code = err.as_database_error().and_then(|e| e.code());
+        assert_eq!(code.as_deref(), Some("42501"), "{sql}: {err}");
+    }
 
     // The function deletes the old sent row and leaves the opt-in as it found it.
     let mut tx = store.begin_untenanted().await.unwrap();

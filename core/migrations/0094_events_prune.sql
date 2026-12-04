@@ -22,3 +22,29 @@ begin
 end
 $$;
 revoke all on function prune_outbox(integer) from public;
+
+-- The consumer inbox and quarantine log the same way: the app role only inserts, so a bug can't
+-- erase the inbox row that skips a redelivery (inside 24 h) or the record of a forged message.
+create function prune_events_inbox(p_limit integer) returns bigint
+language sql security definer set search_path = public, pg_temp as $$
+  with gone as (
+    delete from events_inbox where (consumer, event_id) in (
+      select consumer, event_id from events_inbox
+      where at < now() - interval '7 days'
+      limit greatest(p_limit, 0))
+    returning 1)
+  select count(*) from gone;
+$$;
+revoke all on function prune_events_inbox(integer) from public;
+
+create function prune_events_quarantine(p_limit integer) returns bigint
+language sql security definer set search_path = public, pg_temp as $$
+  with gone as (
+    delete from events_quarantine where id in (
+      select id from events_quarantine
+      where at < now() - interval '30 days'
+      limit greatest(p_limit, 0))
+    returning 1)
+  select count(*) from gone;
+$$;
+revoke all on function prune_events_quarantine(integer) from public;
