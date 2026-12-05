@@ -539,6 +539,7 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   2026), so code that prompt injection wrote could leak what the agent put in the sandbox over DNS.
   Nothing in the sandbox is more than the agent already held, and it holds no credentials. Accepted
   for v1 by Shubham (2026-12-03); its own VPC with a DNS Firewall is the fix if that changes.
+- **Every run asks.** Until the sandbox has its own VPC with a DNS Firewall, `code.run` is `External`, so a decider approves each run (Shubham, 2026-12-05; audit F15).
 - **Output is guarded.** stdout, stderr and file text pass `guard::screen` before the agent sees
   them; a block withholds that piece only. A chart is kept for its member as a PNG (the signature is
   checked, at most 2 MB) and the web shows it as an image only, never as markup.

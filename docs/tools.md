@@ -1883,14 +1883,14 @@ execution". AgentCore facts marked *(SDK)* are from `aws-sdk-bedrockagentcore` 1
 - **Out:** stdout, stderr and the text files the agent names come back to it, capped and through the
   output guard. A PNG it names (a chart) is kept in the member's documents panel; the agent hears
   only whether it was shown.
-- **Runs without asking:** `code.run` is `Read`, like `web.search`. Python only.
+- **Asks every time:** `code.run` is `External`, so a decider approves each run, until the sandbox has its own VPC with a DNS Firewall (Shubham, 2026-12-05; was `Read`). Python only.
 - **DNS:** the interpreter is in `SANDBOX` network mode (no internet), which public research
   (BeyondTrust, March 2026) showed still lets DNS lookups out. Accepted for v1; its own VPC with a
   Route 53 Resolver DNS Firewall is the fix if that changes.
 
 ### 20.2 The tool
 
-`code.run { code, files?, read? }`, `Effect::Read`, grant `Builtin(tools.code, Standing::Never)`:
+`code.run { code, files?, read? }`, `Effect::External`, grant `Builtin(tools.code, Standing::Never)`:
 
 | Argument | Rule |
 |---|---|

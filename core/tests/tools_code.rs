@@ -579,28 +579,21 @@ fn policy() -> Policy {
 
 #[tokio::test]
 #[ignore]
-async fn code_run_is_off_until_the_org_turns_it_on() {
+async fn code_run_is_off_until_the_org_turns_it_on_and_then_asks_each_time() {
     let w = World::new().await;
     let id = ToolId::parse("code.run").unwrap();
     assert_eq!(w.tool.id(), &id);
     let rule = w.tool.grant();
-    let catalog = [(id.clone(), Effect::Read, rule.clone())];
+    let args = json!({ "code": "print(1)" });
+    // The sandbox can still reach DNS, so every run leaves the company and a decider approves it.
+    let effect = w.tool.effect(&args);
+    assert_eq!(effect, Effect::External);
+    let catalog = [(id.clone(), effect, rule.clone())];
     let who = w.who(None);
     let now = OffsetDateTime::now_utc();
-    let args = json!({ "code": "print(1)" });
     let listed = list_tools(&w.store, &policy(), &who, &catalog, now).await;
     assert!(listed.is_empty());
-    let out = authorize_tool(
-        &w.store,
-        &policy(),
-        &who,
-        &id,
-        &rule,
-        Effect::Read,
-        &args,
-        now,
-    )
-    .await;
+    let out = authorize_tool(&w.store, &policy(), &who, &id, &rule, effect, &args, now).await;
     assert!(matches!(out, Outcome::Refuse { .. }), "{out:?}");
     sqlx::query(
         "insert into settings (tenant_id, scope, scope_id, name, value, updated_by) \
@@ -612,16 +605,18 @@ async fn code_run_is_off_until_the_org_turns_it_on() {
     .unwrap();
     let listed = list_tools(&w.store, &policy(), &who, &catalog, now).await;
     assert_eq!(listed.len(), 1);
-    let out = authorize_tool(
-        &w.store,
-        &policy(),
-        &who,
-        &id,
-        &rule,
-        Effect::Read,
-        &args,
-        now,
+    let out = authorize_tool(&w.store, &policy(), &who, &id, &rule, effect, &args, now).await;
+    assert!(matches!(out, Outcome::Ask { .. }), "{out:?}");
+    // A standing grants row does not make it run unattended either.
+    sqlx::query(
+        "insert into grants (tenant_id, principal_kind, principal_id, tool, standing, expires_at, \
+         granted_by) values ($1, 'agent', 'ann-bot', 'code.run', true, now() + interval '1 day', \
+         'admin')",
     )
-    .await;
-    assert_eq!(out, Outcome::Run);
+    .bind(w.t.as_str())
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    let out = authorize_tool(&w.store, &policy(), &who, &id, &rule, effect, &args, now).await;
+    assert!(matches!(out, Outcome::Ask { .. }), "{out:?}");
 }
