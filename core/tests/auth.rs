@@ -77,7 +77,7 @@ async fn add_member(store: &Store, t: &TenantId, m: &MemberId, admin: bool) {
 
 async fn new_session(store: &Store, t: &TenantId, m: &MemberId, now: OffsetDateTime) -> String {
     let mut tx = store.begin(t).await.unwrap();
-    let token = session::create(&mut tx, t, m, &json!({}), now)
+    let token = session::create(&mut tx, t, m, &format!("user_{m}"), &json!({}), now)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -4111,6 +4111,47 @@ async fn removed_or_inactive_member_is_signed_out() {
         let r = h.get("/v1/me", Some(&cookie)).await;
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
     }
+}
+
+/// ORY-293: a session belongs to the WorkOS user who signed in. Once the member is linked to
+/// another user (a directory email change racing the sign-in), the re-check ends it, though
+/// the new user is active; the member stays.
+#[tokio::test]
+#[ignore]
+async fn session_ends_when_the_member_moves_to_another_workos_user() {
+    let h = Harness::new().await;
+    let old = h.user("member");
+    let cookie = signed_in(&h, &old).await;
+    let tenant = tenant_of(&old.memberships[0].org);
+    let new = FakeUser {
+        id: format!("user_{}", Uuid::new_v4().simple()),
+        email: format!("ann-{}@acme.test", Uuid::new_v4().simple()),
+        ..old.clone()
+    };
+    h.fake.users.lock().unwrap().push(new.clone());
+    let admin = common::admin_pool().await;
+    sqlx::query("update members set workos_user_id = $2 where tenant_id = $1")
+        .bind(tenant.as_str())
+        .bind(&new.id)
+        .execute(&admin)
+        .await
+        .unwrap();
+    age_check(&cookie, Duration::minutes(6), Duration::minutes(6)).await;
+    let r = h.get("/v1/me", Some(&cookie)).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let r = h.get("/v1/me", Some(&cookie)).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let members: i64 = sqlx::query_scalar("select count(*) from members where tenant_id = $1")
+        .bind(tenant.as_str())
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(members, 1);
+    // The new user signs in and keeps their session past the re-check.
+    let cookie = signed_in(&h, &new).await;
+    age_check(&cookie, Duration::minutes(6), Duration::minutes(6)).await;
+    let r = h.get("/v1/me", Some(&cookie)).await;
+    assert_eq!(r.status(), StatusCode::OK);
 }
 
 /// ORY-94: without directory sync, the re-check is how removal is noticed, so it removes
