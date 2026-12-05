@@ -173,6 +173,7 @@ impl Gateway {
                 install,
                 sender,
                 token,
+                card,
             } => {
                 let Some(inst) =
                     identity::resolve(&self.store, kind, &install, Some(&sender)).await?
@@ -185,7 +186,15 @@ impl Gateway {
                 crate::telemetry::record_tenant(inst.tenant.as_str());
                 let mut tx = self.store.begin(&inst.tenant).await?;
                 let member = identity::member_for(&mut tx, &sender).await?;
+                // A decide button counts only on the core's own card, never on a copy eve posted.
+                let ours = match &card {
+                    Some(c) => identity::core_card(&mut tx, inst.id, c).await?,
+                    None => true,
+                };
                 tx.commit().await?;
+                if !ours {
+                    return Ok(("refused", ok()));
+                }
                 let Some(member) = member else {
                     return Ok(("unlinked", ok()));
                 };

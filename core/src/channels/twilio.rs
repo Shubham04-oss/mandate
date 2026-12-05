@@ -612,6 +612,7 @@ impl Adapter for TwilioAdapter {
                 install: InstallKey::Shared,
                 sender,
                 token: payload.to_owned(),
+                card: None,
             });
         }
         let event_id = param(&p, "MessageSid")

@@ -362,8 +362,8 @@ The core is in front of every channel and behind it ([channels.md](channels.md) 
   tenant; never a bot, and never channel chatter outside a mention, a DM or a thread the core already
   bound. An unlinked sender gets one link prompt an hour from the core itself. A provider retry with
   the same event id reaches eve once.
-- **Clicks are the core's.** An approval button (`mandate:decide`) is handled by the core and never
-  forwarded; eve's own controls are dropped. A typed "yes" never decides: only a signed decision
+- **Clicks are the core's.** An approval button (`mandate:decide`) is handled by the core, only on a
+  card the core posted (`channel_messages`), and never forwarded; eve's own controls are dropped. A typed "yes" never decides: only a signed decision
   token, from the linked recipient, through a verified provider request.
 - **Each token has one purpose and one acceptor:** `forward` (gateway to eve; the registry trades
   it for a turn token), `turn` (`/mcp`, the registry, renewal), `answer` (eve's HTTP channel),
@@ -378,8 +378,10 @@ The core is in front of every channel and behind it ([channels.md](channels.md) 
   turn, so a compromised eve can post guarded text into any channel with a live thread). Every call
   is re-checked: a non-loopback peer, a live installation, an allowlisted method, and a channel that
   heard from a person in the last 24 hours. Impersonation fields are stripped and unfurls are off.
-  eve can't send a control whose `action_id` starts `mandate:` (anywhere in a message), and can't
-  edit or delete a card the core posted (`channel_messages.external_ref`).
+  eve can't send a control whose `action_id` starts `mandate:` (anywhere in a message), and no
+  method that names a message (edit, delete, stream, reaction) may name a card the core posted
+  (`channel_messages.external_ref`). Stream pieces go only to a stream the proxy saw start; the
+  text held per message and the messages held per installation are capped (ORY-288).
 - **Guarded on the way out.** Every person-visible string of an outgoing message (unknown block
   types are refused, not passed) passes the output guard; a stream or an edited message is guarded
   whole, at most once a second. A block or a guard error withholds it (fail closed): the guard's

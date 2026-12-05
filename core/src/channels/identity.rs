@@ -5,7 +5,7 @@ use super::credentials::Revoke;
 use super::slack::{ApiBody, SlackApi, SlackRevoke};
 use super::{
     ChannelKind, CredentialKey, CredentialStore, ExternalId, ExternalUser, InstallKey,
-    Installation, Secret,
+    Installation, MessageRef, Secret,
 };
 use crate::api::session::{Session, hash, secret};
 use crate::api::{ApiError, ApiState, Input};
@@ -172,6 +172,24 @@ pub async fn member_for(tx: &mut Tx, user: &ExternalUser) -> Result<Option<Membe
     .fetch_optional(&mut **tx)
     .await?;
     Ok(m.map(|m| MemberId::parse(&m)).transpose()?)
+}
+
+/// True when `card` is a message the core posted itself through this installation (an approval
+/// card or a member-request notice).
+pub async fn core_card(
+    tx: &mut Tx,
+    installation: Uuid,
+    card: &MessageRef,
+) -> Result<bool, StoreError> {
+    let ours: bool = sqlx::query_scalar(
+        "select exists (select 1 from channel_messages \
+         where tenant_id = current_setting('mandate.tenant', true) and installation = $1 and external_ref = $2)",
+    )
+    .bind(installation)
+    .bind(card.as_str())
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(ours)
 }
 
 /// Turns an installation off and drops its route, so the gateway and proxy refuse it the moment
