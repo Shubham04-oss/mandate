@@ -290,23 +290,19 @@ struct Chain {
     root: MemberId,
 }
 
-/// Asked from inside a thread's answering side, it is one hop on, for that thread's root, and only
-/// while nothing private has been used there: the question could carry it out unreviewed. From a
-/// member request's drafting conversation, one hop past that request.
+/// Asked from inside a thread's answering side, it is one hop on, for that thread's root; from a
+/// member request's drafting conversation, one hop past that request. Either way only while
+/// nothing private has been used there: the question could carry it out unreviewed.
 async fn chain_of(
     tx: &mut Tx,
     who: &Assertion,
     conversation: Uuid,
     member: &MemberId,
 ) -> Result<Chain, ToolError> {
+    if !sources::may_ask_on(tx, conversation).await.map_err(db)? {
+        return Err(ToolError::Refused("private_context"));
+    }
     if let Some(t) = threads::answering_in(tx, conversation).await.map_err(db)? {
-        // Asking on (this call, recorded before it runs, or an earlier one) brings nothing in.
-        let used = sources::of_thread_but(tx, t.id, &["agents.ask"])
-            .await
-            .map_err(db)?;
-        if !sources::thread_safe(&used) {
-            return Err(ToolError::Refused("private_context"));
-        }
         return Ok(Chain {
             hop: t.hop + 1,
             parent: Some(t.id),
@@ -730,7 +726,7 @@ fn refusal_outcome(e: &ToolError) -> &'static str {
     match e {
         ToolError::Refused(
             r @ ("hop_limit" | "loop" | "limit" | "not_accepting" | "screened_out" | "helper"
-            | "guest" | "shared_space"),
+            | "guest" | "shared_space" | "private_context"),
         ) => r,
         _ => "refused",
     }

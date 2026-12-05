@@ -55,7 +55,7 @@ fn refused(r: Refusal) -> ApiError {
     match r {
         Refusal::NotFound => ApiError::not_found(),
         Refusal::Closed => CLOSED,
-        Refusal::NoDraft | Refusal::Held | Refusal::Full => NO_DRAFT,
+        Refusal::NoDraft | Refusal::Held | Refusal::Full | Refusal::PrivateContext => NO_DRAFT,
     }
 }
 

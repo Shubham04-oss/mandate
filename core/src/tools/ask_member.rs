@@ -12,10 +12,10 @@ use crate::ids::{MemberId, ToolId};
 use crate::pending::requests::{
     self, Ask, Drafted, MAX_ANSWER_CHARS, MAX_HOP, MAX_QUESTION_CHARS, PER_HOUR, Refusal, TTL,
 };
-use crate::pending::{self, Kind};
+use crate::pending::{self, Kind, sources};
 use crate::policy::Effect;
 use crate::settings::{self, Switch};
-use crate::store::{self, Store};
+use crate::store::{self, Store, Tx};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -144,7 +144,9 @@ impl Tool for AskMember {
             span.record(
                 "outcome",
                 match e {
-                    ToolError::Refused(r @ ("hop_limit" | "not_accepting" | "screened_out")) => r,
+                    ToolError::Refused(
+                        r @ ("hop_limit" | "not_accepting" | "screened_out" | "private_context"),
+                    ) => r,
                     _ => "refused",
                 },
             );
@@ -159,21 +161,32 @@ enum Checked {
     Repeat { id: Uuid, state: pending::State },
 }
 
+/// Refused with the existing id: the agent can follow that one with pending.get.
+fn repeated(id: Uuid, state: pending::State, span: &tracing::Span) -> Value {
+    span.record("outcome", "repeat");
+    json!({
+        "refused": "repeat",
+        "pending": id.to_string(),
+        "kind": Kind::MemberRequest.as_str(),
+        "state": state.as_str(),
+    })
+}
+
 impl AskMember {
-    /// Every refusal of docs/tools.md 5.2 before the screen, in the call's tenant.
+    /// Every refusal of docs/tools.md 5.2 before the screen, in the call's tenant and `tx`.
     async fn check(
         &self,
+        tx: &mut Tx,
         who: &Assertion,
         from: &MemberId,
         to: &MemberId,
         question: &str,
     ) -> Result<Checked, ToolError> {
-        let mut tx = self.asks.store.begin(&who.tenant).await.map_err(db)?;
         // Another tenant's member, a removed one, or a made-up id: absent (RLS scopes the lookup).
-        if !store::is_member(&mut tx, to).await.map_err(db)? {
+        if !store::is_member(tx, to).await.map_err(db)? {
             return Err(ToolError::Refused("not_found"));
         }
-        if !store::may_use_agent(&mut tx, from, &who.agent)
+        if !store::may_use_agent(tx, from, &who.agent)
             .await
             .map_err(db)?
         {
@@ -183,7 +196,7 @@ impl AskMember {
             member: Some(to),
             ..settings::At::default()
         };
-        if settings::switch(&mut tx, settings::Name::AskMemberAccept, &at)
+        if settings::switch(tx, settings::Name::AskMemberAccept, &at)
             .await
             .map_err(db)?
             == Switch::Off
@@ -191,7 +204,7 @@ impl AskMember {
             return Err(ToolError::Refused("not_accepting"));
         }
         let (hop, parent) = match who.conversation {
-            Some(c) => match requests::origin_of(&mut tx, c).await.map_err(db)? {
+            Some(c) => match requests::origin_of(tx, c).await.map_err(db)? {
                 Some((parent, hop)) => (hop + 1, Some(parent)),
                 None => (0, None),
             },
@@ -200,15 +213,28 @@ impl AskMember {
         if hop > MAX_HOP {
             return Err(ToolError::Refused("hop_limit"));
         }
+        // From a drafting conversation that used anything private, the question could carry it.
+        if let Some(c) = who.conversation
+            && !sources::may_ask_on(tx, c).await.map_err(db)?
+        {
+            return Err(ToolError::Refused("private_context"));
+        }
+        // One ask per member at a time, so two at once cannot both pass the repeat and hourly
+        // checks.
+        sqlx::query("select pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("member-request:{}", from.as_str()))
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
         let hash = requests::question_hash(question);
         let now = OffsetDateTime::now_utc();
-        if let Some((id, state)) = requests::repeat_of(&mut tx, &who.agent, from, to, &hash, now)
+        if let Some((id, state)) = requests::repeat_of(tx, &who.agent, from, to, &hash, now)
             .await
             .map_err(db)?
         {
             return Ok(Checked::Repeat { id, state });
         }
-        if requests::asked_last_hour(&mut tx, from).await.map_err(db)? >= PER_HOUR {
+        if requests::asked_last_hour(tx, from).await.map_err(db)? >= PER_HOUR {
             return Err(ToolError::Refused("limit"));
         }
         Ok(Checked::Ask { hop, parent })
@@ -226,19 +252,13 @@ impl AskMember {
         if *from == to {
             return Err(ToolError::InvalidArgs("you cannot ask yourself".into()));
         }
-        let (hop, parent) = match self.check(who, from, &to, &question).await? {
-            Checked::Ask { hop, parent } => (hop, parent),
-            // Refused with the existing id: the agent can follow that one with pending.get.
-            Checked::Repeat { id, state } => {
-                span.record("outcome", "repeat");
-                return Ok(json!({
-                    "refused": "repeat",
-                    "pending": id.to_string(),
-                    "kind": Kind::MemberRequest.as_str(),
-                    "state": state.as_str(),
-                }));
-            }
-        };
+        let mut tx = self.asks.store.begin(&who.tenant).await.map_err(db)?;
+        if let Checked::Repeat { id, state } =
+            self.check(&mut tx, who, from, &to, &question).await?
+        {
+            return Ok(repeated(id, state, span));
+        }
+        drop(tx);
         // Fail closed: nothing is stored unless the screen and the output guard both pass.
         guard::screen_stored(
             self.asks.screen.as_ref(),
@@ -247,10 +267,15 @@ impl AskMember {
         )
         .await
         .map_err(ToolError::Refused)?;
+        // Checked again in the insert's transaction, so the screen's wait lets no repeat or extra
+        // ask through.
+        let mut tx = self.asks.store.begin(&who.tenant).await.map_err(db)?;
+        let (hop, parent) = match self.check(&mut tx, who, from, &to, &question).await? {
+            Checked::Ask { hop, parent } => (hop, parent),
+            Checked::Repeat { id, state } => return Ok(repeated(id, state, span)),
+        };
         let id = Uuid::new_v4();
         let expires_at = OffsetDateTime::now_utc() + TTL;
-        let mut tx = self.asks.store.begin(&who.tenant).await.map_err(db)?;
-        // ponytail: two concurrent identical asks can both pass the repeat and hourly checks.
         let ask = Ask {
             id,
             agent: &who.agent,

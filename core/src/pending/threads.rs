@@ -436,7 +436,8 @@ async fn insert_message(
 }
 
 /// Why a change did not happen: absent to this caller (404), the thread ended (409), it is full,
-/// a reply is already held, or there is no held reply to decide.
+/// a reply is already held, there is no held reply to decide, or a follow-up could carry what a
+/// run answering for someone else used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     NotFound,
@@ -444,6 +445,7 @@ pub enum Refusal {
     Full,
     Held,
     NoDraft,
+    PrivateContext,
 }
 
 impl Refusal {
@@ -454,6 +456,7 @@ impl Refusal {
             Refusal::Full => "thread_full",
             Refusal::Held => "held",
             Refusal::NoDraft => "no_draft",
+            Refusal::PrivateContext => "private_context",
         }
     }
 }
@@ -486,9 +489,10 @@ async fn open_locked(tx: &mut Tx, id: Uuid) -> Result<Result<(Thread, i64), Refu
 }
 
 /// A message from `side` (the caller checked it is that side, and screened the text). Decided
-/// under the thread's lock: the asker's follow-up goes; the answering side's reply goes only if
-/// every source the thread recorded is safe, else it is held for the owner, and no second reply
-/// may be drafted while one is held.
+/// under the thread's lock: the asker's follow-up goes, unless it asks from a run answering for
+/// someone else that used anything private (refused, as `agents.ask` is); the answering side's
+/// reply goes only if every source the thread recorded is safe, else it is held for the owner, and
+/// no second reply may be drafted while one is held.
 pub async fn post(
     tx: &mut Tx,
     id: Uuid,
@@ -506,7 +510,12 @@ pub async fn post(
         return Ok(Err(Refusal::Full));
     }
     let held = match side {
-        ThreadSide::Asker => false,
+        ThreadSide::Asker => {
+            if !sources::may_ask_on(tx, t.asker_conversation).await? {
+                return Ok(Err(Refusal::PrivateContext));
+            }
+            false
+        }
         ThreadSide::Target => {
             let waiting: bool = sqlx::query_scalar(
                 "select exists (select 1 from agent_messages \

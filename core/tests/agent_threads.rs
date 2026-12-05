@@ -1712,3 +1712,140 @@ async fn the_answering_side_runs_no_code_and_its_conversation_is_never_learned_f
     .await;
     assert_eq!(passes, 0);
 }
+
+/// How many messages `thread` holds, in any state.
+async fn messages_in(t: &TenantId, thread: Uuid) -> i64 {
+    scalar(
+        t,
+        "select count(*) from agent_messages where tenant_id = $1 and thread = $2",
+        thread,
+    )
+    .await
+}
+
+/// `who` calls `tool` through the gate under the tool's own rule, as the MCP server does before
+/// running it.
+async fn gated(w: &World, who: &Assertion, tool: &str) {
+    let rule = w
+        .tools
+        .iter()
+        .find(|x| x.id().as_str() == tool)
+        .unwrap()
+        .grant();
+    assert!(matches!(
+        w.gate(who, tool, &rule, Effect::Read).await,
+        Outcome::Run
+    ));
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_follow_up_from_an_answering_side_that_used_private_data_is_refused() {
+    let w = world().await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    let bo = member_who(&t, "bo", "bo-op", web_conversation(&t, "bo").await);
+    let first = w.asked(&bo, "ana", "Who owns billing?").await;
+    let ana_side = run_who(&t, "ana-op", first, answering(&t, first).await);
+    // Ana's side asks Cy one hop on while it has used nothing private, and follows up.
+    gated(&w, &ana_side, "agents.ask").await;
+    let second = w.asked(&ana_side, "cy", "Who owns billing?").await;
+    gated(&w, &ana_side, "agents.reply").await;
+    let out = w
+        .reply(&ana_side, second, "And who is their backup?")
+        .await
+        .unwrap();
+    assert_eq!(out["sent"], true, "{out}");
+    // Then it reads Ana's mail: a follow-up could carry it to Cy's agent unreviewed.
+    grant(&t, "ana-op", GMAIL).await;
+    assert!(matches!(
+        w.gate(&ana_side, GMAIL, &GrantRule::Own, Effect::Read)
+            .await,
+        Outcome::Run
+    ));
+    assert_eq!(
+        refused(
+            w.reply(
+                &ana_side,
+                second,
+                "The vendor says it is Dan, per Ana's mail"
+            )
+            .await
+        ),
+        "private_context"
+    );
+    assert_eq!(messages_in(&t, second).await, 2, "nothing stored");
+    // Bo, asking from his own chat, still follows up on his thread.
+    let out = w.reply(&bo, first, "Thanks, any update?").await.unwrap();
+    assert_eq!(out["sent"], true, "{out}");
+}
+
+/// A member request Cy asked `target`, and the drafting conversation the core opened for it.
+async fn drafting(w: &World, t: &TenantId, target: &str) -> Uuid {
+    let id = Uuid::new_v4();
+    let mut tx = w.store.begin(t).await.unwrap();
+    let ask = mandate::pending::requests::Ask {
+        id,
+        agent: &AgentId::parse("cy-op").unwrap(),
+        from: &MemberId::parse("cy").unwrap(),
+        to: &MemberId::parse(target).unwrap(),
+        conversation: None,
+        space: None,
+        question: "Who owns the launch?",
+        hop: 0,
+        parent: None,
+        expires_at: OffsetDateTime::now_utc() + time::Duration::hours(1),
+    };
+    mandate::pending::requests::create_request(&mut tx, &ask)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let conv = Uuid::new_v4();
+    sqlx::query(
+        "insert into conversations (tenant_id, id, member, agent, eve_session, title, state, \
+         origin_request) values ($1, $2, $3, $4, 'wrun_D', 'Draft', 'idle', $5)",
+    )
+    .bind(t.as_str())
+    .bind(conv)
+    .bind(target)
+    .bind(format!("{target}-op"))
+    .bind(id)
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    conv
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_drafting_conversation_asks_and_follows_up_only_while_it_used_nothing_private() {
+    let w = world().await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    let ana = member_who(&t, "ana", "ana-op", drafting(&w, &t, "ana").await);
+    gated(&w, &ana, "agents.ask").await;
+    let thread = w
+        .asked(&ana, "bo", "Do you know who owns the launch?")
+        .await;
+    gated(&w, &ana, "agents.reply").await;
+    let out = w.reply(&ana, thread, "Or who would know?").await.unwrap();
+    assert_eq!(out["sent"], true, "{out}");
+    // Once the draft read Ana's mail, neither a new question nor a follow-up may carry it.
+    grant(&t, "ana-op", GMAIL).await;
+    assert!(matches!(
+        w.gate(&ana, GMAIL, &GrantRule::Own, Effect::Read).await,
+        Outcome::Run
+    ));
+    assert_eq!(
+        refused(
+            w.ask(&ana, "dan", "The board email says the 14th: right?")
+                .await
+        ),
+        "private_context"
+    );
+    assert_eq!(
+        refused(w.reply(&ana, thread, "The board email says the 14th").await),
+        "private_context"
+    );
+    assert_eq!(messages_in(&t, thread).await, 2, "nothing stored");
+}
