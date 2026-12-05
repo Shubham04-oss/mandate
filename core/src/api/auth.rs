@@ -1009,6 +1009,19 @@ struct MfaEnable {
     code: Code,
 }
 
+/// Wrong two-step codes one factor takes in a UTC day before it is locked until the next: about
+/// 10 guesses a day for someone holding the password, not the 7,200 the minute bucket allows.
+pub const TOTP_FAILS_PER_DAY: i32 = 10;
+/// Wrong codes one sign-in step takes before it is dropped, so more guesses need the password again.
+pub const TOTP_STEP_TRIES: i32 = 3;
+
+/// `daily_limit`, as for phone codes, so the web shows this sentence as it is.
+const TWO_STEP_LOCKED: ApiError = ApiError::new(
+    StatusCode::TOO_MANY_REQUESTS,
+    "daily_limit",
+    "Too many wrong codes today. Please try again tomorrow.",
+);
+
 async fn mfa_verify(
     State(s): State<Arc<ApiState>>,
     Input(b): Input<PendingCode>,
@@ -1024,10 +1037,45 @@ async fn mfa_verify(
     };
     // The factor is the user's own: a fresh step per guess draws on the same bucket.
     ratelimit::charge(&s, &format!("factor:{factor}")).await?;
+    // Each guess takes one of the day's slots before WorkOS sees it, so parallel guesses can't
+    // pass the cap; a code WorkOS took, or couldn't check, gives its slot back.
+    let fails = format!("totp-fails:{factor}");
+    let today = ratelimit::day_count(&s.store, &fails, 1).await?;
+    if today > TOTP_FAILS_PER_DAY {
+        if today == TOTP_FAILS_PER_DAY + 1 {
+            tracing::warn!("two-step locked for the day after wrong codes");
+        }
+        drop_pending(&s, &b.pending.0).await?;
+        return Err(TWO_STEP_LOCKED);
+    }
     let r = s
         .auth
         .authenticate_with_totp(&token, challenge, &b.code.0)
         .await;
+    // Not guesses: WorkOS couldn't check the code, or the step or method was gone before it did.
+    let unchecked = matches!(
+        r,
+        Err(AuthError::Upstream(_)
+            | AuthError::RateLimited(_)
+            | AuthError::PendingExpired
+            | AuthError::MethodOff)
+    );
+    if accepted(&r) || unchecked {
+        if let Err(error) = ratelimit::day_count(&s.store, &fails, -1).await {
+            // Failing to give it back only costs the person a guess.
+            tracing::warn!(%error, "two-step guess slot not given back");
+        }
+    } else if ratelimit::day_count(&s.store, &format!("totp-step:{}", b.pending.0), 1).await?
+        >= TOTP_STEP_TRIES
+    {
+        drop_pending(&s, &b.pending.0).await?;
+        // Says the step is gone now, so the web starts over instead of taking a fourth code.
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "pending_expired",
+            "Too many wrong codes. Please sign in again.",
+        ));
+    }
     settle(&s, &b.pending.0, r, via).await
 }
 

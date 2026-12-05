@@ -36,7 +36,22 @@
 
 - Code and password checks share one 5-per-minute bucket per email, so anyone can use up a
   victim's minute, which also blocks their verify-email and invite-accept. That is an accepted
-  trade-off: it bounds guessing whatever token, step or IP the guesser uses.
+  trade-off: it bounds the guessing rate whatever token, step or IP the guesser uses, but not the
+  total (about 7,200 a day), so the caps below bound that.
+- Two-step (TOTP) codes: 5 a minute per factor, and 10 wrong codes per factor per UTC day
+  (ORY-292). Each guess takes a slot before WorkOS sees it, so parallel guesses can't pass the cap;
+  a code WorkOS takes, or can't check, gives it back. Past the cap the factor is locked until the
+  next UTC day (`daily_limit`), so someone holding the password gets about 10 guesses a day, and
+  anyone with the password can lock its owner out of two-step for the day (accepted). A sign-in
+  step is dropped after 3 wrong codes, so more guesses need the password again.
+- Auth emails (sign-in code, verification, reset, invitation) are budgeted where they are sent
+  (`core/src/email/auth.rs`): 10 an hour per address, however it is typed, and 1,000 an hour for
+  everyone, counted when an email is sent (a throttled retry costs nothing). No daily cap per
+  address: anyone who knows an address could spend it to stop that person's sign-in codes until
+  midnight. An email over a budget is skipped and not retried; the first past
+  the hourly ceiling logs an error, which reaches error tracking. So the sign-in form can't
+  flood one inbox, and a spray at made-up addresses can't bounce SES into pausing every tenant's
+  email, at the cost that such a spray stops everyone's auth emails for the rest of the hour.
 - The per-IP limit keys on `CF-Connecting-IP` (`MANDATE_TRUST_CF_IP=1`), set by Cloudflare and
   passed in by the tunnel's sidecar on localhost. The core honours it only from a loopback peer:
   eve also reaches the core's port (for `/mcp`), but from its own address, so a header it sends is
@@ -335,7 +350,8 @@ logs go to CloudWatch only, as before.
   carry only the object's id. The code, reset token or invitation token is fetched from WorkOS when
   the email is sent and exists only in that email: never stored, logged, traced, or put in a Mandate
   event. Reset and invitation links point into the app (`/reset-password`, `/invite`), never to
-  WorkOS. An expired code, a withdrawn invitation and a suppressed address are skipped. The first run
+  WorkOS. An expired code, a withdrawn invitation, a suppressed address and an email over its
+  budget (Sign-in rate limits) are skipped. The first run
   reads only the last 2 minutes of events, so turning email on never mails old codes or invitations.
   Claims (`auth_email_sends`) and the cursor hold WorkOS event ids only.
 

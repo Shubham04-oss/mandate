@@ -11,7 +11,7 @@ use http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use mandate::api::auth::{
     AuthError, AuthProvider, AuthUser, Authenticated, Invitation, Membership, OrgRef, Secret, Step,
-    TotpEnrollment,
+    TOTP_FAILS_PER_DAY, TOTP_STEP_TRIES, TotpEnrollment,
 };
 use mandate::api::session::{self, Session};
 use mandate::api::{self, ApiState, ratelimit};
@@ -3783,12 +3783,17 @@ async fn totp_guesses_are_limited_per_factor_across_steps() {
     };
     // Three guesses on one step, two on a fresh one: the factor's five.
     let a = pending_for(&h, &u, "mfa").await;
-    for _ in 0..3 {
+    for _ in 0..2 {
         assert_eq!(
             body_json(guess(a.clone()).await).await["error"]["code"],
             "code_invalid"
         );
     }
+    // The step's third wrong code drops it.
+    assert_eq!(
+        body_json(guess(a).await).await["error"]["code"],
+        "pending_expired"
+    );
     let b = pending_for(&h, &u, "mfa").await;
     for _ in 0..2 {
         assert_eq!(
@@ -3797,6 +3802,83 @@ async fn totp_guesses_are_limited_per_factor_across_steps() {
         );
     }
     assert_eq!(guess(b).await.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+#[ignore]
+async fn wrong_totp_codes_lock_the_factor_for_the_day() {
+    let h = Harness::new().await;
+    let u = h.user("member");
+    h.fake.update(&u.id, |u| u.totp = true);
+    // Earlier today the factor took all but one of its wrong codes.
+    let fails = format!("totp-fails:factor_{}", u.id);
+    ratelimit::day_count(&h.store, &fails, TOTP_FAILS_PER_DAY - 1)
+        .await
+        .unwrap();
+    fresh_minute().await;
+    let verify = |pending: String, code: &'static str| {
+        h.post(
+            "/v1/auth/mfa/verify",
+            json!({ "pending": pending, "code": code }),
+        )
+    };
+    // A right code spends none of them.
+    let a = pending_for(&h, &u, "mfa").await;
+    assert_eq!(verify(a, GOOD_CODE).await.status(), StatusCode::OK);
+    // The last wrong code is still told apart from a lock.
+    let b = pending_for(&h, &u, "mfa").await;
+    let r = verify(b.clone(), "000000").await;
+    assert_eq!(body_json(r).await["error"]["code"], "code_invalid");
+    // Now even the right code is refused, and the step is gone.
+    let r = verify(b.clone(), GOOD_CODE).await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(session_cookie(&r).is_none());
+    assert_eq!(body_json(r).await["error"]["code"], "daily_limit");
+    assert_eq!(
+        body_json(verify(b, GOOD_CODE).await).await["error"]["code"],
+        "pending_expired"
+    );
+    // Signing in with the password again gives a step, but not more guesses.
+    let c = pending_for(&h, &u, "mfa").await;
+    assert_eq!(
+        body_json(verify(c, GOOD_CODE).await).await["error"]["code"],
+        "daily_limit"
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_two_step_sign_in_is_dropped_after_three_wrong_codes() {
+    let h = Harness::new().await;
+    let u = h.user("member");
+    h.fake.update(&u.id, |u| u.totp = true);
+    fresh_minute().await;
+    let verify = |pending: String, code: &'static str| {
+        h.post(
+            "/v1/auth/mfa/verify",
+            json!({ "pending": pending, "code": code }),
+        )
+    };
+    assert_eq!(TOTP_STEP_TRIES, 3);
+    let a = pending_for(&h, &u, "mfa").await;
+    for _ in 1..TOTP_STEP_TRIES {
+        assert_eq!(
+            body_json(verify(a.clone(), "000000").await).await["error"]["code"],
+            "code_invalid"
+        );
+    }
+    // The last wrong code says the step is gone, so the web starts over.
+    assert_eq!(
+        body_json(verify(a.clone(), "000000").await).await["error"]["code"],
+        "pending_expired"
+    );
+    // More guesses need the password again.
+    assert_eq!(
+        body_json(verify(a, GOOD_CODE).await).await["error"]["code"],
+        "pending_expired"
+    );
+    let b = pending_for(&h, &u, "mfa").await;
+    assert_eq!(verify(b, GOOD_CODE).await.status(), StatusCode::OK);
 }
 
 #[tokio::test]
