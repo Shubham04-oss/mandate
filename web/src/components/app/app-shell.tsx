@@ -581,7 +581,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 								</div>
 								{/* Needs you and Activity take the right panel's place, beside any page */}
 								{sideOn ? (
-									<div className="flex min-h-0 flex-1 split:w-[340px] split:flex-none">
+									// narrower on a laptop, so the page beside it keeps the room
+									<div className="flex min-h-0 flex-1 split:w-[300px] split:flex-none min-[1440px]:w-[340px]">
 										<SidePanel me={me.person.id} />
 									</div>
 								) : panelOn ? (

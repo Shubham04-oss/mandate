@@ -29,6 +29,7 @@ import {
 	AlertDialogHeader,
 	AlertDialogTitle,
 } from "#/components/ui/alert-dialog.tsx";
+import { Button } from "#/components/ui/button.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { MAX_AGENT_NAME, ownAgent, renameError } from "#/lib/agent-name.ts";
 import {
@@ -177,9 +178,23 @@ export function AgentCharacter({
 	onSaved: (agent: Agent) => void;
 }) {
 	const [pick, setPick] = useState<AvatarId>(() => avatarFor(agent));
+	// the 30 characters stay folded until asked for, so memory and schedules aren't pushed down
+	const [open, setOpen] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [saved, setSaved] = useState("");
 	const [busy, setBusy] = useState(false);
+	const change = useRef<HTMLButtonElement>(null);
+	const picker = useRef<HTMLLIElement>(null);
+	const wasOpen = useRef(false);
+	// focus follows the fold: into the checked character on Change, back to Change on Save or Cancel
+	useEffect(() => {
+		if (open)
+			picker.current
+				?.querySelector<HTMLElement>("[role=radio][aria-checked=true]")
+				?.focus();
+		else if (wasOpen.current) change.current?.focus();
+		wasOpen.current = open;
+	}, [open]);
 	const save = async (e: FormEvent) => {
 		e.preventDefault();
 		if (busy) return;
@@ -190,6 +205,7 @@ export function AgentCharacter({
 			const updated = await api.agent.setAvatar(agent.id, pick);
 			onSaved(updated);
 			setSaved(`Saved. ${updated.name} is drawn as ${avatarName(pick)}.`);
+			setOpen(false);
 		} catch (err) {
 			setError(avatarError(err));
 		} finally {
@@ -199,7 +215,34 @@ export function AgentCharacter({
 	return (
 		<SettingsGroup id="character-h" title="Character">
 			<SettingsCard>
-				<li className="px-5 py-3.5">
+				{/* hidden, not removed, while the picker is open, so its live region keeps announcing */}
+				<li className={open ? "hidden" : "flex items-center gap-3 px-5 py-3"}>
+					<AgentAvatar
+						character={avatarFor(agent)}
+						size={40}
+						className="flex-none"
+					/>
+					<span className="flex min-w-0 flex-1 flex-col">
+						<span className="text-foreground">
+							{avatarName(avatarFor(agent))}
+						</span>
+						<output className="text-meta text-muted-foreground empty:hidden">
+							{saved}
+						</output>
+					</span>
+					<Button
+						ref={change}
+						size="sm"
+						variant="outline"
+						onClick={() => {
+							setSaved("");
+							setOpen(true);
+						}}
+					>
+						Change
+					</Button>
+				</li>
+				<li ref={picker} className={open ? "px-5 py-3.5" : "hidden"}>
 					<form onSubmit={save} className="flex flex-col gap-3">
 						<FormField
 							id="agent-character"
@@ -243,9 +286,17 @@ export function AgentCharacter({
 							>
 								Save
 							</BusyButton>
-							<output className="text-meta text-muted-foreground">
-								{saved}
-							</output>
+							<Button
+								variant="ghost"
+								className="h-10"
+								onClick={() => {
+									setPick(avatarFor(agent));
+									setError(null);
+									setOpen(false);
+								}}
+							>
+								Cancel
+							</Button>
 						</div>
 					</form>
 				</li>
