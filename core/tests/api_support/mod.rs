@@ -279,8 +279,43 @@ pub async fn ask(s: &Store, t: &TenantId, agent: &str, by: &str, args: Value) ->
     };
     let id = store::request_approval(&mut tx, &call, OffsetDateTime::now_utc())
         .await
+        .unwrap()
         .unwrap();
     tx.commit().await.unwrap();
+    id
+}
+
+/// A pending approval as `ask` stores it, inserted directly (no event) so a paging test can hold
+/// more than `store::ASKS_PER_HOUR` of one requester's.
+pub async fn seed_ask(t: &TenantId, agent: &str, by: &str, args: Value) -> Uuid {
+    let (agent, by, tool) = (
+        AgentId::parse(agent).unwrap(),
+        member(by),
+        ToolId::parse("web.submit_form").unwrap(),
+    );
+    let call = store::ApprovalCall {
+        agent: &agent,
+        member: &by,
+        tool: &tool,
+        args: &args,
+        conversation: None,
+    };
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "insert into approvals (tenant_id, id, agent, tool, args, args_hash, binding, requested_by, expires_at) \
+         values ($1, $2, $3, $4, $5, $6, $7, $8, now() + interval '1 hour')",
+    )
+    .bind(t.as_str())
+    .bind(id)
+    .bind(agent.as_str())
+    .bind(tool.as_str())
+    .bind(sqlx::types::Json(&args))
+    .bind(mandate::gate::args_hash(&args).as_slice())
+    .bind(call.binding_for(None).as_slice())
+    .bind(by.as_str())
+    .execute(&crate::common::admin_pool().await)
+    .await
+    .unwrap();
     id
 }
 
@@ -504,6 +539,9 @@ impl AuthProvider for Roles {
     async fn set_password(&self, _: &str, _: &str) -> Result<(), AuthError> {
         unfaked()
     }
+    async fn clear_name(&self, _: &str) -> Result<(), AuthError> {
+        unfaked()
+    }
     async fn invitation(&self, _: &str) -> Result<Invitation, AuthError> {
         unfaked()
     }
@@ -514,9 +552,6 @@ impl AuthProvider for Roles {
         unfaked()
     }
     async fn send_verification_email(&self, _: &str) -> Result<(), AuthError> {
-        unfaked()
-    }
-    async fn verify_email(&self, _: &str, _: &str) -> Result<AuthUser, AuthError> {
         unfaked()
     }
     async fn organization(&self, _: &str) -> Result<OrgRef, AuthError> {

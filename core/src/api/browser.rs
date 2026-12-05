@@ -7,7 +7,7 @@ use crate::api::approvals::{PENDING, decider_members};
 use crate::gate::args_hash;
 use crate::ids::{AgentId, ToolId};
 use crate::store::{self, AuditEntry, StoreError, Tx};
-use crate::tools::session::{Row, Sessions, lock};
+use crate::tools::session::{self as rows, Row, Sessions, lock};
 use axum::extract::Path;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -21,6 +21,8 @@ use tracing::field::Empty;
 use uuid::Uuid;
 
 const LIVE_VIEW: Duration = Duration::seconds(300);
+// A decider's link is opened at once; a short one cannot be kept to open after the opener takes over.
+const DECIDER_LIVE_VIEW: Duration = Duration::seconds(30);
 const CLOSED: ApiError = ApiError::conflict("This browser session has ended.");
 
 pub fn routes(sessions: Arc<Sessions>) -> Router<Arc<ApiState>> {
@@ -68,13 +70,17 @@ async fn viewer(tx: &mut Tx, row: &Row, session: &Session) -> Result<Option<View
     Ok(None)
 }
 
-/// The row, locked, if this caller may see it; anything else is 404.
+/// The row, unlocked, if this caller may see it; anything else is 404. While a person drives
+/// (`human`), only the opener sees it (docs/tools.md 3.2), so a decider's page drops its stream.
 async fn find(tx: &mut Tx, session: &Session, raw: &str) -> Result<(Row, Viewer), ApiError> {
     let id = Uuid::parse_str(raw).map_err(|_| ApiError::not_found())?;
-    let row = lock(tx, id).await?.ok_or_else(ApiError::not_found)?;
+    let row = rows::get(tx, id).await?.ok_or_else(ApiError::not_found)?;
     let v = viewer(tx, &row, session)
         .await?
         .ok_or_else(ApiError::not_found)?;
+    if v == Viewer::Decider && row.state == "human" {
+        return Err(ApiError::not_found());
+    }
     Ok((row, v))
 }
 
@@ -106,7 +112,8 @@ async fn view(
     })))
 }
 
-/// A presigned live view URL for 300 s; the row lock is released before AgentCore is asked.
+/// A presigned live view URL (the opener's for 300 s, a decider's for 30 s); the transaction ends
+/// before AgentCore is asked.
 async fn live(
     Extension(s): Extension<Arc<Sessions>>,
     session: Session,
@@ -124,9 +131,14 @@ async fn live(
         span.record("outcome", "closed");
         return Err(CLOSED);
     }
+    let lifetime = if v == Viewer::Opener {
+        LIVE_VIEW
+    } else {
+        DECIDER_LIVE_VIEW
+    };
     let url = s
         .backend
-        .live_url(&row.backend_session)
+        .live_url(&row.backend_session, lifetime.unsigned_abs())
         .await
         .map_err(|e| {
             span.record("outcome", "error");
@@ -135,7 +147,7 @@ async fn live(
             ApiError::internal()
         })?;
     span.record("outcome", "ok");
-    let body = json!({ "url": url, "expires_at": ts(OffsetDateTime::now_utc() + LIVE_VIEW) });
+    let body = json!({ "url": url, "expires_at": ts(OffsetDateTime::now_utc() + lifetime) });
     let mut r = Json(body).into_response();
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -190,18 +202,34 @@ async fn switch(
     let span = tracing::info_span!("browser.session", op, outcome = Empty);
     let mut tx = s.store.begin(&session.tenant).await?;
     let (row, v) = find(&mut tx, session, raw).await?;
+    drop(tx);
     if v != Viewer::Opener {
         return Err(ApiError::not_found());
     }
+    // Waits for an agent call in flight; checked again once it is ours, as a handoff may have run.
+    let _driver = s.driving.hold(row.id).await;
     let from = if to_agent { "human" } else { "open" };
-    if ended(&row) || row.state != from {
-        span.record("outcome", "conflict");
-        return Err(if ended(&row) {
-            CLOSED
+    let check = |row: &Row| {
+        if ended(row) {
+            Err(CLOSED)
+        } else if row.state != from {
+            Err(ApiError::conflict(
+                "The browser session is not in that state.",
+            ))
         } else {
-            ApiError::conflict("The browser session is not in that state.")
-        });
+            Ok(())
+        }
+    };
+    let mut tx = s.store.begin(&session.tenant).await?;
+    let row = rows::get(&mut tx, row.id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    drop(tx);
+    if let Err(e) = check(&row) {
+        span.record("outcome", "conflict");
+        return Err(e);
     }
+    // AgentCore first, then the writes: no transaction stays open across AgentCore.
     s.backend
         .set_automation(&row.backend_session, to_agent)
         .await
@@ -210,26 +238,47 @@ async fn switch(
             tracing::warn!(error = %e, "browser stream update failed");
             ApiError::internal()
         })?;
-    let to = if to_agent { "open" } else { "human" };
-    sqlx::query(
-        "update browser_sessions set state = $2, last_used_at = now() \
-         where tenant_id = current_setting('mandate.tenant', true) and id = $1",
-    )
-    .bind(row.id)
-    .bind(to)
-    .execute(&mut *tx)
-    .await?;
-    let tool = if to_agent {
-        "browser.release"
-    } else {
-        "browser.takeover"
+    let written = async {
+        let mut tx = s.store.begin(&session.tenant).await?;
+        let row = lock(&mut tx, row.id)
+            .await?
+            .ok_or_else(ApiError::not_found)?;
+        // Only the sweep or a member's removal can have changed it meanwhile.
+        check(&row)?;
+        let to = if to_agent { "open" } else { "human" };
+        sqlx::query(
+            "update browser_sessions set state = $2, last_used_at = now() \
+             where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+        )
+        .bind(row.id)
+        .bind(to)
+        .execute(&mut *tx)
+        .await?;
+        let tool = if to_agent {
+            "browser.release"
+        } else {
+            "browser.takeover"
+        };
+        audit(&mut tx, &row, session, tool).await?;
+        if to_agent {
+            // The person is done: a handoff waiting on them completes, and wakes the agent.
+            crate::pending::end_handoff(&mut tx, row.id, crate::events::TaskOutcome::Done).await?;
+        }
+        tx.commit().await?;
+        Ok::<_, ApiError>(())
     };
-    audit(&mut tx, &row, session, tool).await?;
-    if to_agent {
-        // The person is done: a handoff waiting on them completes, and wakes the agent.
-        crate::pending::end_handoff(&mut tx, row.id, crate::events::TaskOutcome::Done).await?;
+    if let Err(e) = written.await {
+        span.record("outcome", "error");
+        // The row kept its state: put AgentCore back the way it was.
+        if let Err(undo) = s
+            .backend
+            .set_automation(&row.backend_session, !to_agent)
+            .await
+        {
+            tracing::warn!(error = %undo, "browser stream not restored after a failed switch");
+        }
+        return Err(e);
     }
-    tx.commit().await?;
     span.record("outcome", "ok");
     Ok(StatusCode::NO_CONTENT)
 }

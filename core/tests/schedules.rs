@@ -1946,6 +1946,8 @@ fn report(event: ReportEvent, session: &str, key: Option<&str>, turn: Option<&st
         continuation_token: key.map(str::to_owned),
         turn_id: turn.map(str::to_owned),
         predecessor: None,
+        outcome: None,
+        error_code: None,
     }
 }
 

@@ -32,6 +32,7 @@ import {
 	type SignUpField,
 	signUpProblems,
 } from "#/lib/password.ts";
+import { holdSignUpPassword } from "#/lib/sign-in-flow.ts";
 
 export const Route = createFileRoute("/sign-up")({
 	head: () => ({ meta: [{ title: `Create an account · ${brand.name}` }] }),
@@ -76,6 +77,8 @@ function SignUp() {
 						document.getElementById(first)?.focus();
 						return;
 					}
+					// The verify step sends it again with the code.
+					holdSignUpPassword(password);
 					run(
 						() =>
 							api.auth.signUp({
@@ -84,7 +87,7 @@ function SignUp() {
 								name: field(data, "name"),
 								orgName: field(data, "org"),
 							}),
-						{ email },
+						{ email, signUp: true },
 					);
 				}}
 			>

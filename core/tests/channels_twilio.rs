@@ -112,6 +112,7 @@ fn config(template: Option<&str>) -> TwilioConfig {
         resign_key: Secret::new(RESIGN_KEY.into()),
         eve_webhook_url: EVE_URL.into(),
         approval_template: template.map(str::to_owned),
+        link_codes: true,
     }
 }
 
@@ -1027,6 +1028,29 @@ async fn five_wrong_tries_spend_a_code_and_sends_are_rate_limited() {
     )
     .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// F18: with link codes off (SMS paused), a link start is refused and nothing is sent or counted.
+#[tokio::test]
+#[ignore]
+async fn a_link_start_sends_nothing_while_link_codes_are_off() {
+    set_day(&format!("phone-codes-account:{SID}"), 0).await;
+    let mut cfg = config(None);
+    cfg.link_codes = false;
+    let e = env_with(cfg, fake_eve(200).await).await;
+    let phone = new_phone();
+    let (status, v) = call(
+        &e,
+        "POST",
+        "/v1/channels/whatsapp/link",
+        "bob",
+        Some(json!({ "phone": phone })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(v["error"]["code"], "linking_paused", "{v}");
+    assert!(e.api.posts().is_empty());
+    assert_eq!(day(&format!("phone-codes:{phone}")).await, 0);
 }
 
 /// A link start refused with `code` that sends nothing.

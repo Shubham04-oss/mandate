@@ -13,6 +13,7 @@ use crate::store::{Store, StoreError, Tx};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::Arc;
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
@@ -99,8 +100,13 @@ pub trait SessionBackend: Send + Sync {
     async fn stop(&self, session: &str) -> Result<(), ToolError>;
     /// Automation on (the agent drives) or off (a person drives the live view).
     async fn set_automation(&self, session: &str, enabled: bool) -> Result<(), ToolError>;
-    /// A presigned live view URL (300 s): a bearer credential for a person's browser only.
-    async fn live_url(&self, session: &str) -> Result<String, ToolError>;
+    /// A presigned live view URL that must be opened within `lifetime`: a bearer credential for a
+    /// person's browser only.
+    async fn live_url(
+        &self,
+        session: &str,
+        lifetime: std::time::Duration,
+    ) -> Result<String, ToolError>;
 }
 
 /// One `browser_sessions` row.
@@ -136,11 +142,22 @@ impl Row {
 const COLUMNS: &str = "id, agent, member, conversation, backend_session, page_target, hosts, \
                        state, expires_at, last_used_at";
 
-/// The row, locked so one call drives a session at a time; `None` if this tenant has none.
+/// The row, locked for a short write; `None` if this tenant has none.
 pub async fn lock(tx: &mut Tx, id: Uuid) -> Result<Option<Row>, StoreError> {
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select {COLUMNS} from browser_sessions \
          where tenant_id = current_setting('mandate.tenant', true) and id = $1 for update"
+    )))
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?)
+}
+
+/// The row, unlocked, for a caller that only reads it; `None` if this tenant has none.
+pub async fn get(tx: &mut Tx, id: Uuid) -> Result<Option<Row>, StoreError> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "select {COLUMNS} from browser_sessions \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1"
     )))
     .bind(id)
     .fetch_optional(&mut **tx)
@@ -292,6 +309,55 @@ fn page_json(p: SessionPage) -> Value {
     json!({ "title": p.title, "text": text, "host": p.host })
 }
 
+/// One call drives a session at a time, without a database lock or connection held while
+/// AgentCore works: agent calls, handoff, takeover, release and close each hold their session's slot.
+// ponytail: per process; two core replicas, as during a rolling deploy, could each run a call on one
+// session at once.
+#[derive(Default)]
+pub struct Driving(std::sync::Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>);
+
+/// A held slot; the next call on the session waits for it to drop.
+pub struct Driver<'a> {
+    driving: &'a Driving,
+    id: Uuid,
+    slot: Arc<tokio::sync::Mutex<()>>,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl Driving {
+    pub async fn hold(&self, id: Uuid) -> Driver<'_> {
+        let slot = {
+            let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            // Entries only the map holds are left by a waiter cancelled before it held its slot.
+            map.retain(|k, v| *k == id || Arc::strong_count(v) > 1);
+            map.entry(id).or_default().clone()
+        };
+        let guard = slot.clone().lock_owned().await;
+        Driver {
+            driving: self,
+            id,
+            slot,
+            guard: Some(guard),
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
+impl Drop for Driver<'_> {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        let mut map = self.driving.0.lock().unwrap_or_else(|e| e.into_inner());
+        // Only the map and this driver still hold it: nobody waits, so the entry goes.
+        if Arc::strong_count(&self.slot) == 2 {
+            map.remove(&self.id);
+        }
+    }
+}
+
 /// The sessions tools share: the store, the backend and the read allowlist.
 pub struct Sessions {
     pub store: Store,
@@ -300,6 +366,8 @@ pub struct Sessions {
     pub read_hosts: Vec<String>,
     /// `MANDATE_WEB_ORIGIN`: a handoff's `takeover_url` is `{web}/browser/<session>`.
     pub web_origin: String,
+    /// Who drives each session right now.
+    pub driving: Driving,
 }
 
 impl Sessions {
@@ -453,11 +521,13 @@ impl Sessions {
 
     /// `args` are eve's own, so the relay links the document whatever form the id took.
     async fn read(&self, who: &Assertion, id: Uuid, args: &Value) -> Result<Value, ToolError> {
+        let _driver = self.driving.hold(id).await;
+        // Checked and touched before AgentCore is asked: no transaction waits on a slow page.
         let mut tx = self.store.begin(&who.tenant).await.map_err(db)?;
         let row = self.own(&mut tx, who, id, false).await?;
-        let page = self.backend.read(&row.started(), &row.hosts).await?;
         Self::touch(&mut tx, id).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
+        let page = self.backend.read(&row.started(), &row.hosts).await?;
         let out = page_json(page);
         // kept for the reader to open beside the chat, under its host only, as the result says;
         // like `web.read_page`, a failure to record never fails the read
@@ -481,6 +551,7 @@ impl Sessions {
         id: Uuid,
         actions: Vec<Action>,
     ) -> Result<Value, ToolError> {
+        let _driver = self.driving.hold(id).await;
         let mut tx = self.store.begin(&who.tenant).await.map_err(db)?;
         let row = self.own(&mut tx, who, id, false).await?;
         for a in &actions {
@@ -497,12 +568,12 @@ impl Sessions {
                 }
             }
         }
+        Self::touch(&mut tx, id).await.map_err(db)?;
+        tx.commit().await.map_err(db)?;
         let page = self
             .backend
             .act(&row.started(), &actions, &row.hosts)
             .await?;
-        Self::touch(&mut tx, id).await.map_err(db)?;
-        tx.commit().await.map_err(db)?;
         Ok(page_json(page))
     }
 
@@ -511,35 +582,43 @@ impl Sessions {
     /// the live view after sign-in, not itself a credential.
     async fn handoff(&self, who: &Assertion, id: Uuid) -> Result<Value, ToolError> {
         let member = who.speaker().ok_or(ToolError::Refused("agent_principal"))?;
+        let _driver = self.driving.hold(id).await;
+        // Checked, then AgentCore, then the writes: no transaction stays open across AgentCore.
         let mut tx = self.store.begin(&who.tenant).await.map_err(db)?;
         let row = self.own(&mut tx, who, id, false).await?;
-        // The writes go first, so a failed one never leaves automation off on an `open` row.
-        sqlx::query(
-            "update browser_sessions set state = 'human', last_used_at = now() \
-             where tenant_id = current_setting('mandate.tenant', true) and id = $1",
-        )
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
-        let task = Uuid::new_v4();
-        let item = pending::New {
-            id: task,
-            kind: pending::Kind::ToolTask,
-            agent: &who.agent,
-            requested_by: member,
-            conversation: who.conversation,
-            space: who.space.as_ref(),
-            expires_at: row.expires_at,
-        };
-        pending::create_handoff(&mut tx, &item, id)
-            .await
-            .map_err(db)?;
+        drop(tx);
         self.backend
             .set_automation(&row.backend_session, false)
             .await?;
-        if let Err(e) = tx.commit().await {
-            // The row is still `open`: give the agent its browser back.
+        let task = Uuid::new_v4();
+        let written = async {
+            let mut tx = self.store.begin(&who.tenant).await.map_err(db)?;
+            // Still the caller's and `open`: only the sweep or a removal can have closed it.
+            self.own(&mut tx, who, id, false).await?;
+            sqlx::query(
+                "update browser_sessions set state = 'human', last_used_at = now() \
+                 where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+            let item = pending::New {
+                id: task,
+                kind: pending::Kind::ToolTask,
+                agent: &who.agent,
+                requested_by: member,
+                conversation: who.conversation,
+                space: who.space.as_ref(),
+                expires_at: row.expires_at,
+            };
+            pending::create_handoff(&mut tx, &item, id)
+                .await
+                .map_err(db)?;
+            tx.commit().await.map_err(db)
+        };
+        if let Err(e) = written.await {
+            // The row is still `open` (or closed): give the agent its browser back.
             if let Err(undo) = self
                 .backend
                 .set_automation(&row.backend_session, true)
@@ -547,7 +626,7 @@ impl Sessions {
             {
                 tracing::warn!(error = %undo, "browser automation not restored after a failed handoff");
             }
-            return Err(db(e));
+            return Err(e);
         }
         let mut out = pending::result(task, pending::Kind::ToolTask, row.expires_at);
         out["takeover_url"] = json!(format!("{}/browser/{id}", self.web_origin));
@@ -555,6 +634,7 @@ impl Sessions {
     }
 
     async fn close_by_agent(&self, who: &Assertion, id: Uuid) -> Result<Value, ToolError> {
+        let _driver = self.driving.hold(id).await;
         let mut tx = self.store.begin(&who.tenant).await.map_err(db)?;
         let row = match self.own(&mut tx, who, id, true).await {
             Ok(row) => row,
@@ -976,6 +1056,29 @@ mod tests {
             .map(|_| json!({ "type": "press", "key": "Tab" }))
             .collect();
         assert!(act_args(&json!({ "session": Uuid::nil(), "actions": many })).is_err());
+    }
+
+    #[tokio::test]
+    async fn one_driver_per_session_and_no_entry_left_behind() {
+        let driving = Arc::new(Driving::default());
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let first = driving.hold(a).await;
+        // Another session is not held up.
+        drop(driving.hold(b).await);
+        let waiter = tokio::spawn({
+            let driving = driving.clone();
+            async move {
+                drop(driving.hold(a).await);
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            !waiter.is_finished(),
+            "a second driver ran beside the first"
+        );
+        drop(first);
+        waiter.await.unwrap();
+        assert_eq!(driving.len(), 0);
     }
 
     #[test]

@@ -4,6 +4,7 @@ import {
 	callbackMessage,
 	errorDestination,
 	errorMessage,
+	holdSignUpPassword,
 	linkExpired,
 	missingSignIn,
 	planOutcome,
@@ -11,6 +12,7 @@ import {
 	readFlow,
 	rememberSetup,
 	saveFlow,
+	verifyPassword,
 } from "./sign-in-flow.ts";
 
 const me = {} as Me;
@@ -197,5 +199,24 @@ describe("missingSignIn", () => {
 			message: "Enter your password.",
 		});
 		expect(missingSignIn("a@b.co", "pw")).toBeNull();
+	});
+});
+
+describe("verifyPassword", () => {
+	afterEach(() => holdSignUpPassword(undefined));
+
+	it("sends sign-up's password again, the one typed here first", () => {
+		holdSignUpPassword("held passphrase");
+		expect(verifyPassword({ signUp: true }, "")).toBe("held passphrase");
+		expect(verifyPassword({ signUp: true }, " typed one ")).toBe(" typed one ");
+	});
+
+	it("has none to send after a reload, so the screen asks", () => {
+		expect(verifyPassword({ signUp: true }, "")).toBeUndefined();
+	});
+
+	it("never sends one for a sign-in's verify step", () => {
+		holdSignUpPassword("held passphrase");
+		expect(verifyPassword({}, "typed")).toBeUndefined();
 	});
 });

@@ -237,6 +237,7 @@ async fn serve() -> Result<()> {
             .unwrap_or_default()
             .trim_end_matches('/')
             .to_owned(),
+        driving: Default::default(),
     });
     let memory = memory(&store, &aws);
     let mut tools: Vec<Arc<dyn Tool>> = vec![

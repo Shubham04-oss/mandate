@@ -23,8 +23,8 @@ export default function VerifyEmail(p: {
       label="Confirmation code"
       feature={<Code code={p.code} expiresIn={p.expiresIn} />}
       caption={{
-        title: "Didn't create an account?",
-        body: "You can ignore this email. Nothing is set up without the code.",
+        title: "Didn't ask for this?",
+        body: "You can ignore this email. Nothing is set up without the code, and an account you already have stays as it is.",
       }}
       to={p.email}
     />

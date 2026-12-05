@@ -13,6 +13,9 @@ export interface Report {
   continuation_token?: string;
   turn_id?: string;
   predecessor?: string;
+  /** `session.ended` only: how it ended, and a failure's error code (metadata, never content). */
+  outcome?: string;
+  error_code?: string;
 }
 
 export interface ReportDeps {

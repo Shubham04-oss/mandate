@@ -9,7 +9,9 @@ use mandate::guard::{Guard, GuardError, Verdict};
 use mandate::ids::{AgentId, MemberId, TenantId, ToolId};
 use mandate::policy::{Effect, Policy};
 use mandate::store::Store;
-use mandate::tools::code::{CodeBackend, CodeRun, File, Got, Ran, WITHHELD, sweep};
+use mandate::tools::code::{
+    CHART_BYTES_PER_DAY, CodeBackend, CodeRun, File, Got, MAX_GUARDED_CHARS, Ran, WITHHELD, sweep,
+};
 use mandate::tools::{Tool, ToolError};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -277,6 +279,27 @@ async fn output_is_guarded_capped_and_a_failed_sandbox_ends_its_session() {
         .unwrap();
     assert_eq!(out["files"][0]["text"], "mail {EMAIL}");
     assert_eq!(out["stdout"].as_str().unwrap().chars().count(), 20_000);
+    // One budget for everything a call sends the shared guard: what is past it is cut, not sent.
+    let files = json!([
+        { "path": "a.txt", "text": "a".repeat(30_000) },
+        { "path": "b.txt", "text": "b".repeat(29_000) },
+    ]);
+    let out = w
+        .run(
+            Some(c),
+            json!({ "code": "x".repeat(25_000), "files": files, "read": ["a.txt", "b.txt"] }),
+        )
+        .await
+        .unwrap();
+    let len = |v: &Value| v.as_str().unwrap().chars().count();
+    let first = MAX_GUARDED_CHARS - 20_000;
+    assert_eq!(len(&out["files"][0]["text"]), first.min(30_000));
+    assert_eq!(out["files"][0].get("truncated").is_some(), first < 30_000);
+    assert_eq!(
+        20_000 + len(&out["files"][0]["text"]) + len(&out["files"][1]["text"]),
+        MAX_GUARDED_CHARS
+    );
+    assert_eq!(out["files"][1]["truncated"], true);
     // A guard that fails withholds too: fail closed.
     let out = w
         .run(Some(c), json!({ "code": "GUARD_DOWN" }))
@@ -500,6 +523,52 @@ async fn a_png_goes_to_the_members_documents_and_never_to_the_agent() {
 
 #[tokio::test]
 #[ignore]
+async fn charts_stop_being_kept_past_the_tenants_daily_budget() {
+    let w = World::new().await;
+    let c = w.conversation(false).await;
+    let filler = |age_hours: i32, bytes: usize| {
+        let t = w.t.clone();
+        async move {
+            sqlx::query(
+                "insert into documents (tenant_id, id, conversation, agent, member, tool, \
+                 args_hash, source, title, body, media_type, data, created_at) \
+                 values ($1, gen_random_uuid(), $2, 'ann-bot', 'bob', 'code.run', '\\x00', \
+                 'code', 'old.png', '', 'image/png', convert_to(repeat('x', $3), 'UTF8'), \
+                 now() - make_interval(hours => $4))",
+            )
+            .bind(t.as_str())
+            .bind(c)
+            .bind(i32::try_from(bytes).unwrap())
+            .bind(age_hours)
+            .execute(&admin_pool().await)
+            .await
+            .unwrap();
+        }
+    };
+    let chart = json!({ "code": "plot", "read": ["chart.png"] });
+    // A full budget a day ago no longer counts.
+    filler(25, CHART_BYTES_PER_DAY).await;
+    filler(1, CHART_BYTES_PER_DAY - 2 * PNG.len()).await;
+    let out = w.run(Some(c), chart.clone()).await.unwrap();
+    assert_eq!(
+        out["charts"],
+        json!([{ "path": "chart.png", "shown": true }])
+    );
+    let out = w.run(Some(c), chart.clone()).await.unwrap();
+    assert_eq!(
+        out["charts"],
+        json!([{ "path": "chart.png", "shown": true }])
+    );
+    // Any member's charts count: the budget is the tenant's.
+    let out = w.run(Some(c), chart).await.unwrap();
+    assert_eq!(
+        out["charts"],
+        json!([{ "path": "chart.png", "shown": false, "reason": "over_budget" }])
+    );
+}
+
+#[tokio::test]
+#[ignore]
 async fn the_sweep_stops_idle_and_finished_sessions_and_a_removed_members() {
     let w = World::new().await;
     let idle = w.conversation(false).await;
@@ -579,28 +648,21 @@ fn policy() -> Policy {
 
 #[tokio::test]
 #[ignore]
-async fn code_run_is_off_until_the_org_turns_it_on() {
+async fn code_run_is_off_until_the_org_turns_it_on_and_then_asks_each_time() {
     let w = World::new().await;
     let id = ToolId::parse("code.run").unwrap();
     assert_eq!(w.tool.id(), &id);
     let rule = w.tool.grant();
-    let catalog = [(id.clone(), Effect::Read, rule.clone())];
+    let args = json!({ "code": "print(1)" });
+    // The sandbox can still reach DNS, so every run leaves the company and a decider approves it.
+    let effect = w.tool.effect(&args);
+    assert_eq!(effect, Effect::External);
+    let catalog = [(id.clone(), effect, rule.clone())];
     let who = w.who(None);
     let now = OffsetDateTime::now_utc();
-    let args = json!({ "code": "print(1)" });
     let listed = list_tools(&w.store, &policy(), &who, &catalog, now).await;
     assert!(listed.is_empty());
-    let out = authorize_tool(
-        &w.store,
-        &policy(),
-        &who,
-        &id,
-        &rule,
-        Effect::Read,
-        &args,
-        now,
-    )
-    .await;
+    let out = authorize_tool(&w.store, &policy(), &who, &id, &rule, effect, &args, now).await;
     assert!(matches!(out, Outcome::Refuse { .. }), "{out:?}");
     sqlx::query(
         "insert into settings (tenant_id, scope, scope_id, name, value, updated_by) \
@@ -612,16 +674,18 @@ async fn code_run_is_off_until_the_org_turns_it_on() {
     .unwrap();
     let listed = list_tools(&w.store, &policy(), &who, &catalog, now).await;
     assert_eq!(listed.len(), 1);
-    let out = authorize_tool(
-        &w.store,
-        &policy(),
-        &who,
-        &id,
-        &rule,
-        Effect::Read,
-        &args,
-        now,
+    let out = authorize_tool(&w.store, &policy(), &who, &id, &rule, effect, &args, now).await;
+    assert!(matches!(out, Outcome::Ask { .. }), "{out:?}");
+    // A standing grants row does not make it run unattended either.
+    sqlx::query(
+        "insert into grants (tenant_id, principal_kind, principal_id, tool, standing, expires_at, \
+         granted_by) values ($1, 'agent', 'ann-bot', 'code.run', true, now() + interval '1 day', \
+         'admin')",
     )
-    .await;
-    assert_eq!(out, Outcome::Run);
+    .bind(w.t.as_str())
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    let out = authorize_tool(&w.store, &policy(), &who, &id, &rule, effect, &args, now).await;
+    assert!(matches!(out, Outcome::Ask { .. }), "{out:?}");
 }
