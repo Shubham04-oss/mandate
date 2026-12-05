@@ -612,6 +612,7 @@ impl Adapter for TwilioAdapter {
                 install: InstallKey::Shared,
                 sender,
                 token: payload.to_owned(),
+                card: None,
             });
         }
         let event_id = param(&p, "MessageSid")
@@ -952,7 +953,8 @@ impl TwilioProxy {
     }
 
     /// The phone's linked member, and their thread on this kind that heard from them in the last
-    /// 24 hours (the only place eve may write).
+    /// 24 hours (the only place eve may write). The thread's conversation must be that member's,
+    /// so a phone linked to someone else since never gets the last owner's (ORY-287).
     async fn live_thread(
         &self,
         kind: ChannelKind,
@@ -968,22 +970,27 @@ impl TwilioProxy {
             return Ok(None);
         };
         let mut tx = self.store.begin(&inst.tenant).await?;
-        let member = identity::member_for(&mut tx, &user).await?;
+        let Some(member) = identity::member_for(&mut tx, &user).await? else {
+            return Ok(None);
+        };
         let row: Option<(String, String, Option<Uuid>)> = sqlx::query_as(sqlx::AssertSqlSafe(
             format!(
                 "select t.agent, t.space, t.conversation from channel_spaces s join channel_threads t \
                    on t.tenant_id = s.tenant_id and t.space = s.id \
+                 join conversations c on c.tenant_id = t.tenant_id and c.id = t.conversation \
                  where s.tenant_id = current_setting('mandate.tenant', true) and s.installation = $1 \
                    and s.external_id = $2 and t.last_inbound_at > now() - interval '{LIVE_THREAD}' \
+                   and c.member = $3 \
                  order by t.last_inbound_at desc limit 1"
             ),
         ))
         .bind(inst.id)
         .bind(phone.as_str())
+        .bind(member.as_str())
         .fetch_optional(&mut *tx)
         .await?;
         tx.commit().await?;
-        let (Some(member), Some((agent, space, conversation))) = (member, row) else {
+        let Some((agent, space, conversation)) = row else {
             return Ok(None);
         };
         Ok(Some(LiveThread {
@@ -1290,7 +1297,7 @@ async fn limit(api: &ApiState, key: &str, max: i32) -> Result<(), ApiError> {
     }
 }
 
-/// Today's count of `key` after adding `add` (0 only reads).
+/// Today's count of `key` after adding `add` (0 only reads, -1 gives one back), never below 0.
 // ponytail: kept in `rate_limits` under the end of the UTC day, so `ratelimit::hit`'s sweep of past
 // windows keeps it until then (no migration); a fixed day, so a cap can be met twice across midnight.
 async fn day_count(store: &Store, key: &str, add: i32) -> Result<i32, StoreError> {
@@ -1311,8 +1318,8 @@ async fn day_count(store: &Store, key: &str, add: i32) -> Result<i32, StoreError
         .await?
     } else {
         sqlx::query_scalar(
-            "insert into rate_limits (key, window_start, count) values ($1, $2, $3) \
-             on conflict (key, window_start) do update set count = rate_limits.count + $3 \
+            "insert into rate_limits (key, window_start, count) values ($1, $2, greatest($3, 0)) \
+             on conflict (key, window_start) do update set count = greatest(rate_limits.count + $3, 0) \
              returning count",
         )
         .bind(hash(key).as_slice())
@@ -1334,19 +1341,20 @@ async fn locked(store: &Store, phone: &ExternalId) -> Result<bool, StoreError> {
 }
 
 /// Counts a code about to be sent against each daily cap, the phone's first, so a refused phone
-/// spends nothing of its org's or the account's.
+/// spends nothing of its org's or the account's. The org's and the account's charges, returned,
+/// are given back if the send is refused, so only codes Twilio accepts use up those shared caps.
 async fn charge_send(
     store: &Store,
     tenant: &TenantId,
     account: &str,
     phone: &ExternalId,
-) -> Result<(), ApiError> {
-    let caps = [
-        (
-            "phone",
-            format!("phone-codes:{}", phone.as_str()),
-            PHONE_CODES_PER_DAY,
-        ),
+) -> Result<Vec<String>, ApiError> {
+    if day_count(store, &format!("phone-codes:{}", phone.as_str()), 1).await? > PHONE_CODES_PER_DAY
+    {
+        tracing::warn!(cap = "phone", "daily phone code cap reached");
+        return Err(DAILY_LIMIT);
+    }
+    let shared = [
         (
             "org",
             format!("phone-codes-org:{}", tenant.as_str()),
@@ -1358,13 +1366,26 @@ async fn charge_send(
             ACCOUNT_CODES_PER_DAY,
         ),
     ];
-    for (cap, key, max) in caps {
-        if day_count(store, &key, 1).await? > max {
+    let mut charged = Vec::new();
+    for (cap, key, max) in shared {
+        let over = day_count(store, &key, 1).await? > max;
+        charged.push(key);
+        if over {
+            refund(store, &charged).await;
             tracing::warn!(cap, "daily phone code cap reached");
             return Err(DAILY_LIMIT);
         }
     }
-    Ok(())
+    Ok(charged)
+}
+
+/// Gives back today's charge of each of `keys`, for a code that was not sent.
+async fn refund(store: &Store, keys: &[String]) {
+    for key in keys {
+        if let Err(e) = day_count(store, key, -1).await {
+            tracing::warn!(error = %e, "a daily phone code charge was not given back");
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1423,7 +1444,6 @@ async fn link_start(
     if live >= LIVE_CODES {
         return Err(ApiError::rate_limited(CODE_TTL.whole_seconds()));
     }
-    charge_send(&api.store, &s.tenant, &twilio.config.account_sid, &phone).await?;
     let id = Uuid::new_v4();
     let code = new_code()?;
     sqlx::query(
@@ -1438,14 +1458,16 @@ async fn link_start(
     .bind(OffsetDateTime::now_utc() + CODE_TTL)
     .execute(&mut *tx)
     .await?;
+    let charged = charge_send(&api.store, &s.tenant, &twilio.config.account_sid, &phone).await?;
     let text = format!("Your Mandate code is {code}. It expires in 10 minutes.");
     let sent = twilio
         .send_text(ChannelKind::Sms, &phone, &text)
         .instrument(tracing::info_span!("channel.link_code"))
         .await;
     if let Err(e) = sent {
-        // Rolled back: no code is pending that never arrived.
+        // Rolled back: no code is pending that never arrived, and none is counted.
         tracing::warn!(error = %e, "link code not sent");
+        refund(&api.store, &charged).await;
         return Err(UNAVAILABLE);
     }
     tx.commit().await?;

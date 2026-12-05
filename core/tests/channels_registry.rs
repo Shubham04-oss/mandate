@@ -374,6 +374,18 @@ async fn a_wrong_purpose_a_token_past_its_grace_a_loopback_peer_and_bad_input_ar
         post(&e, &answer, body.clone()).await.0,
         StatusCode::UNAUTHORIZED
     );
+    // The relay's read token (ORY-290) registers nothing, live or not, for any event.
+    let relay = Assertion {
+        purpose: Some(Purpose::Relay),
+        ..answer.clone()
+    };
+    for event in [body.clone(), report("session.ended", "s1", "slack:C1:1.1")] {
+        assert_eq!(
+            post(&e, &relay, event.clone()).await.0,
+            StatusCode::UNAUTHORIZED,
+            "{event}"
+        );
+    }
     let stale = Assertion {
         expires_at: now() - RENEW_GRACE - 1,
         ..forward(&e.t, "ann", e.x)
@@ -746,7 +758,35 @@ async fn a_long_expired_token_still_ends_its_own_session_and_nothing_else() {
     );
     let (status, v) = post(&e, &month_old, ended("s1")).await;
     assert_eq!((status, v), (StatusCode::OK, json!({})));
-    assert_eq!(e.kicks.lock().unwrap().as_slice(), &[conv]);
+    // The end finishes the conversation in the report's transaction and never kicks the relay,
+    // so an old token cannot have the core send eve a fresh one (ORY-290). A repeat changes nothing.
+    assert_eq!(post(&e, &month_old, ended("s1")).await.0, StatusCode::OK);
+    assert!(e.kicks.lock().unwrap().is_empty());
+    let (finished, state): (bool, String) = {
+        let mut tx = e.s.begin(&e.t).await.unwrap();
+        let row = sqlx::query_as(
+            "select finished_at is not null, state from conversations where id = $1",
+        )
+        .bind(conv)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        row
+    };
+    assert_eq!((finished, state.as_str()), (true, "idle"));
+    let finished_events: Vec<_> = outbox(&e.s, &e.t)
+        .await
+        .into_iter()
+        .filter(|(kind, _)| kind == "conversation.finished.v1")
+        .collect();
+    assert_eq!(
+        finished_events,
+        vec![(
+            "conversation.finished.v1".to_owned(),
+            json!({ "conversation": conv })
+        )]
+    );
     for body in [
         turn_report("turn.started", "s1", "turn_1"),
         turn_report("turn.settled", "s1", "turn_1"),

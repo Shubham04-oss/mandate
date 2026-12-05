@@ -7,7 +7,7 @@ use super::slack::{
 };
 use super::{
     Adapter, ChannelError, ChannelKind, CredentialKey, CredentialStore, ExternalId, InstallKey,
-    Installation, Outbound, Secret, private_peer,
+    Installation, MessageRef, Outbound, Secret, private_peer,
 };
 use crate::events::{self, Event, WithheldReason};
 use crate::gate::args_hash;
@@ -40,9 +40,25 @@ const TOKEN_CACHE: Duration = Duration::from_secs(5 * 60);
 const UPLOAD_TTL: Duration = Duration::from_secs(10 * 60);
 // Stream state is dropped once a message has been quiet this long.
 const STREAM_TTL: Duration = Duration::from_secs(2 * 60 * 60);
+/// The most text the proxy holds for one streamed or edited message (Slack's 40,000 characters
+/// fit in any script).
+pub const MAX_STREAM_TEXT: usize = 160 * 1024;
+/// The most streamed or edited messages held per installation; the oldest makes room.
+pub const MAX_STREAMS: usize = 128;
 const UPLOADS_PATH: &str = "/private/v1/channels/slack/uploads/";
 // Fields that would let a message pass as someone else, or make Slack fetch a URL the model chose.
-const STRIPPED: &[&str] = &["username", "icon_url", "icon_emoji", "as_user", "token"];
+// `file_ids` would share any file the bot can read; eve's own uploads go by completeUploadExternal.
+const STRIPPED: &[&str] = &[
+    "username",
+    "icon_url",
+    "icon_emoji",
+    "as_user",
+    "token",
+    "file_ids",
+];
+// An upload's name stands in for one the guard would not pass; its alt text is never sent.
+const UPLOAD_NAME: &str = "reply.txt";
+const UPLOAD_UNSHOWN: &[&str] = &["alt_txt", "alt_text"];
 const UNFURLS: &[&str] = &["chat.postMessage", "chat.postEphemeral", "chat.update"];
 // Every key a Slack method names its target channel by (`channels` is a comma-separated list).
 const CHANNEL_KEYS: &[&str] = &["channel", "channel_id", "channels"];
@@ -52,6 +68,16 @@ const NO_CHANNEL: &[&str] = &[
     "files.getUploadURLExternal",
     "conversations.open",
 ];
+// Every method that acts on one message, and the key it names that message's ts by.
+const MESSAGE_TS: &[(&str, &str)] = &[
+    ("chat.update", "ts"),
+    ("chat.delete", "ts"),
+    ("chat.appendStream", "ts"),
+    ("chat.stopStream", "ts"),
+    ("reactions.add", "timestamp"),
+    ("reactions.remove", "timestamp"),
+];
+const MAX_TS: usize = 32;
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -82,6 +108,8 @@ struct Blocked {
 struct Slot {
     latest: AtomicU64,
     created: Instant,
+    /// `chat.startStream` opened it, so stream pieces may follow.
+    stream: bool,
     state: tokio::sync::Mutex<Msg>,
 }
 
@@ -223,15 +251,12 @@ impl Proxy {
         channel: &str,
         ts: &str,
     ) -> Result<bool, StoreError> {
+        // Every card the core posted has a valid ref, so one that won't parse is not one.
+        let Ok(card) = MessageRef::parse(&format!("{channel}:{ts}")) else {
+            return Ok(false);
+        };
         let mut tx = self.store.begin(&inst.tenant).await?;
-        let ours: bool = sqlx::query_scalar(
-            "select exists (select 1 from channel_messages \
-             where tenant_id = current_setting('mandate.tenant', true) and installation = $1 and external_ref = $2)",
-        )
-        .bind(inst.id)
-        .bind(format!("{channel}:{ts}"))
-        .fetch_one(&mut *tx)
-        .await?;
+        let ours = identity::core_card(&mut tx, inst.id, &card).await?;
         tx.commit().await?;
         Ok(ours)
     }
@@ -288,12 +313,17 @@ impl Proxy {
             }
             _ => return Ok(("refused", refused("invalid"))),
         };
-        // eve never edits or deletes the core's own cards.
-        if matches!(rule.name, "chat.update" | "chat.delete")
-            && let (Some(c), Some(ts)) = (&channel, body.str("ts"))
-            && self.core_message(inst, c, ts).await?
-        {
-            return Ok(("refused", refused("not_allowed")));
+        // eve never touches the core's own cards: a guard block or masked stop on one would have
+        // the core itself rewrite it.
+        if let Some((_, key)) = MESSAGE_TS.iter().find(|(m, _)| *m == rule.name) {
+            let Some(ts) = body.str(key).filter(|t| slack_ts(t)) else {
+                return Ok(("refused", refused("invalid")));
+            };
+            if let Some(c) = &channel
+                && self.core_message(inst, c, ts).await?
+            {
+                return Ok(("refused", refused("not_allowed")));
+            }
         }
         if UNFURLS.contains(&rule.name) {
             body.fields.insert("unfurl_links".into(), json!(false));
@@ -343,6 +373,18 @@ impl Proxy {
                     self.send(inst, rule.name, body).await?;
                 }
                 return Ok(("withheld", refused("withheld")));
+            }
+        }
+        if rule.name == "files.getUploadURLExternal" {
+            for f in UPLOAD_UNSHOWN {
+                body.fields.remove(*f);
+            }
+            // Slack shows the name in the channel when no title is given.
+            let name = body.str("filename").map(str::to_owned);
+            if let Some(n) = name
+                && !matches!(screen(self.guard.as_ref(), &n).await, Ok(None))
+            {
+                body.fields.insert("filename".into(), json!(UPLOAD_NAME));
             }
         }
         let mut answer = self.send(inst, rule.name, body).await?;
@@ -415,18 +457,39 @@ impl Proxy {
             .collect()
     }
 
-    fn slot(&self, key: MsgKey) -> Arc<Slot> {
+    /// The message's state, made if new; an installation holding `MAX_STREAMS` drops its oldest,
+    /// whose later stream pieces are then refused and whose edits are guarded whole as ever.
+    fn slot(&self, key: MsgKey, stream: bool) -> Arc<Slot> {
         let mut m = locked(&self.messages);
         m.retain(|_, s| s.created.elapsed() < STREAM_TTL);
+        if !m.contains_key(&key) && m.keys().filter(|k| k.0 == key.0).count() >= MAX_STREAMS {
+            let oldest = m
+                .iter()
+                .filter(|(k, _)| k.0 == key.0)
+                .min_by_key(|(_, s)| s.created)
+                .map(|(k, _)| k.clone());
+            if let Some(k) = oldest {
+                m.remove(&k);
+            }
+        }
         m.entry(key)
             .or_insert_with(|| {
                 Arc::new(Slot {
                     latest: AtomicU64::new(0),
                     created: Instant::now(),
+                    stream,
                     state: tokio::sync::Mutex::new(Msg::default()),
                 })
             })
             .clone()
+    }
+
+    /// A stream `chat.startStream` opened and the proxy still holds; pieces go to no other ts.
+    fn stream(&self, key: &MsgKey) -> Option<Arc<Slot>> {
+        locked(&self.messages)
+            .get(key)
+            .filter(|s| s.stream && s.created.elapsed() < STREAM_TTL)
+            .cloned()
     }
 
     /// A streamed piece or an edit of a message: the whole text so far is guarded each pass, at
@@ -445,6 +508,9 @@ impl Proxy {
             tx.commit().await.map_err(StoreError::from)?;
             s
         };
+        if text.len() > MAX_STREAM_TEXT {
+            return Ok(("refused", refused("too_long")));
+        }
         if rule.name == "chat.startStream" {
             return self
                 .start_stream(inst, channel, body, text, streaming)
@@ -454,10 +520,17 @@ impl Proxy {
             return Ok(("refused", refused("invalid")));
         };
         let held = || Json(json!({ "ok": true, "channel": channel, "ts": ts })).into_response();
-        let slot = self.slot((inst.id, channel.to_owned(), ts.clone()));
+        let edit = rule.name == "chat.update";
+        let key = (inst.id, channel.to_owned(), ts.clone());
+        let slot = match edit {
+            true => self.slot(key, false),
+            false => match self.stream(&key) {
+                Some(s) => s,
+                None => return Ok(("refused", refused("invalid"))),
+            },
+        };
         let seq = slot.latest.fetch_add(1, Ordering::SeqCst) + 1;
         let mut msg = slot.state.lock().await;
-        let edit = rule.name == "chat.update";
         let superseded = |s: &Slot| edit && s.latest.load(Ordering::SeqCst) != seq;
         if msg.withheld || superseded(&slot) {
             return Ok(("withheld", held()));
@@ -466,6 +539,9 @@ impl Proxy {
             true => text,
             false => format!("{}{text}", msg.text),
         };
+        if full.len() > MAX_STREAM_TEXT {
+            return Ok(("refused", refused("too_long")));
+        }
         let stop = rule.name == "chat.stopStream";
         if (streaming == Streaming::Off || msg.masked) && !edit && !stop {
             msg.text = full;
@@ -563,8 +639,8 @@ impl Proxy {
             }
         }
         let answer = self.send(inst, "chat.startStream", body).await?;
-        if let Some(ts) = answer["ts"].as_str() {
-            let slot = self.slot((inst.id, channel.to_owned(), ts.to_owned()));
+        if let Some(ts) = answer["ts"].as_str().filter(|t| slack_ts(t)) {
+            let slot = self.slot((inst.id, channel.to_owned(), ts.to_owned()), true);
             let mut msg = slot.state.lock().await;
             msg.text = text;
             msg.last = (streaming == Streaming::On).then(Instant::now);
@@ -829,6 +905,11 @@ fn replacement(channel: &str, ts: &str, text: &str) -> ApiBody {
     f.insert("text".into(), json!(text));
     f.insert("blocks".into(), json!([]));
     ApiBody::json(f)
+}
+
+/// A Slack message ts (`1700000000.000200`): digits and dots, short.
+fn slack_ts(ts: &str) -> bool {
+    !ts.is_empty() && ts.len() <= MAX_TS && ts.bytes().all(|b| b.is_ascii_digit() || b == b'.')
 }
 
 /// The text hash a withheld message is audited by (the text itself is never stored).

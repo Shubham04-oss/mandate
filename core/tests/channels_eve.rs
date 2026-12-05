@@ -75,3 +75,24 @@ async fn start_posts_the_target_history_and_key_with_the_forward_token() {
     let web = serde_json::to_value(StartTarget::Web).unwrap();
     assert_eq!(web, json!({ "kind": "web" }));
 }
+
+#[tokio::test]
+async fn an_oversized_answer_from_eve_is_refused_unread() {
+    // A streamed body with no length, so only the running count can stop it.
+    let app = axum::Router::new().fallback(|| async {
+        let chunk = format!("\"{}", "x".repeat(16 * 1024));
+        let parts = std::iter::once("{\"sessionId\":".to_owned())
+            .chain(std::iter::repeat_n(chunk, 64))
+            .map(Ok::<_, std::io::Error>);
+        (
+            http::StatusCode::ACCEPTED,
+            axum::body::Body::from_stream(futures::stream::iter(parts)),
+        )
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let eve = EveClient::new(Url::parse(&format!("http://{addr}")).unwrap()).unwrap();
+    let r = eve.create("token", "op-1").await;
+    assert!(matches!(r, Err(mandate::eve::EveError::Malformed)), "{r:?}");
+}

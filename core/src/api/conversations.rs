@@ -44,8 +44,10 @@ const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 pub(crate) const PAGE: i64 = 50;
 // A browser stream ends after this long; EventSource reconnects with Last-Event-ID.
 const STREAM_LIFETIME: Duration = Duration::from_secs(5 * 60);
-// Each open stream polls Postgres, so their number is bounded per member and per process.
+// Each open stream polls Postgres, so their number is bounded per member, per org (so one org
+// can't take every place) and per process.
 const MAX_STREAMS_PER_MEMBER: usize = 5;
+const MAX_STREAMS_PER_ORG: usize = 100;
 const MAX_STREAMS: usize = 500;
 // A stream re-checks its session every this many polls, so signing out ends it.
 const SESSION_RECHECK_POLLS: u32 = 30;
@@ -142,6 +144,46 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 type PumpKey = (TenantId, Uuid);
 type StreamKey = (TenantId, MemberId);
 
+/// Open browser streams: the total, per org and per member.
+#[derive(Default)]
+struct Streams {
+    total: usize,
+    orgs: HashMap<TenantId, usize>,
+    members: HashMap<StreamKey, usize>,
+}
+
+impl Streams {
+    /// Counts one more stream for `key`; false if its member, its org or the process is full.
+    fn open(&mut self, key: &StreamKey) -> bool {
+        let org = self.orgs.get(&key.0).copied().unwrap_or(0);
+        let mine = self.members.get(key).copied().unwrap_or(0);
+        if mine >= MAX_STREAMS_PER_MEMBER || org >= MAX_STREAMS_PER_ORG || self.total >= MAX_STREAMS
+        {
+            return false;
+        }
+        self.total += 1;
+        self.orgs.insert(key.0.clone(), org + 1);
+        self.members.insert(key.clone(), mine + 1);
+        true
+    }
+
+    fn close(&mut self, key: &StreamKey) {
+        self.total = self.total.saturating_sub(1);
+        down(&mut self.orgs, &key.0);
+        down(&mut self.members, key);
+    }
+}
+
+/// One fewer for `key`, forgotten at zero.
+fn down<K: Eq + std::hash::Hash>(counts: &mut HashMap<K, usize>, key: &K) {
+    if let Some(n) = counts.get_mut(key) {
+        *n = n.saturating_sub(1);
+        if *n == 0 {
+            counts.remove(key);
+        }
+    }
+}
+
 pub struct Conversations {
     pub app: Arc<AppState>,
     /// The web API's state.
@@ -152,8 +194,8 @@ pub struct Conversations {
     pub poll: Duration,
     /// Conversations with a relay running in this process, each with "kicked again since it last looked".
     pumps: Mutex<HashMap<PumpKey, bool>>,
-    /// Open browser streams: the total, and per member.
-    streams: Mutex<(usize, HashMap<StreamKey, usize>)>,
+    /// Open browser streams.
+    streams: Mutex<Streams>,
     /// Memory recalled at the start of each web turn (ORY-230); unset while learning is off.
     recall: std::sync::OnceLock<Arc<Memory>>,
 }
@@ -170,6 +212,8 @@ struct Conv {
     space: Option<SpaceId>,
     /// The scheduled run it was opened for (`conversations.schedule_run`).
     run: Option<Uuid>,
+    /// Its eve session is over (`conversations.finished_at`).
+    finished: bool,
 }
 
 impl Conv {
@@ -202,14 +246,7 @@ struct StreamSlot {
 
 impl Drop for StreamSlot {
     fn drop(&mut self) {
-        let mut s = locked(&self.conv.streams);
-        s.0 = s.0.saturating_sub(1);
-        if let Some(n) = s.1.get_mut(&self.key) {
-            *n = n.saturating_sub(1);
-            if *n == 0 {
-                s.1.remove(&self.key);
-            }
-        }
+        locked(&self.conv.streams).close(&self.key);
     }
 }
 
@@ -228,7 +265,7 @@ impl Conversations {
             guard,
             poll,
             pumps: Mutex::new(HashMap::new()),
-            streams: Mutex::new((0, HashMap::new())),
+            streams: Mutex::new(Streams::default()),
             recall: std::sync::OnceLock::new(),
         })
     }
@@ -298,13 +335,23 @@ impl Conversations {
         sign(&a, &self.app.assertion_signing_key)
     }
 
-    /// A fresh turn token for every eve call: a waiting turn may resume long after the last one
-    /// expired. A longer turn renews its own (`/private/v1/assertions/renew`).
+    /// A fresh turn token for the member's own message or cancel: a waiting turn may resume long
+    /// after the last one expired. A longer turn renews its own (`/private/v1/assertions/renew`).
     fn token(&self, tenant: &TenantId, c: &Conv) -> String {
         sign(
             &self.who(tenant, &c.member, &c.agent, c.at(), Purpose::Turn),
             &self.app.assertion_signing_key,
         )
+    }
+
+    /// The relay's token for reading eve's stream: `relay`, which no core route takes, since eve
+    /// can prompt a read (ORY-290). A run's conversation reads as its run, never its creator.
+    fn relay_token(&self, tenant: &TenantId, c: &Conv) -> String {
+        let who = match c.run {
+            Some(run) => self.run_who(tenant, c, run, Purpose::Relay),
+            None => self.who(tenant, &c.member, &c.agent, c.at(), Purpose::Relay),
+        };
+        sign(&who, &self.app.assertion_signing_key)
     }
 
     /// The signed-in member's turn token for their new web conversation `id`.
@@ -334,13 +381,9 @@ impl Conversations {
         member: &MemberId,
     ) -> Result<StreamSlot, ApiError> {
         let key = (tenant.clone(), member.clone());
-        let mut s = locked(&self.streams);
-        let mine = s.1.get(&key).copied().unwrap_or(0);
-        if mine >= MAX_STREAMS_PER_MEMBER || s.0 >= MAX_STREAMS {
+        if !locked(&self.streams).open(&key) {
             return Err(TOO_MANY_STREAMS);
         }
-        s.0 += 1;
-        s.1.insert(key.clone(), mine + 1);
         Ok(StreamSlot {
             conv: self.clone(),
             key,
@@ -562,10 +605,23 @@ impl Conversations {
         let Some(c) = load(&self.app.store, tenant, id, None).await? else {
             return Ok(true);
         };
+        // Its session is over: nothing to read, so no token goes to eve; one left working idles.
+        if c.finished {
+            let mut tx = self.app.store.begin(tenant).await?;
+            lock(&mut tx, id).await?;
+            if matches!(
+                state_in(&mut tx, id).await?.as_deref(),
+                Some("working" | "waiting")
+            ) {
+                set_state(&mut tx, id, "idle").await?;
+            }
+            tx.commit().await?;
+            return Ok(true);
+        }
         let start = u64::try_from(c.cursor).unwrap_or(0);
         let mut stream = self
             .eve
-            .stream(&self.token(tenant, &c), &c.eve, start)
+            .stream(&self.relay_token(tenant, &c), &c.eve, start)
             .await?;
         while let Some(record) = stream.next().await? {
             match record {
@@ -1235,9 +1291,18 @@ async fn load(
     member: Option<&MemberId>,
 ) -> Result<Option<Conv>, StoreError> {
     let mut tx = store.begin(tenant).await?;
-    type Row = (String, String, String, i64, Option<String>, Option<Uuid>);
+    type Row = (
+        String,
+        String,
+        String,
+        i64,
+        Option<String>,
+        Option<Uuid>,
+        bool,
+    );
     let row: Option<Row> = sqlx::query_as(
-        "select member, agent, eve_session, eve_cursor, space, schedule_run from conversations \
+        "select member, agent, eve_session, eve_cursor, space, schedule_run, \
+         finished_at is not null from conversations \
          where tenant_id = current_setting('mandate.tenant', true) and id = $1 \
          and ($2::text is null or member = $2)",
     )
@@ -1245,12 +1310,13 @@ async fn load(
     .bind(member.map(MemberId::as_str))
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((m, a, e, cursor, space, run)) = row else {
+    let Some((m, a, e, cursor, space, run, finished)) = row else {
         return Ok(None);
     };
     Ok(Some(Conv {
         id,
         run,
+        finished,
         space: space.map(|s| SpaceId::parse(&s)).transpose()?,
         member: MemberId::parse(&m)?,
         agent: AgentId::parse(&a)?,
@@ -3264,4 +3330,58 @@ pub fn registry_routes(conv: Arc<Conversations>) -> Router {
         .with_state(conv.clone());
     let kick: Kick = Arc::new(move |tenant, id| conv.kick(tenant, id));
     registry::private_routes(Registry::new(store, signing, kick)).merge(titles)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(org: &str, member: &str) -> StreamKey {
+        (
+            TenantId::parse(org).unwrap(),
+            MemberId::parse(member).unwrap(),
+        )
+    }
+
+    /// Opens one stream for each of `members` in `org`, five each; how many were let in.
+    fn fill(s: &mut Streams, org: &str, members: usize) -> usize {
+        (0..members)
+            .flat_map(|m| std::iter::repeat_n(m, MAX_STREAMS_PER_MEMBER))
+            .filter(|m| s.open(&key(org, &format!("m{m}"))))
+            .count()
+    }
+
+    #[test]
+    fn one_org_cannot_take_every_stream() {
+        let mut s = Streams::default();
+        let members = MAX_STREAMS / MAX_STREAMS_PER_MEMBER;
+        assert_eq!(fill(&mut s, "org_a", members), MAX_STREAMS_PER_ORG);
+        assert!(s.open(&key("org_b", "m0")));
+        // A closed stream frees its org's place, and only that one.
+        s.close(&key("org_a", "m0"));
+        assert!(s.open(&key("org_a", "m98")));
+        assert!(!s.open(&key("org_a", "m99")));
+    }
+
+    #[test]
+    fn the_member_and_process_caps_still_hold() {
+        let mut s = Streams::default();
+        let k = key("org_a", "ann");
+        for _ in 0..MAX_STREAMS_PER_MEMBER {
+            assert!(s.open(&k));
+        }
+        assert!(!s.open(&k));
+        let orgs = MAX_STREAMS / MAX_STREAMS_PER_ORG;
+        let members = MAX_STREAMS_PER_ORG / MAX_STREAMS_PER_MEMBER;
+        let opened: usize = (1..=orgs)
+            .map(|o| fill(&mut s, &format!("org_{o}"), members))
+            .sum();
+        assert_eq!(opened + MAX_STREAMS_PER_MEMBER, MAX_STREAMS);
+        assert!(!s.open(&key("org_z", "zed")));
+        for _ in 0..MAX_STREAMS_PER_MEMBER {
+            s.close(&k);
+        }
+        assert!(s.open(&key("org_z", "zed")));
+        assert!(!s.members.contains_key(&k), "a member at zero is dropped");
+    }
 }

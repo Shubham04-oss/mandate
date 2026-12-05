@@ -3,8 +3,8 @@ import { createHash, createPublicKey, type KeyObject, verify } from "node:crypto
 import { readFileSync } from "node:fs";
 import type { Tier } from "./model.ts";
 
-/** Each purpose has exactly one kind of acceptor (docs/channels.md §5). */
-export type Purpose = "turn" | "forward" | "answer";
+/** Each purpose has exactly one kind of acceptor (docs/channels.md §5); `relay` only reads a stream. */
+export type Purpose = "turn" | "forward" | "answer" | "relay";
 
 export interface Assertion {
   tenant: string;
@@ -30,7 +30,7 @@ const MAX_TOKEN_LEN = 4096;
 const ID = /^[a-z0-9_-]{1,64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SHA256_B64URL = /^[A-Za-z0-9_-]{43}$/;
-const PURPOSES: readonly string[] = ["turn", "forward", "answer"];
+const PURPOSES: readonly string[] = ["turn", "forward", "answer", "relay"];
 // A Record, so a tier added to `Tier` and missed here fails to compile.
 const TIERS: readonly string[] = Object.keys({ default: true, fast: true } satisfies Record<
   Tier,

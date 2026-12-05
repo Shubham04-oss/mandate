@@ -256,8 +256,8 @@ impl Registry {
     /// One report, checked and mirrored in one transaction; the answer eve gets.
     pub async fn report(&self, token: &str, r: &Report) -> Result<Value, Refusal> {
         let now = OffsetDateTime::now_utc().unix_timestamp();
-        // An end mints nothing and rebinds nothing, so a token long expired (eve's idle end comes
-        // a month after its last turn) still ends its own session.
+        // An end mints nothing, rebinds nothing and kicks no relay, so a token long expired (eve's
+        // idle end comes a month after its last turn) still ends its own session.
         let grace = match r.event {
             ReportEvent::SessionEnded => i64::MAX,
             _ => RENEW_GRACE,
@@ -338,10 +338,15 @@ impl Registry {
                 turn_started(&mut tx, conv, t, principal.clone()).await?
             }
             (ReportEvent::TurnSettled, Some(t)) => turn_settled(&mut tx, conv, t).await?,
+            (ReportEvent::SessionEnded, _) => finish(&mut tx, conv).await?,
             _ => {}
         }
         tx.commit().await?;
-        (self.kick)(&a.tenant, conv);
+        // The end is recorded here, not by the relay: a report with an old token never has the
+        // core send eve a token for a read (ORY-290).
+        if r.event != ReportEvent::SessionEnded {
+            (self.kick)(&a.tenant, conv);
+        }
         if !r.event.started() {
             return Ok(json!({}));
         }

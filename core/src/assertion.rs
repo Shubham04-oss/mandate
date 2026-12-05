@@ -34,6 +34,8 @@ pub enum Purpose {
     Turn,
     Forward,
     Answer,
+    /// The core's relay reading eve's stream; no core route accepts it (ORY-290).
+    Relay,
 }
 
 /// SHA-256 of a forwarded body, base64url on the wire; eve recomputes it over what it received.
@@ -271,11 +273,26 @@ mod tests {
             purpose: Some(Purpose::Answer),
             ..sample(None)
         };
-        for a in [forward(), answer] {
+        let relay = Assertion {
+            purpose: Some(Purpose::Relay),
+            conversation: Some(Uuid::from_u128(1)),
+            ..sample(None)
+        };
+        for a in [forward(), answer, relay] {
             let t = sign(&a, &key(1));
             assert_eq!(verify(&t, &vk, 0), Err(AssertionError::WrongPurpose));
             assert_eq!(verify_with_grace(&t, &vk, 0, 0), Ok(a));
         }
+    }
+
+    #[test]
+    fn a_relay_token_says_relay_on_the_wire_as_eve_expects() {
+        let relay = Assertion {
+            purpose: Some(Purpose::Relay),
+            ..sample(None)
+        };
+        let wire = serde_json::to_value(&relay).unwrap();
+        assert_eq!(wire["purpose"], "relay");
     }
 
     #[test]

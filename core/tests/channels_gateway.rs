@@ -833,9 +833,20 @@ async fn after_a_replacement_conversation_its_starter_is_the_opener() {
     assert_eq!(forwarded(&e).len(), 2, "Ann's conversation is over");
 }
 
+/// A click on the message at `C1:3.3`, the core's card in the tests that post one.
 fn interaction(team: &str, action: &str, value: &str) -> Vec<u8> {
+    interaction_on(
+        team,
+        json!({ "type": "message", "channel_id": "C1", "message_ts": "3.3" }),
+        action,
+        value,
+    )
+}
+
+fn interaction_on(team: &str, container: Value, action: &str, value: &str) -> Vec<u8> {
     let payload = json!({
         "type": "block_actions", "team": { "id": team }, "user": { "id": "UANN" },
+        "container": container,
         "actions": [{ "action_id": action, "value": value }],
     });
     serde_urlencoded::to_string([("payload", payload.to_string())])
@@ -843,10 +854,29 @@ fn interaction(team: &str, action: &str, value: &str) -> Vec<u8> {
         .into_bytes()
 }
 
+/// Records `external_ref` as a card the core posted through this installation.
+async fn core_card(e: &Env, external_ref: &str) {
+    let mut tx = e.s.begin(&e.t).await.unwrap();
+    sqlx::query(
+        "insert into channel_messages (tenant_id, id, installation, cause, external_ref) \
+         values ($1, $2, $3, $4, $5)",
+    )
+    .bind(e.t.as_str())
+    .bind(Uuid::new_v4())
+    .bind(e.inst)
+    .bind(Uuid::new_v4())
+    .bind(external_ref)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore]
 async fn decide_clicks_go_to_core_actions_and_eve_input_is_dropped() {
     let e = env().await;
+    core_card(&e, "C1:3.3").await;
     let form = "application/x-www-form-urlencoded";
     let path = "/v1/channels/slack/interactions";
     let decide = interaction(&e.team, "mandate:decide", "d1.token.mac");
@@ -875,12 +905,44 @@ async fn decide_clicks_go_to_core_actions_and_eve_input_is_dropped() {
     );
 }
 
+/// eve can't send the core's buttons, but a click is checked against the core's cards anyway: a
+/// decide button on any other message (eve's copy of a real token) decides nothing.
 #[tokio::test]
 #[ignore]
-async fn an_unknown_team_or_an_uninstalled_app_forwards_nothing() {
+async fn a_decide_click_counts_only_on_a_card_the_core_posted() {
     let e = env().await;
+    core_card(&e, "C1:3.3").await;
+    let form = "application/x-www-form-urlencoded";
+    let path = "/v1/channels/slack/interactions";
+    let on = |channel: &str, ts: &str| json!({ "type": "message", "channel_id": channel, "message_ts": ts });
+    for container in [
+        on("C1", "4.4"),
+        on("C2", "3.3"),
+        json!({ "type": "view", "view_id": "V1" }),
+        json!({ "type": "message", "channel_id": "C1" }),
+        Value::Null,
+    ] {
+        let click = interaction_on(&e.team, container.clone(), "mandate:decide", "d1.token.mac");
+        let (status, _) = post_signed(&e, path, form, click, 0, SIGNING_SECRET).await;
+        assert_eq!(status, StatusCode::OK, "{container}");
+        assert!(
+            e.actions.0.lock().unwrap().is_empty(),
+            "decided from {container}"
+        );
+    }
+    let click = interaction_on(&e.team, on("C1", "3.3"), "mandate:decide", "d1.token.mac");
+    post_signed(&e, path, form, click, 0, SIGNING_SECRET).await;
+    assert_eq!(e.actions.0.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_unknown_team_or_an_uninstalled_app_is_answered_200_and_forwards_nothing() {
+    let e = env().await;
+    // 200, not 404: Slack turns off the app's events for every workspace if too many fail.
+    let unknown = team();
     let other = json!({
-        "type": "event_callback", "team_id": team(), "event_id": "Ev7a",
+        "type": "event_callback", "team_id": unknown, "event_id": "Ev7a",
         "event": mention("UANN", "7.1"),
     });
     let (status, _) = post_signed(
@@ -892,7 +954,20 @@ async fn an_unknown_team_or_an_uninstalled_app_forwards_nothing() {
         SIGNING_SECRET,
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::OK);
+    let click = interaction(&unknown, "mandate:decide", "d1.token.mac");
+    let form = "application/x-www-form-urlencoded";
+    let (status, _) = post_signed(
+        &e,
+        "/v1/channels/slack/interactions",
+        form,
+        click,
+        0,
+        SIGNING_SECRET,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(e.actions.0.lock().unwrap().is_empty());
     // Slack uninstalls the app: off in the same transaction as its event.
     let gone = json!({ "type": "app_uninstalled" });
     assert_eq!(event(&e, gone, "Ev7b").await, StatusCode::OK);
@@ -915,7 +990,7 @@ async fn an_unknown_team_or_an_uninstalled_app_forwards_nothing() {
     assert_eq!(removed[0].1["actor"]["kind"], "system");
     assert_eq!(
         event(&e, mention("UANN", "7.2"), "Ev7c").await,
-        StatusCode::NOT_FOUND
+        StatusCode::OK
     );
     assert!(forwarded(&e).is_empty());
 }

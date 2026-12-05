@@ -492,6 +492,35 @@ async fn a_routine_run_files_into_its_creators_inbox() {
 
 #[tokio::test]
 #[ignore]
+async fn an_agent_threads_answering_side_files_nothing() {
+    let w = world().await;
+    // Bo's agent asked Ann's operator: its answering run is the thread's id.
+    let thread = Uuid::new_v4();
+    sqlx::query(
+        "insert into agent_threads (tenant_id, id, asker_agent, asker_member, asker_conversation, \
+         root_member, target_agent, target_member, target_conversation, run_mode, question_hash, \
+         hop, chain, expires_at) values ($1, $2, 'bo-op', 'bo', $3, 'bo', 'ann-op', 'ann', $4, \
+         'read_only', '\\x00', 0, '{bo-op,ann-op}', now() + interval '1 day')",
+    )
+    .bind(w.t.as_str())
+    .bind(thread)
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    let r = w
+        .add(
+            &run_who(&w.t, "ann-op", thread),
+            json!({ "app": "slack", "ref": "C1/9", "text": "Payroll: bank details change" }),
+        )
+        .await;
+    assert_eq!(refused(r), "agent_thread");
+    assert_eq!(w.items().await, 0);
+}
+
+#[tokio::test]
+#[ignore]
 async fn only_the_persons_own_agent_and_connection_file() {
     let w = world().await;
     let slack = || json!({ "app": "slack", "ref": "C1/1", "text": "hi" });

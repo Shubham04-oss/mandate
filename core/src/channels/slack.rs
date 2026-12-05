@@ -72,10 +72,22 @@ impl ApiBody {
             });
         }
         if !form {
-            return match serde_json::from_slice(body) {
-                Ok(Value::Object(fields)) => Ok(ApiBody::json(fields)),
-                _ => Err(ChannelError::Malformed),
+            let Ok(Value::Object(mut fields)) = serde_json::from_slice(body) else {
+                return Err(ChannelError::Malformed);
             };
+            // Slack also reads a JSON-encoded string here; parse it so the guard walks its blocks.
+            for k in STRUCTURED {
+                let parsed = match fields.get(*k) {
+                    None | Some(Value::Array(_) | Value::Object(_)) => continue,
+                    Some(Value::String(v)) => match serde_json::from_str::<Value>(v) {
+                        Ok(j @ (Value::Array(_) | Value::Object(_))) => j,
+                        _ => return Err(ChannelError::Malformed),
+                    },
+                    Some(_) => return Err(ChannelError::Malformed),
+                };
+                fields.insert((*k).to_owned(), parsed);
+            }
+            return Ok(ApiBody::json(fields));
         }
         let pairs: Vec<(String, String)> =
             serde_urlencoded::from_bytes(body).map_err(|_| ChannelError::Malformed)?;
@@ -516,11 +528,24 @@ fn parse_interaction(body: &[u8]) -> Result<Inbound, ChannelError> {
     if token.is_empty() || token.len() > MAX_DECISION_TOKEN {
         return Err(ChannelError::Malformed);
     }
+    // The message the button was on, as the core records its own cards (`<channel>:<ts>`).
+    let c = &v["container"];
+    let card = match (
+        c["type"].as_str(),
+        c["channel_id"].as_str(),
+        c["message_ts"].as_str(),
+    ) {
+        (Some("message"), Some(channel), Some(ts)) => {
+            MessageRef::parse(&format!("{channel}:{ts}")).map_err(|_| ChannelError::Malformed)?
+        }
+        _ => return Err(ChannelError::Malformed),
+    };
     let team = id(&v["team"]["id"])?;
     Ok(Inbound::CoreAction {
         sender: user(&team, &v["user"]["id"])?,
         install: InstallKey::Team(team),
         token: token.to_owned(),
+        card: Some(card),
     })
 }
 
@@ -1289,27 +1314,52 @@ mod tests {
         assert!(bad.is_err());
     }
 
-    fn interaction(payload: Value) -> Inbound {
+    fn try_interaction(payload: Value) -> Result<Inbound, ChannelError> {
         let body = serde_urlencoded::to_string([("payload", payload.to_string())]).unwrap();
         let mut h = HeaderMap::new();
         h.insert(
             header::CONTENT_TYPE,
             "application/x-www-form-urlencoded".parse().unwrap(),
         );
-        adapter().parse(&h, body.as_bytes()).unwrap()
+        adapter().parse(&h, body.as_bytes())
+    }
+
+    fn interaction(payload: Value) -> Inbound {
+        try_interaction(payload).unwrap()
     }
 
     #[test]
     fn only_the_cores_decide_buttons_are_core_actions() {
-        let base =
-            json!({ "type": "block_actions", "team": { "id": "T1" }, "user": { "id": "U1" } });
+        let base = json!({ "type": "block_actions", "team": { "id": "T1" }, "user": { "id": "U1" },
+            "container": { "type": "message", "channel_id": "C1", "message_ts": "3.3" } });
         let mut decide = base.clone();
         decide["actions"] = json!([{ "action_id": "mandate:decide", "value": "d1.x.y" }]);
-        let Inbound::CoreAction { sender, token, .. } = interaction(decide) else {
+        let Inbound::CoreAction {
+            sender,
+            token,
+            card,
+            ..
+        } = interaction(decide.clone())
+        else {
             panic!("not a core action")
         };
         assert_eq!(sender.id.as_str(), "T1:U1");
         assert_eq!(token, "d1.x.y");
+        // The message clicked, for the gateway to check against the core's cards.
+        assert_eq!(
+            card.map(|c| c.as_str().to_owned()).as_deref(),
+            Some("C1:3.3")
+        );
+        for container in [
+            json!(null),
+            json!({ "type": "view", "view_id": "V1" }),
+            json!({ "type": "message", "channel_id": "C1" }),
+            json!({ "type": "message", "channel_id": "C1", "message_ts": "3.3 x" }),
+        ] {
+            let mut d = decide.clone();
+            d["container"] = container.clone();
+            assert!(try_interaction(d).is_err(), "{container}");
+        }
         let mut eve = base.clone();
         eve["actions"] = json!([{ "action_id": "eve_input:abc", "value": "approve" }]);
         assert!(matches!(interaction(eve), Inbound::Ignore));
@@ -1474,6 +1524,27 @@ mod tests {
         assert!(again == b);
         let bad = serde_urlencoded::to_string([("blocks", "not json")]).unwrap();
         assert!(ApiBody::parse(Some("application/x-www-form-urlencoded"), bad.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn json_bodies_parse_structured_strings_so_the_guard_sees_their_blocks() {
+        let button = r#"[{"type":"actions","elements":[{"type":"button","action_id":"mandate:decide","value":"d1.x","text":{"type":"plain_text","text":"Deny"}}]}]"#;
+        let raw = json!({ "channel": "C1", "text": "hi", "blocks": button }).to_string();
+        let b = ApiBody::parse(Some("application/json"), raw.as_bytes()).unwrap();
+        assert!(b.fields["blocks"].is_array());
+        let a = adapter();
+        let fields = Value::Object(b.fields.clone());
+        assert!(a.visible_text("chat.postMessage", &fields).is_err());
+        for bad in [json!("not json"), json!("\"a string\""), json!(7)] {
+            let raw = json!({ "channel": "C1", "attachments": bad }).to_string();
+            assert!(
+                ApiBody::parse(Some("application/json"), raw.as_bytes()).is_err(),
+                "{bad}"
+            );
+        }
+        let raw = json!({ "channel": "C1", "blocks": [{ "type": "divider" }] }).to_string();
+        let b = ApiBody::parse(Some("application/json"), raw.as_bytes()).unwrap();
+        assert_eq!(b.fields["blocks"][0]["type"], "divider");
     }
 
     #[test]

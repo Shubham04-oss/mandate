@@ -150,6 +150,13 @@ impl InboxAdd {
                 m
             }
             Some(Principal::Agent { run }) => {
+                // An agent thread's answering side only reads and replies (ORY-232).
+                if crate::pending::threads::load(tx, run, false)
+                    .await?
+                    .is_some()
+                {
+                    return Ok(Err("agent_thread"));
+                }
                 match schedules::live_run(tx, &who.agent, run, now).await? {
                     Ok(live) => live.creator,
                     Err(r) => return Ok(Err(r.reason)),
