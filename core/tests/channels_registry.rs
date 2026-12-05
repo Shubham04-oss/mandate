@@ -754,11 +754,63 @@ async fn a_failed_session_says_the_agent_could_not_finish() {
     assert_eq!(kinds[kinds.len() - 2..], ["error", "done"]);
 }
 
+/// Live test 5 Dec: eve can end the session before the relay read the turn's answer. A chat still
+/// in a turn keeps its state, so the relay reading it goes on to the end; a failed one has said so.
+#[tokio::test]
+#[ignore]
+async fn an_end_mid_turn_leaves_the_turn_to_the_relay() {
+    for (outcome, before, state) in [
+        ("completed", "working", "working"),
+        ("failed", "working", "idle"),
+        // The relay never loops on a chat waiting for an approval: it idles as before.
+        ("completed", "waiting", "idle"),
+    ] {
+        let e = env().await;
+        let (conv, turn) = started(&e).await;
+        e.kicks.lock().unwrap().clear();
+        let mut tx = e.s.begin(&e.t).await.unwrap();
+        sqlx::query("update conversations set state = $2 where id = $1")
+            .bind(conv)
+            .bind(before)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let ended = json!({ "event": "session.ended", "session_id": "s1", "channel": "channel:slack",
+                            "continuation_token": "slack:C1:1.1", "outcome": outcome });
+        assert_eq!(post(&e, &turn, ended).await.0, StatusCode::OK);
+        let mut tx = e.s.begin(&e.t).await.unwrap();
+        let row: (bool, String) = sqlx::query_as(
+            "select finished_at is not null, state from conversations where id = $1",
+        )
+        .bind(conv)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!((row.0, row.1.as_str()), (true, state), "{outcome} {before}");
+        // Only the chat left mid-turn is read on (with a stream-only `relay` token, ORY-290).
+        assert_eq!(
+            e.kicks.lock().unwrap().len(),
+            usize::from(state == "working"),
+            "{outcome}"
+        );
+    }
+}
+
 #[tokio::test]
 #[ignore]
 async fn a_long_expired_token_still_ends_its_own_session_and_nothing_else() {
     let e = env().await;
     let (conv, turn) = started(&e).await;
+    // eve's idle end comes long after the last turn idled the chat.
+    let mut tx = e.s.begin(&e.t).await.unwrap();
+    sqlx::query("update conversations set state = 'idle' where id = $1")
+        .bind(conv)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
     e.kicks.lock().unwrap().clear();
     // eve's idle end, a month after the session's last turn token.
     let month_old = Assertion {

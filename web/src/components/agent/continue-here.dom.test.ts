@@ -33,7 +33,9 @@ vi.mock("@tanstack/react-router", async (real) => ({
 		),
 }));
 
-const { ContinueHere, ContinuedFrom } = await import("./continue-here.tsx");
+const { ContinueHere, ContinuedFrom, takeCarried } = await import(
+	"./continue-here.tsx"
+);
 
 (
 	globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -59,6 +61,7 @@ async function render(
 	reason: ContinueReason,
 	channel: "web" | "slack" = "slack",
 	onStop?: () => void,
+	unsent?: string,
 ) {
 	await act(async () => {
 		root.render(
@@ -66,6 +69,7 @@ async function render(
 				conversation: { id: "cnv_src", channel },
 				reason,
 				onStop,
+				unsent,
 			}),
 		);
 	});
@@ -136,6 +140,25 @@ describe("Continue here", () => {
 		expect(button("Continue in a new chat")?.disabled).toBe(false);
 		// a new chat that couldn't start still shows in the list, failed
 		expect(router.invalidate).toHaveBeenCalled();
+	});
+
+	it("carries a reply the ended chat refused into the new chat's reply box, once", async () => {
+		api.continue.mockResolvedValue({ conversation: "cnv_new" });
+		await render("ended", "web", undefined, "how many unread emails?");
+		expect(host.textContent).toContain(
+			"Your message wasn't sent. It will be waiting in the new chat.",
+		);
+		await click(button("Continue in a new chat"));
+		expect(takeCarried("cnv_new")).toBe("how many unread emails?");
+		expect(takeCarried("cnv_new")).toBe("");
+	});
+
+	it("carries nothing when no reply was refused", async () => {
+		api.continue.mockResolvedValue({ conversation: "cnv_other" });
+		await render("ended", "web");
+		expect(host.textContent).not.toContain("Your message wasn't sent.");
+		await click(button("Continue in a new chat"));
+		expect(takeCarried("cnv_other")).toBe("");
 	});
 
 	it("offers Stop beside it only while there's a turn to stop", async () => {

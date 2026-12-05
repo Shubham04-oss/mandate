@@ -1,9 +1,6 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useId, useState } from "react";
-import {
-	AgentAvatar,
-	agentAvatarState,
-} from "#/components/agent/agent-avatar.tsx";
+import { AgentAvatar } from "#/components/agent/agent-avatar.tsx";
 import {
 	ArchiveDialog,
 	ChatMenu,
@@ -12,14 +9,13 @@ import {
 import { TitleField } from "#/components/agent/title-field.tsx";
 import { SidePanelButton } from "#/components/app/side-panel.tsx";
 import { OrbitMark } from "#/components/brand/logo.tsx";
-import { recentChats } from "#/components/home/model.ts";
+import { agentStanding, recentChats } from "#/components/home/model.ts";
 import { Icon, type IconName } from "#/components/icons/icon.tsx";
 import {
 	Tooltip,
 	TooltipContent,
 	TooltipTrigger,
 } from "#/components/ui/tooltip.tsx";
-import { agentStatus } from "#/lib/agent-profile.ts";
 import {
 	type Agent,
 	type Approval,
@@ -31,7 +27,8 @@ import {
 	type Room,
 	type ToolApp,
 } from "#/lib/api/index.ts";
-import { avatarFor, avatarStateLabel } from "#/lib/avatars.ts";
+import { avatarFor } from "#/lib/avatars.ts";
+import { chatName } from "#/lib/conversation.ts";
 import {
 	sidebarGroupOpen,
 	sidebarMainAgent,
@@ -108,14 +105,13 @@ type Actions = {
 const focusRing =
 	"outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-offset-0";
 
-/** How an agent stands, from what the core says; the viewer's chats count only for their own. */
-function standing(agent: Agent, data: SidebarData) {
-	const own =
-		agent.kind === "personal" && agent.owner?.id === data.me.person.id;
-	const status = agentStatus(agent, data.pending, own ? data.chats : []);
-	const state = agentAvatarState(status);
-	return { state, label: avatarStateLabel[state] };
-}
+/** How an agent stands, as Home tells it: one waiting on an approval says so, never Idle. */
+const standing = (agent: Agent, data: SidebarData) =>
+	agentStanding(agent, {
+		viewer: data.me.person.id,
+		pending: data.pending,
+		chats: data.chats,
+	});
 
 /** The org's enabled apps the viewer has connected; none when apps aren't set up. */
 function useConnectedApps(settingsOpen: boolean): ToolApp[] {
@@ -394,9 +390,11 @@ function RecentChats({
 									className={`flex h-full min-w-0 flex-1 items-center gap-2 rounded-[10px] pr-8 pl-9 text-body text-dim-foreground no-underline data-[status=active]:text-foreground ${focusRing}`}
 								>
 									<span className="min-w-0 truncate">
-										{actions.saving?.id === c.id
-											? actions.saving.title
-											: c.title}
+										{chatName(
+											actions.saving?.id === c.id
+												? actions.saving.title
+												: c.title,
+										)}
 									</span>
 									{c.pinned ? (
 										<Icon

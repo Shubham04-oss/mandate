@@ -1216,7 +1216,9 @@ impl Tool for Save {
         &self.id
     }
     fn description(&self) -> &'static str {
-        "Remember a fact or a lasting preference the person asked you to keep. Never save \
+        "Remember a fact or a lasting preference the person asked you to keep, as a short note \
+         with no pronoun for them (\"Prefers replies in bullets\", \"Live-test fruit: mango\"), \
+         never \"They\" or \"Their\": the person reads it in their own settings. Never save \
          credentials or other people's private details. In a shared channel it is remembered for \
          the channel unless scope is \"member\"."
     }

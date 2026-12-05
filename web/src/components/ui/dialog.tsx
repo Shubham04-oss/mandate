@@ -65,6 +65,8 @@ function DialogContent({
 				{showCloseButton && (
 					<DialogPrimitive.Close
 						data-slot="dialog-close"
+						// named on the button itself, so every reader announces it as Close
+						aria-label="Close"
 						render={
 							<Button
 								variant="ghost"
@@ -75,7 +77,6 @@ function DialogContent({
 						}
 					>
 						<Icon name="close" />
-						<span className="sr-only">Close</span>
 					</DialogPrimitive.Close>
 				)}
 			</DialogPrimitive.Popup>

@@ -211,6 +211,7 @@ export function NeedsYouList({
 		}
 	};
 	const tabsId = useId();
+	const headingId = useId();
 	const tabList = useRef<HTMLDivElement>(null);
 	const listBox = useRef<HTMLElement>(null);
 	const detail = useRef<HTMLElement>(null);
@@ -343,11 +344,14 @@ export function NeedsYouList({
 				<section
 					ref={listBox}
 					hidden={alone}
-					aria-labelledby="needs-you-h"
+					aria-labelledby={headingId}
 					className={`flex w-full min-w-0 flex-none flex-col gap-4 ${narrow ? "" : "lg:sticky lg:top-8 lg:w-[360px]"}`}
 				>
-					<h2 id="needs-you-h" className="sr-only">
-						Needs you
+					{/* in the panel each tab is its own list, so it is named by its tab, not "Needs you" */}
+					<h2 id={headingId} className="sr-only">
+						{narrow
+							? (tabs.find((t) => t.id === tab)?.label ?? "Needs you")
+							: "Needs you"}
 					</h2>
 					{/* the panel shows each view as its own section instead */}
 					{!narrow && shownTabs.length > 1 ? (

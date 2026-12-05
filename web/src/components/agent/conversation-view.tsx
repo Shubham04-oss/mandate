@@ -12,6 +12,7 @@ import { Composer } from "#/components/agent/composer.tsx";
 import {
 	ContinuedFrom,
 	ContinueHere,
+	takeCarried,
 } from "#/components/agent/continue-here.tsx";
 import { TeammateAsk } from "#/components/agent/teammate-ask.tsx";
 import { ToolRunLine } from "#/components/agent/tool-run.tsx";
@@ -170,6 +171,10 @@ export function ConversationView({
 		view.lines.find((l) => l.kind === "you")?.text ?? conversation.title;
 	// The core says so only when a reply is refused; from then on it can only be continued.
 	const [ended, setEnded] = useState(false);
+	// The reply an ended chat refused, kept for the chat that continues it.
+	const [unsent, setUnsent] = useState<string>();
+	// Words carried here from the ended chat this one continues.
+	const [carried] = useState(() => takeCarried(conversation.id));
 	const continues = continueReason(conversation.channel, state, ended);
 
 	const send = async (text: string) => {
@@ -180,8 +185,10 @@ export function ConversationView({
 			stream.current?.resume();
 			return true;
 		} catch (e) {
-			if (replyEnded(e)) setEnded(true);
-			else
+			if (replyEnded(e)) {
+				setUnsent(text);
+				setEnded(true);
+			} else
 				toast(
 					e instanceof ApiError
 						? e.message
@@ -275,6 +282,7 @@ export function ConversationView({
 							<ContinueHere
 								conversation={conversation}
 								reason={continues}
+								unsent={unsent}
 								onStop={
 									turnGoing(state) || state === "expired" ? stop : undefined
 								}
@@ -284,6 +292,7 @@ export function ConversationView({
 								label={`Reply to ${agent?.name ?? bot ?? "your agent"}`}
 								placeholder={`Reply to ${agent?.name ?? bot ?? "your agent"}`}
 								onSend={send}
+								initial={carried}
 								working={
 									state === "working" ||
 									state === "waiting" ||

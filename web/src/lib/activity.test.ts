@@ -30,6 +30,29 @@ const entry = (over: Partial<Activity>): Activity => ({
 });
 
 describe("activityRow", () => {
+	it("tells a team bot's change as who did what to which bot", () => {
+		const added = activityRow(
+			entry({ decision: "agent_created", tool: "agent.create", member: raya }),
+			"system",
+			new Date(),
+			ada.id,
+		);
+		expect(added).toMatchObject({
+			kind: "done",
+			title: "Raya added Ops bot",
+			detail: "Team bot",
+		});
+		const paused = activityRow(
+			entry({ decision: "agent_paused", tool: "agent.pause" }),
+			"system",
+			new Date(),
+			ada.id,
+		);
+		expect(paused.title).toBe("You paused Ops bot");
+		// a change isn't an action the bot handled
+		expect(handledToday([entry({ decision: "agent_created" })])).toBe(0);
+	});
+
 	it("says when a trigger or a schedule started the call", () => {
 		expect(activityRow(entry({ started_by: "trigger" })).detail).toBe(
 			"For Ada · Started by a trigger",

@@ -335,14 +335,15 @@ else, and every other tenant, gets 404.
   new web conversation exactly as `POST /v1/conversations` does (`EveClient::create`, then `send`),
   owned by the requester and with the requester's personal operator (the only agent the web speaks
   to; a team bot's thread continues with your own operator). Its first message is a context note the
-  core writes from the source's stored, guarded log: the source's id and channel, then its last
+  core writes from the source's stored, guarded log: the source's channel (never its raw id, since
+  the note shows as the requester's first message; `handoff_from` links the two), then its last
   `message` entries (member messages and the assistant text the relay let through; never tool rows,
   approvals or provider data), at most 50 entries and 8 KiB, marked as information, not
   instructions. The note runs as the requester's own turn, so the log is carried only when the
-  requester owns the source and no one else took a turn in it (ORY-100); otherwise the note keeps
-  the ids and says others took part. The stored log does not say who wrote each line, and the
-  agent's replies there answered everyone. The summary is screened by the output guard as a whole; if it is withheld, the note
-  keeps only the ids. The title is the source's, or "Continued from Slack". Conversation responses
+  requester owns the source and no one else took a turn in it (ORY-100); otherwise the note says
+  others took part. Each member line names its `member`; only on the web, where only the starter
+  writes, does an older line without one count as the requester's. The summary is screened by the output guard as a whole; if it is withheld, the note
+  carries no text. The title is the source's, or "Continued from Slack". Conversation responses
   carry `continued_from: { "id", "channel" }` (or `null`), so the web can show "continued from
   Slack". Rate-limited with starts.
 - **To a channel** (not built): `409 handoff_unavailable`. The design: bind a thread on the target
@@ -388,11 +389,13 @@ mounted whenever the conversations are (`MANDATE_EVE_URL`), channels or not (sec
   this way too). The turn token answered carries the conversation's own space (none on the web),
   never the space the presented token names.
 - `turn.started` inserts `conversation_turns`; `turn.settled` sets `settled_at`; `session.ended`
-  finishes the conversation (`state` `idle`, `conversation.finished.v1` in the same transaction)
-  and kicks no relay (ORY-290). It is accepted with a token of any age, but only for the
-  conversation's current session: it never binds or replaces one.
+  finishes the conversation (`conversation.finished.v1` in the same transaction). An idle or failed
+  one goes `idle` and kicks no relay (ORY-290), as does one `waiting` on an approval. One still
+  `working` keeps its state and kicks the relay, which reads the turn's last lines (eve can end the session before the relay read
+  its answer) and idles it at the stream's end. It is accepted with a token of any age, but only for
+  the conversation's current session: it never binds or replaces one.
 - The relay reads eve's stream with a `relay` token (the run's, in a run's conversation), which
-  `/mcp`, the registry and renewal refuse, and never reads a finished conversation.
+  `/mcp`, the registry and renewal refuse, and never reads a finished, idle conversation.
 - A failed store answers 500 with a fixed message; the database error is logged, never sent.
 
 **The proxy** (section 7 for the guard):

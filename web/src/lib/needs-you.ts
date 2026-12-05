@@ -126,6 +126,7 @@ const settledWords: Record<string, string> = {
 	expired: "Expired",
 	answered: "Answered",
 	declined: "Declined",
+	confirmed: "Confirmed",
 	done: "Done",
 	failed: "Failed",
 	cancelled: "Cancelled",
@@ -152,8 +153,9 @@ export function rowLine(
 	expires_at: string | null;
 } {
 	const by = [item.agent?.name, item.team?.name].filter(Boolean).join(" · ");
+	// a settled item says how it ended in whatever tab the core lists it
 	const status =
-		item.tab === "done"
+		item.tab === "done" || item.resolution
 			? settledLine(item)
 			: item.tab === "fyi" && item.type === "approval"
 				? "Waiting for an approver"
@@ -175,6 +177,14 @@ export function rowLine(
 			title: `${item.tab === "done" ? "A grant ended" : "A grant ends soon"}: ${phrase(item.tool ?? "").wants}`,
 			who: by,
 			status,
+			expires_at,
+		};
+	// the core's summary names the raw tool id (web.read_page); say the tool in words instead
+	if (item.type === "standing_suggestion")
+		return {
+			title: `Always allow: ${phrase(item.tool ?? "").wants}`,
+			who: by,
+			status: status || (item.tab === "fyi" ? "Waiting for an admin" : ""),
 			expires_at,
 		};
 	return { title: item.summary, who: by, status, expires_at };

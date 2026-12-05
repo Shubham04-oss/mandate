@@ -139,7 +139,7 @@ export const CORE_TOOLS: CoreTool[] = [
   {
     name: "memory.save",
     description:
-      'Remember a fact or a lasting preference the person asked you to keep. Never save credentials or other people\'s private details. In a shared channel it is remembered for the channel unless scope is "member".',
+      'Remember a fact or a lasting preference the person asked you to keep, as a short note with no pronoun for them ("Prefers replies in bullets", "Live-test fruit: mango"), never "They" or "Their": the person reads it in their own settings. Never save credentials or other people\'s private details. In a shared channel it is remembered for the channel unless scope is "member".',
     inputSchema: {
       type: "object",
       properties: {

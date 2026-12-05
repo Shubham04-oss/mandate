@@ -24,6 +24,7 @@ import {
 import { type PanelSearch, readPanelSearch } from "#/lib/panels.ts";
 import { handoffs } from "#/lib/pending.ts";
 import { waitsOnMe } from "#/lib/requests.ts";
+import { ifServed } from "#/lib/served.ts";
 import { readSideSearch, type SideSearch } from "#/lib/side-panel.ts";
 
 type AppSearch = { settings?: SettingsSection } & SideSearch & PanelSearch;
@@ -84,14 +85,10 @@ export const Route = createFileRoute("/_app")({
 				(): InboxItem[] => [],
 			),
 			// the Team view's rooms and DMs; null while the core doesn't serve them (ORY-236)
-			api.rooms.list().then(
-				(r) => r.items,
-				(): Room[] | null => null,
+			ifServed("/v1/rooms", () =>
+				api.rooms.list().then((r): Room[] => r.items),
 			),
-			api.dms.list().then(
-				(r) => r.items,
-				(): Dm[] | null => null,
-			),
+			ifServed("/v1/dms", () => api.dms.list().then((r): Dm[] => r.items)),
 		]);
 		return {
 			me,

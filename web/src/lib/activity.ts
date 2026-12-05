@@ -1,4 +1,4 @@
-import type { Activity, Approval } from "#/lib/api/index.ts";
+import type { Activity, Approval, BotChangeDecision } from "#/lib/api/index.ts";
 import { appName } from "#/lib/apps.ts";
 import { actionWords, composioApp } from "#/lib/grants.ts";
 import { type Clock, formatTime, formatWhen } from "#/lib/preferences.ts";
@@ -79,6 +79,16 @@ const asked: Record<
 	unknown: { detail: "Asked for approval", kind: "asked" },
 };
 
+/** What a team bot's change did, as its row says it. */
+const botChange: Record<BotChangeDecision, string> = {
+	agent_created: "added",
+	agent_renamed: "renamed",
+	agent_described: "changed the description of",
+	agent_paused: "paused",
+	agent_resumed: "resumed",
+	agent_removed: "removed",
+};
+
 export type ActivityRow = {
 	id: string;
 	kind:
@@ -124,6 +134,17 @@ function baseRow(
 	const name = agentName(a.agent);
 	// the time today, the date before that, as Activity shows it
 	const when = formatWhen(a.at, clock, now);
+	// Someone changed a team bot: who did what to which bot, not something the bot did.
+	if (a.decision in botChange) {
+		const verb = botChange[a.decision as BotChangeDecision];
+		return {
+			id: a.id,
+			kind: "done",
+			title: `${a.member.id === me ? "You" : a.member.name} ${verb} ${name}`,
+			detail: "Team bot",
+			when,
+		};
+	}
 	// The output guard held a reply back (core/src/guard.rs): not a tool the agent tried.
 	if (a.tool === "guard.output") {
 		return {

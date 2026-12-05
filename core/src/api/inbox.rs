@@ -696,7 +696,7 @@ async fn team_digests(
 }
 
 /// Standing-grant suggestions: org admins, who confirm grants, decide open ones; the suggester
-/// waits on theirs, then sees how it went. Both under FYI, so the outcome reaches the suggester.
+/// waits on theirs under FYI, then sees how it went under Done, since a decided one waits on no one.
 // ponytail: a suggestion whose agent was since removed stays open until an admin declines it.
 async fn standing_suggestions(
     tx: &mut Tx,
@@ -730,7 +730,7 @@ async fn standing_suggestions(
         let open = state == "open";
         let tab = match (open, admin, mine) {
             (true, true, _) => Tab::NeedsYou,
-            (_, _, true) => Tab::Fyi,
+            (true, _, true) => Tab::Fyi,
             _ => Tab::Done,
         };
         let summary = if open && tab == Tab::NeedsYou {

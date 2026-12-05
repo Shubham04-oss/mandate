@@ -207,24 +207,27 @@ describe("Home's header", () => {
 });
 
 describe("Your agents", () => {
-	it("shows the viewer's own agent first, each opening its chat", () => {
-		// a waiting approval would read as Idle, as in the sidebar
+	it("shows and counts only the viewer's own agents, each opening its chat", () => {
 		render(data({ pending: [] }));
 		const tiles = [
 			...section("Your agents").querySelectorAll("a[aria-label^='Chat']"),
 		];
+		// the team bot Scout isn't the viewer's: it's asked from the ask box instead
 		expect(tiles.map((t) => t.getAttribute("aria-label"))).toEqual([
 			"Chat with Atlas, Working",
-			"Chat with Scout, Idle",
 		]);
-		// Atlas's newest chat, and a new chat with Scout
 		expect(tiles[0].getAttribute("href")).toBe("/agent/cnv_1");
-		expect(tiles[1].getAttribute("href")).toBe("/agent");
-		expect(tiles[1].getAttribute("data-search")).toBe(
-			JSON.stringify({ with: scout.id }),
-		);
-		expect(text()).toContain("2 · 1 working");
+		expect(text()).toContain("1 · 1 working");
 		expect(text()).not.toContain("New agent");
+	});
+
+	it("says an agent waits for approval rather than Idle", () => {
+		render(data({ chats: [] }));
+		expect(
+			section("Your agents")
+				.querySelector("a[aria-label^='Chat']")
+				?.getAttribute("aria-label"),
+		).toBe("Chat with Atlas, Waiting for approval");
 	});
 
 	it("manages them in Settings → Your agent", () => {

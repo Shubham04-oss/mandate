@@ -72,7 +72,7 @@ describe("Settings on a phone (375 px)", () => {
 		for (const group of strip?.children ?? [])
 			expect(classes(group)).toContain("max-[720px]:shrink-0");
 		const close = document.querySelector("[data-slot=dialog-close]");
-		expect(close).not.toBeNull();
+		expect(close?.getAttribute("aria-label")).toBe("Close");
 		expect(nav?.contains(close)).toBe(false);
 		// focus starts on the open section, which brings it into the strip rather than past its edge
 		expect(document.activeElement).toBe(open);

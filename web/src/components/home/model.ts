@@ -85,6 +85,10 @@ export function homeAgents(
 	return main ? [main, ...usable.filter((a) => a.id !== main.id)] : usable;
 }
 
+/** "Your agents": the viewer's own only; a team bot they may use isn't theirs (it stays in the ask box). */
+export const yourAgents = (agents: Agent[], viewer: string): Agent[] =>
+	agents.filter((a) => isOwn(a, viewer));
+
 /** How an agent stands, as the sidebar tells it; the viewer's chats count only for their own. */
 export function agentStanding(
 	agent: Agent,
@@ -96,7 +100,12 @@ export function agentStanding(
 		isOwn(agent, data.viewer) ? data.chats : [],
 	);
 	const state = agentAvatarState(status);
-	return { state, label: avatarStateLabel[state] };
+	// a waiting agent is drawn idle, but must not read as Idle while an approval holds it
+	return {
+		state,
+		label:
+			status === "waiting" ? "Waiting for approval" : avatarStateLabel[state],
+	};
 }
 
 export type AwayRow = {

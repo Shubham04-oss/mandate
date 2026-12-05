@@ -184,14 +184,18 @@ async fn conversation(tx: &mut Tx, id: Uuid) -> Result<Option<Conv>, sqlx::Error
 }
 
 /// Finishes a conversation whose eve session ended; `conversation.finished.v1` in the same
-/// transaction, once.
-async fn finish(tx: &mut Tx, id: Uuid) -> Result<(), Refusal> {
-    let first: Option<Uuid> = sqlx::query_scalar(
-        "update conversations set finished_at = now(), state = 'idle', updated_at = now() \
+/// transaction, once. With `mid_turn` a chat still `working` stays so: eve can end the
+/// session before the relay read the turn's answer, and the relay idles it at the stream's end.
+/// Returns whether it was left mid-turn, for the relay to read.
+async fn finish(tx: &mut Tx, id: Uuid, mid_turn: bool) -> Result<bool, Refusal> {
+    let first: Option<bool> = sqlx::query_scalar(
+        "update conversations set finished_at = now(), updated_at = now(), \
+         state = case when $2 and state = 'working' then state else 'idle' end \
          where tenant_id = current_setting('mandate.tenant', true) and id = $1 and finished_at is null \
-         returning id",
+         returning state = 'working'",
     )
     .bind(id)
+    .bind(mid_turn)
     .fetch_optional(&mut **tx)
     .await?;
     agent_state::settle_conversation(tx, id).await?;
@@ -201,7 +205,7 @@ async fn finish(tx: &mut Tx, id: Uuid) -> Result<(), Refusal> {
         crate::schedules::finish_run(tx, id).await?;
         events::publish(tx, Event::ConversationFinished { conversation: id }).await?;
     }
-    Ok(())
+    Ok(first.unwrap_or(false))
 }
 
 /// A thread's conversation as eve reports it: the same session, a first session (bound now), or
@@ -336,6 +340,7 @@ impl Registry {
         if holder.is_some() {
             return Err(Refusal::Conflict);
         }
+        let mut mid_turn = false;
         match (r.event, &turn) {
             (ReportEvent::TurnStarted, Some(t)) => {
                 if a.purpose() == Purpose::Forward {
@@ -353,14 +358,16 @@ impl Registry {
                     tracing::warn!(error_code = code.unwrap_or("unknown"), "eve session failed");
                     crate::api::conversations::session_failed(&mut tx, conv).await?;
                 }
-                finish(&mut tx, conv).await?
+                // A failed session has said why it stopped; reading on would add a second error.
+                mid_turn = finish(&mut tx, conv, r.outcome.as_deref() != Some("failed")).await?;
             }
             _ => {}
         }
         tx.commit().await?;
-        // The end is recorded here, not by the relay: a report with an old token never has the
-        // core send eve a token for a read (ORY-290).
-        if r.event != ReportEvent::SessionEnded {
+        // The end is recorded here, not by the relay. Only a chat left mid-turn is read on, with a
+        // `relay` token that reads its stream alone, so an old token never gets eve a turn token
+        // (ORY-290).
+        if r.event != ReportEvent::SessionEnded || mid_turn {
             (self.kick)(&a.tenant, conv);
         }
         if !r.event.started() {
@@ -446,7 +453,7 @@ impl Registry {
                 if !(r.event == ReportEvent::SessionStarted && c.idle) {
                     return Err(Refusal::Conflict);
                 }
-                finish(tx, c.id).await?;
+                finish(tx, c.id, false).await?;
             }
             handoff_from = Some(c.id);
         }

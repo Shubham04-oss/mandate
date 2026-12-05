@@ -34,7 +34,7 @@ import {
 	type ToolAppMode,
 	type ToolAppPage,
 } from "#/lib/api/index.ts";
-import { appTiles } from "#/lib/apps.ts";
+import { actionsLabel, appTiles } from "#/lib/apps.ts";
 import { brand } from "#/lib/brand.ts";
 import { errorText } from "#/lib/errors.ts";
 import {
@@ -317,11 +317,9 @@ export function AppsSection({
 									</span>
 									<span className="flex items-end justify-between gap-2">
 										<StateChips state={app.state} />
-										{app.actions === null ? null : (
-											<span className="flex-none text-meta text-muted-foreground tabular-nums">
-												{app.actions} actions
-											</span>
-										)}
+										<span className="flex-none text-meta text-muted-foreground tabular-nums">
+											{actionsLabel(app.actions)}
+										</span>
 									</span>
 								</button>
 							</li>

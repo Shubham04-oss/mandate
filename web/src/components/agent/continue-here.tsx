@@ -19,6 +19,17 @@ function why(reason: ContinueReason, channel: ChannelKind): string {
 	return "Or continue it in a new chat that starts from what was said here.";
 }
 
+// Words a reply into an ended chat couldn't send, waiting for the new chat's reply box. In memory
+// only, so a message never lands in browser storage.
+const carried = new Map<string, string>();
+
+/** The words carried into conversation `id`'s reply box, once. */
+export function takeCarried(id: string): string {
+	const words = carried.get(id) ?? "";
+	carried.delete(id);
+	return words;
+}
+
 /**
  * Continue here, in place of the reply box: a new web chat with your own agent that starts from
  * this one. The core decides who may; a refusal leaves no button to press again.
@@ -26,10 +37,13 @@ function why(reason: ContinueReason, channel: ChannelKind): string {
 export function ContinueHere({
 	conversation,
 	reason,
+	unsent,
 	onStop,
 }: {
 	conversation: Pick<Conversation, "id" | "channel">;
 	reason: ContinueReason;
+	/** A reply the ended chat refused: it goes to the new chat's reply box, not lost. */
+	unsent?: string;
 	/** Set while there's a turn to stop, which the reply box would otherwise offer. */
 	onStop?: () => void;
 }) {
@@ -45,6 +59,7 @@ export function ContinueHere({
 			const { conversation: id } = await api.conversations.continue(
 				conversation.id,
 			);
+			if (unsent) carried.set(id, unsent);
 			await navigate({
 				to: "/agent/$conversationId",
 				params: { conversationId: id },
@@ -64,6 +79,11 @@ export function ContinueHere({
 				<span className="text-ui text-soft-foreground leading-normal">
 					{why(reason, conversation.channel)}
 				</span>
+				{unsent ? (
+					<span className="text-meta text-muted-foreground leading-normal">
+						Your message wasn't sent. It will be waiting in the new chat.
+					</span>
+				) : null}
 				{failure ? (
 					<span
 						role="alert"

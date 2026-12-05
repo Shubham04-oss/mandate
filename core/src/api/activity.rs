@@ -20,6 +20,16 @@ use std::sync::Arc;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+/// A team bot's changes as `team_agents.rs` audits them, shown on its team's feed only.
+const BOT_CHANGES: &[&str] = &[
+    "agent_created",
+    "agent_renamed",
+    "agent_described",
+    "agent_paused",
+    "agent_resumed",
+    "agent_removed",
+];
+
 pub fn routes() -> axum::Router<Arc<ApiState>> {
     axum::Router::new().route("/v1/activity", get(list))
 }
@@ -124,7 +134,8 @@ async fn list(
         }
     };
     let link = if team.is_some() { READER } else { PARTICIPANT };
-    // Decisions and grant changes are audited too; the feed shows only what agents did.
+    // Decisions and grant changes are audited too; the feed shows only what agents did, and a
+    // team's feed also its bots' changes (team_agents.rs), never on any other feed.
     // Matched by `audit_agent` (and `?team=` by `audit_conversation`; rows from before ORY-219
     // were filled by 0061), so a quiet member's or team's page reads only its own rows
     // (ORY-222, ORY-224).
@@ -145,7 +156,8 @@ async fn list(
          left join members ab on ab.tenant_id = u.tenant_id and ab.id = u.approved_by \
          left join approvals a on a.tenant_id = u.tenant_id and a.id = u.approval_id \
          where u.tenant_id = current_setting('mandate.tenant', true) \
-         and u.decision in ('run', 'ask', 'refuse') \
+         and (u.decision in ('run', 'ask', 'refuse') \
+           or ($4::text is not null and u.decision = any($7) and u.agent = any($5))) \
          and (case when $4::text is null then ($3 or u.agent = any($5)) \
            else (u.agent = any($5) or u.conversation = any($6)) end) \
          and ($1::bigint is null or u.id < $1) \
@@ -159,6 +171,7 @@ async fn list(
     .bind(team.as_ref().map(|t| t.as_str()))
     .bind(&agents)
     .bind(&shared)
+    .bind(BOT_CHANGES)
     // Planned with the viewer's or team's own values: a generic plan can't tell a quiet member or
     // team from a busy one, and walks the tenant's audit newest first.
     .persistent(false)

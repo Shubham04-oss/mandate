@@ -31,6 +31,7 @@ import {
 	botName,
 	chatChangeError,
 	chatGroups,
+	chatName,
 	chatSections,
 } from "#/lib/conversation.ts";
 import { clock, formatWhen, usePref } from "#/lib/preferences.ts";
@@ -87,7 +88,9 @@ export function ChatList({
 					</h4>
 					<ul className="m-0 flex list-none flex-col p-0">
 						{section.chats.map((c) => {
-							const title = saving?.id === c.id ? saving.title : c.title;
+							const title = chatName(
+								saving?.id === c.id ? saving.title : c.title,
+							);
 							const bot = botName(c, agents);
 							return (
 								<li
@@ -124,7 +127,7 @@ export function ChatList({
 										<Button
 											variant="ghost"
 											size="xs"
-											aria-label={`Unarchive ${c.title}`}
+											aria-label={`Unarchive ${chatName(c.title)}`}
 											onClick={() =>
 												void change(c, { archived: false }, "Chat unarchived")
 											}
@@ -220,7 +223,7 @@ export function ChatMenu({
 					<Button
 						variant="ghost"
 						size="icon-sm"
-						aria-label={`Options for ${chat.title}`}
+						aria-label={`Options for ${chatName(chat.title)}`}
 						className={className}
 					/>
 				}

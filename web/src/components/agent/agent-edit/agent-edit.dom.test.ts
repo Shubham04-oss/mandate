@@ -172,6 +172,8 @@ describe("the agent's settings", () => {
 		].map((b) => b.getAttribute("aria-label"));
 		expect(names.length).toBeGreaterThan(0);
 		for (const n of names) expect(n?.toLowerCase()).toContain("moon");
+		// each named once: no title repeating its label
+		expect(host.querySelector("fieldset button[title]")).toBeNull();
 	});
 
 	it("saves a new name and character through the API, then reloads", async () => {

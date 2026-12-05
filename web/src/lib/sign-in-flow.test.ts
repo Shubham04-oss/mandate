@@ -6,6 +6,7 @@ import {
 	errorMessage,
 	holdSignUpPassword,
 	linkExpired,
+	missingSignIn,
 	planOutcome,
 	providerUrl,
 	readFlow,
@@ -180,6 +181,24 @@ describe("rememberSetup", () => {
 		const setup = { qr_svg: "<svg/>", secret: "ABCD", challenge: "chl_1" };
 		rememberSetup(setup);
 		expect(readFlow()).toEqual({ pending: "pnd_1", email: "a@b.co", setup });
+	});
+});
+
+describe("missingSignIn", () => {
+	it("names whichever of email and password is empty, and nothing when both are there", () => {
+		expect(missingSignIn("", "")).toEqual({
+			field: "email",
+			message: "Enter your email and password.",
+		});
+		expect(missingSignIn("", "pw")).toEqual({
+			field: "email",
+			message: "Enter your email.",
+		});
+		expect(missingSignIn("a@b.co", "")).toEqual({
+			field: "password",
+			message: "Enter your password.",
+		});
+		expect(missingSignIn("a@b.co", "pw")).toBeNull();
 	});
 });
 

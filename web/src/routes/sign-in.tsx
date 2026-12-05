@@ -17,7 +17,11 @@ import { Field, FieldLabel, FieldSeparator } from "#/components/ui/field.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { api } from "#/lib/api/index.ts";
 import { brand } from "#/lib/brand.ts";
-import { callbackMessage, saveFlow } from "#/lib/sign-in-flow.ts";
+import {
+	callbackMessage,
+	missingSignIn,
+	saveFlow,
+} from "#/lib/sign-in-flow.ts";
 
 type Search = { error?: string; reset?: boolean };
 
@@ -63,10 +67,14 @@ function SignIn() {
 				label="Sign in"
 				onSubmit={(data) => {
 					const typed = field(data, "email");
-					run(
-						() => api.auth.password(typed, String(data.get("password") ?? "")),
-						{ email: typed },
-					);
+					const password = String(data.get("password") ?? "");
+					const missing = missingSignIn(typed, password);
+					if (missing) {
+						// where the person has to type next
+						document.getElementById(missing.field)?.focus();
+						return setError(missing.message);
+					}
+					run(() => api.auth.password(typed, password), { email: typed });
 				}}
 			>
 				<Title>Welcome back</Title>

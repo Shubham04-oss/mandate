@@ -789,8 +789,7 @@ const viewport = (width: number, height: number) =>
 	).happyDOM.setViewport({ width, height });
 const frame = () =>
 	act(() => new Promise<void>((r) => requestAnimationFrame(() => r())));
-const list = () =>
-	host.querySelector<HTMLElement>("section[aria-labelledby=needs-you-h]");
+const list = () => host.querySelector<HTMLElement>("section[aria-labelledby]");
 
 describe("the Needs you page on a phone (375 px)", () => {
 	const scroll = vi.fn();
@@ -872,6 +871,12 @@ describe("the Needs you page on a phone (375 px)", () => {
 });
 
 describe("Needs you in the side panel", () => {
+	it("names each tab's list by its tab, so Waiting on others isn't read as Needs you", async () => {
+		await show({ narrow: true, tab: "fyi" });
+		const id = list()?.getAttribute("aria-labelledby") ?? "";
+		expect(document.getElementById(id)?.textContent).toBe("Waiting on others");
+	});
+
 	it("approves from the row itself, without opening it", async () => {
 		mocks.approve.mockResolvedValue(approval("apv_1", { state: "approved" }));
 		await show({ narrow: true });

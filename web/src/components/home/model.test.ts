@@ -20,6 +20,7 @@ import {
 	needCard,
 	recentChats,
 	summaryLine,
+	yourAgents,
 } from "./model.ts";
 
 const ada = { id: "mem_ada", name: "Ada Lovelace", email: null };
@@ -178,6 +179,14 @@ describe("your agents", () => {
 				.label,
 		).toBe("Idle");
 		expect(agentStanding(paused, data).label).toBe("Paused");
+		// held on an approval: drawn idle, but never read as Idle
+		expect(
+			agentStanding(atlas, { ...data, chats: [chat({ state: "waiting" })] }),
+		).toEqual({ state: "idle", label: "Waiting for approval" });
+	});
+
+	it("counts only the viewer's own agents as theirs, not a team bot", () => {
+		expect(yourAgents(all, ada.id).map((a) => a.id)).toEqual([atlas.id]);
 	});
 });
 
