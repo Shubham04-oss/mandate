@@ -518,7 +518,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 		<TooltipProvider>
 			{/* exactly the window's height: the page inside scrolls, never the shell around it. Clear
 			    of a notch and the home bar, which the surround colour fills. */}
-			<div className="flex h-dvh overflow-hidden bg-background pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] text-foreground">
+			<div className="flex h-dvh overflow-hidden bg-background mac-app:bg-transparent pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] text-foreground">
 				<div className="hidden flex-none split:flex">
 					{strip ? (
 						<SidebarStrip

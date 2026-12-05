@@ -5,6 +5,8 @@
 
 /* Dark is the default; `.light` on <html> switches theme (set from the device's setting, see __root). */
 @custom-variant dark (&:not(.light *));
+/* Inside the Mac app (desktop/, src/lib/desktop-shell.ts). */
+@custom-variant mac-app (&:where([data-shell="mac"] *));
 
 /*
  * Tokens from the oryxa design system (canvas "oryxa workspace redesign", ds/oryxa/tokens.json), with
@@ -534,6 +536,12 @@
 	box-shadow: inset -0.5px 0 0 var(--sidebar-edge);
 }
 
+/* A strip the Mac app's window drags by (desktop/); what sits in it stays clickable. */
+@utility mac-drag {
+	-webkit-app-region: drag;
+	app-region: drag;
+}
+
 /* The right panel's ground, for the agent's tools, Activity and Atlas beside a room: a soft lift at
    the top that fades into the page, and a hairline where it meets it. */
 @utility surface-panel {
@@ -810,3 +818,27 @@
 .light .code-token {
 	color: var(--l);
 }
+
+/*
+ * The Mac app (desktop/) blurs the desktop behind its window, as the Claude app does. There the page
+ * is see-through where the sidebar is, so the blur shows through a tint of the sidebar's colour,
+ * and the sidebar's top clears the window's buttons. The main area stays solid.
+ */
+html[data-shell="mac"],
+html[data-shell="mac"] body {
+	background: transparent;
+}
+
+html[data-shell="mac"] {
+	--sidebar-tint: rgb(12 12 14 / 0.55);
+}
+
+html[data-shell="mac"].light {
+	--sidebar-tint: rgb(250 250 249 / 0.6);
+}
+
+html[data-shell="mac"] .surface-sidebar {
+	background: var(--sidebar-tint);
+	padding-top: 44px;
+}
+

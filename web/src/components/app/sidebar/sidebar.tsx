@@ -476,6 +476,11 @@ export function Sidebar({
 			aria-label="Sidebar"
 			className="surface-sidebar relative flex h-full w-[296px] flex-none flex-col gap-6 overflow-clip px-3.5 pt-4 pb-3.5 text-body text-foreground tabular-nums"
 		>
+			{/* in the Mac app, the strip beside the window's buttons that drags the window */}
+			<span
+				aria-hidden="true"
+				className="mac-drag absolute inset-x-0 top-0 hidden h-11 mac-app:block"
+			/>
 			{/* a soft light at the top, as if the sidebar were lit from above */}
 			<span
 				aria-hidden="true"
@@ -570,6 +575,11 @@ export function SidebarStrip({
 			aria-label="Sidebar"
 			className="surface-sidebar relative flex h-full w-[76px] flex-none flex-col items-center gap-5 overflow-y-auto overflow-x-hidden px-2 pt-4 pb-3.5 text-foreground"
 		>
+			{/* in the Mac app, the strip beside the window's buttons that drags the window */}
+			<span
+				aria-hidden="true"
+				className="mac-drag absolute inset-x-0 top-0 hidden h-11 mac-app:block"
+			/>
 			<Link
 				to="/"
 				aria-label="oryxa, Home"

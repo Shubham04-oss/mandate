@@ -1,0 +1,38 @@
+{
+  "name": "mandate-desktop",
+  "productName": "Mandate",
+  "version": "0.1.0",
+  "description": "Mandate for Mac: a window onto app.oryxa.in",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "tsc && electron .",
+    "check": "biome check && tsc --noEmit",
+    "test": "vitest run",
+    "dist:mac": "tsc && electron-builder --mac --publish never"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.4.5",
+    "@types/node": "^22.10.2",
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0",
+    "typescript": "^6.0.2",
+    "vitest": "^5.1.1"
+  },
+  "build": {
+    "appId": "in.oryxa.mandate",
+    "productName": "Mandate",
+    "copyright": "Oryxa AI Private Limited",
+    "files": ["dist/**/*", "static/**/*", "package.json"],
+    "directories": { "output": "release", "buildResources": "build" },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": [{ "target": "dmg", "arch": ["universal"] }],
+      "identity": "-",
+      "hardenedRuntime": false,
+      "darkModeSupport": true
+    }
+  }
+}

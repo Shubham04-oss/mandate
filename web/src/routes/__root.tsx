@@ -3,6 +3,7 @@ import { createRootRoute, HeadContent, Scripts } from "@tanstack/react-router";
 import { TanStackRouterDevtoolsPanel } from "@tanstack/react-router-devtools";
 import { Analytics } from "#/components/app/analytics.tsx";
 import { Toaster } from "#/components/ui/sonner.tsx";
+import { desktopShellScript } from "#/lib/desktop-shell.ts";
 import { motionScript } from "#/lib/preferences.ts";
 import { themeScript } from "#/lib/theme.ts";
 
@@ -37,7 +38,11 @@ export const Route = createRootRoute({
 			{ rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
 		],
 		// Runs before the first paint, so the page never flashes the other theme.
-		scripts: [{ children: themeScript }, { children: motionScript }],
+		scripts: [
+			{ children: themeScript },
+			{ children: motionScript },
+			{ children: desktopShellScript },
+		],
 	}),
 	shellComponent: RootDocument,
 });
