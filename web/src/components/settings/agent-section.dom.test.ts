@@ -446,6 +446,15 @@ describe("picking your agent's character", () => {
 		});
 	const said = () =>
 		host.querySelector("[aria-labelledby=character-h] output")?.textContent;
+	const picker = () =>
+		host.querySelector("[aria-labelledby=character-h] form")?.closest("li");
+	const button = (name: string) =>
+		[
+			...host.querySelectorAll<HTMLButtonElement>(
+				"[aria-labelledby=character-h] button",
+			),
+		].find((b) => b.textContent === name);
+	const openPicker = () => act(async () => button("Change")?.click());
 
 	beforeEach(async () => {
 		api.agents.mockResolvedValue({ items: [atlas] });
@@ -474,35 +483,35 @@ describe("picking your agent's character", () => {
 
 	it("saves the picked character", async () => {
 		api.setAvatar.mockResolvedValue({ ...atlas, avatar: "moon-fox" });
+		await openPicker();
 		await act(async () => radio("Moon Fox")?.click());
 		expect(radio("Moon Fox")?.getAttribute("aria-checked")).toBe("true");
 		await save();
 		await settle();
 		expect(api.setAvatar).toHaveBeenCalledExactlyOnceWith("op-ann", "moon-fox");
 		expect(said()).toBe("Saved. Atlas is drawn as Moon Fox.");
+		expect(picker()?.className).toContain("hidden");
+		expect(document.activeElement).toBe(button("Change"));
 	});
 
 	it("keeps the characters folded until Change, and Cancel puts the pick back", async () => {
-		const picker = () =>
-			host.querySelector("[aria-labelledby=character-h] form")?.closest("li");
-		const button = (name: string) =>
-			[
-				...host.querySelectorAll<HTMLButtonElement>(
-					"[aria-labelledby=character-h] button",
-				),
-			].find((b) => b.textContent === name);
 		expect(picker()?.className).toContain("hidden");
-		await act(async () => button("Change")?.click());
+		await openPicker();
 		expect(picker()?.className).not.toContain("hidden");
+		// focus goes into the picker, on the current character
+		expect(document.activeElement).toBe(radio("Rocket"));
 		await act(async () => radio("Moon Fox")?.click());
 		await act(async () => button("Cancel")?.click());
 		expect(picker()?.className).toContain("hidden");
+		// and comes back to Change, not the top of the page
+		expect(document.activeElement).toBe(button("Change"));
 		expect(radio("Rocket")?.getAttribute("aria-checked")).toBe("true");
 		expect(api.setAvatar).not.toHaveBeenCalled();
 	});
 
 	it("says why when the core refuses, and keeps the pick", async () => {
 		api.setAvatar.mockRejectedValue(new ApiError("forbidden", "", 403));
+		await openPicker();
 		await act(async () => radio("Moon Fox")?.click());
 		await save();
 		await settle();
@@ -513,6 +522,8 @@ describe("picking your agent's character", () => {
 			"Only its owner, or an org owner or admin, can change this agent's character.",
 		);
 		expect(said()).toBe("");
+		// the picker stays open, so the reason can be seen next to the pick
+		expect(picker()?.className).not.toContain("hidden");
 		expect(radio("Moon Fox")?.getAttribute("aria-checked")).toBe("true");
 	});
 });
