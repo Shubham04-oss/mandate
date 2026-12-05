@@ -125,7 +125,9 @@
   switches the team to approvers-only, and only an explicit change switches it back, so the last
   approver leaving the team or the org leaves nobody able to decide (fail closed) rather than
   everybody. The rule is checked when an approval is decided and again when it is spent, so an
-  approver who loses the flag in between cannot spend it. Emails and cards go to exactly that set.
+  approver who loses the flag in between cannot spend it. Emails and cards go to exactly that set,
+  and the same set decides the bot's schedules (`schedules::decides`): a non-approver member cannot
+  read, resume or remove another member's schedule.
 - **Another org's** team or member reads as not found. Adding a member checks they are still in the
   org, and a foreign key closes the race with a removal under way: the add waits for it, then fails.
   A changed team's row is locked for the transaction, so changes to one team never interleave.
@@ -340,6 +342,9 @@ logs go to CloudWatch only, as before.
   the same rule (`decider!` in `api/approvals.rs`) the approve and deny endpoints enforce; a test
   checks one against the other. Never another organization's members, never for a disabled agent or
   a decided or expired approval.
+- **Bounded:** one requester opens at most `store::ASKS_PER_HOUR` (20) new asks of one agent an hour;
+  past that the call is refused `too_many_asks` and nobody is notified, so a guest or an injected loop
+  cannot flood the deciders' email and channels.
 - **What it may contain:** the recipient's address, who asked, the agent's name, the organization's
   name, when it expires, and a link to `/approvals` in the app. Never what the agent wants to do
   (the tool or its arguments): that shows only after sign-in, so a lock screen or preview pane reveals
@@ -455,18 +460,23 @@ mediates every call; eve holds no AWS credentials and calls none of these.
 
 - **A browser session is its opener's.** A session outlives one call (30 minutes at most) but is
   driven only by the speaker who opened it, through the same agent, in the same conversation; any
-  other caller is told it does not exist. One call drives it at a time (the row is locked), and only
-  on the hosts fixed at open: the read allowlist for a read, else that one host. Every page load,
-  redirect hop and frame to another host is blocked before it is sent, a popup fails the call, and a
-  `navigate` action off those hosts is refused before the browser is touched.
+  other caller is told it does not exist. One call drives it at a time (a per-session slot in the
+  core; no database lock or connection is held while AgentCore works), and only on the hosts fixed
+  at open: the read allowlist for a read, else that one host. An action runs only if the tab is
+  still on those hosts when the call starts. Every page load, redirect hop and frame to another host
+  is blocked before it is sent, a popup fails the call, and a `navigate` action off those hosts is
+  refused before the browser is touched.
 - **Acting asks, and the approval is for that session.** `web.session.act` is External, so a person
   approves the exact actions; the session id is in the approval's binding, so it cannot be spent on
   another session.
 - **Person in control.** Only the opener takes over (automation off) and gives control back; while
-  they drive, every agent call but close is refused. Takeover and release are audited. The live
-  view URL is a bearer credential: it goes only to the opener or a decider of a pending approval
-  naming the session, lives 300 seconds, is sent `no-store`, and never reaches eve, a tool result,
-  an event, a span or a log. The AgentCore session id never leaves the core either.
+  they drive, every agent call but close is refused. Takeover and release are audited. The live view
+  URL is a bearer credential: it goes only to the opener or a decider of a pending approval naming
+  the session, must be opened within 300 seconds (30 for a decider), is sent `no-store`, and never
+  reaches eve, a tool result, an event, a span or a log. While the opener drives, a decider is told
+  the session does not exist, so the app drops their view; a stream already open stays open until
+  it ends, since AgentCore cannot cut it (accepted, Shubham 2026-12-05). The AgentCore session id never leaves
+  the core either.
 - **Sessions end.** The sweep closes sessions past their TTL, idle 10 minutes, or whose
   conversation finished, and stops them at AgentCore; a member's removal closes theirs in the
   removal transaction. A call that is cancelled drops its CDP connection without stopping the
@@ -569,9 +579,12 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   2026), so code that prompt injection wrote could leak what the agent put in the sandbox over DNS.
   Nothing in the sandbox is more than the agent already held, and it holds no credentials. Accepted
   for v1 by Shubham (2026-12-03); its own VPC with a DNS Firewall is the fix if that changes.
+- **Every run asks.** Until the sandbox has its own VPC with a DNS Firewall, `code.run` is `External`, so a decider approves each run (Shubham, 2026-12-05; audit F15).
 - **Output is guarded.** stdout, stderr and file text pass `guard::screen` before the agent sees
   them; a block withholds that piece only. A chart is kept for its member as a PNG (the signature is
-  checked, at most 2 MB) and the web shows it as an image only, never as markup.
+  checked, at most 2 MB, 50 MB per org per rolling day) and the web shows it as an image only,
+  never as markup. Output is capped as it streams in, and a call sends the shared guard at most
+  60,000 characters (audit F13, F20, F21).
 - **Scoped to one conversation and speaker.** A session belongs to one agent, conversation and
   speaker; another caller never reaches it. It ends after 15 idle minutes, when the conversation
   finishes, or when its member is removed; AgentCore's one-hour timeout is the backstop.

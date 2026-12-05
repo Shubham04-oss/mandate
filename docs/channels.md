@@ -16,8 +16,10 @@ confirmed live is in section 17, the spike list.
 - **SMS is halted** (owner's call, PR 56 review finding 4): Twilio's `From` on an SMS can be spoofed,
   so it can't yet name a linked member. The code stays; the core keeps SMS off at one switch
   (`KINDS` in `core/src/channels/twilio.rs`): an SMS webhook is 404 even when validly signed, eve
-  can't send one through the proxy, no SMS cards go out, and SMS links are 404. Link codes still go
-  out by SMS text for WhatsApp links. Turn it back on once the sender-identity decision is made.
+  can't send one through the proxy, no SMS cards go out, and SMS links are 404. Link codes, which go
+  out by SMS text for WhatsApp links, are paused too (owner's call, 2026-12-05, F18 SMS pumping):
+  `POST /v1/channels/{kind}/link` answers 503 `linking_paused` and sends nothing unless
+  `MANDATE_TWILIO_LINK_CODES=on`. Turn it back on once the sender-identity decision is made.
 - **eve runs the channels** with its own adapters: threads, cards, streaming, multiplayer turn
   identity. Slack first, then Twilio for WhatsApp and SMS (not the Chat SDK bridge).
 - **The core is in front of every channel (gateway, in)** and **behind every channel (proxy, out)**.
@@ -1278,6 +1280,7 @@ Core (`infra/envs/dev/ecs.tf`, stream D):
 | `MANDATE_TWILIO_AUTH_TOKEN` | `core/twilio-auth-token` | (E) |
 | `MANDATE_TWILIO_RESIGN_KEY` | `twilio-resign-key` (core and eve) | (E) |
 | `MANDATE_WHATSAPP_FROM`, `MANDATE_TWILIO_APPROVAL_TEMPLATE` | no | (E) |
+| `MANDATE_TWILIO_LINK_CODES` | no | `on` sends phone link codes by SMS; anything else pauses linking (E) |
 | `MANDATE_EVE_TWILIO_WEBHOOK_URL` | no | `http://eve.<ns>:3000/eve/v1/whatsapp/messages` (E) |
 | `MANDATE_QUEUE_APPROVAL_NOTIFY`, `MANDATE_QUEUE_CARD_UPDATE`, `MANDATE_QUEUE_CHANNEL_CLEANUP` | no | section 10.3 |
 

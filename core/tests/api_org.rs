@@ -178,6 +178,7 @@ async fn activity_shows_how_each_ask_ended() {
     };
     let expired = store::request_approval(&mut tx, &ask_call, now - Duration::days(1))
         .await
+        .unwrap()
         .unwrap();
     tx.commit().await.unwrap();
     // Asks from before the gate recorded their approval have no outcome to show.
@@ -252,6 +253,7 @@ async fn activity_links_the_conversation_recorded_on_the_row_for_its_viewer() {
     };
     let approval = store::request_approval(&mut tx, &ask_call, time::OffsetDateTime::now_utc())
         .await
+        .unwrap()
         .unwrap();
     tx.commit().await.unwrap();
     audit(&s, &t, "bob-bot", "bob", "ask", None).await;
@@ -559,6 +561,7 @@ async fn approval_in(s: &Store, t: &TenantId, by: &str, conversation: Option<Uui
     };
     let id = store::request_approval(&mut tx, &ask, time::OffsetDateTime::now_utc())
         .await
+        .unwrap()
         .unwrap();
     tx.commit().await.unwrap();
     id

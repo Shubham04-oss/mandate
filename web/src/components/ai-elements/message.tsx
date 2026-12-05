@@ -93,6 +93,10 @@ const parts: Components = {
 				className="break-words text-foreground underline decoration-border-strong underline-offset-2 hover:decoration-foreground"
 			>
 				{children}
+				{/* The destination's host, always shown, so link text can't hide where data goes. */}
+				<span className="ml-1 inline-block text-muted-foreground text-xs no-underline">
+					({hostOf(href)})
+				</span>
 			</a>
 		) : (
 			<span>{children}</span>
@@ -184,4 +188,12 @@ export function MessageResponse({
 			{children}
 		</Streamdown>
 	);
+}
+
+function hostOf(href: string): string {
+	try {
+		return new URL(href).host;
+	} catch {
+		return href;
+	}
 }

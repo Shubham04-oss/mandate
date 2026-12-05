@@ -3,7 +3,7 @@
 mod api_support;
 mod common;
 use api_support::{
-    WEB, add_member, admin_exec, outbox, personal_agent, sign_in, state, team_agent, tenant,
+    WEB, add_member, admin_exec, exec, outbox, personal_agent, sign_in, state, team_agent, tenant,
 };
 use axum::body::Body;
 use common::{admin_pool, app_store};
@@ -215,6 +215,76 @@ async fn only_its_creator_a_decider_or_an_admin_sees_or_changes_a_schedule() {
     assert_eq!(
         call(&app, "GET", "/v1/schedules", None, None).await.0,
         StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn once_a_team_chooses_approvers_only_they_decide_its_bots_schedules() {
+    let s = app_store().await;
+    let app = app(s.clone());
+    let t = org(&s).await;
+    // cy joins eng; eng turns to approvers with bob alone, as the teams route does.
+    exec(
+        &s,
+        &t,
+        "insert into team_members (tenant_id, team_id, member_id) values ($1, 'eng', 'cy')",
+        &[],
+    )
+    .await;
+    exec(
+        &s,
+        &t,
+        "update teams set approvals = 'approvers' where tenant_id = $1 and id = 'eng'",
+        &[],
+    )
+    .await;
+    exec(
+        &s,
+        &t,
+        "update team_members set approver = true where tenant_id = $1 and team_id = 'eng' and member_id = 'bob'",
+        &[],
+    )
+    .await;
+    let id = schedule(&t, "eng-bot", "ann", "read_only", None).await;
+    let uri = format!("/v1/schedules/{id}");
+    let pause = json!({ "state": "paused" });
+    assert_eq!(
+        call(&app, "PATCH", &uri, Some((&t, "bob")), Some(pause))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    // cy, a member but no approver, neither reads, resumes nor removes ann's schedule.
+    let cy = Some((&t, "cy"));
+    assert_eq!(
+        call(&app, "GET", &uri, cy, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let resume = json!({ "state": "active" });
+    assert_eq!(
+        call(&app, "PATCH", &uri, cy, Some(resume)).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(&app, "DELETE", &uri, cy, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(row(&s, &t, id).await.0, "paused");
+    let list = |who| {
+        let app = &app;
+        let t = &t;
+        async move {
+            ids(&call(app, "GET", "/v1/schedules", Some((t, who)), None)
+                .await
+                .1)
+        }
+    };
+    assert_eq!(list("cy").await, Vec::<String>::new());
+    assert_eq!(list("bob").await, vec![id.to_string()]);
+    assert_eq!(
+        call(&app, "GET", &uri, Some((&t, "bob")), None).await.0,
+        StatusCode::OK
     );
 }
 

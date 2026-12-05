@@ -1,5 +1,6 @@
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { pickScene, sceneSets, sceneUrl } from "./auth-layout.tsx";
+import { AuthForm, pickScene, sceneSets, sceneUrl } from "./auth-layout.tsx";
 
 describe("auth scenes", () => {
 	it("picks from the screen's own set, across the whole set", () => {
@@ -24,5 +25,15 @@ describe("auth scenes", () => {
 			expect(sceneUrl(scene)).toBeTruthy();
 			expect(sceneUrl(scene, "narrow")).toBeTruthy();
 		}
+	});
+});
+
+describe("auth form", () => {
+	it("posts, so a submit before hydration never puts a password in the URL", () => {
+		// called directly (it holds no hooks) so its required children stay typed
+		const html = renderToStaticMarkup(
+			AuthForm({ label: "Sign in", children: null }),
+		);
+		expect(html).toMatch(/<form[^>]* method="post"/);
 	});
 });

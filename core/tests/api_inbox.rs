@@ -348,7 +348,7 @@ async fn the_team_filter_and_the_cursor_narrow_and_page_the_list() {
     for n in 0..55 {
         want.push(format!(
             "approval:{}",
-            ask(&s, &t, "ann-bot", "ann", json!({ "n": n })).await
+            seed_ask(&t, "ann-bot", "ann", json!({ "n": n })).await
         ));
     }
     let team = ask(&s, &t, "eng-bot", "cy", json!({ "n": "team" })).await;
@@ -465,7 +465,7 @@ async fn many_settled_approvals_never_hide_a_pending_one() {
     let t = org(&s).await;
     let old = ask(&s, &t, "ann-bot", "ann", json!({ "n": "old" })).await;
     for n in 0..205 {
-        ask(&s, &t, "ann-bot", "ann", json!({ "n": n })).await;
+        seed_ask(&t, "ann-bot", "ann", json!({ "n": n })).await;
     }
     exec(
         &s,

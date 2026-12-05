@@ -432,7 +432,7 @@ pub async fn remove_for_member(tx: &mut Tx, member: &MemberId) -> Result<(), Sto
 }
 
 /// Whether `member` may see and change schedule `s`: its creator, a decider of its agent (the
-/// personal operator's owner, or a member of the bot's team), or an org admin.
+/// personal operator's owner, or whoever may approve for the bot's team), or an org admin.
 pub async fn may_manage(
     tx: &mut Tx,
     member: &MemberId,
@@ -445,13 +445,15 @@ pub async fn may_manage(
     decides(tx, member, &s.agent).await
 }
 
-/// A decider of `agent` for its schedules.
+/// A decider of `agent` for its schedules: the same people who decide its approvals, so a team
+/// that chose approvers leaves its other members out (ORY-93 step 4).
 pub async fn decides(tx: &mut Tx, member: &MemberId, agent: &AgentId) -> Result<bool, StoreError> {
-    Ok(sqlx::query_scalar(
+    Ok(sqlx::query_scalar(concat!(
         "select exists (select 1 from agents g where g.tenant_id = current_setting('mandate.tenant', true) \
-           and g.id = $1 and (g.owner_member = $2 or exists (select 1 from team_members tm \
-             where tm.tenant_id = g.tenant_id and tm.team_id = g.owner_team and tm.member_id = $2)))",
-    )
+           and g.id = $1 and (g.owner_member = $2 or ",
+        store::team_approver!("$2"),
+        "))",
+    ))
     .bind(agent.as_str())
     .bind(member.as_str())
     .fetch_one(&mut **tx)

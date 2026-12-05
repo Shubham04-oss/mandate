@@ -42,6 +42,10 @@ struct FakeBrowser {
     started: tokio::sync::Notify,
     /// `read` returns a title Postgres can't store (a NUL byte).
     unstorable_read: bool,
+    /// `read` waits for `release_read` once it has notified `reading` (a slow page).
+    block_read: bool,
+    reading: tokio::sync::Notify,
+    release_read: tokio::sync::Notify,
 }
 
 impl FakeBrowser {
@@ -89,6 +93,10 @@ impl SessionBackend for FakeBrowser {
     }
     async fn read(&self, s: &Started, hosts: &[String]) -> Result<SessionPage, ToolError> {
         self.log(format!("read {}", s.session));
+        if self.block_read {
+            self.reading.notify_one();
+            self.release_read.notified().await;
+        }
         let mut p = page(&hosts[0]);
         if self.unstorable_read {
             p.title = "Ti\0tle".into();
@@ -112,7 +120,8 @@ impl SessionBackend for FakeBrowser {
         self.log(format!("automation {session} {enabled}"));
         Ok(())
     }
-    async fn live_url(&self, _: &str) -> Result<String, ToolError> {
+    async fn live_url(&self, _: &str, lifetime: std::time::Duration) -> Result<String, ToolError> {
+        self.log(format!("live {}", lifetime.as_secs()));
         Ok(LIVE.into())
     }
 }
@@ -137,6 +146,7 @@ impl World {
             backend: backend.clone(),
             read_hosts: vec!["docs.example.com".into(), "wiki.example.com".into()],
             web_origin: "https://app.example.com".into(),
+            driving: Default::default(),
         });
         World {
             tools: tools(sessions.clone()),
@@ -1328,4 +1338,131 @@ async fn a_members_removal_closes_their_sessions_and_hides_their_memory_in_the_r
         .call("web.session.read", &carl, json!({ "session": id }))
         .await;
     assert_eq!(refused(r), "not_found");
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_slow_browser_call_holds_no_database_lock_or_connection() {
+    let w = World::with(FakeBrowser {
+        block_read: true,
+        ..Default::default()
+    })
+    .await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    let ann = who(&t, "ann", "ann-bot", Some(Uuid::new_v4()));
+    let id = w.open(&ann, "https://shop.example.com/").await;
+    let tool = w.tool("web.session.read");
+    let call = tokio::spawn({
+        let (ann, s) = (ann.clone(), json!({ "session": id }));
+        async move { tool.call(&ann, s).await }
+    });
+    w.backend.reading.notified().await;
+    // While AgentCore is slow, the row is not locked: anyone may take it at once.
+    let pool = admin_pool().await;
+    let taken = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("select 1 from browser_sessions where tenant_id = $1 and id = $2::uuid for update nowait")
+            .bind(t.as_str())
+            .bind(&id)
+            .execute(&mut *tx)
+            .await
+    })
+    .await;
+    assert!(
+        matches!(taken, Ok(Ok(_))),
+        "row locked during a browser call: {taken:?}"
+    );
+    // The web view answers its opener, and refuses anyone else, without waiting for the call.
+    let view = format!("/v1/browser/sessions/{id}");
+    for (m, want) in [("ann", StatusCode::OK), ("bob", StatusCode::NOT_FOUND)] {
+        let got = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            web(&w, "GET", &view, &t, Some(m)),
+        )
+        .await;
+        assert_eq!(got.map(|r| r.0).ok(), Some(want), "{m}");
+    }
+    w.backend.release_read.notify_one();
+    call.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_decider_loses_the_view_when_the_opener_takes_control() {
+    let w = World::new().await;
+    let t = tenant();
+    seed(&w.store, &t).await;
+    add_member(&w.store, &t, "cat", "cat", false).await;
+    team_agent(&w.store, &t, "team-bot", "ops", &["ann", "cat"]).await;
+    sqlx::query(
+        "insert into grants (tenant_id, principal_kind, principal_id, tool, standing, expires_at, granted_by) \
+         values ($1, 'agent', 'team-bot', 'web.session.act', false, now() + interval '1 hour', 'admin')",
+    )
+    .bind(t.as_str())
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    let ann = who(&t, "ann", "team-bot", Some(Uuid::new_v4()));
+    let id = w.open(&ann, "https://shop.example.com/").await;
+    let args = json!({ "session": id, "actions": [{ "type": "click", "selector": "#pay" }] });
+    let tool = ToolId::parse("web.session.act").unwrap();
+    let now = OffsetDateTime::now_utc();
+    let out = authorize(
+        &w.store,
+        &policy(),
+        &ann,
+        &tool,
+        Effect::External,
+        &args,
+        now,
+    )
+    .await;
+    assert!(matches!(out, Outcome::Ask { .. }));
+    let live = format!("/v1/browser/sessions/{id}/live");
+    let view = format!("/v1/browser/sessions/{id}");
+    // A decider's link must be opened at once; the opener's lasts the full 300 s.
+    let lives = |w: &World| -> Vec<String> {
+        w.backend
+            .calls()
+            .into_iter()
+            .filter(|c| c.starts_with("live "))
+            .collect()
+    };
+    let (s, _, body) = web(&w, "POST", &live, &t, Some("cat")).await;
+    assert_eq!(s, StatusCode::OK);
+    let expires = OffsetDateTime::parse(
+        body["expires_at"].as_str().unwrap(),
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
+    assert!(expires - OffsetDateTime::now_utc() <= time::Duration::seconds(30));
+    assert_eq!(lives(&w), vec!["live 30"]);
+    assert_eq!(
+        web(&w, "POST", &live, &t, Some("ann")).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(lives(&w), vec!["live 30", "live 300"]);
+    assert_eq!(
+        web(&w, "GET", &view, &t, Some("cat")).await.0,
+        StatusCode::OK
+    );
+    // Once Ann drives, Cat's page no longer finds the session, so it drops its stream.
+    let take = format!("/v1/browser/sessions/{id}/takeover");
+    assert_eq!(
+        web(&w, "POST", &take, &t, Some("ann")).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        web(&w, "GET", &view, &t, Some("cat")).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        web(&w, "POST", &live, &t, Some("cat")).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        web(&w, "GET", &view, &t, Some("ann")).await.0,
+        StatusCode::OK
+    );
 }

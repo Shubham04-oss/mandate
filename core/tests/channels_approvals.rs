@@ -249,6 +249,7 @@ async fn ask_in(
     let mut tx = s.begin(t).await.unwrap();
     let id = store::request_approval(&mut tx, &call, OffsetDateTime::now_utc())
         .await
+        .unwrap()
         .unwrap();
     tx.commit().await.unwrap();
     id

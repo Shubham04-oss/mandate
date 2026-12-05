@@ -411,7 +411,7 @@ impl SessionBackend for NoBrowser {
     async fn set_automation(&self, _: &str, _: bool) -> Result<(), ToolError> {
         Err(ToolError::Backend("unused".into()))
     }
-    async fn live_url(&self, _: &str) -> Result<String, ToolError> {
+    async fn live_url(&self, _: &str, _: std::time::Duration) -> Result<String, ToolError> {
         Err(ToolError::Backend("unused".into()))
     }
 }
@@ -504,6 +504,7 @@ async fn harness_with(guard: FakeGuard) -> Harness {
         backend: Arc::new(NoBrowser),
         read_hosts: vec!["docs.test".into()],
         web_origin: "https://app.test".into(),
+        driving: Default::default(),
     })));
     let app = Arc::new(AppState {
         store: store.clone(),
