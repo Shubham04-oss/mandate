@@ -6,16 +6,21 @@
 //! Never twice: each email is claimed by WorkOS event id, in its own committed transaction,
 //! before SES sees it, with the same release rules as `events::email`. Codes, links, tokens and
 //! addresses are never stored, logged or put in an event or span; only ids are.
+//!
+//! Sign-up codes are Mandate's own (ORY-291): nothing reaches WorkOS until one is verified. The
+//! loop also sends those, from the `sign_ups` rows waiting for one, keeping only each code's hash.
 use super::templates::Templates;
 use super::{Mail, MailError, Mailer, Names, address_hash, expires_in};
 use crate::api::ratelimit;
 use crate::store::{Store, StoreError};
 use async_trait::async_trait;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::Duration;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tracing::Instrument;
+use uuid::Uuid;
 
 /// The WorkOS event types the loop reads.
 pub const EVENTS: [&str; 5] = [
@@ -111,6 +116,8 @@ pub enum AuthMailError {
     Mail(#[from] MailError),
     #[error("template {0}: {1}")]
     Template(&'static str, String),
+    #[error("system random source failed")]
+    Random,
 }
 
 impl From<sqlx::Error> for AuthMailError {
@@ -165,8 +172,12 @@ impl AuthMail {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
-            if let Err(error) = self.run_once(OffsetDateTime::now_utc()).await {
+            let now = OffsetDateTime::now_utc();
+            if let Err(error) = self.run_once(now).await {
                 tracing::warn!(%error, "auth email round failed; retrying");
+            }
+            if let Err(error) = self.send_sign_up_codes(now).await {
+                tracing::warn!(%error, "sign-up code round failed; retrying");
             }
         }
     }
@@ -222,15 +233,7 @@ impl AuthMail {
         if let Body::Invitation { pending: false, .. } = m.body {
             return skip("invitation no longer pending");
         }
-        let mut tx = self.store.begin_untenanted().await?;
-        let suppressed: bool = sqlx::query_scalar(
-            "select exists (select 1 from email_suppressions where address_hash = $1)",
-        )
-        .bind(address_hash(&m.email))
-        .fetch_one(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        if suppressed {
+        if self.suppressed(&m.email).await? {
             return skip("address suppressed");
         }
         if let Some(why) = self.over_budget(&m.email, now).await? {
@@ -357,6 +360,111 @@ impl AuthMail {
 }
 
 impl AuthMail {
+    async fn suppressed(&self, email: &str) -> Result<bool, AuthMailError> {
+        let mut tx = self.store.begin_untenanted().await?;
+        let suppressed: bool = sqlx::query_scalar(
+            "select exists (select 1 from email_suppressions where address_hash = $1)",
+        )
+        .bind(address_hash(email))
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(suppressed)
+    }
+
+    /// Sends a code to each sign-up waiting for one, soonest to expire first; returns how many
+    /// were sent. A failure that can pass (SES throttling) stops the round, and that code is
+    /// sent again next round.
+    pub async fn send_sign_up_codes(&self, now: OffsetDateTime) -> Result<usize, AuthMailError> {
+        let mut tx = self.store.begin_untenanted().await?;
+        let waiting: Vec<Uuid> = sqlx::query_scalar(
+            "select id from sign_ups where sent_at is null and claimed_at is null and expires_at > $1 \
+             order by expires_at limit 100",
+        )
+        .bind(now)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        let mut sent = 0;
+        for id in waiting {
+            if self.send_sign_up_code(id, now).await? {
+                sent += 1;
+            }
+        }
+        Ok(sent)
+    }
+
+    /// Claims, sends and records one sign-up code, as `send_once` does a WorkOS email: the claim
+    /// (the code's hash) commits before SES sees the email.
+    async fn send_sign_up_code(
+        &self,
+        id: Uuid,
+        now: OffsetDateTime,
+    ) -> Result<bool, AuthMailError> {
+        const NAME: &str = "verify-email";
+        const TAG: &str = "verify_email";
+        let Some(c) = issue_sign_up_code(&self.store, id, now).await? else {
+            return Ok(false);
+        };
+        // A code that is never sent is voided, so it can't be guessed; the person can ask again.
+        let hash = sign_up_code_hash(id, &c.code);
+        if self.suppressed(&c.email).await? {
+            void_sign_up_code(&self.store, id, &hash).await?;
+            tracing::info!(sign_up = %id, template = TAG, why = "address suppressed", "auth email skipped");
+            return Ok(false);
+        }
+        if let Some(why) = self.over_budget(&c.email, now).await? {
+            void_sign_up_code(&self.store, id, &hash).await?;
+            tracing::info!(sign_up = %id, template = TAG, why, "auth email skipped");
+            return Ok(false);
+        }
+        let template = self
+            .templates
+            .get(NAME)
+            .ok_or_else(|| AuthMailError::Template(NAME, "not loaded".into()))?;
+        let expires_in = expires_in(c.expires_at - now);
+        let values = [
+            ("email", c.email.as_str()),
+            ("code", c.code.as_str()),
+            ("expires_in", expires_in.as_str()),
+        ];
+        let filled = template
+            .fill(&values)
+            .map_err(|err| AuthMailError::Template(NAME, err.to_string()))?;
+        let mail = Mail {
+            to: c.email,
+            subject: filled.subject,
+            html: filled.html,
+            text: filled.text,
+            tags: vec![("template", TAG.to_owned()), ("sign_up", id.to_string())],
+        };
+        let span = tracing::info_span!("email.send", "email.template" = TAG);
+        match self.mailer.send(&mail).instrument(span).await {
+            Ok(()) => {
+                self.spend(&mail.to, now).await;
+                Ok(true)
+            }
+            // Final for this address; the person can ask for the code again.
+            Err(MailError::Rejected(code)) => {
+                tracing::warn!(sign_up = %id, template = TAG, %code, "auth email rejected");
+                void_sign_up_code(&self.store, id, &hash).await?;
+                Ok(false)
+            }
+            Err(err @ MailError::Retryable(_)) => {
+                let mut tx = self.store.begin_untenanted().await?;
+                sqlx::query(
+                    "update sign_ups set sent_at = null, code_hash = null where id = $1 and code_hash = $2",
+                )
+                    .bind(id)
+                    .bind(hash.as_slice())
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                Err(err.into())
+            }
+        }
+    }
+
     /// Which budget this email is over, if any. Only reads: an email counts once it is sent
     /// (`spend`), so a retry after a throttled send costs nothing.
     // ponytail: read, then counted after the send, so two runners can each pass the last slot.
@@ -403,6 +511,60 @@ impl AuthMail {
             .await?;
         Ok(tx.commit().await?)
     }
+}
+
+/// A sign-up's code as it is emailed. No `Debug`: it holds the code, which exists only in the
+/// email; `sign_ups` keeps its hash.
+pub struct SignUpCode {
+    pub email: String,
+    pub code: String,
+    pub expires_at: OffsetDateTime,
+}
+
+/// What `sign_ups.code_hash` holds for a sign-up's code.
+pub fn sign_up_code_hash(id: Uuid, code: &str) -> [u8; 32] {
+    Sha256::digest(format!("sign-up-code:{id}:{code}").as_bytes()).into()
+}
+
+/// Voids a sign-up code that was never sent; a newer code (another round's) is left alone.
+async fn void_sign_up_code(store: &Store, id: Uuid, hash: &[u8; 32]) -> Result<(), AuthMailError> {
+    let mut tx = store.begin_untenanted().await?;
+    sqlx::query("update sign_ups set code_hash = null where id = $1 and code_hash = $2")
+        .bind(id)
+        .bind(hash.as_slice())
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx.commit().await?)
+}
+
+/// Gives a sign-up waiting for a code a new one and marks it sent, in one committed statement;
+/// `None` if it isn't waiting (sent already, being verified, expired or gone). A new code
+/// replaces the last one.
+pub async fn issue_sign_up_code(
+    store: &Store,
+    id: Uuid,
+    now: OffsetDateTime,
+) -> Result<Option<SignUpCode>, AuthMailError> {
+    let mut b = [0u8; 8];
+    getrandom::fill(&mut b).map_err(|_| AuthMailError::Random)?;
+    let code = format!("{:06}", u64::from_le_bytes(b) % 1_000_000);
+    let mut tx = store.begin_untenanted().await?;
+    let row: Option<(String, OffsetDateTime)> = sqlx::query_as(
+        "update sign_ups set code_hash = $2, sent_at = $3, sends = sends + 1 \
+         where id = $1 and sent_at is null and claimed_at is null and expires_at > $3 \
+         returning email, expires_at",
+    )
+    .bind(id)
+    .bind(sign_up_code_hash(id, &code).as_slice())
+    .bind(now)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(row.map(|(email, expires_at)| SignUpCode {
+        email,
+        code,
+        expires_at,
+    }))
 }
 
 /// WorkOS's events and objects.

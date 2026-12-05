@@ -43,6 +43,11 @@ grant select, insert, update, delete on rate_limits to :"role";
 -- recorded at sign-up, given the user id, marked when neutralised, deleted once settled.
 grant select, insert, delete on sign_up_passwords to :"role";
 grant update (workos_user_id, neutralised_at) on sign_up_passwords to :"role";
+-- Sign-ups waiting for their emailed code (RLS-free; an email, two names and a code hash): made
+-- by sign-up, given a code by the auth email loop, counted and claimed by verify, deleted when
+-- spent or expired.
+grant select, insert, delete on sign_ups to :"role";
+grant update (code_hash, sent_at, sends, wrong_codes, claimed_at) on sign_ups to :"role";
 -- A password reset ends the user's sessions in every tenant only through this narrow function.
 grant execute on function end_sessions_for_workos_user(text) to :"role";
 -- Sign-in gives a member their personal operator only through this narrow function.

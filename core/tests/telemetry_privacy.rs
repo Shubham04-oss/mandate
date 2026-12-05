@@ -239,6 +239,9 @@ impl AuthProvider for Workos {
     async fn set_password(&self, _: &str, _: &str) -> Result<(), AuthError> {
         unfaked()
     }
+    async fn clear_name(&self, _: &str) -> Result<(), AuthError> {
+        unfaked()
+    }
     async fn invitation(&self, _: &str) -> Result<Invitation, AuthError> {
         unfaked()
     }
@@ -252,9 +255,6 @@ impl AuthProvider for Workos {
         unfaked()
     }
     async fn send_verification_email(&self, _: &str) -> Result<(), AuthError> {
-        unfaked()
-    }
-    async fn verify_email(&self, _: &str, _: &str) -> Result<AuthUser, AuthError> {
         unfaked()
     }
     async fn organization(&self, _: &str) -> Result<OrgRef, AuthError> {

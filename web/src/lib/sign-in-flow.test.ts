@@ -4,12 +4,14 @@ import {
 	callbackMessage,
 	errorDestination,
 	errorMessage,
+	holdSignUpPassword,
 	linkExpired,
 	planOutcome,
 	providerUrl,
 	readFlow,
 	rememberSetup,
 	saveFlow,
+	verifyPassword,
 } from "./sign-in-flow.ts";
 
 const me = {} as Me;
@@ -178,5 +180,24 @@ describe("rememberSetup", () => {
 		const setup = { qr_svg: "<svg/>", secret: "ABCD", challenge: "chl_1" };
 		rememberSetup(setup);
 		expect(readFlow()).toEqual({ pending: "pnd_1", email: "a@b.co", setup });
+	});
+});
+
+describe("verifyPassword", () => {
+	afterEach(() => holdSignUpPassword(undefined));
+
+	it("sends sign-up's password again, the one typed here first", () => {
+		holdSignUpPassword("held passphrase");
+		expect(verifyPassword({ signUp: true }, "")).toBe("held passphrase");
+		expect(verifyPassword({ signUp: true }, " typed one ")).toBe(" typed one ");
+	});
+
+	it("has none to send after a reload, so the screen asks", () => {
+		expect(verifyPassword({ signUp: true }, "")).toBeUndefined();
+	});
+
+	it("never sends one for a sign-in's verify step", () => {
+		holdSignUpPassword("held passphrase");
+		expect(verifyPassword({}, "typed")).toBeUndefined();
 	});
 });

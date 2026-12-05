@@ -17,6 +17,8 @@ export type Flow = {
 	methods?: string[];
 	/** Two-step setup's answer: the core spends the step to make it, so a reload must reuse it. */
 	setup?: MfaSetup;
+	/** The step came from sign-up, whose verify step sends the password again. */
+	signUp?: boolean;
 };
 
 const key = "mandate.sign-in";
@@ -40,6 +42,23 @@ export function saveFlow(flow: Flow) {
 /** Keeps two-step setup's answer beside the rest of the flow (same storage, same lifetime). */
 export function rememberSetup(setup: MfaSetup) {
 	saveFlow({ ...readFlow(), setup });
+}
+
+/**
+ * The password typed at sign-up, in memory only (never in storage), until the verify step sends
+ * it again with the emailed code: the core keeps no password before the email is confirmed.
+ * A reload loses it, and the verify step then asks for it.
+ */
+let signUpPassword: string | undefined;
+
+export function holdSignUpPassword(password: string | undefined) {
+	signUpPassword = password;
+}
+
+/** What the verify step sends as the password: a sign-up's only, typed here or held from sign-up. */
+export function verifyPassword(flow: Flow, typed: string): string | undefined {
+	if (!flow.signUp) return undefined;
+	return typed || signUpPassword;
 }
 
 export function clearFlow() {

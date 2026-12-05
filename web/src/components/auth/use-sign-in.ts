@@ -59,7 +59,11 @@ export function useSignIn(messages?: Partial<Record<ErrorCode, string>>) {
 	/** A call whose answer is a sign-in outcome. */
 	const run = async (
 		call: () => Promise<SignInOutcome | undefined>,
-		opts: { email?: string; signedInTo?: "/" | "/email-verified" } = {},
+		opts: {
+			email?: string;
+			signedInTo?: "/" | "/email-verified";
+			signUp?: boolean;
+		} = {},
 	) => {
 		setBusy(true);
 		setError(null);
@@ -74,7 +78,7 @@ export function useSignIn(messages?: Partial<Record<ErrorCode, string>>) {
 			} else if (plan.kind === "redirect") {
 				goToProvider(plan.url);
 			} else {
-				saveFlow(plan.flow);
+				saveFlow(opts.signUp ? { ...plan.flow, signUp: true } : plan.flow);
 				await navigate({ to: plan.to });
 			}
 		} catch (e) {

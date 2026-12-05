@@ -869,8 +869,13 @@ export const api = {
 				name: input.name,
 				org_name: input.orgName,
 			}),
-		verifyEmail: (pending: string, code: string) =>
-			call<SignInOutcome>("POST", "/v1/auth/verify-email", { pending, code }),
+		/** A sign-up's step also takes the password again: the core kept none before the code. */
+		verifyEmail: (pending: string, code: string, password?: string) =>
+			call<SignInOutcome>("POST", "/v1/auth/verify-email", {
+				pending,
+				code,
+				...(password === undefined ? {} : { password }),
+			}),
 		resendVerification: (pending: string) =>
 			call<void>("POST", "/v1/auth/verify-email/resend", { pending }),
 		mfaVerify: (pending: string, code: string) =>
