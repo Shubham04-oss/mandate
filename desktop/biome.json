@@ -1,6 +1,8 @@
 {
 	"$schema": "https://biomejs.dev/schemas/2.4.5/schema.json",
-	"files": { "includes": ["src/**/*", "static/**/*.html"] },
+	"files": {
+		"includes": ["src/**/*", "!src/third_party/orca", "static/**/*.html"]
+	},
 	"formatter": { "enabled": true, "indentStyle": "tab" },
 	"assist": { "actions": { "source": { "organizeImports": "on" } } },
 	"linter": { "enabled": true, "rules": { "recommended": true } },

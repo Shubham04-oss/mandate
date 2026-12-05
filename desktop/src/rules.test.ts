@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+	apiOrigin,
 	appOrigin,
+	bridgeAllowed,
 	defaultAppUrl,
 	navigation,
 	newWindow,
@@ -137,4 +139,31 @@ it("adds the Mac app's token to the user agent", () => {
 	expect(userAgent("Mozilla/5.0 (Macintosh)", "0.1.0")).toBe(
 		"Mozilla/5.0 (Macintosh) MandateDesktop/0.1.0",
 	);
+});
+
+describe("the core's origin for local AI apps", () => {
+	it("is api.oryxa.in for app.oryxa.in, and none for another web app unless told", () => {
+		expect(apiOrigin(app, undefined)).toBe("https://api.oryxa.in");
+		expect(apiOrigin("http://localhost:3000", undefined)).toBeUndefined();
+		expect(apiOrigin("http://localhost:3000", "http://localhost:8080/x")).toBe(
+			"http://localhost:8080",
+		);
+	});
+
+	it("refuses plain http across the network", () => {
+		expect(() => apiOrigin(app, "http://api.oryxa.in")).toThrow();
+		expect(() => apiOrigin(app, "ftp://localhost")).toThrow();
+	});
+});
+
+describe("the bridge to local AI apps", () => {
+	it("answers only Mandate's own page in the top frame", () => {
+		expect(bridgeAllowed(`${app}/chats/1`, true, app)).toBe(true);
+		expect(bridgeAllowed(`${app}/chats/1`, false, app)).toBe(false);
+		expect(bridgeAllowed("https://auth.workos.com/sso", true, app)).toBe(false);
+		expect(bridgeAllowed("https://app.oryxa.in.evil.test/", true, app)).toBe(
+			false,
+		);
+		expect(bridgeAllowed(undefined, true, app)).toBe(false);
+	});
 });

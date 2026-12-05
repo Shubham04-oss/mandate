@@ -7,7 +7,9 @@ import {
 	session,
 	shell,
 } from "electron";
+import { installBridge } from "./local/bridge.ts";
 import {
+	apiOrigin,
 	appOrigin,
 	navigation,
 	newWindow,
@@ -20,7 +22,13 @@ import {
 const origin = appOrigin(
 	app.isPackaged ? undefined : process.env.MANDATE_APP_URL,
 );
+// the core a chat on this Mac's AI app talks to; none for a local web app unless MANDATE_API_URL
+const api = apiOrigin(
+	origin,
+	app.isPackaged ? undefined : process.env.MANDATE_API_URL,
+);
 const mac = process.platform === "darwin";
+const preload = fileURLToPath(new URL("./preload.cjs", import.meta.url));
 const offlinePage = fileURLToPath(
 	new URL("../static/offline.html", import.meta.url),
 );
@@ -63,6 +71,9 @@ function createWindow(): BrowserWindow {
 			navigateOnDragDrop: false,
 			safeDialogs: true,
 			spellcheck: true,
+			// the localSources bridge, which shows itself only to Mandate's own page
+			preload,
+			additionalArguments: [`--mandate-origin=${origin}`],
 		},
 	});
 	const page = w.webContents;
@@ -210,6 +221,7 @@ if (!app.requestSingleInstanceLock()) {
 			permits(permission, requestingOrigin, origin),
 		);
 		s.setDevicePermissionHandler(() => false);
+		installBridge(s, origin, api);
 		Menu.setApplicationMenu(menu());
 		show();
 	});
