@@ -194,7 +194,9 @@ async fn main() -> Result<()> {
             let member = MemberId::parse(&arg(&args, "--member")?)?;
             let mut tx = store.begin(&tenant).await?;
             let now = OffsetDateTime::now_utc();
-            let token = api::session::create(&mut tx, &tenant, &member, &serde_json::Value::Null, now)
+            // No WorkOS here: the re-check ends this session after five minutes either way.
+            let user = "e2e_local";
+            let token = api::session::create(&mut tx, &tenant, &member, user, &serde_json::Value::Null, now)
                 .await
                 .map_err(|e| format!("session: {}", e.code()))?;
             tx.commit().await?;

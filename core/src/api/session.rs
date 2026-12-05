@@ -117,10 +117,11 @@ async fn recheck(
     now: OffsetDateTime,
 ) -> Result<Session, ApiError> {
     let mut tx = s.store.begin(&session.tenant).await?;
-    let claimed: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+    let claimed: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
         "update sessions s set checked_at = $2 \
          where s.tenant_id = current_setting('mandate.tenant', true) and s.token_hash = $1 and s.checked_at <= $3 \
-         returning (select m.workos_user_id from members m where m.tenant_id = s.tenant_id and m.id = s.member), \
+         returning s.workos_user_id, \
+                   (select m.workos_user_id from members m where m.tenant_id = s.tenant_id and m.id = s.member), \
                    (select t.workos_org_id from tenants t where t.id = s.tenant_id)",
     )
     .bind(hash(token).as_slice())
@@ -130,9 +131,11 @@ async fn recheck(
     .await?;
     tx.commit().await?;
     // Another request is checking, or checked and failed, in this window.
-    let Some(ids) = claimed else {
+    let Some((signed_in_as, user, org)) = claimed else {
         return await_check(s, token, session, verified_at, now).await;
     };
+    // The session is its signing-in user's: once the member is linked to another (ORY-293), it ends.
+    let ids = (user.filter(|u| signed_in_as.as_ref() == Some(u)), org);
     // `Some(role)` while the membership is active; a member or org WorkOS cannot be asked about is not kept.
     // `removed` only on WorkOS's own answer that the membership is gone or inactive.
     let (active, mut removed) = match ids {
@@ -319,12 +322,14 @@ pub fn clear_sso_cookie() -> HeaderValue {
     )
 }
 
-/// A new session for `member` in `tenant` (the transaction's tenant); returns the cookie
-/// value `<tenant>.<secret>`. Clears the member's dead sessions while here.
+/// A new session for `member` in `tenant` (the transaction's tenant), signed in as WorkOS user
+/// `workos_user`; returns the cookie value `<tenant>.<secret>`. Clears the member's dead
+/// sessions while here.
 pub async fn create(
     tx: &mut Tx,
     tenant: &TenantId,
     member: &MemberId,
+    workos_user: &str,
     profile: &Value,
     now: OffsetDateTime,
 ) -> Result<String, ApiError> {
@@ -339,14 +344,15 @@ pub async fn create(
     .execute(&mut **tx)
     .await?;
     sqlx::query(
-        "insert into sessions (tenant_id, token_hash, member, created_at, last_seen_at, expires_at, profile, verified_at, checked_at) \
-         values (current_setting('mandate.tenant'), $1, $2, $3, $3, $4, $5, $3, $3)",
+        "insert into sessions (tenant_id, token_hash, member, created_at, last_seen_at, expires_at, profile, verified_at, checked_at, workos_user_id) \
+         values (current_setting('mandate.tenant'), $1, $2, $3, $3, $4, $5, $3, $3, $6)",
     )
     .bind(hash(&token).as_slice())
     .bind(member.as_str())
     .bind(now)
     .bind(now + ABSOLUTE)
     .bind(sqlx::types::Json(profile))
+    .bind(workos_user)
     .execute(&mut **tx)
     .await?;
     Ok(token)
