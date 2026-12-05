@@ -202,7 +202,8 @@ Lifecycle (T1, `tools/session.rs`):
    While `human`, every agent call on the session is refused `human_in_control`.
 4. **Live view and takeover** (web routes, section 7): the opener, or (while the agent drives,
    `open`) a decider of a pending approval whose call names the session, may get a presigned
-   live view URL (300 s, `POST`, `Cache-Control: no-store`). Only the opener may take control (`takeover`: automation
+   live view URL (300 s; a decider's 30 s, `POST`, `Cache-Control: no-store`). While the opener
+   drives (`human`), a decider's `GET` and `live` are 404, so the app drops their view (a stream already open stays open: AgentCore cannot cut it). Only the opener may take control (`takeover`: automation
    `DISABLED`) and give it back (`release`: `ENABLED`; completes a waiting handoff task). The URL
    goes to that person's browser only: never to eve, a tool result, an event, a span, a log or
    Linear. Takeover and release write an `audit` row (tool `browser.takeover`, `browser.release`).
@@ -1053,8 +1054,8 @@ Errors use `{ "error": { "code", "message" } }`; messages never echo input. Web 
 | `DELETE /v1/org/teams/{id}/memory/{entry}` | the team's admins; org admins | — | 204, `memory.removed.v1` | 403; 404 | ORY-211 |
 | `GET /v1/org/teams/{id}/instructions` | the team's members; org admins | — | `{ "text" }` (`""` when none) | 403; 404 | ORY-211 |
 | `PUT /v1/org/teams/{id}/instructions` | the team's admins; org admins | `{ "text" }` (at most 4,000 characters; empty clears) | `{ "text" }`; `team.updated.v1` if changed | 400; 403; 404 | ORY-211 |
-| `GET /v1/browser/sessions/{id}` | opener; decider of a pending approval naming it | — | `{ "state", "host", "expires_at" }` | 404 | T1 |
-| `POST /v1/browser/sessions/{id}/live` | same | `{}` | `{ "url", "expires_at" }` (300 s, `no-store`) | 404; 409 closed | T1 |
+| `GET /v1/browser/sessions/{id}` | opener; decider of a pending approval naming it, unless the opener drives | — | `{ "state", "host", "expires_at" }` | 404 | T1 |
+| `POST /v1/browser/sessions/{id}/live` | same | `{}` | `{ "url", "expires_at" }` (300 s; decider 30 s; `no-store`) | 404; 409 closed | T1 |
 | `POST /v1/browser/sessions/{id}/takeover` | opener | `{}` | 204 | 404; 409 | T1 |
 | `POST /v1/browser/sessions/{id}/release` | opener | `{}` | 204 (a waiting handoff becomes `done`) | 404; 409 | T1 |
 | `GET /v1/schedules` | member | — | `{ "schedules": [...] }`: theirs, and those of agents they decide for; admins: all. Each names its creator, `created_by: { id, name }` (`name` null once they left) | 401 | T2 |
@@ -1882,14 +1883,14 @@ execution". AgentCore facts marked *(SDK)* are from `aws-sdk-bedrockagentcore` 1
 - **Out:** stdout, stderr and the text files the agent names come back to it, capped and through the
   output guard. A PNG it names (a chart) is kept in the member's documents panel; the agent hears
   only whether it was shown.
-- **Runs without asking:** `code.run` is `Read`, like `web.search`. Python only.
+- **Asks every time:** `code.run` is `External`, so a decider approves each run, until the sandbox has its own VPC with a DNS Firewall (Shubham, 2026-12-05; was `Read`). A `read_only` scheduled run is refused it (`run_mode`), and a `writes_ask` run asks. Python only.
 - **DNS:** the interpreter is in `SANDBOX` network mode (no internet), which public research
   (BeyondTrust, March 2026) showed still lets DNS lookups out. Accepted for v1; its own VPC with a
   Route 53 Resolver DNS Firewall is the fix if that changes.
 
 ### 20.2 The tool
 
-`code.run { code, files?, read? }`, `Effect::Read`, grant `Builtin(tools.code, Standing::Never)`:
+`code.run { code, files?, read? }`, `Effect::External`, grant `Builtin(tools.code, Standing::Never)`:
 
 | Argument | Rule |
 |---|---|
@@ -1907,14 +1908,17 @@ A path is relative, at most 200 characters of letters, digits, `.`, `_`, `-` and
   "session": "kept" }
 ```
 
-- stdout and stderr are cut to 20,000 characters, each file to 50,000; each goes through
-  `guard::screen`, all at once so the guard's time does not add up: masked text as masked, a block
+- stdout and stderr are cut to 20,000 characters, each file to 50,000, as the sandbox streams them
+  (capped per event as it streams; one event is decoded whole). A call sends the shared guard at most 60,000 characters in
+  all, stdout, stderr then files in order; a file cut by that budget says `"truncated": true`. Each
+  goes through `guard::screen`, all at once so the guard's time does not add up: masked text as masked, a block
   or a guard failure as `[withheld by the output guard]`.
 - A file that starts with the PNG signature and is at most 2 MB is recorded as a document
   (`source = 'code'`, `media_type = 'image/png'`) for the speaker, in a member's conversation only
   (`reason: "no_conversation"` otherwise); other bytes are `not_text`, an absent file `not_found`.
   The image is the member's own data and is not guarded. One chart is kept per call (the documents
   panel links one document to a call); another is `one_chart_per_call`, one over 2 MB `too_large`.
+  An org keeps at most 50 MB of charts per rolling day; past that a chart is `over_budget`.
 - Start and run share a 40 s budget, which with the guard's 10 s ends inside the 60 s MCP timeout.
 - 30 runs per org per minute (`limit`).
 

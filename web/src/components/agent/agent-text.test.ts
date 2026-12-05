@@ -29,6 +29,12 @@ describe("a reply as Markdown", () => {
 		expect(out).toContain('rel="noopener noreferrer nofollow"');
 	});
 
+	it("shows each link's host, so its text can't hide where it goes", () => {
+		const out = html("[your bank](https://evil.test/login?u=1)");
+		expect(out).toContain('href="https://evil.test/login?u=1"');
+		expect(out).toMatch(/your bank<span[^>]*>\(evil\.test\)<\/span><\/a>/);
+	});
+
 	it("never makes a link of anything but a web address", () => {
 		expect(safeHref("javascript:alert(1)")).toBe("");
 		expect(safeHref("data:text/html,x")).toBe("");

@@ -2,7 +2,7 @@
 //! with what their agents prepare for each. Read live through the gate (`today::Today`); the
 //! web shows the strip only when `calendar` is `connected`.
 use crate::api::session::Session;
-use crate::api::{ApiError, ApiState};
+use crate::api::{ApiError, ApiState, ratelimit};
 use crate::today::{self, Today};
 use axum::extract::Query;
 use axum::routing::get;
@@ -12,6 +12,10 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+
+/// Reads per person a minute: Home asks once per view, and each miss of the cache costs a
+/// Composio call and a guard check per title.
+pub const PER_MINUTE: i32 = 20;
 
 pub fn routes(today: Arc<Today>) -> Router<Arc<ApiState>> {
     Router::new()
@@ -33,6 +37,11 @@ async fn get_today(
 ) -> Result<Json<Value>, ApiError> {
     let Query(q) = q.map_err(|_| ApiError::invalid_input())?;
     let now = OffsetDateTime::now_utc();
+    // Counted before the cache, so no spelling of the zone gets past it.
+    let key = format!("today:{}:{}", session.tenant, session.member);
+    if let Some(secs) = ratelimit::hit(&t.core.store, &key, PER_MINUTE, now).await? {
+        return Err(ApiError::rate_limited(secs));
+    }
     let zone = q.tz.as_deref().unwrap_or("UTC");
     let day = today::day(zone, now).ok_or_else(ApiError::invalid_input)?;
     let read = t.read(&session.tenant, &session.member, &day).await;

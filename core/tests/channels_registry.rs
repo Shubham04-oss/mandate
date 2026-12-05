@@ -729,6 +729,31 @@ async fn a_turn_token_gets_the_conversations_own_space_never_its_own() {
     assert_eq!(minted.space, None);
 }
 
+/// A failed session tells the person the agent stopped, instead of leaving the chat quiet.
+#[tokio::test]
+#[ignore]
+async fn a_failed_session_says_the_agent_could_not_finish() {
+    let e = env().await;
+    let (conv, turn) = started(&e).await;
+    let ended = json!({ "event": "session.ended", "session_id": "s1", "channel": "channel:slack",
+                        "continuation_token": "slack:C1:1.1", "outcome": "failed",
+                        "error_code": "MODEL_CALL_FAILED" });
+    assert_eq!(post(&e, &turn, ended).await.0, StatusCode::OK);
+    let kinds: Vec<String> = {
+        let mut tx = e.s.begin(&e.t).await.unwrap();
+        let rows = sqlx::query_scalar(
+            "select kind from conversation_events where conversation = $1 order by seq",
+        )
+        .bind(conv)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        rows
+    };
+    assert_eq!(kinds[kinds.len() - 2..], ["error", "done"]);
+}
+
 #[tokio::test]
 #[ignore]
 async fn a_long_expired_token_still_ends_its_own_session_and_nothing_else() {

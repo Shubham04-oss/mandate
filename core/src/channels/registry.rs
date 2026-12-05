@@ -74,6 +74,12 @@ pub struct Report {
     pub turn_id: Option<String>,
     #[serde(default)]
     pub predecessor: Option<String>,
+    /// `session.ended`'s outcome: `completed` or `failed`.
+    #[serde(default)]
+    pub outcome: Option<String>,
+    /// A failed session's eve error code, such as `MODEL_CALL_FAILED`: metadata, never content.
+    #[serde(default)]
+    pub error_code: Option<String>,
 }
 
 /// Why a report was refused; the status is the contract's.
@@ -338,7 +344,17 @@ impl Registry {
                 turn_started(&mut tx, conv, t, principal.clone()).await?
             }
             (ReportEvent::TurnSettled, Some(t)) => turn_settled(&mut tx, conv, t).await?,
-            (ReportEvent::SessionEnded, _) => finish(&mut tx, conv).await?,
+            (ReportEvent::SessionEnded, _) => {
+                if r.outcome.as_deref() == Some("failed") {
+                    // eve closes the turn `cancelled` with no word of its own: say it here.
+                    let code = r.error_code.as_deref().filter(|c| {
+                        c.len() <= 64 && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    });
+                    tracing::warn!(error_code = code.unwrap_or("unknown"), "eve session failed");
+                    crate::api::conversations::session_failed(&mut tx, conv).await?;
+                }
+                finish(&mut tx, conv).await?
+            }
             _ => {}
         }
         tx.commit().await?;

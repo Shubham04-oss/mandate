@@ -95,6 +95,8 @@ pub struct TwilioConfig {
     pub eve_webhook_url: String,
     /// The approved WhatsApp card template's content SID (`HX...`), if there is one.
     pub approval_template: Option<String>,
+    /// Whether phone link codes go out (`MANDATE_TWILIO_LINK_CODES=on`); off, linking is paused.
+    pub link_codes: bool,
 }
 
 impl TwilioConfig {
@@ -405,6 +407,8 @@ impl Twilio {
             resign_key: Secret::new(resign_key),
             eve_webhook_url,
             approval_template,
+            // Off unless asked: link codes go by SMS, which the owner turned off (F18, SMS pumping).
+            link_codes: get("MANDATE_TWILIO_LINK_CODES").as_deref() == Some("on"),
         };
         Ok(Some(Twilio::new(config, auth_token, Arc::new(api))))
     }
@@ -1236,6 +1240,11 @@ const NOT_INSTALLED: ApiError = ApiError::new(
     "not_installed",
     "Your organization has not turned this channel on.",
 );
+const LINKING_PAUSED: ApiError = ApiError::new(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "linking_paused",
+    "Linking a phone is paused for now. Please try again later.",
+);
 const BAD_PHONE: ApiError = ApiError::new(
     StatusCode::UNPROCESSABLE_ENTITY,
     "invalid_input",
@@ -1370,6 +1379,9 @@ async fn link_start(
     Input(body): Input<LinkBody>,
 ) -> Result<Response, ApiError> {
     let kind = phone_kind(&kind)?;
+    if !twilio.config.link_codes {
+        return Err(LINKING_PAUSED);
+    }
     let phone = phone(body.phone.trim()).ok_or(BAD_PHONE)?;
     if locked(&api.store, &phone).await? {
         return Err(PHONE_LOCKED);
@@ -1546,6 +1558,7 @@ mod tests {
             resign_key: Secret::new("resign-key".into()),
             eve_webhook_url: "http://eve.internal:3000/eve/v1/whatsapp/messages".into(),
             approval_template: template.map(str::to_owned),
+            link_codes: true,
         }
     }
 

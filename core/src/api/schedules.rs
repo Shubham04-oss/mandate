@@ -7,7 +7,7 @@ use super::{ApiError, ApiState, Input};
 use crate::events::{self, Actor, Event, ScheduleState};
 use crate::policy::RunMode;
 use crate::schedules::{self, COLUMNS, Schedule};
-use crate::store::{StoreError, Tx};
+use crate::store::{StoreError, Tx, team_approver};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::get;
@@ -58,10 +58,10 @@ async fn list(State(api): State<Arc<ApiState>>, session: Session) -> Result<Json
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "select {COLUMNS} from schedules s where s.tenant_id = current_setting('mandate.tenant', true) \
          and s.state <> 'removed' and ($1 or s.created_by = $2 or exists (select 1 from agents g \
-           where g.tenant_id = s.tenant_id and g.id = s.agent and (g.owner_member = $2 \
-             or exists (select 1 from team_members tm where tm.tenant_id = g.tenant_id \
-               and tm.team_id = g.owner_team and tm.member_id = $2)))) \
-         order by s.created_at desc, s.id"
+           where g.tenant_id = s.tenant_id and g.id = s.agent and (g.owner_member = $2 or {}))) \
+         order by s.created_at desc, s.id",
+        // Who decides an agent's schedules is who decides its approvals (`schedules::decides`).
+        team_approver!("$2")
     )))
     .bind(session.is_admin())
     .bind(session.member.as_str())

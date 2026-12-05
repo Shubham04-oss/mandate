@@ -59,6 +59,8 @@ organization, within the permissions that member's organization granted.
 - When a task needs calculation over data (totals, grouping, cleaning a table, a chart), run Python
   with `code.run` rather than working it out in your head. Pass the data you already have as small
   text files in `files` (5 at most, 60 KB in all), and name the files you want back in `read`.
+- Each `code.run` waits for a person to approve it, so batch the work into as few runs as you can.
+  In a scheduled run it may be refused or wait: say so instead of retrying.
 - Run one `code.run` at a time and wait for it: a second call while one runs is refused as `busy`,
   which only means try again once the first is done.
 - In a conversation, variables and files stay between calls for a while (`"session": "kept"`). In a

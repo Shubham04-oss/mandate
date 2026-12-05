@@ -610,3 +610,33 @@ async fn a_masked_note_past_the_limit_and_a_full_home_are_refused() {
     .await;
     assert_eq!(again["isError"], false, "{again}");
 }
+
+#[tokio::test]
+#[ignore]
+async fn names_of_one_zone_share_the_cached_day() {
+    let s = setup("member").await;
+    connect(&s.t, "member", Some("ann"), "ca_ann").await;
+    tick(&s.t, LIST).await;
+    for tz in ["UTC", "Etc/UTC", "Zulu", "UTC", "Etc/Universal"] {
+        let uri = format!("/v1/today?tz={tz}");
+        let (st, v) = call(&s.web, "GET", &uri, Some((&s.t, "ann")), None).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        assert_eq!(v["calendar"], "connected", "{v}");
+        assert_eq!(v["tz"], tz);
+    }
+    // One day, however its zone is spelled: read once.
+    assert_eq!(s.fake.executed.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn today_is_rate_limited_per_person() {
+    let s = setup("member").await;
+    for _ in 0..mandate::api::today::PER_MINUTE {
+        today(&s, "ann").await;
+    }
+    let (st, v) = call(&s.web, "GET", "/v1/today?tz=UTC", Some((&s.t, "ann")), None).await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    // Someone else's count is their own.
+    today(&s, "bob").await;
+}
