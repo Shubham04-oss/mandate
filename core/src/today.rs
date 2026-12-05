@@ -263,7 +263,7 @@ impl Read {
     }
 }
 
-/// One entry per person: a different zone or a new day replaces it, so nobody grows the cache.
+/// One entry per person: a different day (or zone offset) replaces it, so nobody grows the cache.
 type Key = (TenantId, MemberId);
 
 /// Reads the calendar as people open Home: the gate, the guard, and the short cache.
@@ -276,8 +276,8 @@ pub struct Today {
 
 struct Cached {
     at: Instant,
-    zone: String,
-    date: jiff::civil::Date,
+    start: OffsetDateTime,
+    end: OffsetDateTime,
     read: Read,
 }
 
@@ -296,8 +296,8 @@ impl Today {
         let key = (tenant.clone(), member.clone());
         if let Ok(c) = self.cache.lock()
             && let Some(hit) = c.get(&key)
-            && hit.zone == day.zone
-            && hit.date == day.date
+            // The day's bounds, not the zone's spelling: `UTC` and `Etc/UTC` share one entry.
+            && (hit.start, hit.end) == (day.start, day.end)
             && hit.at.elapsed() < fresh_for(hit.read.calendar)
         {
             return hit.read.clone();
@@ -311,8 +311,8 @@ impl Today {
             }
             let entry = Cached {
                 at: Instant::now(),
-                zone: day.zone.clone(),
-                date: day.date,
+                start: day.start,
+                end: day.end,
                 read: r.clone(),
             };
             c.insert(key, entry);

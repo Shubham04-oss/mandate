@@ -164,8 +164,9 @@ async fn concurrent_decisions_one_wins() {
         Err(DecideError::AlreadyDecided)
     ));
 
-    // Raced for real, many times, approve against deny: always exactly one winner.
-    for i in 0..20 {
+    // Raced for real, many times, approve against deny: always exactly one winner. Fewer races
+    // than `store::ASKS_PER_HOUR`, which caps ann's asks of eng-bot.
+    for i in 0..15 {
         let id = ask(&s, &t, "eng-bot", "ann", json!({ "race": i })).await;
         let (a, b) = tokio::join!(
             decide(&s, &t, id, "dee", Decision::Approved),
@@ -396,7 +397,7 @@ async fn inbox_lists_pending_i_can_decide_and_my_requests() {
 
     // Paging: 55 requests come back as 50 then 5, newest first, with no overlap.
     for i in 0..55 {
-        ask(&s, &t, "bob-bot", "bob", json!({ "page": i })).await;
+        seed_ask(&t, "bob-bot", "bob", json!({ "page": i })).await;
     }
     let (_, p1) = call(&app, "GET", "/v1/approvals", Some((&t, "bob")), None).await;
     assert_eq!(ids(&p1).len(), 50);

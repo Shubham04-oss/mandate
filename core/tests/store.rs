@@ -180,6 +180,7 @@ async fn approved(s: &Store, t: &TenantId, now: OffsetDateTime, args: &serde_jso
     let (a, m, tl) = (agent("bot"), member("ann"), tool("mail.send"));
     let id = store::request_approval(&mut tx, &call(&a, &m, &tl, args, Some(CONV)), now)
         .await
+        .unwrap()
         .unwrap();
     assert!(common::approve(&mut tx, id, &member("ann")).await.unwrap());
     tx.commit().await.unwrap();
@@ -268,10 +269,16 @@ async fn an_approval_from_before_bindings_is_never_spent_and_is_asked_again() {
         .execute(&mut *tx)
         .await
         .unwrap();
-    let again = store::request_approval(&mut tx, &c, now).await.unwrap();
+    let again = store::request_approval(&mut tx, &c, now)
+        .await
+        .unwrap()
+        .unwrap();
     assert_ne!(again, id);
     assert_eq!(
-        store::request_approval(&mut tx, &c, now).await.unwrap(),
+        store::request_approval(&mut tx, &c, now)
+            .await
+            .unwrap()
+            .unwrap(),
         again
     );
 }
@@ -338,6 +345,7 @@ async fn only_the_owner_can_approve() {
     let (bot, send) = (agent("bot"), tool("mail.send"));
     let id = store::request_approval(&mut tx, &call(&bot, &ann, &send, &args, None), now)
         .await
+        .unwrap()
         .unwrap();
     assert!(
         !common::approve(&mut tx, id, &member("mallory"))
@@ -350,6 +358,7 @@ async fn only_the_owner_can_approve() {
     let (teambot, drop) = (agent("teambot"), tool("db.drop"));
     let tid = store::request_approval(&mut tx, &call(&teambot, &ann, &drop, &args, None), now)
         .await
+        .unwrap()
         .unwrap();
     assert!(
         !common::approve(&mut tx, tid, &member("mallory"))
@@ -366,6 +375,7 @@ async fn only_the_owner_can_approve() {
         now - Duration::hours(2),
     )
     .await
+    .unwrap()
     .unwrap();
     assert!(!common::approve(&mut tx, old, &member("ann")).await.unwrap());
     assert!(

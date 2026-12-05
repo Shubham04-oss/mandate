@@ -71,6 +71,9 @@ pub struct ApprovalDetails {
 // Arbitrary but fixed: names the directory sync lock across every process.
 const SYNC_LOCK: i64 = 0x6d61_6e64_7379_6e63;
 const APPROVAL_TTL: Duration = Duration::seconds(3600);
+/// New asks one requester may open of one agent an hour: each notifies every decider on every
+/// channel, so a flood (a guest, an injected loop) is refused past this.
+pub const ASKS_PER_HOUR: i64 = 20;
 
 /// The core's connection pool. The API, the outbox publisher and every event consumer share it,
 /// and a consumer holds its connection for the whole handler (ORY-271).
@@ -654,12 +657,12 @@ pub async fn consume_approval_as(
 /// Reuses this exact call's unexpired pending approval instead of piling up rows; one from before
 /// bindings is never reused, so it is asked again. The args are stored for the approver to see. A
 /// new approval publishes `approval.requested.v1` in the same transaction; a reused one publishes
-/// nothing.
+/// nothing. `None`: the requester already opened `ASKS_PER_HOUR` asks of this agent this hour.
 pub async fn request_approval(
     tx: &mut Tx,
     call: &ApprovalCall<'_>,
     now: OffsetDateTime,
-) -> Result<Uuid, StoreError> {
+) -> Result<Option<Uuid>, StoreError> {
     request_approval_as(tx, call, None, now).await
 }
 
@@ -670,7 +673,7 @@ pub async fn request_approval_as(
     call: &ApprovalCall<'_>,
     run: Option<Uuid>,
     now: OffsetDateTime,
-) -> Result<Uuid, StoreError> {
+) -> Result<Option<Uuid>, StoreError> {
     let binding = call.binding_for(run);
     // ponytail: two concurrent identical asks can both insert (a harmless extra row); add a
     // partial unique index if that ever matters.
@@ -686,7 +689,22 @@ pub async fn request_approval_as(
     .fetch_optional(&mut **tx)
     .await?;
     if let Some(id) = pending {
-        return Ok(id);
+        return Ok(Some(id));
+    }
+    // Every ask expires an hour after it opens, so the unexpired ones, whatever their state, are
+    // those opened this past hour.
+    // ponytail: concurrent asks can each pass the count; the cap is a bound, not exact.
+    let opened: i64 = sqlx::query_scalar(
+        "select count(*) from approvals where tenant_id = current_setting('mandate.tenant', true) \
+         and agent = $1 and requested_by = $2 and expires_at > $3",
+    )
+    .bind(call.agent.as_str())
+    .bind(call.member.as_str())
+    .bind(now)
+    .fetch_one(&mut **tx)
+    .await?;
+    if opened >= ASKS_PER_HOUR {
+        return Ok(None);
     }
     let id = Uuid::new_v4();
     sqlx::query(
@@ -714,7 +732,7 @@ pub async fn request_approval_as(
         },
     )
     .await?;
-    Ok(id)
+    Ok(Some(id))
 }
 
 /// `spaces.guest_tool_calls` for this space (its own row, else the org's): true when guests are

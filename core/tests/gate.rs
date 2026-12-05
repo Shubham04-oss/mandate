@@ -789,3 +789,63 @@ async fn an_agent_principal_without_a_live_run_is_refused_unaudited() {
     // Nobody to account an unknown run to: refused without an audit row (gate.rs ponytail).
     assert_eq!(audit_rows(&s, &t).await, vec![]);
 }
+
+#[tokio::test]
+#[ignore]
+async fn asks_past_the_hourly_cap_are_refused_and_notify_nobody() {
+    let s = app_store().await;
+    let t = tenant();
+    seed(&t, &["mail.send"], true).await;
+    let now = OffsetDateTime::now_utc();
+    let (p, w, tl) = (policy(), who(&t), tool("mail.send"));
+    let call = |n: i64, at: OffsetDateTime| {
+        let (s, p, w, tl) = (&s, &p, &w, &tl);
+        async move { authorize(s, p, w, tl, Effect::External, &json!({ "n": n }), at).await }
+    };
+    let mut first = None;
+    for n in 0..store::ASKS_PER_HOUR {
+        let Outcome::Ask { approval } = call(n, now).await else {
+            panic!("ask {n} under the cap")
+        };
+        first.get_or_insert(approval);
+    }
+    assert_eq!(
+        call(store::ASKS_PER_HOUR, now).await,
+        Outcome::Refuse {
+            reason: "too_many_asks"
+        }
+    );
+    // The same call's open ask is still shown, not refused.
+    assert_eq!(
+        call(0, now).await,
+        Outcome::Ask {
+            approval: first.unwrap()
+        }
+    );
+    let mut tx = s.begin(&t).await.unwrap();
+    let (asked, notified): (i64, i64) = sqlx::query_as(
+        "select (select count(*) from approvals), \
+           (select count(*) from outbox where type = 'approval.requested.v1')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        (asked, notified),
+        (store::ASKS_PER_HOUR, store::ASKS_PER_HOUR)
+    );
+    drop(tx);
+    let rows = audit_rows(&s, &t).await;
+    assert!(rows.contains(&("refuse".to_owned(), Some("too_many_asks".to_owned()))));
+    // Once the earlier asks have expired (an hour on), it may ask again.
+    sqlx::query("update approvals set expires_at = $2 where tenant_id = $1")
+        .bind(t.as_str())
+        .bind(now)
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+    assert!(matches!(
+        call(store::ASKS_PER_HOUR, now).await,
+        Outcome::Ask { .. }
+    ));
+}

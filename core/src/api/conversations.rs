@@ -918,7 +918,11 @@ async fn apply(
             };
             match decision {
                 Some((Decision::Ask, tool, args)) => {
-                    let approval = ask(tx, (who, speaker), &tool, &args).await?;
+                    // Past the hourly cap of asks, the call is turned down like a refused one.
+                    let Some(approval) = ask(tx, (who, speaker), &tool, &args).await? else {
+                        answers.push((interaction.to_owned(), false, who.clone()));
+                        return Ok(());
+                    };
                     link(tx, approval, id, interaction).await?;
                     // Only the id: each reader gets the inbox's view of it, if they may see it.
                     let ev = json!({ "approval": { "id": approval.to_string() } });
@@ -1125,13 +1129,14 @@ fn valid_eve_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// The approval the core's gate would ask for, created now so the owner's inbox shows it at once.
+/// The approval the core's gate would ask for, created now so the owner's inbox shows it at once;
+/// `None` (audited as refused) when the speaker is past the hourly cap of asks.
 async fn ask(
     tx: &mut Tx,
     (who, speaker): (&Assertion, &MemberId),
     tool: &ToolId,
     args: &Value,
-) -> Result<Uuid, StoreError> {
+) -> Result<Option<Uuid>, StoreError> {
     let hash = args_hash(args);
     let now = OffsetDateTime::now_utc();
     // The same call the gate will see from eve: this speaker, conversation, tool and args.
@@ -1150,10 +1155,10 @@ async fn ask(
             member: speaker.clone(),
             tool: tool.clone(),
             args_hash: hash,
-            decision: "ask".into(),
-            reason: None,
+            decision: if approval.is_some() { "ask" } else { "refuse" }.into(),
+            reason: approval.is_none().then(|| "too_many_asks".into()),
             // Names the approval it opened, so Activity can show how the ask ended.
-            approval_id: Some(approval),
+            approval_id: approval,
             approved_by: None,
         },
         who.space.as_ref(),

@@ -94,7 +94,9 @@
   switches the team to approvers-only, and only an explicit change switches it back, so the last
   approver leaving the team or the org leaves nobody able to decide (fail closed) rather than
   everybody. The rule is checked when an approval is decided and again when it is spent, so an
-  approver who loses the flag in between cannot spend it. Emails and cards go to exactly that set.
+  approver who loses the flag in between cannot spend it. Emails and cards go to exactly that set,
+  and the same set decides the bot's schedules (`schedules::decides`): a non-approver member cannot
+  read, resume or remove another member's schedule.
 - **Another org's** team or member reads as not found. Adding a member checks they are still in the
   org, and a foreign key closes the race with a removal under way: the add waits for it, then fails.
   A changed team's row is locked for the transaction, so changes to one team never interleave.
@@ -309,6 +311,9 @@ logs go to CloudWatch only, as before.
   the same rule (`decider!` in `api/approvals.rs`) the approve and deny endpoints enforce; a test
   checks one against the other. Never another organization's members, never for a disabled agent or
   a decided or expired approval.
+- **Bounded:** one requester opens at most `store::ASKS_PER_HOUR` (20) new asks of one agent an hour;
+  past that the call is refused `too_many_asks` and nobody is notified, so a guest or an injected loop
+  cannot flood the deciders' email and channels.
 - **What it may contain:** the recipient's address, who asked, the agent's name, the organization's
   name, when it expires, and a link to `/approvals` in the app. Never what the agent wants to do
   (the tool or its arguments): that shows only after sign-in, so a lock screen or preview pane reveals

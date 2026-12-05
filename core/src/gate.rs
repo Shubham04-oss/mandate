@@ -462,9 +462,19 @@ async fn run_in_tx(
         ),
         Decision::Ask => {
             let call = call(who, member, tool, args);
-            let id = store::request_approval_as(tx, &call, run, now).await?;
-            approval = Some((id, None));
-            (Outcome::Ask { approval: id }, "ask")
+            match store::request_approval_as(tx, &call, run, now).await? {
+                Some(id) => {
+                    approval = Some((id, None));
+                    (Outcome::Ask { approval: id }, "ask")
+                }
+                // Past the hourly cap: refused, so the deciders are not flooded.
+                None => (
+                    Outcome::Refuse {
+                        reason: "too_many_asks",
+                    },
+                    "refuse",
+                ),
+            }
         }
         Decision::Refuse => (
             Outcome::Refuse {
