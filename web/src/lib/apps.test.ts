@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ToolApp } from "./api/index.ts";
-import { appName, appTiles, curatedApps } from "./apps.ts";
+import { actionsLabel, appName, appTiles, curatedApps } from "./apps.ts";
 
 const app = (slug: string, over: Partial<ToolApp> = {}): ToolApp => ({
 	slug,
@@ -91,5 +91,14 @@ describe("an app's name", () => {
 		expect(appName("github")).toBe("GitHub");
 		expect(appName("googledrive")).toBe("Google Drive");
 		expect(appName("acmecrm")).toBe("Acmecrm");
+	});
+});
+
+describe("an app's action count", () => {
+	it("says the count, and where to find the actions when the page didn't carry it", () => {
+		expect(actionsLabel(12)).toBe("12 actions");
+		expect(actionsLabel(1)).toBe("1 action");
+		expect(actionsLabel(0)).toBe("0 actions");
+		expect(actionsLabel(null)).toBe("See actions");
 	});
 });

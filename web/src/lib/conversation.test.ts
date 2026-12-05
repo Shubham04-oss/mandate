@@ -15,6 +15,7 @@ import {
 	chatChangeError,
 	chatGroups,
 	chatHead,
+	chatName,
 	chatPageTitle,
 	chatSections,
 	continuedFrom,
@@ -580,5 +581,13 @@ describe("the bot a chat speaks to", () => {
 		expect(chatHead({ matches: [app] }).meta[0]?.title).toBe(
 			`Your agent · ${brand.name}`,
 		);
+	});
+});
+
+describe("chatName", () => {
+	it("is the title, or a plain name for a blank one so its link is never nameless", () => {
+		expect(chatName("Acme invoice")).toBe("Acme invoice");
+		expect(chatName("  ")).toBe("Untitled chat");
+		expect(chatName("")).toBe("Untitled chat");
 	});
 });

@@ -370,8 +370,8 @@ function CharacterPicker({
 									key={id}
 									type="button"
 									aria-pressed={on}
+									// named once: a title equal to the label is read again as its description
 									aria-label={avatarName(id)}
-									title={avatarName(id)}
 									onClick={() => onPick(id)}
 									className={cn(
 										"grid h-14 cursor-pointer place-items-center rounded-xl g2 border-0 bg-transparent outline-none transition-[background-color] duration-140 ease-finish focus-visible:ring-3 focus-visible:ring-ring/50",

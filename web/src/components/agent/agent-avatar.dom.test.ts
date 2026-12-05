@@ -135,6 +135,16 @@ describe("parseArt", () => {
 		expect(art.ids).toEqual(["S"]);
 		expect(art.css).toBe(".aa-x .a{b:c}");
 	});
+
+	it("hides a sleeping drawing's z z text from assistive tech", () => {
+		const art = parseArt(
+			'<svg viewBox="0 0 64 64"><g class="zz"><text x="8" y="12" font-size="10">z</text></g></svg>',
+			"aa-x",
+		);
+		expect(art.body).toBe(
+			'<g class="zz"><text aria-hidden="true" x="8" y="12" font-size="10">z</text></g>',
+		);
+	});
 });
 
 describe("agentAvatarState", () => {

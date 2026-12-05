@@ -37,6 +37,7 @@ import {
 	needCard,
 	recentChats,
 	summaryLine,
+	yourAgents,
 } from "./model.ts";
 
 /** What Home is drawn from: the app frame's data, and the activity Home loads itself. */
@@ -96,7 +97,11 @@ export function Dashboard(data: DashboardData) {
 						</p>
 					) : null}
 				</header>
-				<YourAgents agents={agents} data={data} target={to?.id ?? null} />
+				<YourAgents
+					agents={yourAgents(agents, viewer)}
+					data={data}
+					target={to?.id ?? null}
+				/>
 				{to ? (
 					<AskBar
 						agents={agents}

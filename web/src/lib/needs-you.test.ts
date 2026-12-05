@@ -206,6 +206,34 @@ describe("a row's words", () => {
 		).toBe("A grant ended: Submit a form");
 	});
 
+	it("say an always-allow suggestion's tool in words, and how it settled in any tab", () => {
+		const s = inbox("standing_suggestion:sug_1", {
+			tab: "fyi",
+			expires_at: null,
+			tool: "web.read_page",
+			summary: "Waiting for an admin: always allow web.read_page",
+		});
+		expect(rowLine(s).title).toBe("Always allow: Read a page");
+		expect(rowLine(s).status).toBe("Waiting for an admin");
+		const declined = {
+			...s,
+			summary: "Always allow web.read_page declined",
+			resolution: {
+				how: "declined",
+				by: { id: "ada", name: "Ada" },
+				at: at(-1),
+			},
+		};
+		expect(rowLine(declined).title).not.toContain("web.read_page");
+		expect(rowLine(declined).status).toBe("Declined by Ada");
+		expect(
+			rowLine({
+				...declined,
+				resolution: { how: "confirmed", by: null, at: at(-1) },
+			}).status,
+		).toBe("Confirmed");
+	});
+
 	it("say how a settled item ended, and by whom, with no time left", () => {
 		const done = inbox("approval:apv_1", {
 			tab: "done",

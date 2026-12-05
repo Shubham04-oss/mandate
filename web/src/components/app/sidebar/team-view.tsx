@@ -55,6 +55,7 @@ import {
 	currentTeam,
 	type DmRow,
 	dmRows,
+	jumpLabel,
 	type MateAgent,
 	type Space,
 	spaces,
@@ -539,9 +540,7 @@ export function TeamSidebar({
 				className={`relative -mt-1 flex h-9 flex-none cursor-pointer items-center gap-2.5 rounded-[10px] g2 border-0 bg-transparent px-2 text-left text-[13.5px] text-muted-foreground transition-[background-color,color] duration-140 ease-finish hover:bg-state-hover hover:text-foreground ${focusRing}`}
 			>
 				<Icon name="search" size={16} strokeWidth={1.5} />
-				<span className="min-w-0 flex-1 truncate">
-					Jump to a room, person or agent
-				</span>
+				<span className="min-w-0 flex-1 truncate">{jumpLabel(v.rooms)}</span>
 				<kbd className="font-sans text-[11.5px] text-faint-foreground">
 					{shortcutLabel("k")}
 				</kbd>
@@ -725,7 +724,7 @@ export function TeamStrip({
 			<button
 				type="button"
 				onClick={onJump}
-				aria-label="Jump to a room, person or agent"
+				aria-label={jumpLabel(v.rooms)}
 				title={`Jump to ${shortcutLabel("k")}`}
 				className={`relative ${square}`}
 			>

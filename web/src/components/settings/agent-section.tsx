@@ -224,8 +224,8 @@ export function AgentCharacter({
 										<Radio.Root
 											key={id}
 											value={id}
+											// named once: a title equal to the label is read again as its description
 											aria-label={avatarName(id)}
-											title={avatarName(id)}
 											className="grid aspect-square place-items-center rounded-card outline-none transition-[box-shadow,background-color] duration-140 ease-finish g2 hover:bg-state-hover focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-glass-on data-checked:shadow-[inset_0_0_0_0.5px_var(--hair-strong)]"
 										>
 											<AgentAvatar character={id} size={40} />
@@ -388,9 +388,12 @@ function Remembers() {
 								</span>
 							}
 							description={
-								held === m.id
-									? "Forgotten. Undo keeps it."
-									: `Saved ${formatWhen(m.saved_at, timeFormat)}`
+								// each row is its own live region, so "Forgotten" is said of this memory only
+								<output>
+									{held === m.id
+										? "Forgotten. Undo keeps it."
+										: `Saved ${formatWhen(m.saved_at, timeFormat)}`}
+								</output>
 							}
 							control={
 								// one button for Forget and Undo, so focus stays on it
@@ -401,6 +404,8 @@ function Remembers() {
 									busy={forgetting !== null && held !== m.id}
 									saving={forgetting === m.id ? "Forgetting…" : undefined}
 									onClick={() => (held === m.id ? undo() : forget(m))}
+									// every row's button says which memory it acts on
+									aria-label={`${forgetting === m.id ? "Forgetting" : held === m.id ? "Undo forgetting" : "Forget"} "${m.text}"`}
 								>
 									{held === m.id ? "Undo" : "Forget"}
 								</BusyButton>
@@ -409,9 +414,6 @@ function Remembers() {
 					))
 				)}
 			</SettingsCard>
-			<output className="sr-only">
-				{held ? "Forgotten. Undo keeps it." : ""}
-			</output>
 			<InlineError>{problem}</InlineError>
 		</SettingsGroup>
 	);

@@ -284,6 +284,34 @@ describe("forgetting a memory", () => {
 		expect(named("Undo")).toBeDefined();
 	});
 
+	it("says Forgotten under the forgotten memory only, and names each memory's button", async () => {
+		api.forget.mockResolvedValue(undefined);
+		api.memory.mockResolvedValue({
+			memories: [tea, { ...tea, id: "mem_2", text: "I live in Pune." }],
+		});
+		await act(async () => root.render(createElement(AgentSection)));
+		await settle();
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const forgetButtons = [
+			...host.querySelectorAll<HTMLButtonElement>("button[data-memory]"),
+		];
+		expect(forgetButtons.map((b) => b.getAttribute("aria-label"))).toEqual([
+			'Forget "I take tea, not coffee."',
+			'Forget "I live in Pune."',
+		]);
+		await act(async () => forgetButtons[0].click());
+		const [teaRow, puneRow] = [...host.querySelectorAll("li")].filter((li) =>
+			li.querySelector("button[data-memory]"),
+		);
+		expect(teaRow.textContent).toContain("Forgotten");
+		expect(puneRow.textContent).not.toContain("Forgotten");
+		// nothing outside the rows repeats it after the last memory
+		expect(host.textContent?.match(/Forgotten/g)).toHaveLength(1);
+		expect(forgetButtons[0].getAttribute("aria-label")).toBe(
+			'Undo forgetting "I take tea, not coffee."',
+		);
+	});
+
 	it("forgets at once when Settings closes before the time is up, and says so if that fails", async () => {
 		api.forget.mockRejectedValue(
 			new ApiError("internal", "Something went wrong. Please try again.", 500),
@@ -434,6 +462,8 @@ describe("picking your agent's character", () => {
 			host.querySelector("[aria-labelledby=character-h] [role=radiogroup]"),
 		).not.toBeNull();
 		expect(radios()).toHaveLength(30);
+		// each is named once: no title repeating its label as a description
+		expect(radios().some((r) => r.hasAttribute("title"))).toBe(false);
 		const checked = radios().filter(
 			(r) => r.getAttribute("aria-checked") === "true",
 		);

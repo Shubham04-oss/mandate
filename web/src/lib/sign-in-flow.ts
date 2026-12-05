@@ -151,3 +151,18 @@ export function errorMessage(
 ): string {
 	return overrides[error.code] ?? error.message;
 }
+
+/**
+ * What an empty sign-in is missing, named, so it isn't sent for the core's generic "check what you
+ * entered"; null when both are there.
+ */
+export function missingSignIn(
+	email: string,
+	password: string,
+): { field: "email" | "password"; message: string } | null {
+	if (!email && !password)
+		return { field: "email", message: "Enter your email and password." };
+	if (!email) return { field: "email", message: "Enter your email." };
+	if (!password) return { field: "password", message: "Enter your password." };
+	return null;
+}

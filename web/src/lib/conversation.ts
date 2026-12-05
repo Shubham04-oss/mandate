@@ -388,6 +388,9 @@ export function readChatsSearch(search: Record<string, unknown>): ChatsSearch {
 	};
 }
 
+/** A chat's name in a list: its title, or a plain one so a blank title never leaves a nameless link. */
+export const chatName = (title: string) => title.trim() || "Untitled chat";
+
 /** The title a rename saves: trimmed, or null to leave it as it was (empty or unchanged). */
 export function renamedTitle(draft: string, current: string): string | null {
 	const title = draft.trim();

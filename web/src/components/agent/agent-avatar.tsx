@@ -83,7 +83,9 @@ export function parseArt(svg: string, scope: string): Art {
 	const body = svg
 		.replace(/^[\s\S]*?<svg[^>]*>/, "")
 		.replace(/<\/svg>\s*$/, "")
-		.replace(/<style>[\s\S]*?<\/style>/, "");
+		.replace(/<style>[\s\S]*?<\/style>/, "")
+		// a sleeping drawing's "z z" is text: hidden even where a reader ignores the svg's aria-hidden
+		.replaceAll("<text ", '<text aria-hidden="true" ');
 	const ids = [...body.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
 	return { css: scopeCss(css, scope), body, ids };
 }

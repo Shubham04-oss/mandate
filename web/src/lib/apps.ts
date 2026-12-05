@@ -108,6 +108,15 @@ export function appTiles(
 	];
 }
 
+/**
+ * A tile's action count. Composio's first catalogue page (its 48 most used apps) may not carry a
+ * curated app (Confluence, Zoom), so its count is unknown: the tile still says where to find them.
+ */
+export const actionsLabel = (actions: number | null): string =>
+	actions === null
+		? "See actions"
+		: `${actions} ${actions === 1 ? "action" : "actions"}`;
+
 /** An app's name from its slug: ours when we curate it ("GitHub"), else the slug capitalised. */
 export function appName(slug: string): string {
 	const own = curatedApps.find((a) => a.slug === slug);
