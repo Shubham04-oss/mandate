@@ -50,6 +50,18 @@ switched off by name, and the loopback proxy as its only MCP server. Every appro
 Codex asks is declined. Codex uses its own sign-in; the app never reads it. Re-check OpenAI's terms
 for driving a person's Codex from another app before release.
 
+**Antigravity (Beta)** (`local/agy.ts`, ORY-309) runs the person's own `agy` (1.5.5 or newer)
+over `agy acp`, the Agent Client Protocol on stdio, unmodified, on its own home and sign-in. The
+check opens one session in an empty folder to read sign-in and models, and sends no prompt. A turn
+opens a session in an empty temp folder with the loopback proxy as its only MCP server and the
+agent's instructions appended to agy's system prompt. Every permission agy asks for is declined,
+and its file and terminal requests are refused. Before the first turn the page shows the beta
+warning (`BETA_WARNING` in `local/beta.ts`); the turn is refused until the person accepts it
+(`localSources.acknowledgeBeta("agy")`), and `localSources.setEnabled("agy", false)` switches the
+source off on this Mac. Both are kept in `local-sources.json` in the app's userData folder.
+Terms: re-check antigravity.google/docs/faq before release. Only the unmodified harness, driven
+over ACP, is used; the app never opens, reads or copies agy's OAuth token or login files.
+
 A shipped app talks to api.oryxa.in. A local web app needs `MANDATE_API_URL` as well, or local AI
 apps stay off.
 

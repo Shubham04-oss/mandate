@@ -1,7 +1,7 @@
 /**
- * A `codex app-server` process and its line-delimited JSON-RPC: requests out, replies, the
- * server's notifications and the server's own requests in. One per check or turn; closing it ends
- * the process.
+ * A `codex app-server` or `agy acp` process and its line-delimited JSON-RPC: requests out,
+ * replies, the server's notifications and the server's own requests in. One per check or turn;
+ * closing it ends the process.
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -18,6 +18,23 @@ export interface Handlers {
 		params: unknown,
 	) => { result: unknown } | { error: { code: number; message: string } };
 	exit: (code: number | null) => void;
+}
+
+/** An error reply, with its JSON-RPC code (ACP's -32000 means signed out). */
+export class RpcError extends Error {
+	constructor(
+		message: string,
+		readonly code?: number,
+	) {
+		super(message);
+	}
+}
+
+export interface Options {
+	/** Added to the inherited environment. */
+	env?: Record<string, string>;
+	/** Frames carry `"jsonrpc": "2.0"` (ACP); Codex's app-server leaves it out. */
+	jsonrpc?: boolean;
 }
 
 interface Pending {
@@ -37,10 +54,12 @@ export class CodexRpc {
 		args: readonly string[],
 		cwd: string,
 		private readonly handlers: Handlers,
+		private readonly options: Options = {},
 	) {
 		this.child = spawn(path, [...args], {
 			cwd,
 			stdio: ["pipe", "pipe", "ignore"],
+			...(options.env ? { env: { ...process.env, ...options.env } } : {}),
 		});
 		const lines = createInterface({
 			input: this.child.stdout as NodeJS.ReadableStream,
@@ -55,7 +74,7 @@ export class CodexRpc {
 		this.closed = true;
 		for (const p of this.pending.values()) {
 			clearTimeout(p.timer);
-			p.reject(new Error("codex app-server exited"));
+			p.reject(new RpcError("process exited"));
 		}
 		this.pending.clear();
 		this.handlers.exit(code);
@@ -63,7 +82,8 @@ export class CodexRpc {
 
 	private send(frame: Record<string, unknown>) {
 		if (this.closed || !this.child.stdin?.writable) return;
-		this.child.stdin.write(`${JSON.stringify(frame)}\n`);
+		const out = this.options.jsonrpc ? { jsonrpc: "2.0", ...frame } : frame;
+		this.child.stdin.write(`${JSON.stringify(out)}\n`);
 	}
 
 	private receive(line: string) {
@@ -92,19 +112,26 @@ export class CodexRpc {
 		if (!p || typeof id !== "number") return;
 		this.pending.delete(id);
 		clearTimeout(p.timer);
-		const error = frame.error as { message?: string } | undefined;
-		if (error) p.reject(new Error(error.message ?? "codex app-server error"));
+		const error = frame.error as
+			| { message?: string; code?: unknown }
+			| undefined;
+		if (error)
+			p.reject(
+				new RpcError(
+					error.message ?? "error",
+					typeof error.code === "number" ? error.code : undefined,
+				),
+			);
 		else p.resolve(frame.result);
 	}
 
 	request(method: string, params: unknown, ms = REQUEST_MS): Promise<unknown> {
-		if (this.closed)
-			return Promise.reject(new Error("codex app-server closed"));
+		if (this.closed) return Promise.reject(new RpcError("process closed"));
 		const id = this.next++;
 		return new Promise((resolve, reject) => {
 			const timer = setTimeout(() => {
 				this.pending.delete(id);
-				reject(new Error(`codex app-server ${method} timed out`));
+				reject(new RpcError(`${method} timed out`));
 			}, ms);
 			this.pending.set(id, { resolve, reject, timer });
 			this.send({ method, id, params });

@@ -247,6 +247,13 @@ describe("the page's request", () => {
 		});
 	});
 
+	it("takes Antigravity as a source", () => {
+		expect(turnRequest({ source: "agy", message: "hi" })).toEqual({
+			source: "agy",
+			message: "hi",
+		});
+	});
+
 	it("refuses anything else whole", () => {
 		expect(turnRequest(null)).toBeUndefined();
 		expect(turnRequest({ source: "bash", message: "hi" })).toBeUndefined();

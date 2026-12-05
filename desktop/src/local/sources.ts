@@ -11,6 +11,7 @@ const FRESH_MS = 60_000;
 const names: Record<SourceKind, string> = {
 	claude: "Claude Code",
 	codex: "Codex",
+	agy: "Antigravity",
 };
 
 export type Checker = (
@@ -28,6 +29,8 @@ export class Sources {
 	constructor(
 		private readonly checkers: Record<SourceKind, Checker>,
 		private readonly now: () => Date = () => new Date(),
+		/** A source switched off on this Mac: never started, not even for a check. */
+		private readonly off: (kind: SourceKind) => boolean = () => false,
 	) {}
 
 	/** Runs one check (joining one already running) and keeps its record. */
@@ -66,9 +69,27 @@ export class Sources {
 	async list(fresh: boolean): Promise<LocalSource[]> {
 		const kinds = Object.keys(this.checkers) as SourceKind[];
 		const all = await Promise.all(
-			kinds.map((k) => (fresh ? this.refresh(k) : this.get(k))),
+			kinds.map((k) =>
+				this.off(k) ? this.kept(k) : fresh ? this.refresh(k) : this.get(k),
+			),
 		);
 		return all.map(({ path: _path, ...r }) => r);
+	}
+
+	/** The last record of a source switched off, or one saying nothing is known yet. */
+	private kept(kind: SourceKind): LocalSource & { path?: string } {
+		return (
+			this.records.get(kind) ?? {
+				kind,
+				displayName: names[kind],
+				status: "disabled",
+				installed: false,
+				auth: "unknown",
+				models: [],
+				modelsRetained: false,
+				checkedAt: this.now().toISOString(),
+			}
+		);
 	}
 
 	limited(kind: SourceKind, until: string): void {
