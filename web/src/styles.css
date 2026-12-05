@@ -830,11 +830,11 @@ html[data-shell="mac"] body {
 }
 
 html[data-shell="mac"] {
-	--sidebar-tint: rgb(12 12 14 / 0.55);
+	--sidebar-tint: rgb(12 12 14 / 0.3);
 }
 
 html[data-shell="mac"].light {
-	--sidebar-tint: rgb(250 250 249 / 0.6);
+	--sidebar-tint: rgb(250 250 249 / 0.45);
 }
 
 html[data-shell="mac"] .surface-sidebar {
