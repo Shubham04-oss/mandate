@@ -203,7 +203,7 @@ Lifecycle (T1, `tools/session.rs`):
 4. **Live view and takeover** (web routes, section 7): the opener, or (while the agent drives,
    `open`) a decider of a pending approval whose call names the session, may get a presigned
    live view URL (300 s; a decider's 30 s, `POST`, `Cache-Control: no-store`). While the opener
-   drives (`human`), a decider's `GET` and `live` are 404, so their page drops its stream. Only the opener may take control (`takeover`: automation
+   drives (`human`), a decider's `GET` and `live` are 404, so the app drops their view (a stream already open stays open: AgentCore cannot cut it). Only the opener may take control (`takeover`: automation
    `DISABLED`) and give it back (`release`: `ENABLED`; completes a waiting handoff task). The URL
    goes to that person's browser only: never to eve, a tool result, an event, a span, a log or
    Linear. Takeover and release write an `audit` row (tool `browser.takeover`, `browser.release`).
@@ -1883,7 +1883,7 @@ execution". AgentCore facts marked *(SDK)* are from `aws-sdk-bedrockagentcore` 1
 - **Out:** stdout, stderr and the text files the agent names come back to it, capped and through the
   output guard. A PNG it names (a chart) is kept in the member's documents panel; the agent hears
   only whether it was shown.
-- **Asks every time:** `code.run` is `External`, so a decider approves each run, until the sandbox has its own VPC with a DNS Firewall (Shubham, 2026-12-05; was `Read`). Python only.
+- **Asks every time:** `code.run` is `External`, so a decider approves each run, until the sandbox has its own VPC with a DNS Firewall (Shubham, 2026-12-05; was `Read`). A `read_only` scheduled run is refused it (`run_mode`), and a `writes_ask` run asks. Python only.
 - **DNS:** the interpreter is in `SANDBOX` network mode (no internet), which public research
   (BeyondTrust, March 2026) showed still lets DNS lookups out. Accepted for v1; its own VPC with a
   Route 53 Resolver DNS Firewall is the fix if that changes.
@@ -1909,7 +1909,7 @@ A path is relative, at most 200 characters of letters, digits, `.`, `_`, `-` and
 ```
 
 - stdout and stderr are cut to 20,000 characters, each file to 50,000, as the sandbox streams them
-  (nothing larger is held in the core). A call sends the shared guard at most 60,000 characters in
+  (capped per event as it streams; one event is decoded whole). A call sends the shared guard at most 60,000 characters in
   all, stdout, stderr then files in order; a file cut by that budget says `"truncated": true`. Each
   goes through `guard::screen`, all at once so the guard's time does not add up: masked text as masked, a block
   or a guard failure as `[withheld by the output guard]`.

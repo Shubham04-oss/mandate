@@ -669,8 +669,11 @@ async fn act_on(
     actions: &[Action],
     hosts: &[String],
 ) -> Result<(), ToolError> {
-    // Between calls page script or the person may have moved the tab off the hosts.
-    final_url(page, hosts).await?;
+    // Between calls page script or the person may have moved the tab off the hosts. A navigate
+    // first is let through, since it checks its own target and is how the agent gets back on them.
+    if !matches!(actions.first(), Some(Action::Navigate { .. })) {
+        final_url(page, hosts).await?;
+    }
     for a in actions {
         perform(page, a, hosts).await?;
     }

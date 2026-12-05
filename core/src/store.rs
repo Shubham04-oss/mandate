@@ -71,8 +71,8 @@ pub struct ApprovalDetails {
 // Arbitrary but fixed: names the directory sync lock across every process.
 const SYNC_LOCK: i64 = 0x6d61_6e64_7379_6e63;
 const APPROVAL_TTL: Duration = Duration::seconds(3600);
-/// New asks one requester may open of one agent an hour: each notifies every decider on every
-/// channel, so a flood (a guest, an injected loop) is refused past this.
+/// Unanswered asks one requester may have open of one agent (each lasts an hour): each notifies
+/// every decider on every channel, so a flood (a guest, an injected loop) is refused past this.
 pub const ASKS_PER_HOUR: i64 = 20;
 
 /// The core's connection pool. The API, the outbox publisher and every event consumer share it,
@@ -666,7 +666,7 @@ pub async fn consume_approval_as(
 /// Reuses this exact call's unexpired pending approval instead of piling up rows; one from before
 /// bindings is never reused, so it is asked again. The args are stored for the approver to see. A
 /// new approval publishes `approval.requested.v1` in the same transaction; a reused one publishes
-/// nothing. `None`: the requester already opened `ASKS_PER_HOUR` asks of this agent this hour.
+/// nothing. `None`: the requester already has `ASKS_PER_HOUR` unanswered asks of this agent open.
 pub async fn request_approval(
     tx: &mut Tx,
     call: &ApprovalCall<'_>,
@@ -700,12 +700,13 @@ pub async fn request_approval_as(
     if let Some(id) = pending {
         return Ok(Some(id));
     }
-    // Every ask expires an hour after it opens, so the unexpired ones, whatever their state, are
-    // those opened this past hour.
+    // Only asks still waiting on a decider count: those are what floods the deciders, and an
+    // answered one (say an approved code.run) frees its slot.
     // ponytail: concurrent asks can each pass the count; the cap is a bound, not exact.
     let opened: i64 = sqlx::query_scalar(
         "select count(*) from approvals where tenant_id = current_setting('mandate.tenant', true) \
-         and agent = $1 and requested_by = $2 and expires_at > $3",
+         and agent = $1 and requested_by = $2 and expires_at > $3 \
+         and approved_by is null and denied_by is null and used_at is null",
     )
     .bind(call.agent.as_str())
     .bind(call.member.as_str())

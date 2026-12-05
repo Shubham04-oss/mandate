@@ -461,7 +461,8 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   URL is a bearer credential: it goes only to the opener or a decider of a pending approval naming
   the session, must be opened within 300 seconds (30 for a decider), is sent `no-store`, and never
   reaches eve, a tool result, an event, a span or a log. While the opener drives, a decider is told
-  the session does not exist, so their page drops its stream. The AgentCore session id never leaves
+  the session does not exist, so the app drops their view; a stream already open stays open until
+  it ends, since AgentCore cannot cut it (accepted, Shubham 2026-12-05). The AgentCore session id never leaves
   the core either.
 - **Sessions end.** The sweep closes sessions past their TTL, idle 10 minutes, or whose
   conversation finished, and stops them at AgentCore; a member's removal closes theirs in the

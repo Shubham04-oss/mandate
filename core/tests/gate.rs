@@ -849,3 +849,32 @@ async fn asks_past_the_hourly_cap_are_refused_and_notify_nobody() {
         Outcome::Ask { .. }
     ));
 }
+
+/// Answered asks free their slots: a member who approves each code.run is never cut off at the cap.
+#[tokio::test]
+#[ignore]
+async fn answered_asks_do_not_count_toward_the_cap() {
+    let s = app_store().await;
+    let t = tenant();
+    seed(&t, &["mail.send"], true).await;
+    let now = OffsetDateTime::now_utc();
+    let (p, w, tl) = (policy(), who(&t), tool("mail.send"));
+    let call = |n: i64| {
+        let (s, p, w, tl) = (&s, &p, &w, &tl);
+        async move { authorize(s, p, w, tl, Effect::External, &json!({ "n": n }), now).await }
+    };
+    for n in 0..store::ASKS_PER_HOUR {
+        assert!(matches!(call(n).await, Outcome::Ask { .. }), "ask {n}");
+        // Answered and spent, as an approved call is.
+        sqlx::query("update approvals set used_at = $2 where tenant_id = $1 and used_at is null")
+            .bind(t.as_str())
+            .bind(now)
+            .execute(&admin_pool().await)
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        call(store::ASKS_PER_HOUR).await,
+        Outcome::Ask { .. }
+    ));
+}

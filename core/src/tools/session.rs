@@ -311,7 +311,8 @@ fn page_json(p: SessionPage) -> Value {
 
 /// One call drives a session at a time, without a database lock or connection held while
 /// AgentCore works: agent calls, handoff, takeover, release and close each hold their session's slot.
-// ponytail: per process; two core replicas could each run a call on one session at once.
+// ponytail: per process; two core replicas, as during a rolling deploy, could each run a call on one
+// session at once.
 #[derive(Default)]
 pub struct Driving(std::sync::Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>);
 
@@ -327,6 +328,8 @@ impl Driving {
     pub async fn hold(&self, id: Uuid) -> Driver<'_> {
         let slot = {
             let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            // Entries only the map holds are left by a waiter cancelled before it held its slot.
+            map.retain(|k, v| *k == id || Arc::strong_count(v) > 1);
             map.entry(id).or_default().clone()
         };
         let guard = slot.clone().lock_owned().await;

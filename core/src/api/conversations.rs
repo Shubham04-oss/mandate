@@ -1274,6 +1274,14 @@ async fn set_state(tx: &mut Tx, id: Uuid, state: &str) -> Result<(), StoreError>
 
 /// Appends one browser event; the caller holds the conversation's row lock, so `seq` is unique.
 /// Returns the event's `seq`.
+/// Tells the person a conversation whose eve session failed stopped, rather than going quiet.
+pub(crate) async fn session_failed(tx: &mut Tx, id: Uuid) -> Result<(), sqlx::Error> {
+    let ev = json!({ "code": "internal", "message": "The agent could not finish. Start a new chat to carry on." });
+    push(tx, id, "error", ev).await?;
+    push(tx, id, "done", json!({})).await?;
+    Ok(())
+}
+
 async fn push(tx: &mut Tx, id: Uuid, kind: &str, data: Value) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
         "insert into conversation_events (tenant_id, conversation, seq, kind, data) \
