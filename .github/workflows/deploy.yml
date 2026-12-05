@@ -196,10 +196,12 @@ jobs:
           echo "migrate exited with $code"
           test "$code" = 0
 
-          roll core "$REGISTRY/mandate-dev/core:$TAG"
+          # eve first: a new eve still serves the old core, but an old eve refuses the new core's
+          # relay tokens (ORY-290), which would fail live chats between the two rolls.
           if [ "$WITH_EVE" = true ]; then
             roll eve "$REGISTRY/mandate-dev/eve:$TAG"
           fi
+          roll core "$REGISTRY/mandate-dev/core:$TAG"
 
   # The web app ships after the core, so it never calls an API the live core doesn't have yet.
   web:

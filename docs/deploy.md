@@ -224,7 +224,7 @@ the older one goes green last, only the newest deploys. Set it to `false` (or de
 Run the workflow by hand: `gh workflow run deploy.yml --ref main`, then `gh run watch`. It builds
 and pushes the images (tagged with the commit), runs the migrate task (migrations, then
 `core/sql/app_role.sql`) in a fresh AWS session (the deploy role's sessions last an hour) and
-fails if it exits non-zero or is still running after 40 minutes, then rolls the core and eve (eve
+fails if it exits non-zero or is still running after 40 minutes, then rolls eve and then the core (eve first, so a new core never meets an old eve; eve
 only once `agents/` exists; eve's old task stops before the new one starts, see Upgrading eve),
 following each new ECS deployment until its rollout is `COMPLETED`; `FAILED` (the circuit breaker
 rolled it back) or 25 minutes without finishing fails the job.
