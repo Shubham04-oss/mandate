@@ -184,15 +184,15 @@ async fn conversation(tx: &mut Tx, id: Uuid) -> Result<Option<Conv>, sqlx::Error
 }
 
 /// Finishes a conversation whose eve session ended; `conversation.finished.v1` in the same
-/// transaction, once. With `mid_turn` a chat still in a turn keeps its state: eve can end the
+/// transaction, once. With `mid_turn` a chat still `working` stays so: eve can end the
 /// session before the relay read the turn's answer, and the relay idles it at the stream's end.
 /// Returns whether it was left mid-turn, for the relay to read.
 async fn finish(tx: &mut Tx, id: Uuid, mid_turn: bool) -> Result<bool, Refusal> {
     let first: Option<bool> = sqlx::query_scalar(
         "update conversations set finished_at = now(), updated_at = now(), \
-         state = case when $2 and state in ('working', 'waiting') then state else 'idle' end \
+         state = case when $2 and state = 'working' then state else 'idle' end \
          where tenant_id = current_setting('mandate.tenant', true) and id = $1 and finished_at is null \
-         returning state in ('working', 'waiting')",
+         returning state = 'working'",
     )
     .bind(id)
     .bind(mid_turn)

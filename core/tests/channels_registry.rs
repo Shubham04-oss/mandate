@@ -759,13 +759,19 @@ async fn a_failed_session_says_the_agent_could_not_finish() {
 #[tokio::test]
 #[ignore]
 async fn an_end_mid_turn_leaves_the_turn_to_the_relay() {
-    for (outcome, state) in [("completed", "working"), ("failed", "idle")] {
+    for (outcome, before, state) in [
+        ("completed", "working", "working"),
+        ("failed", "working", "idle"),
+        // The relay never loops on a chat waiting for an approval: it idles as before.
+        ("completed", "waiting", "idle"),
+    ] {
         let e = env().await;
         let (conv, turn) = started(&e).await;
         e.kicks.lock().unwrap().clear();
         let mut tx = e.s.begin(&e.t).await.unwrap();
-        sqlx::query("update conversations set state = 'working' where id = $1")
+        sqlx::query("update conversations set state = $2 where id = $1")
             .bind(conv)
+            .bind(before)
             .execute(&mut *tx)
             .await
             .unwrap();
@@ -782,7 +788,7 @@ async fn an_end_mid_turn_leaves_the_turn_to_the_relay() {
         .await
         .unwrap();
         tx.commit().await.unwrap();
-        assert_eq!((row.0, row.1.as_str()), (true, state), "{outcome}");
+        assert_eq!((row.0, row.1.as_str()), (true, state), "{outcome} {before}");
         // Only the chat left mid-turn is read on (with a stream-only `relay` token, ORY-290).
         assert_eq!(
             e.kicks.lock().unwrap().len(),
