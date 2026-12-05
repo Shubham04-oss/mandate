@@ -1052,7 +1052,15 @@ async fn mfa_verify(
         .auth
         .authenticate_with_totp(&token, challenge, &b.code.0)
         .await;
-    if accepted(&r) || matches!(r, Err(AuthError::Upstream(_) | AuthError::RateLimited(_))) {
+    // Not guesses: WorkOS couldn't check the code, or the step or method was gone before it did.
+    let unchecked = matches!(
+        r,
+        Err(AuthError::Upstream(_)
+            | AuthError::RateLimited(_)
+            | AuthError::PendingExpired
+            | AuthError::MethodOff)
+    );
+    if accepted(&r) || unchecked {
         if let Err(error) = ratelimit::day_count(&s.store, &fails, -1).await {
             // Failing to give it back only costs the person a guess.
             tracing::warn!(%error, "two-step guess slot not given back");
@@ -1061,6 +1069,12 @@ async fn mfa_verify(
         >= TOTP_STEP_TRIES
     {
         drop_pending(&s, &b.pending.0).await?;
+        // Says the step is gone now, so the web starts over instead of taking a fourth code.
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "pending_expired",
+            "Too many wrong codes. Please sign in again.",
+        ));
     }
     settle(&s, &b.pending.0, r, via).await
 }

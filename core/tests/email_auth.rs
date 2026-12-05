@@ -5,8 +5,7 @@ use async_trait::async_trait;
 use common::{admin_pool, app_store};
 use mandate::api::ratelimit;
 use mandate::email::auth::{
-    ALL_PER_HOUR, AuthMail, AuthSource, Body, Message, PER_ADDRESS_PER_DAY, PER_ADDRESS_PER_HOUR,
-    TEMPLATES, WorkosEvent,
+    ALL_PER_HOUR, AuthMail, AuthSource, Body, Message, PER_ADDRESS_PER_HOUR, TEMPLATES, WorkosEvent,
 };
 use mandate::email::templates::Templates;
 use mandate::email::{Mail, MailError, Mailer, Names, address_hash};
@@ -180,7 +179,10 @@ async fn rig(stored: Vec<Stored>) -> Rig {
         .await
         .unwrap();
     // Fresh budgets, so earlier runs this hour or day don't use them up.
-    let mut keys = vec![Sha256::digest(ALL_KEY.as_bytes()).to_vec()];
+    let mut keys = vec![
+        Sha256::digest(ALL_KEY.as_bytes()).to_vec(),
+        Sha256::digest(b"auth-email-ceiling-alert").to_vec(),
+    ];
     for (_, to, ..) in &stored {
         let to = to.trim().to_lowercase();
         for k in [
@@ -531,30 +533,31 @@ async fn one_address_gets_at_most_its_hourly_budget() {
     assert_eq!(cursor().await, Some(format!("event_{r}_051")));
 }
 
+/// The hourly count of `key`, without adding one.
+async fn hour(key: &str) -> i32 {
+    ratelimit::window_count(&app_store().await, key, 3600, OffsetDateTime::now_utc())
+        .await
+        .unwrap()
+}
+
+/// A throttled send that is retried counts once, when it is sent, so throttling can't spend an
+/// address's budget and drop its code.
 #[tokio::test]
 #[ignore]
-async fn one_address_gets_at_most_its_daily_budget() {
+async fn a_retried_send_counts_against_the_budget_once() {
     let _turn = TURN.lock().await;
     let r = run_id();
-    let bombed = format!("bombed-{r}@acme.com");
-    let rig = rig(vec![
-        code(&r, 1, &bombed),
-        code(&r, 2, &format!("other-{r}@acme.com")),
-    ])
-    .await;
-    // Earlier today it had its fill, an hour at a time.
-    ratelimit::day_count(
-        &app_store().await,
-        &format!("auth-email-day:{bombed}"),
-        PER_ADDRESS_PER_DAY,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        rig.loop_.run_once(OffsetDateTime::now_utc()).await.unwrap(),
-        1
-    );
-    assert_eq!(rig.mail.to(), [format!("other-{r}@acme.com")]);
+    let to = format!("retried-{r}@acme.com");
+    let rig = rig(vec![code(&r, 1, &to)]).await;
+    let tries = PER_ADDRESS_PER_HOUR as usize + 2;
+    *rig.mail.refuse.lock().unwrap() = tries;
+    let now = OffsetDateTime::now_utc();
+    for _ in 0..tries {
+        assert!(rig.loop_.run_once(now).await.is_err());
+    }
+    assert_eq!(rig.loop_.run_once(now).await.unwrap(), 1);
+    assert_eq!(rig.mail.to(), std::slice::from_ref(&to));
+    assert_eq!(hour(&format!("auth-email-hour:{to}")).await, 1);
 }
 
 #[tokio::test]

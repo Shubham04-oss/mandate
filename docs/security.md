@@ -45,8 +45,10 @@
   anyone with the password can lock its owner out of two-step for the day (accepted). A sign-in
   step is dropped after 3 wrong codes, so more guesses need the password again.
 - Auth emails (sign-in code, verification, reset, invitation) are budgeted where they are sent
-  (`core/src/email/auth.rs`): 10 an hour and 30 a UTC day per address, however it is typed, and
-  1,000 an hour for everyone. An email over a budget is skipped and not retried; the first past
+  (`core/src/email/auth.rs`): 10 an hour per address, however it is typed, and 1,000 an hour for
+  everyone, counted when an email is sent (a throttled retry costs nothing). No daily cap per
+  address: anyone who knows an address could spend it to stop that person's sign-in codes until
+  midnight. An email over a budget is skipped and not retried; the first past
   the hourly ceiling logs an error, which reaches error tracking. So the sign-in form can't
   flood one inbox, and a spray at made-up addresses can't bounce SES into pausing every tenant's
   email, at the cost that such a spray stops everyone's auth emails for the rest of the hour.

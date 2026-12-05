@@ -43,6 +43,30 @@ pub async fn hit_window(
     Ok((count > limit).then(|| (window - t.rem_euclid(window)).max(1)))
 }
 
+/// The count of `key` in its fixed window of `window_secs` (at most an hour), without adding one.
+pub async fn window_count(
+    store: &Store,
+    key: &str,
+    window_secs: i64,
+    now: OffsetDateTime,
+) -> Result<i32, StoreError> {
+    let window = window_secs.clamp(1, MAX_WINDOW_SECS);
+    let t = now.unix_timestamp();
+    let start = OffsetDateTime::from_unix_timestamp(t - t.rem_euclid(window))
+        .map_err(|_| sqlx::Error::Protocol("clock out of range".into()))?;
+    let digest: [u8; 32] = Sha256::digest(key.as_bytes()).into();
+    let mut tx = store.begin_untenanted().await?;
+    let count: i32 = sqlx::query_scalar(
+        "select coalesce(max(count), 0) from rate_limits where key = $1 and window_start = $2",
+    )
+    .bind(digest.as_slice())
+    .bind(start)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(count)
+}
+
 /// Counts one attempt against `key` in its fixed window of `window_secs` (at most an hour), and
 /// returns the window's count with it.
 pub async fn count_window(

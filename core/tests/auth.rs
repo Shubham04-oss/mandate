@@ -3783,12 +3783,17 @@ async fn totp_guesses_are_limited_per_factor_across_steps() {
     };
     // Three guesses on one step, two on a fresh one: the factor's five.
     let a = pending_for(&h, &u, "mfa").await;
-    for _ in 0..3 {
+    for _ in 0..2 {
         assert_eq!(
             body_json(guess(a.clone()).await).await["error"]["code"],
             "code_invalid"
         );
     }
+    // The step's third wrong code drops it.
+    assert_eq!(
+        body_json(guess(a).await).await["error"]["code"],
+        "pending_expired"
+    );
     let b = pending_for(&h, &u, "mfa").await;
     for _ in 0..2 {
         assert_eq!(
@@ -3856,12 +3861,17 @@ async fn a_two_step_sign_in_is_dropped_after_three_wrong_codes() {
     };
     assert_eq!(TOTP_STEP_TRIES, 3);
     let a = pending_for(&h, &u, "mfa").await;
-    for _ in 0..TOTP_STEP_TRIES {
+    for _ in 1..TOTP_STEP_TRIES {
         assert_eq!(
             body_json(verify(a.clone(), "000000").await).await["error"]["code"],
             "code_invalid"
         );
     }
+    // The last wrong code says the step is gone, so the web starts over.
+    assert_eq!(
+        body_json(verify(a.clone(), "000000").await).await["error"]["code"],
+        "pending_expired"
+    );
     // More guesses need the password again.
     assert_eq!(
         body_json(verify(a, GOOD_CODE).await).await["error"]["code"],
