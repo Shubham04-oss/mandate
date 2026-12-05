@@ -65,7 +65,9 @@ conversation shows is no longer true, with what is true now; \
 {\"op\": \"retire\", \"id\": \"...\", \"reason\": \"...\"} for a record the conversation shows is \
 no longer true, with nothing to replace it. Use only ids from `records`, and name at most 2 \
 of them in all (merge, supersede and retire together). Each text is one short, \
-self-contained statement. When nothing should change, answer {\"operations\": []}.";
+self-contained note about the person with no pronoun for them, as they would read it in their own \
+settings (\"Prefers replies in bullets\", \"Live-test fruit: mango\"), never \"They\", \"Their\", \
+\"He\" or \"She\". When nothing should change, answer {\"operations\": []}.";
 
 /// One operation the model proposed, before the core checks it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -771,6 +773,13 @@ async fn turn_records(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Live test 5 Dec: "Their live-test fruit is mango" in the owner's own settings.
+    #[test]
+    fn learned_texts_are_asked_for_with_no_pronoun_for_the_person() {
+        assert!(SYSTEM.contains("no pronoun for them"));
+        assert!(SYSTEM.contains("never \"They\", \"Their\""));
+    }
 
     fn ids(n: usize) -> (Vec<Uuid>, HashSet<Uuid>) {
         let v: Vec<Uuid> = (0..n).map(|_| Uuid::new_v4()).collect();

@@ -212,7 +212,7 @@
   and `grant.created.v1`) in the same transaction; a live grant for the agent and tool, a disabled
   agent or a tool no longer served is 409, and nothing changes. The row is locked, so two
   admins settling at once make at most one grant.
-- **Seen by** org admins (to decide, then as done) and the suggester (the outcome, under FYI) in
+- **Seen by** org admins (to decide, then as done) and the suggester (waiting under FYI, then the outcome under Done) in
   `/v1/inbox`; another org's suggestion reads as not found. Each step writes an audit row linked to
   the approval and publishes `standing_suggestion.*.v1` (ids only) in its transaction.
 
@@ -702,8 +702,9 @@ Agents asking each other through the core ([tools.md](tools.md) 21). Off until a
   bots, read in the request's transaction, so leaving a team applies at once; never another
   member's own agent. Org owners and admins see every call.
 - **A team's feed** (`GET /v1/activity?team={id}`, owner's decision 2026-12-02) shows calls made
-  by the team's bots and calls made in chats shared into the team, by any agent; nothing else a
-  member's own agent did. Its members and org owners and admins read it; anyone else, another
+  by the team's bots and calls made in chats shared into the team, by any agent, plus the team
+  bots' own changes (added, renamed, described, paused, resumed, removed, and by whom), which no
+  other feed shows; nothing else a member's own agent did. Its members and org owners and admins read it; anyone else, another
   org's team, a missing team or a malformed id gets 404. Membership, role and shares are read in
   the request's transaction, so an unshare or a removal from the team applies at once.
 - **Where a call was made** is the turn's conversation from the core's own assertion, recorded on

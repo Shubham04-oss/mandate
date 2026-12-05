@@ -485,6 +485,37 @@ async fn team_activity_shows_its_bots_and_its_shared_chats() {
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 }
 
+/// Live test 5 Dec: Team Activity stayed "Nothing yet" after a bot was added. A team's feed shows
+/// its bots' changes (who added, renamed, paused or removed one); no other feed does.
+#[tokio::test]
+#[ignore]
+async fn team_activity_shows_its_bots_changes_only_there() {
+    let s = app_store().await;
+    let t = org(&s).await;
+    add_member(&s, &t, "dee", "Dee Ox", false).await;
+    team_agent(&s, &t, "ops-bot", "ops", &["dee"]).await;
+    let app = app(s.clone());
+    audit(&s, &t, "eng-bot", "ann", "agent_created", None).await;
+    audit(&s, &t, "eng-bot", "ann", "agent_paused", None).await;
+    audit(&s, &t, "ops-bot", "ann", "agent_created", None).await;
+    // Other non-call rows (a grant change) stay out of every feed.
+    audit(&s, &t, "eng-bot", "ann", "grant_created", None).await;
+    let (st, v) = call(&app, "GET", "/v1/activity?team=eng", Some((&t, "cy")), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let decisions: Vec<&str> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["decision"].as_str().unwrap())
+        .collect();
+    assert_eq!(decisions, ["agent_paused", "agent_created"], "{v}");
+    assert_eq!(agents_of(&v), ["eng-bot", "eng-bot"]);
+    assert_eq!(v["items"][0]["member"]["id"], "ann");
+    // The org-wide feed, even an admin's, stays what agents did.
+    let (_, v) = call(&app, "GET", "/v1/activity", Some((&t, "ann")), None).await;
+    assert_eq!(agents_of(&v), Vec::<String>::new(), "{v}");
+}
+
 #[tokio::test]
 #[ignore]
 async fn team_activity_finds_its_rows_by_index() {

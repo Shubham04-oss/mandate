@@ -375,7 +375,8 @@ async fn confirming_creates_exactly_one_standing_grant_audited() {
         ]
     );
 
-    // The admins see it done; the suggester sees the outcome under FYI.
+    // The admins see it done; so does the suggester: a decided suggestion waits on no one
+    // (live test 5 Dec: a declined one sat in Waiting on others).
     assert!(inbox(&app, &t, "dee", "needs_you").await.is_empty());
     let done = inbox(&app, &t, "eve", "done").await;
     assert_eq!(done[0]["id"], format!("standing_suggestion:{id}"));
@@ -385,10 +386,10 @@ async fn confirming_creates_exactly_one_standing_grant_audited() {
         json!({ "id": "dee", "name": "Dee Ko" })
     );
     assert_eq!(done[0]["grant"], grant.to_string());
-    let fyi = inbox(&app, &t, "ann", "fyi").await;
-    assert_eq!(fyi[0]["id"], format!("standing_suggestion:{id}"));
-    assert_eq!(fyi[0]["resolution"]["how"], "confirmed");
-    assert!(inbox(&app, &t, "ann", "done").await.is_empty());
+    let mine = inbox(&app, &t, "ann", "done").await;
+    assert_eq!(mine[0]["id"], format!("standing_suggestion:{id}"));
+    assert_eq!(mine[0]["resolution"]["how"], "confirmed");
+    assert!(inbox(&app, &t, "ann", "fyi").await.is_empty());
 }
 
 #[tokio::test]
@@ -455,8 +456,8 @@ async fn only_org_admins_settle_a_suggestion_and_other_tenants_never_see_it() {
             format!("ann-bot:dee:{TOOL}:standing_declined"),
         ]
     );
-    let fyi = inbox(&app, &t, "ann", "fyi").await;
-    assert_eq!(fyi[0]["resolution"]["how"], "declined");
+    let done = inbox(&app, &t, "ann", "done").await;
+    assert_eq!(done[0]["resolution"]["how"], "declined");
     let (st, again) = suggest(&app, &t, "ann", a).await;
     assert_eq!(st, StatusCode::CREATED);
     assert_ne!(again["id"], id.as_str());

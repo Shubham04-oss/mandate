@@ -125,13 +125,21 @@ export type Approval = {
 	/** The conversation that asked, or null (an ask from outside a conversation). */
 	conversation: string | null;
 };
+/** A team bot's change, on its team's feed only (core/src/api/activity.rs `BOT_CHANGES`). */
+export type BotChangeDecision =
+	| "agent_created"
+	| "agent_renamed"
+	| "agent_described"
+	| "agent_paused"
+	| "agent_resumed"
+	| "agent_removed";
 export type Activity = {
 	id: string;
 	at: string;
 	agent: Agent;
 	member: Person;
 	tool: string;
-	decision: "run" | "ask" | "refuse";
+	decision: "run" | "ask" | "refuse" | BotChangeDecision;
 	reason?: string;
 	approval_id?: string;
 	approved_by?: Person;
