@@ -389,11 +389,13 @@ mounted whenever the conversations are (`MANDATE_EVE_URL`), channels or not (sec
   this way too). The turn token answered carries the conversation's own space (none on the web),
   never the space the presented token names.
 - `turn.started` inserts `conversation_turns`; `turn.settled` sets `settled_at`; `session.ended`
-  finishes the conversation (`state` `idle`, `conversation.finished.v1` in the same transaction)
-  and kicks no relay (ORY-290). It is accepted with a token of any age, but only for the
-  conversation's current session: it never binds or replaces one.
+  finishes the conversation (`conversation.finished.v1` in the same transaction). An idle or failed
+  one goes `idle` and kicks no relay (ORY-290). One still `working` or `waiting` keeps its state and
+  kicks the relay, which reads the turn's last lines (eve can end the session before the relay read
+  its answer) and idles it at the stream's end. It is accepted with a token of any age, but only for
+  the conversation's current session: it never binds or replaces one.
 - The relay reads eve's stream with a `relay` token (the run's, in a run's conversation), which
-  `/mcp`, the registry and renewal refuse, and never reads a finished conversation.
+  `/mcp`, the registry and renewal refuse, and never reads a finished, idle conversation.
 - A failed store answers 500 with a fixed message; the database error is logged, never sent.
 
 **The proxy** (section 7 for the guard):
