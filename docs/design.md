@@ -178,6 +178,14 @@ It holds no credentials and decides nothing about access:
   schema).
 - A bug in eve can break a conversation; it cannot widen access or leak a credential.
 
+A member's own AI app (Claude Code, Codex, later agy) on their Mac can answer their own turn in
+place of eve (ORY-304), on the member's own plan. It is another brain with no authority: the Mac
+app opens the turn through the core, gives the AI app only the core's MCP server and the agent's
+instructions (served as an MCP prompt), and reports the reply back, guarded and stored like eve's.
+If the AI app is missing, signed out, slow or out of limit, the core hands the same message to eve.
+Schedules, triggers, helpers, agent threads and brokered asks always run on eve
+(docs/security.md, "Local AI apps").
+
 ### 8.3 Data
 One RDS PostgreSQL instance (a small single-AZ instance in dev; Aurora Serverless never paused
 because the core polls every second). Every table has a tenant id and row-level security keyed on

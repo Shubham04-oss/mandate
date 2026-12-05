@@ -91,6 +91,7 @@ Every type the core publishes. A test fails if one is missing here or listed her
 | `conversation.started.v1` | `conversation`, + optional `channel`, `handoff_from` | `api::conversations` (start, web handoff), `channels::registry` (report) | `posthog` |
 | `conversation.session_replaced.v1` | `conversation` | `channels::registry` | `posthog` |
 | `conversation.joined.v1` | `conversation`, `member` | `channels::registry` (turn report) | `posthog` |
+| `conversation.turn_completed.v1` | `conversation`, `source`, `outcome`, + optional `member` | `api::conversations` (eve's turn settled), `api::conversations::local` (a local AI app's turn report, ORY-304) | `posthog` |
 | `conversation.finished.v1` | `conversation` | `api::conversations` (finish) | `posthog` |
 | `conversation.changed.v1` | `conversation`, `change`, + optional `by` | `api::conversations` (rename, pin, archive; the agent's title) | `posthog` |
 | `conversation.shared.v1` | `conversation`, `team`, `by` | `api::conversation_shares` (the owner shares a chat into a team) | `posthog` |

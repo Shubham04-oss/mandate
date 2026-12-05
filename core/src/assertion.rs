@@ -38,6 +38,39 @@ pub enum Purpose {
     Relay,
 }
 
+/// Which brain a turn token is for (ORY-304): Mandate's gateway (eve), or the member's own AI app
+/// driven by the Mac app. Absent on the wire means `gateway`, so every older token still verifies.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelSource {
+    #[default]
+    Gateway,
+    LocalClaude,
+    LocalCodex,
+    LocalAgy,
+}
+
+impl ModelSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ModelSource::Gateway => "gateway",
+            ModelSource::LocalClaude => "local_claude",
+            ModelSource::LocalCodex => "local_codex",
+            ModelSource::LocalAgy => "local_agy",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<ModelSource> {
+        serde_json::from_value(serde_json::Value::String(s.to_owned())).ok()
+    }
+
+    pub fn is_local(self) -> bool {
+        self != ModelSource::Gateway
+    }
+}
+
 /// SHA-256 of a forwarded body, base64url on the wire; eve recomputes it over what it received.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BodyHash([u8; 32]);
@@ -89,12 +122,19 @@ pub struct Assertion {
     pub body: Option<BodyHash>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<Purpose>,
+    /// Set only on a local AI app's turn token; such a token works only while its turn is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ModelSource>,
     pub expires_at: i64,
 }
 
 impl Assertion {
     pub fn purpose(&self) -> Purpose {
         self.purpose.unwrap_or(Purpose::Turn)
+    }
+
+    pub fn source(&self) -> ModelSource {
+        self.source.unwrap_or_default()
     }
 
     pub fn principal_kind(&self) -> PrincipalKind {
@@ -121,9 +161,15 @@ impl Assertion {
     /// The field rules of section 5 (and tools.md 4.3) that serde alone cannot express.
     fn well_formed(&self) -> bool {
         let forward = self.purpose() == Purpose::Forward;
+        // A local AI app answers one member's turn in one conversation, nothing else (ORY-304).
+        let local_ok = !self.source().is_local()
+            || (self.purpose() == Purpose::Turn
+                && self.principal_kind() == PrincipalKind::Member
+                && self.conversation.is_some());
         self.principal().is_some()
             && (forward || (self.thread.is_none() && self.body.is_none()))
             && (!forward || self.thread.is_some())
+            && local_ok
     }
 }
 
@@ -206,6 +252,7 @@ mod tests {
             thread: None,
             body: None,
             purpose: None,
+            source: None,
             expires_at: 1000,
         }
     }
@@ -464,6 +511,57 @@ mod tests {
         let t = "a".repeat(8192);
         assert_eq!(
             verify(&t, &key(1).verifying_key(), 0),
+            Err(AssertionError::Malformed)
+        );
+    }
+
+    #[test]
+    fn a_local_source_rides_only_on_a_members_turn_token_for_one_conversation() {
+        let vk = key(1).verifying_key();
+        let local = Assertion {
+            source: Some(ModelSource::LocalClaude),
+            conversation: Some(Uuid::from_u128(1)),
+            ..sample(Some("s1"))
+        };
+        let back = verify(&sign(&local, &key(1)), &vk, 0).unwrap();
+        assert_eq!(back.source(), ModelSource::LocalClaude);
+        assert_eq!(
+            serde_json::to_value(&local).unwrap()["source"],
+            "local_claude"
+        );
+        // A gateway token says nothing about its source, as before.
+        assert!(
+            serde_json::to_value(sample(None))
+                .unwrap()
+                .get("source")
+                .is_none()
+        );
+        assert_eq!(sample(None).source(), ModelSource::Gateway);
+        let no_conversation = Assertion {
+            conversation: None,
+            ..local.clone()
+        };
+        let agent = Assertion {
+            principal: Some(PrincipalKind::Agent),
+            member: None,
+            run: Some(Uuid::from_u128(9)),
+            ..local.clone()
+        };
+        let answer = Assertion {
+            purpose: Some(Purpose::Answer),
+            ..local.clone()
+        };
+        for bad in [no_conversation, agent, answer] {
+            assert_eq!(
+                verify_with_grace(&sign(&bad, &key(1)), &vk, 0, 0),
+                Err(AssertionError::Malformed),
+                "{bad:?}"
+            );
+        }
+        let unknown = br#"{"tenant":"acme","member":"m1","agent":"a1",
+            "conversation":"00000000-0000-0000-0000-000000000001","source":"local_gpt","expires_at":1000}"#;
+        assert_eq!(
+            verify(&raw(unknown, &key(1)), &vk, 0),
             Err(AssertionError::Malformed)
         );
     }

@@ -370,6 +370,7 @@ impl Today {
             thread: None,
             body: None,
             purpose: None,
+            source: None,
             expires_at: OffsetDateTime::now_utc().unix_timestamp() + TTL_SECS,
         };
         let args = json!({

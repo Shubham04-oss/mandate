@@ -303,6 +303,7 @@ fn member_who(t: &TenantId, member: &str, agent: &str, conversation: Uuid) -> As
         thread: None,
         body: None,
         purpose: None,
+        source: None,
         expires_at: 0,
     }
 }

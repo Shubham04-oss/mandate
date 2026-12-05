@@ -193,6 +193,7 @@ fn who(t: &TenantId, member: &str, agent: &str, conversation: Option<Uuid>) -> A
         thread: None,
         body: None,
         purpose: None,
+        source: None,
         expires_at: 0,
     }
 }

@@ -948,6 +948,7 @@ mod tests {
             thread: None,
             body: None,
             purpose: None,
+            source: None,
             expires_at: 0,
         }
     }

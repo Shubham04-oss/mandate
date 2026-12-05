@@ -502,6 +502,7 @@ async fn run_reads(s: &Store, t: &TenantId, run: Uuid, conv: Option<Uuid>) -> Ou
         thread: None,
         body: None,
         purpose: None,
+        source: None,
         expires_at: 0,
     };
     authorize_tool(

@@ -30,6 +30,25 @@ when { !context.scheduled || context.run_mode == "read_only"
        || context.run_mode == "writes_ask" || context.run_mode == "read_write" };
 "#;
 
+// ORY-304: a member's own AI app (any source but the gateway) answers only under these.
+const LOCAL_ONLY_INTERACTIVE: &str = r#"
+permit (principal, action, resource)
+when { context.source == "gateway" || context.run_kind == "interactive" };
+"#;
+const LOCAL_ONLY_OWN_TURN: &str = r#"
+permit (principal, action, resource)
+when { context.source == "gateway" || context.started_turn };
+"#;
+const LOCAL_TEAM_SWITCH: &str = r#"
+permit (principal, action, resource)
+when { context.source == "gateway" || context.team_allows };
+"#;
+const LOCAL_SOURCE_KNOWN: &str = r#"
+permit (principal, action, resource)
+when { context.source == "gateway" || context.source == "local_claude"
+       || context.source == "local_codex" || context.source == "local_agy" };
+"#;
+
 fn policies_dir() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../policies"))
 }
@@ -260,6 +279,30 @@ async fn removing_scheduled_mode_known_breaks_proof_six() {
     let rest = without("scheduled_mode_known");
     let cex = counterexamples(&rest, SCHEDULED_MODE_KNOWN, &["invoke"]).await;
     assert!(!cex.is_empty(), "proof 6 held without its forbid");
+}
+
+/// Each local-source property holds, and each rests on its own forbid.
+#[tokio::test]
+#[ignore]
+async fn a_local_ai_app_answers_only_its_members_own_interactive_turn_where_allowed() {
+    if cvc5_missing() {
+        return;
+    }
+    for (property, forbid) in [
+        (LOCAL_ONLY_INTERACTIVE, "local_source_interactive_only"),
+        (LOCAL_ONLY_OWN_TURN, "local_source_own_turn"),
+        (LOCAL_TEAM_SWITCH, "local_source_team_switch"),
+        (LOCAL_SOURCE_KNOWN, "local_source_known"),
+    ] {
+        let cex = counterexamples(&platform(), property, &["use_model"]).await;
+        assert!(
+            cex.is_empty(),
+            "{forbid}: counterexample:\n{}",
+            cex.join("\n")
+        );
+        let cex = counterexamples(&without(forbid), property, &["use_model"]).await;
+        assert!(!cex.is_empty(), "the property held without {forbid}");
+    }
 }
 
 // A renamed or misspelled action must fail the proof, not pass it vacuously. Needs no solver.
