@@ -202,7 +202,8 @@ Lifecycle (T1, `tools/session.rs`):
    While `human`, every agent call on the session is refused `human_in_control`.
 4. **Live view and takeover** (web routes, section 7): the opener, or (while the agent drives,
    `open`) a decider of a pending approval whose call names the session, may get a presigned
-   live view URL (300 s, `POST`, `Cache-Control: no-store`). Only the opener may take control (`takeover`: automation
+   live view URL (300 s; a decider's 30 s, `POST`, `Cache-Control: no-store`). While the opener
+   drives (`human`), a decider's `GET` and `live` are 404, so their page drops its stream. Only the opener may take control (`takeover`: automation
    `DISABLED`) and give it back (`release`: `ENABLED`; completes a waiting handoff task). The URL
    goes to that person's browser only: never to eve, a tool result, an event, a span, a log or
    Linear. Takeover and release write an `audit` row (tool `browser.takeover`, `browser.release`).
@@ -1053,8 +1054,8 @@ Errors use `{ "error": { "code", "message" } }`; messages never echo input. Web 
 | `DELETE /v1/org/teams/{id}/memory/{entry}` | the team's admins; org admins | — | 204, `memory.removed.v1` | 403; 404 | ORY-211 |
 | `GET /v1/org/teams/{id}/instructions` | the team's members; org admins | — | `{ "text" }` (`""` when none) | 403; 404 | ORY-211 |
 | `PUT /v1/org/teams/{id}/instructions` | the team's admins; org admins | `{ "text" }` (at most 4,000 characters; empty clears) | `{ "text" }`; `team.updated.v1` if changed | 400; 403; 404 | ORY-211 |
-| `GET /v1/browser/sessions/{id}` | opener; decider of a pending approval naming it | — | `{ "state", "host", "expires_at" }` | 404 | T1 |
-| `POST /v1/browser/sessions/{id}/live` | same | `{}` | `{ "url", "expires_at" }` (300 s, `no-store`) | 404; 409 closed | T1 |
+| `GET /v1/browser/sessions/{id}` | opener; decider of a pending approval naming it, unless the opener drives | — | `{ "state", "host", "expires_at" }` | 404 | T1 |
+| `POST /v1/browser/sessions/{id}/live` | same | `{}` | `{ "url", "expires_at" }` (300 s; decider 30 s; `no-store`) | 404; 409 closed | T1 |
 | `POST /v1/browser/sessions/{id}/takeover` | opener | `{}` | 204 | 404; 409 | T1 |
 | `POST /v1/browser/sessions/{id}/release` | opener | `{}` | 204 (a waiting handoff becomes `done`) | 404; 409 | T1 |
 | `GET /v1/schedules` | member | — | `{ "schedules": [...] }`: theirs, and those of agents they decide for; admins: all. Each names its creator, `created_by: { id, name }` (`name` null once they left) | 401 | T2 |

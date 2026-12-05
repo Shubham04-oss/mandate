@@ -421,18 +421,22 @@ mediates every call; eve holds no AWS credentials and calls none of these.
 
 - **A browser session is its opener's.** A session outlives one call (30 minutes at most) but is
   driven only by the speaker who opened it, through the same agent, in the same conversation; any
-  other caller is told it does not exist. One call drives it at a time (the row is locked), and only
-  on the hosts fixed at open: the read allowlist for a read, else that one host. Every page load,
-  redirect hop and frame to another host is blocked before it is sent, a popup fails the call, and a
-  `navigate` action off those hosts is refused before the browser is touched.
+  other caller is told it does not exist. One call drives it at a time (a per-session slot in the
+  core; no database lock or connection is held while AgentCore works), and only on the hosts fixed
+  at open: the read allowlist for a read, else that one host. An action runs only if the tab is
+  still on those hosts when the call starts. Every page load, redirect hop and frame to another host
+  is blocked before it is sent, a popup fails the call, and a `navigate` action off those hosts is
+  refused before the browser is touched.
 - **Acting asks, and the approval is for that session.** `web.session.act` is External, so a person
   approves the exact actions; the session id is in the approval's binding, so it cannot be spent on
   another session.
 - **Person in control.** Only the opener takes over (automation off) and gives control back; while
-  they drive, every agent call but close is refused. Takeover and release are audited. The live
-  view URL is a bearer credential: it goes only to the opener or a decider of a pending approval
-  naming the session, lives 300 seconds, is sent `no-store`, and never reaches eve, a tool result,
-  an event, a span or a log. The AgentCore session id never leaves the core either.
+  they drive, every agent call but close is refused. Takeover and release are audited. The live view
+  URL is a bearer credential: it goes only to the opener or a decider of a pending approval naming
+  the session, must be opened within 300 seconds (30 for a decider), is sent `no-store`, and never
+  reaches eve, a tool result, an event, a span or a log. While the opener drives, a decider is told
+  the session does not exist, so their page drops its stream. The AgentCore session id never leaves
+  the core either.
 - **Sessions end.** The sweep closes sessions past their TTL, idle 10 minutes, or whose
   conversation finished, and stops them at AgentCore; a member's removal closes theirs in the
   removal transaction. A call that is cancelled drops its CDP connection without stopping the

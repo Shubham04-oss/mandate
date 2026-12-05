@@ -29,8 +29,6 @@ const SESSION_TIMEOUT_SECS: i32 = 300;
 const PRESIGN: Duration = Duration::from_secs(SESSION_TIMEOUT_SECS as u64);
 // A session that outlives one call (docs/tools.md 3.2); AgentCore's own TTL is the backstop.
 const LONG_SESSION_SECS: i32 = 1800;
-// A live view URL is a bearer credential: short, and fetched only when a person opens it.
-const LIVE_VIEW: Duration = Duration::from_secs(300);
 // How long a click or key press may take to start a navigation before the page is read as is.
 const SETTLE: Duration = Duration::from_secs(3);
 // Start plus drive, then a bounded stop: the call ends before the 60 s MCP handler timeout.
@@ -665,6 +663,20 @@ async fn perform(
     final_url(page, hosts).await.map(drop)
 }
 
+/// Runs `actions` in order on the session's tab, none of them unless it is on the session's hosts.
+async fn act_on(
+    page: &chromiumoxide::Page,
+    actions: &[Action],
+    hosts: &[String],
+) -> Result<(), ToolError> {
+    // Between calls page script or the person may have moved the tab off the hosts.
+    final_url(page, hosts).await?;
+    for a in actions {
+        perform(page, a, hosts).await?;
+    }
+    Ok(())
+}
+
 /// Navigates a session's tab from its own script and waits for the new page to load (ORY-282).
 /// On a tab attached over a later connection chromiumoxide never sees a navigation end, so `goto`
 /// (and `Page.navigate`, which it routes the same way) wait out their 30 s timeout.
@@ -805,10 +817,7 @@ impl SessionBackend for AgentCoreBrowser {
         let actions = actions.to_vec();
         let hosts_owned = hosts.to_vec();
         self.on_tab(s, hosts, move |page| async move {
-            for a in &actions {
-                perform(&page, a, &hosts_owned).await?;
-            }
-            Ok(())
+            act_on(&page, &actions, &hosts_owned).await
         })
         .await
     }
@@ -859,7 +868,7 @@ impl SessionBackend for AgentCoreBrowser {
             .map(drop)
     }
 
-    async fn live_url(&self, session: &str) -> Result<String, ToolError> {
+    async fn live_url(&self, session: &str, lifetime: Duration) -> Result<String, ToolError> {
         let got = self
             .client
             .get_browser_session()
@@ -873,7 +882,7 @@ impl SessionBackend for AgentCoreBrowser {
             .and_then(|s| s.live_view_stream())
             .and_then(|l| l.stream_endpoint())
             .ok_or_else(|| backend("session has no live view"))?;
-        self.presign(endpoint, LIVE_VIEW).await
+        self.presign(endpoint, lifetime).await
     }
 }
 
@@ -1163,6 +1172,36 @@ mod tests {
             .await
             .unwrap();
         assert!(start.elapsed() < SETTLE, "{:?}", start.elapsed());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a local Chrome; set CHROME to its path if it is not found"]
+    async fn act_does_nothing_on_a_tab_that_left_the_sessions_hosts() {
+        let (mut browser, _pump, _profile) =
+            local_chrome(chromiumoxide::BrowserConfig::builder()).await;
+        let page = browser
+            .new_page(CreateTargetParams::new("about:blank"))
+            .await
+            .unwrap();
+        // Between calls the tab moved to another site, where a click has an effect.
+        page.set_content(r#"<button id="b" onclick="document.title='clicked'">Go</button>"#)
+            .await
+            .unwrap();
+        let hosts = vec!["shop.example.com".to_owned()];
+        let click = Action::Click {
+            selector: "#b".into(),
+        };
+        let r = act_on(&page, &[click], &hosts).await;
+        assert!(matches!(r, Err(ToolError::Backend(_))), "{r:?}");
+        let title: String = page
+            .evaluate("document.title")
+            .await
+            .unwrap()
+            .into_value()
+            .unwrap();
+        assert_eq!(title, "", "the action ran off the session's hosts");
+        browser.close().await.unwrap();
+        browser.wait().await.unwrap();
     }
 
     #[tokio::test]
