@@ -15,12 +15,13 @@ use common::app_store;
 use http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use mandate::api;
-use mandate::assertion::{BodyHash, Purpose, verify_with_grace};
+use mandate::assertion::{Assertion, BodyHash, Purpose, verify_with_grace};
 use mandate::channels::credentials::MemoryStore;
 use mandate::channels::decision::{DecisionKey, DecisionToken, Decisions};
 use mandate::channels::gateway::{Gateway, public_routes};
 use mandate::channels::identity::{self, SlackApp};
 use mandate::channels::proxy::PROXY_KEY_HEADER;
+use mandate::channels::registry::{Refusal, Registry};
 use mandate::channels::slack::FileBody;
 use mandate::channels::twilio::{
     ACCOUNT_CODES_PER_DAY, ORG_CODES_PER_DAY, PHONE_CODES_PER_DAY, PHONE_FAILS_PER_DAY,
@@ -36,6 +37,7 @@ use mandate::store::Store;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use time::OffsetDateTime;
 use tower::ServiceExt;
@@ -62,6 +64,8 @@ struct FakeTwilio {
     gets: Mutex<Vec<String>>,
     /// What a GET of a message answers as its `to`.
     to: Mutex<String>,
+    /// Refuses every send, as Twilio does an unreachable number.
+    refuse: AtomicBool,
 }
 
 impl FakeTwilio {
@@ -79,6 +83,9 @@ impl TwilioApi for FakeTwilio {
     async fn post(&self, path: &str, form: &Form) -> Result<(u16, Bytes), ChannelError> {
         let mut posts = self.posts.lock().unwrap();
         posts.push((path.to_owned(), form.clone()));
+        if self.refuse.load(Ordering::SeqCst) {
+            return Ok((400, Bytes::from(json!({ "code": 21211 }).to_string())));
+        }
         let sid = format!("SM{:032x}", posts.len());
         Ok((201, Bytes::from(json!({ "sid": sid }).to_string())))
     }
@@ -193,13 +200,29 @@ async fn env() -> Env {
 /// Sets today's count of a daily phone-code cap, which the core keeps in `rate_limits` under the
 /// end of the UTC day.
 async fn set_day(key: &str, count: i32) {
-    let end = OffsetDateTime::now_utc()
+    set_count(key, day_end(), count).await;
+}
+
+fn day_end() -> OffsetDateTime {
+    OffsetDateTime::now_utc()
         .date()
         .next_day()
         .unwrap()
         .midnight()
-        .assume_utc();
-    set_count(key, end, count).await;
+        .assume_utc()
+}
+
+/// Today's count of a daily phone-code cap.
+async fn day(key: &str) -> i32 {
+    let digest: [u8; 32] = Sha256::digest(key.as_bytes()).into();
+    sqlx::query_scalar(
+        "select coalesce(max(count), 0) from rate_limits where key = $1 and window_start = $2",
+    )
+    .bind(digest.as_slice())
+    .bind(day_end())
+    .fetch_one(&common::admin_pool().await)
+    .await
+    .unwrap()
 }
 
 /// Sets `key`'s count for this clock minute and the next, as `ratelimit::hit` windows it, so a
@@ -363,6 +386,59 @@ fn pairs(v: &[(String, String)]) -> Vec<(&str, &str)> {
 
 fn msg_sid() -> String {
     format!("SM{}", Uuid::new_v4().simple())
+}
+
+fn session_id() -> String {
+    format!("s-{}", Uuid::new_v4().simple())
+}
+
+/// The forward eve received last: its token and assertion.
+fn last_forward(e: &Env) -> (String, Assertion) {
+    let got = e.forwarded();
+    let token = got.last().unwrap().headers[header::AUTHORIZATION]
+        .to_str()
+        .unwrap()
+        .strip_prefix("Bearer ")
+        .unwrap()
+        .to_owned();
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let a = verify_with_grace(&token, &signing().verifying_key(), now, 0).unwrap();
+    (token, a)
+}
+
+/// eve's registry report on `phone`'s WhatsApp thread with `token`, as its hook sends it.
+async fn report(
+    e: &Env,
+    token: &str,
+    phone: &str,
+    event: &str,
+    session: &str,
+) -> Result<Value, Refusal> {
+    let reg = Registry::new(e.s.clone(), signing(), Arc::new(|_: &TenantId, _: Uuid| {}));
+    let mut r = json!({
+        "event": event,
+        "session_id": session,
+        "channel": "channel:whatsapp",
+        "continuation_token": format!("whatsapp:whatsapp:{phone}:whatsapp:{NUMBER}"),
+    });
+    if event.starts_with("turn.") {
+        r["turn_id"] = json!(format!("t-{}", Uuid::new_v4().simple()));
+    }
+    reg.report(token, &serde_json::from_value(r).unwrap()).await
+}
+
+/// A message from `phone` forwarded and eve's new `session` reported: its conversation.
+async fn converse(e: &Env, phone: &str, session: &str) -> Uuid {
+    let m = whatsapp(phone, "hi", &msg_sid());
+    assert_eq!(
+        webhook(e, &pairs(&m), Some(AUTH_TOKEN)).await.0,
+        StatusCode::OK
+    );
+    let (token, _) = last_forward(e);
+    let v = report(e, &token, phone, "session.started", session)
+        .await
+        .unwrap();
+    Uuid::parse_str(v["conversation"].as_str().unwrap()).unwrap()
 }
 
 #[tokio::test]
@@ -610,12 +686,8 @@ fn messages() -> String {
 #[ignore]
 async fn the_proxy_refuses_wrong_keys_other_endpoints_and_unbound_phones() {
     let e = env().await;
-    // Ann's message binds her WhatsApp thread.
-    let m = whatsapp(&e.ann, "hi", &msg_sid());
-    assert_eq!(
-        webhook(&e, &pairs(&m), Some(AUTH_TOKEN)).await.0,
-        StatusCode::OK
-    );
+    // Ann's message binds her WhatsApp thread, and eve reports its session.
+    converse(&e, &e.ann, &session_id()).await;
     let to_ann = format!("whatsapp:{}", e.ann);
     let from = format!("whatsapp:{NUMBER}");
     let good = [
@@ -689,11 +761,7 @@ async fn the_proxy_refuses_wrong_keys_other_endpoints_and_unbound_phones() {
 #[ignore]
 async fn a_guarded_body_is_withheld_audited_and_replaced_by_the_notice() {
     let e = env().await;
-    let m = whatsapp(&e.ann, "hi", &msg_sid());
-    assert_eq!(
-        webhook(&e, &pairs(&m), Some(AUTH_TOKEN)).await.0,
-        StatusCode::OK
-    );
+    converse(&e, &e.ann, &session_id()).await;
     let to = format!("whatsapp:{}", e.ann);
     for text in ["the SECRET is 42", "GUARDFAIL now"] {
         let f = [("To", to.as_str()), ("Body", text)];
@@ -742,11 +810,7 @@ async fn a_guarded_body_is_withheld_audited_and_replaced_by_the_notice() {
 #[ignore]
 async fn a_masked_body_is_sent_masked_and_audited() {
     let e = env().await;
-    let m = whatsapp(&e.ann, "hi", &msg_sid());
-    assert_eq!(
-        webhook(&e, &pairs(&m), Some(AUTH_TOKEN)).await.0,
-        StatusCode::OK
-    );
+    converse(&e, &e.ann, &session_id()).await;
     let to = format!("whatsapp:{}", e.ann);
     let text = format!("Ann wrote from {EMAIL}");
     let f = [("To", to.as_str()), ("Body", text.as_str())];
@@ -1020,6 +1084,39 @@ async fn an_org_and_the_twilio_account_stop_sending_codes_at_their_daily_caps() 
 
 #[tokio::test]
 #[ignore]
+async fn only_codes_twilio_accepts_count_against_the_org_and_the_account() {
+    // A fresh fake account, so no other test's codes count against it.
+    let sid = format!("AC{}", Uuid::new_v4().simple());
+    let mut cfg = config(None);
+    cfg.account_sid = sid.clone();
+    let e = env_with(cfg, fake_eve(200).await).await;
+    let org = format!("phone-codes-org:{}", e.t.as_str());
+    let account = format!("phone-codes-account:{sid}");
+    e.api.refuse.store(true, Ordering::SeqCst);
+    let (status, v) = call(
+        &e,
+        "POST",
+        "/v1/channels/whatsapp/link",
+        "ann",
+        Some(json!({ "phone": new_phone() })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!((day(&org).await, day(&account).await), (0, 0));
+    e.api.refuse.store(false, Ordering::SeqCst);
+    start_link(&e, "ann", "whatsapp", &new_phone()).await;
+    assert_eq!((day(&org).await, day(&account).await), (1, 1));
+    // A send the account's cap refuses spends nothing of the org's.
+    set_day(&account, ACCOUNT_CODES_PER_DAY).await;
+    refused_start(&e, "bob", &new_phone(), "daily_limit").await;
+    assert_eq!(
+        (day(&org).await, day(&account).await),
+        (1, ACCOUNT_CODES_PER_DAY)
+    );
+}
+
+#[tokio::test]
+#[ignore]
 async fn wrong_codes_lock_a_phone_until_the_day_ends() {
     let e = env().await;
     add_member(&e.s, &e.t, "dee", "Dee", false).await;
@@ -1143,6 +1240,115 @@ async fn unlinking_a_phone_publishes_its_event_and_stops_the_gateway_at_once() {
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("<Message>"));
     assert!(e.forwarded().is_empty());
+}
+
+/// eve's message is refused as having no live thread.
+async fn refused_as_unbound(e: &Env, f: &[(&str, &str)]) {
+    let (status, _, body) = proxy(e, "POST", &messages(), Some(PROXY_KEY), eve_peer(), f).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(String::from_utf8_lossy(&body).contains("mandate_channel_not_bound"));
+}
+
+/// ORY-287: a number Ann unlinked and Bob then linked (a recycled number) starts Bob's own
+/// thread. Bob never joins, reads or receives Ann's conversation.
+#[tokio::test]
+#[ignore]
+async fn a_relinked_phone_starts_its_new_owners_thread_and_never_reaches_the_last_ones() {
+    let e = env().await;
+    personal_agent(&e.s, &e.t, "bob-bot", "bob").await;
+    let theirs = session_id();
+    let anns = converse(&e, &e.ann, &theirs).await;
+    let (_, first) = last_forward(&e);
+    let (status, _) = call(
+        &e,
+        "DELETE",
+        "/v1/channels/identities/whatsapp",
+        "ann",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    link_phone(&e.s, &e.t, "bob", ChannelKind::Whatsapp, &e.ann).await;
+    // A late reply from Ann's session never reaches the number's new owner.
+    let to = format!("whatsapp:{}", e.ann);
+    let f = [("To", to.as_str()), ("Body", "your answer")];
+    refused_as_unbound(&e, &f).await;
+    // Bob's message starts his own thread, with his own agent and no conversation.
+    let m = whatsapp(&e.ann, "hello", &msg_sid());
+    assert_eq!(
+        webhook(&e, &pairs(&m), Some(AUTH_TOKEN)).await.0,
+        StatusCode::OK
+    );
+    let (token, a) = last_forward(&e);
+    assert_eq!(a.speaker().unwrap().as_str(), "bob");
+    assert_eq!(a.agent.as_str(), "bob-bot");
+    assert_ne!(a.thread, first.thread);
+    assert_eq!(a.conversation, None);
+    // eve's session on the number is still Ann's: Bob's turn in it is refused, so he never
+    // becomes a participant who could read her conversation.
+    let res = report(&e, &token, &e.ann, "turn.started", &theirs).await;
+    assert!(matches!(res, Err(Refusal::Conflict)), "{res:?}");
+    let mut tx = e.s.begin(&e.t).await.unwrap();
+    let joined: bool = sqlx::query_scalar(
+        "select exists (select 1 from conversation_turns where conversation = $1 and member = 'bob')",
+    )
+    .bind(anns)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    drop(tx);
+    assert!(!joined);
+    refused_as_unbound(&e, &f).await;
+    assert!(e.api.posts().is_empty());
+    // A fresh session on his thread is his own conversation, and eve reaches him there.
+    let v = report(&e, &token, &e.ann, "session.started", &session_id())
+        .await
+        .unwrap();
+    let bobs = Uuid::parse_str(v["conversation"].as_str().unwrap()).unwrap();
+    assert_ne!(bobs, anns);
+    let mut tx = e.s.begin(&e.t).await.unwrap();
+    let owner: String = sqlx::query_scalar("select member from conversations where id = $1")
+        .bind(bobs)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    drop(tx);
+    assert_eq!(owner, "bob");
+    let (status, _, _) = proxy(&e, "POST", &messages(), Some(PROXY_KEY), eve_peer(), &f).await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+/// Relinking your own number keeps your thread and its conversation.
+#[tokio::test]
+#[ignore]
+async fn relinking_your_own_phone_keeps_your_thread_and_conversation() {
+    let e = env().await;
+    let session = session_id();
+    let anns = converse(&e, &e.ann, &session).await;
+    let (_, first) = last_forward(&e);
+    let (status, _) = call(
+        &e,
+        "DELETE",
+        "/v1/channels/identities/whatsapp",
+        "ann",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    link_phone(&e.s, &e.t, "ann", ChannelKind::Whatsapp, &e.ann).await;
+    let m = whatsapp(&e.ann, "back", &msg_sid());
+    assert_eq!(
+        webhook(&e, &pairs(&m), Some(AUTH_TOKEN)).await.0,
+        StatusCode::OK
+    );
+    let (token, a) = last_forward(&e);
+    assert_eq!(a.speaker().unwrap().as_str(), "ann");
+    assert_eq!(a.thread, first.thread);
+    assert_eq!(a.conversation, Some(anns));
+    let v = report(&e, &token, &e.ann, "turn.started", &session)
+        .await
+        .unwrap();
+    assert_eq!(v["conversation"], json!(anns));
 }
 
 #[tokio::test]

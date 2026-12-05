@@ -1,10 +1,11 @@
 //! Who is who on a channel (docs/channels.md 4, 6.2): installations (an org's channel), linked
 //! identities (a member's account on it), the install and link flows, and sender lookup.
 //! Each state change publishes its event in its own transaction (section 10.1).
-use super::slack::{ApiBody, SlackApi};
+use super::credentials::Revoke;
+use super::slack::{ApiBody, SlackApi, SlackRevoke};
 use super::{
     ChannelKind, CredentialKey, CredentialStore, ExternalId, ExternalUser, InstallKey,
-    Installation, Secret,
+    Installation, MessageRef, Secret,
 };
 use crate::api::session::{Session, hash, secret};
 use crate::api::{ApiError, ApiState, Input};
@@ -171,6 +172,24 @@ pub async fn member_for(tx: &mut Tx, user: &ExternalUser) -> Result<Option<Membe
     .fetch_optional(&mut **tx)
     .await?;
     Ok(m.map(|m| MemberId::parse(&m)).transpose()?)
+}
+
+/// True when `card` is a message the core posted itself through this installation (an approval
+/// card or a member-request notice).
+pub async fn core_card(
+    tx: &mut Tx,
+    installation: Uuid,
+    card: &MessageRef,
+) -> Result<bool, StoreError> {
+    let ours: bool = sqlx::query_scalar(
+        "select exists (select 1 from channel_messages \
+         where tenant_id = current_setting('mandate.tenant', true) and installation = $1 and external_ref = $2)",
+    )
+    .bind(installation)
+    .bind(card.as_str())
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(ours)
 }
 
 /// Turns an installation off and drops its route, so the gateway and proxy refuse it the moment
@@ -526,13 +545,24 @@ async fn slack_install_callback(
     match install(&api.store, &app.creds, &s, &team, &token).await? {
         Installed::Done => Ok(back(&api, "installed=slack")),
         Installed::Taken => Ok(back(&api, "error=taken")),
+        Installed::Unrouted => {
+            // Installed in Slack but routed nowhere: its events could only fail.
+            // ponytail: another org routing this workspace between the check and here loses its token.
+            if let Err(e) = SlackRevoke(app.slack.clone()).revoke(&token).await {
+                tracing::warn!(error = %e, "an unrouted Slack token was not revoked");
+            }
+            Ok(back(&api, "error=taken"))
+        }
         Installed::StoreFailed => Ok(back(&api, "error=slack")),
     }
 }
 
 enum Installed {
     Done,
+    /// The workspace is routed already; Slack may have answered its live token, which is kept.
     Taken,
+    /// The org has another workspace on, so this one's new token routes nowhere.
+    Unrouted,
     StoreFailed,
 }
 
@@ -557,12 +587,14 @@ async fn install(
     .bind(team.as_str())
     .fetch_one(&mut *tx)
     .await?;
-    if routed
-        || live_of_kind(&mut tx, &s.tenant, ChannelKind::Slack)
-            .await?
-            .is_some()
-    {
+    if routed {
         return Ok(Installed::Taken);
+    }
+    if live_of_kind(&mut tx, &s.tenant, ChannelKind::Slack)
+        .await?
+        .is_some()
+    {
+        return Ok(Installed::Unrouted);
     }
     let inserted = async {
         sqlx::query(

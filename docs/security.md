@@ -376,11 +376,13 @@ The core is in front of every channel and behind it ([channels.md](channels.md) 
   tenant; never a bot, and never channel chatter outside a mention, a DM or a thread the core already
   bound. An unlinked sender gets one link prompt an hour from the core itself. A provider retry with
   the same event id reaches eve once.
-- **Clicks are the core's.** An approval button (`mandate:decide`) is handled by the core and never
-  forwarded; eve's own controls are dropped. A typed "yes" never decides: only a signed decision
+- **Clicks are the core's.** An approval button (`mandate:decide`) is handled by the core, only on a
+  card the core posted (`channel_messages`), and never forwarded; eve's own controls are dropped. A typed "yes" never decides: only a signed decision
   token, from the linked recipient, through a verified provider request.
 - **Each token has one purpose and one acceptor:** `forward` (gateway to eve; the registry trades
-  it for a turn token), `turn` (`/mcp`, the registry, renewal), `answer` (eve's HTTP channel). The
+  it for a turn token), `turn` (`/mcp`, the registry, renewal), `answer` (eve's HTTP channel),
+  `relay` (eve's stream read only; the relay's bearer, so a read eve prompts never hands it a turn
+  token, ORY-290). A member's turn renews only while under 2 hours old, as a run's does. The
   registry accepts a report only for the thread, agent, space, tenant and eve channel the token
   names, and never moves a session from one conversation to another. A forward token starts at
   most one turn, and a thread's turns start only with forward tokens, never a held turn token
@@ -390,8 +392,10 @@ The core is in front of every channel and behind it ([channels.md](channels.md) 
   turn, so a compromised eve can post guarded text into any channel with a live thread). Every call
   is re-checked: a non-loopback peer, a live installation, an allowlisted method, and a channel that
   heard from a person in the last 24 hours. Impersonation fields are stripped and unfurls are off.
-  eve can't send a control whose `action_id` starts `mandate:` (anywhere in a message), and can't
-  edit or delete a card the core posted (`channel_messages.external_ref`).
+  eve can't send a control whose `action_id` starts `mandate:` (anywhere in a message), and no
+  method that names a message (edit, delete, stream, reaction) may name a card the core posted
+  (`channel_messages.external_ref`). Stream pieces go only to a stream the proxy saw start; the
+  text held per message and the messages held per installation are capped (ORY-288).
 - **Guarded on the way out.** Every person-visible string of an outgoing message (unknown block
   types are refused, not passed) passes the output guard; a stream or an edited message is guarded
   whole, at most once a second. A block or a guard error withholds it (fail closed): the guard's
@@ -415,6 +419,11 @@ The core is in front of every channel and behind it ([channels.md](channels.md) 
   shared number) and a guarded `Body` to a linked phone with a live thread. Media reaches eve only
   as bytes through the proxy. A phone links to one member across all orgs, by a 6-digit code sent to
   it, stored hashed, single use, 10 minutes, 5 tries, and rate limited.
+- **A direct thread is its starter's alone (ORY-287).** In a DM or a phone thread, a message from
+  anyone but the thread's starter (its account linked to someone else since, as a recycled number
+  is) detaches that thread and starts the sender's own, so they never join or read the last
+  owner's conversation. The proxy sends to a phone only in a thread whose conversation is the
+  phone's linked member's.
 - **Ids only past the gateway.** Provider ids, phone numbers, message text and tokens never reach an
   assertion, an event, a span or a log; spaces are `sp-` ids. A member who leaves the org is unlinked
   in the removal's transaction.
@@ -494,13 +503,17 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   only records a question; nothing of the asked member's is read or sent until they answer on the
   web, where they are signed in, or hand it to their own operator (delegate). Another tenant's
   member, a removed one, oneself, a guest speaker, a scheduled run, a member who turned requests
-  off, a third hop, a repeat and an eleventh ask in an hour are refused before anything is stored.
+  off, a third hop, a repeat and an eleventh ask in an hour are refused before anything is stored,
+  checked again under a per-member lock in the insert's transaction so concurrent asks can't slip
+  past. A drafting conversation that used anything private asks no one (`private_context`): the
+  question could carry it out unreviewed.
 - **Brokered answers go unreviewed only if nothing private was used** (ORY-212). Every tool call
   the gate runs in a drafting conversation is recorded, by tool and effect only, in the run's own
   transaction, so nothing runs there unrecorded. `member_request.answer` (runs only in the
   conversation the core opened for that request, only for the asked member) decides under the
   request's lock: if every recorded call is a public web read (`web.search`, `web.read_page` on the
-  read allowlist) or an org-wide directory read, the answer goes to the asker at once (`auto`).
+  read allowlist) or an org-wide directory read (`directory.expand`), the answer goes to the asker
+  at once (`auto`). `directory.resolve` ranks by whom the asked member works with, so it holds.
   Anything else, including the asked member's connected accounts even when the asker has the same
   app, their memory, browser sessions or pending items, and any tool the core does not know, holds
   the draft for them (fail closed); the operator cannot draft again while it is held. So does a
@@ -560,7 +573,8 @@ Agents asking each other through the core ([tools.md](tools.md) 21). Off until a
   runs is recorded in its transaction; a reply goes at once only when each was a public web read
   or an org-wide directory read. Anything else, memory (a team bot's too), unknown or unrecorded
   included, holds it for the owner, and the thread's later replies with it. The same rule refuses
-  a question the answering side would ask one hop on (`private_context`). Only the owner (a personal agent's owner, or an admin of the bot's team) sees a
+  a question the answering side would ask one hop on, or a follow-up it sends in a thread it asked
+  (`private_context`); so too from a member request's drafting conversation. Only the owner (a personal agent's owner, or an admin of the bot's team) sees a
   held draft and sends, edits (screened again) or declines it; the asker sees only that it waits.
 - **Screened, fail closed.** Every question, follow-up, reply and edit passes the injection screen
   and the output guard before it is stored; a block, a mask or an error stores and sends nothing.

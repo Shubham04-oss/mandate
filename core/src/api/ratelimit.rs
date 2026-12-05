@@ -73,7 +73,7 @@ pub async fn count_window(
     Ok(count)
 }
 
-/// Today's count of `key` after adding `add` (0 only reads; a negative gives back).
+/// Today's count of `key` after adding `add` (0 only reads; a negative gives back), never below 0.
 // ponytail: kept in `rate_limits` under the end of the UTC day, so `hit`'s sweep of past windows
 // keeps it until then (no migration); a fixed day, so a cap can be met twice across midnight.
 pub async fn day_count(store: &Store, key: &str, add: i32) -> Result<i32, StoreError> {
@@ -95,8 +95,8 @@ pub async fn day_count(store: &Store, key: &str, add: i32) -> Result<i32, StoreE
         .await?
     } else {
         sqlx::query_scalar(
-            "insert into rate_limits (key, window_start, count) values ($1, $2, $3) \
-             on conflict (key, window_start) do update set count = rate_limits.count + $3 \
+            "insert into rate_limits (key, window_start, count) values ($1, $2, greatest($3, 0)) \
+             on conflict (key, window_start) do update set count = greatest(rate_limits.count + $3, 0) \
              returning count",
         )
         .bind(digest.as_slice())

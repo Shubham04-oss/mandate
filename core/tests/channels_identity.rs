@@ -204,6 +204,55 @@ async fn an_admin_installs_slack_once_and_its_token_is_stored_not_shown() {
     );
     let (_, location, _) = call(&other, "GET", &cb, "ann", None).await;
     assert!(location.ends_with("?error=taken"), "{location}");
+    // Slack may answer the live installation's own token: it is kept.
+    assert!(revoked(&other).is_empty());
+}
+
+/// Starts a Slack install as Ann; its OAuth state.
+async fn install_started(e: &Env) -> String {
+    let (status, _, v) = call(e, "POST", "/v1/channels/slack/install", "ann", None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    state_of(v["url"].as_str().unwrap())
+}
+
+/// Finishes the install started with `state`, Slack answering `team` and `token`; where it lands.
+async fn finish_install(e: &Env, state: &str, team: &str, token: &str) -> String {
+    e.slack.answer(
+        "oauth.v2.access",
+        json!({ "ok": true, "access_token": token, "team": { "id": team } }),
+    );
+    let cb = format!("/v1/channels/slack/install/callback?code=abc&state={state}");
+    call(e, "GET", &cb, "ann", None).await.1
+}
+
+fn revoked(e: &Env) -> Vec<String> {
+    e.slack
+        .calls()
+        .into_iter()
+        .filter(|c| c.method == "auth.revoke")
+        .map(|c| c.token)
+        .collect()
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_second_workspace_is_refused_and_its_token_revoked_but_a_routed_ones_is_kept() {
+    let e = env().await;
+    // Three installs started before any finished.
+    let first = install_started(&e).await;
+    let second = install_started(&e).await;
+    let again = install_started(&e).await;
+    let own = team();
+    let location = finish_install(&e, &first, &own, REAL_TOKEN).await;
+    assert!(location.ends_with("?installed=slack"), "{location}");
+    // Another workspace for an org that has one: installed in Slack but routed nowhere.
+    let location = finish_install(&e, &second, &team(), "xoxb-second").await;
+    assert!(location.ends_with("?error=taken"), "{location}");
+    assert_eq!(revoked(&e), vec!["xoxb-second".to_owned()]);
+    // The org's own workspace again: its live token is kept.
+    let location = finish_install(&e, &again, &own, REAL_TOKEN).await;
+    assert!(location.ends_with("?error=taken"), "{location}");
+    assert_eq!(revoked(&e), vec!["xoxb-second".to_owned()]);
 }
 
 #[tokio::test]

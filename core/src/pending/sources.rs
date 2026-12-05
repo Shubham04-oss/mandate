@@ -26,19 +26,27 @@ const SAFE_NAMES: &[&str] = &[
     ANSWER_TOOL,
     "web.search",
     "web.read_page",
-    "directory.resolve",
     "directory.expand",
 ];
 
 /// Tools that act with the asked member's own access: their connected accounts (Composio and
-/// its skills), their memory, their browser sessions and their pending items.
+/// its skills), their memory, their browser sessions, their pending items, and the resolver.
 const PRIVATE: &[&str] = &[
     "composio.",
     "skills.",
     "memory.",
     "web.session.",
     "pending.",
+    RESOLVE,
 ];
+
+/// The resolver ranks by whom the speaker works with: private to a drafting conversation's asked
+/// member. A thread's answering side runs as no one, so the resolver refuses it and reads nothing.
+const RESOLVE: &str = "directory.resolve";
+
+/// What a conversation sends on to another member or agent. Sending brings nothing in, so the
+/// `private_context` check leaves these out (the gate records the call before it runs).
+pub const ASKING: &[&str] = &["agents.ask", "agents.reply", "ask_member"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {
@@ -83,12 +91,12 @@ impl Source {
 }
 
 /// Safe only by name and effect: a search, a read of an admin-allowlisted public page (an
-/// External read asked for another host), or a directory read. Never by who else holds the tool:
-/// the asker having the same app does not make the owner's data theirs.
+/// External read asked for another host), or an org-wide directory read. Never by who else holds
+/// the tool: the asker having the same app does not make the owner's data theirs.
 pub fn classify(tool: &str, effect: &str) -> Class {
     match (tool, effect) {
         ("web.search" | "web.read_page", "read") => Class::Public,
-        ("directory.resolve" | "directory.expand", "read") => Class::Shared,
+        ("directory.expand", "read") => Class::Shared,
         _ if PRIVATE.iter().any(|p| tool.starts_with(p)) => Class::Private,
         _ => Class::Unknown,
     }
@@ -143,10 +151,12 @@ pub async fn record(
 const THREAD_OWN: &[&str] = &["agents.reply", "agents.close"];
 
 /// Whether a thread's reply (or a question its answering side asks on) may go unreviewed: every
-/// source public or org-wide, as for a brokered answer. Anything else, a team bot's memory
-/// included, holds it.
+/// source public or org-wide, as for a brokered answer, or a resolver read (refused there).
+/// Anything else, a team bot's memory included, holds it.
 pub fn thread_safe(sources: &[Source]) -> bool {
-    safe(sources)
+    sources
+        .iter()
+        .all(|s| s.class().safe() || (s.tool == RESOLVE && s.effect == "read"))
 }
 
 /// Every tool and effect the answering side of `thread` ran, then anything its conversation's own
@@ -171,6 +181,7 @@ pub async fn of_thread_but(
     .fetch_all(&mut **tx)
     .await?;
     let mut known: Vec<&str> = SAFE_NAMES.to_vec();
+    known.push(RESOLVE);
     known.extend_from_slice(THREAD_OWN);
     known.extend_from_slice(skip);
     let (typed, unrecorded): (i64, i64) = sqlx::query_as(
@@ -211,9 +222,28 @@ pub async fn of_thread_but(
     Ok(out)
 }
 
+/// Whether a question or follow-up written in `conversation` may leave it unreviewed: yes, unless
+/// the conversation answers for someone else (a thread's answering side or a member request's
+/// drafting conversation) and used anything there but public or org-wide sources.
+pub async fn may_ask_on(tx: &mut Tx, conversation: Uuid) -> Result<bool, StoreError> {
+    if let Some(t) = super::threads::answering_in(tx, conversation).await? {
+        return Ok(thread_safe(&of_thread_but(tx, t.id, ASKING).await?));
+    }
+    match super::requests::origin_of(tx, conversation).await? {
+        Some((request, _)) => Ok(safe(&of_but(tx, request, ASKING).await?)),
+        None => Ok(true),
+    }
+}
+
 /// Every tool and effect recorded for `request`, first used first, then any messages a person
 /// typed into its drafting conversation.
 pub async fn of(tx: &mut Tx, request: Uuid) -> Result<Vec<Source>, StoreError> {
+    of_but(tx, request, &[]).await
+}
+
+/// `of`, leaving out `skip` tools both where the gate recorded them and in the conversation's own
+/// record.
+pub async fn of_but(tx: &mut Tx, request: Uuid, skip: &[&str]) -> Result<Vec<Source>, StoreError> {
     let rows: Vec<(String, String, i64)> = sqlx::query_as(
         "select tool, effect, count(*) from member_request_sources \
          where tenant_id = current_setting('mandate.tenant', true) and request = $1 \
@@ -222,6 +252,8 @@ pub async fn of(tx: &mut Tx, request: Uuid) -> Result<Vec<Source>, StoreError> {
     .bind(request)
     .fetch_all(&mut **tx)
     .await?;
+    let mut known: Vec<&str> = SAFE_NAMES.to_vec();
+    known.extend_from_slice(skip);
     // Every release writes the conversation's record, so these hold a draft whose calls an
     // older release served without recording them.
     let (typed, unrecorded, tracked): (i64, i64, bool) = sqlx::query_as(
@@ -237,12 +269,13 @@ pub async fn of(tx: &mut Tx, request: Uuid) -> Result<Vec<Source>, StoreError> {
          where r.tenant_id = current_setting('mandate.tenant', true) and r.id = $1",
     )
     .bind(request)
-    .bind(SAFE_NAMES)
+    .bind(&known)
     .fetch_optional(&mut **tx)
     .await?
     .unwrap_or((0, 0, false));
     let mut out: Vec<Source> = rows
         .into_iter()
+        .filter(|(tool, ..)| !skip.contains(&tool.as_str()))
         .map(|(tool, effect, calls)| Source {
             tool,
             effect,
@@ -288,6 +321,8 @@ mod tests {
             "web.session.read",
             "web.session.open",
             "pending.get",
+            // In a drafting conversation it ranks by whom the asked member works with (ORY-289).
+            "directory.resolve",
         ] {
             assert_eq!(classify(tool, "read"), Class::Private, "{tool}");
             assert!(!safe(&[source(tool, "read")]), "{tool}");
@@ -295,10 +330,9 @@ mod tests {
     }
 
     #[test]
-    fn public_web_reads_and_directory_reads_are_safe() {
+    fn public_web_reads_and_org_wide_directory_reads_are_safe() {
         assert_eq!(classify("web.search", "read"), Class::Public);
         assert_eq!(classify("web.read_page", "read"), Class::Public);
-        assert_eq!(classify("directory.resolve", "read"), Class::Shared);
         assert_eq!(classify("directory.expand", "read"), Class::Shared);
         assert!(safe(&[]), "no tools at all");
         assert!(safe(&[
@@ -311,7 +345,7 @@ mod tests {
     fn anything_unknown_or_not_a_plain_read_is_held() {
         // A page outside the read allowlist was approved as External: not a known public read.
         assert_eq!(classify("web.read_page", "external"), Class::Unknown);
-        assert_eq!(classify("directory.resolve", "write"), Class::Unknown);
+        assert_eq!(classify("directory.expand", "write"), Class::Unknown);
         for tool in [
             TYPED,
             "web.submit_form",
@@ -334,6 +368,8 @@ mod tests {
         assert!(thread_safe(&[]));
         assert!(thread_safe(&[
             source("web.search", "read"),
+            source("directory.expand", "read"),
+            // The answering side runs as no one: the resolver refuses it.
             source("directory.resolve", "read")
         ]));
         // Memory, a team bot's included, is held.
@@ -347,6 +383,15 @@ mod tests {
             UNRECORDED,
         ] {
             assert!(!thread_safe(&[source(tool, "read")]), "{tool}");
+        }
+        assert!(!thread_safe(&[source("directory.resolve", "write")]));
+    }
+
+    #[test]
+    fn sending_on_is_skipped_by_the_private_context_check_but_still_holds_an_answer() {
+        for tool in ASKING {
+            assert!(!SAFE_NAMES.contains(tool), "{tool} is skipped, never safe");
+            assert_eq!(classify(tool, "read"), Class::Unknown, "{tool}");
         }
     }
 }

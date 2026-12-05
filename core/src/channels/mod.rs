@@ -155,6 +155,9 @@ pub enum Inbound {
         install: InstallKey,
         sender: ExternalUser,
         token: String,
+        /// The message clicked, which must be a card the core posted; `None` only where eve
+        /// can't send buttons at all (Twilio sends only a guarded `Body`).
+        card: Option<MessageRef>,
     },
     Message {
         install: InstallKey,

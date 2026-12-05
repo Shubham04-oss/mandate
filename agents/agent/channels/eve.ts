@@ -1,5 +1,6 @@
 // Route auth: only the core reaches eve, and only with its signed assertion: a `turn` token for
-// web turns, or an `answer` token that may only answer an approval.
+// web turns, an `answer` token that may only answer an approval, or a `relay` token that may only
+// read a session's stream.
 
 import type { KeyObject } from "node:crypto";
 import { extractBearerToken, UnauthenticatedError } from "eve/channels/auth";
@@ -13,12 +14,24 @@ import { z } from "zod";
 import { coreKey, verifyAssertion } from "#lib/assertion.ts";
 import { sessionAuth } from "#lib/caller.ts";
 
-/** The session auth for a request carrying a valid `turn` or `answer` token, else null (401). */
+// `GET /eve/v1/session/:sessionId/stream`: the one route a `relay` token reaches.
+const STREAM_READ = /^\/eve\/v1\/session\/[^/]+\/stream$/;
+
+/** The core's relay reading a session's stream (ORY-290). */
+function isStreamRead(request: Request): boolean {
+  return request.method === "GET" && STREAM_READ.test(new URL(request.url).pathname);
+}
+
+/**
+ * The session auth for a request carrying a valid `turn` or `answer` token, or a `relay` token
+ * reading a stream, else null (401).
+ */
 export function mandateRouteAuth(request: Request, key: KeyObject, nowSecs: number) {
   const token = extractBearerToken(request.headers.get("authorization"));
   const a = token ? verifyAssertion(token, key, nowSecs) : null;
   if (!token || !a) return null;
-  if (a.purpose !== "turn" && a.purpose !== "answer") return null;
+  const relayRead = a.purpose === "relay" && isStreamRead(request);
+  if (a.purpose !== "turn" && a.purpose !== "answer" && !relayRead) return null;
   // A scheduled run's web token always names the conversation the core opened for it.
   if (a.principal === "agent" && a.conversation === undefined) return null;
   return sessionAuth(a, token, "web");

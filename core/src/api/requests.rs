@@ -13,6 +13,7 @@ use crate::pending::State;
 use crate::pending::requests::{self, Answer, MAX_ANSWER_CHARS, Refusal, Request};
 use crate::pending::sources;
 use crate::store::{Store, StoreError, Tx};
+use crate::tools::agent_threads::note_name;
 use axum::extract::{Path, Query};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -358,15 +359,18 @@ async fn delegate(
         .await?
         .map_err(refused)?;
     let agent = personal_agent(&mut tx, &session.member).await?;
-    let named = |n: Option<String>, otherwise: &str| {
-        n.filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| otherwise.to_owned())
-    };
+    // Names go into the core's own words unscreened: one short plain line each, else a stand-in.
+    let named = |n: Option<String>, otherwise: &str| note_name(n.as_deref(), otherwise);
     let requester = named(
         name(&mut tx, "members", &req.requested_by).await?,
         "A teammate",
     );
-    let asking_agent = crate::api::agents::display_name(name(&mut tx, "agents", &req.agent).await?);
+    let asking_agent = note_name(
+        Some(&crate::api::agents::display_name(
+            name(&mut tx, "agents", &req.agent).await?,
+        )),
+        "their agent",
+    );
     let target = named(name(&mut tx, "members", &req.target).await?, "you");
     let note = delegation_note(&requester, &asking_agent, &target, &req);
     let title = format!("Request from {requester}");
