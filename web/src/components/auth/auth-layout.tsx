@@ -247,7 +247,14 @@ export function AuthForm({
 		onSubmit?.(new FormData(e.currentTarget));
 	};
 	return (
-		<form aria-label={label} className={stack} onSubmit={submit} noValidate>
+		// method="post": a submit before hydration must never put a password in the URL.
+		<form
+			aria-label={label}
+			className={stack}
+			method="post"
+			onSubmit={submit}
+			noValidate
+		>
 			{children}
 		</form>
 	);
