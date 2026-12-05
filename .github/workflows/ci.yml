@@ -138,6 +138,27 @@ jobs:
       # Serves that build in the Worker runtime and checks a rendered page's headers and nonces.
       - run: npm run test:dist
 
+  desktop:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    env:
+      # the tests need no Electron binary; the Mac build (desktop.yml) downloads its own
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+
   infra:
     runs-on: ubuntu-latest
     # A scratch server of its own: the db-bootstrap SQL test drops and recreates databases and roles.

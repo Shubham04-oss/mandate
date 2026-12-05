@@ -1,0 +1,55 @@
+name: desktop
+
+# Builds the Mac app (desktop/) as a .dmg to download from the run. Unsigned for now (ad-hoc), so
+# macOS asks once before opening it; signing and notarizing wait for an Apple Developer account.
+on:
+  pull_request:
+    paths:
+      - desktop/**
+      - .github/workflows/desktop.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      - run: npm run dist:mac
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          # electron-builder skips all signing on pull requests, ad-hoc too; that needs no secrets
+          CSC_FOR_PULL_REQUEST: "true"
+      # the app must be signed (ad-hoc) and open: start it, give it a few seconds, and fail if it has already exited
+      - name: Launch check
+        run: |
+          app="$(find release -maxdepth 3 -name 'Mandate.app' -type d | head -n1)"
+          codesign --verify --deep --strict "$app"
+          "$app/Contents/MacOS/Mandate" &
+          pid=$!
+          sleep 8
+          kill -0 "$pid"
+          kill "$pid"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Mandate-mac
+          path: desktop/release/*.dmg
+          retention-days: 14
+          if-no-files-found: error

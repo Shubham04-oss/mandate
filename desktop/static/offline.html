@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta
+			http-equiv="Content-Security-Policy"
+			content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-UQQwOIhfJcRr7Limw+QvtaC5Q9eNZ6t7vGEs9S/fMQo='"
+		/>
+		<title>Mandate</title>
+		<style>
+			:root { color-scheme: light dark; font: 14px/1.5 -apple-system, system-ui, sans-serif; }
+			body { margin: 0; height: 100vh; display: grid; place-items: center; background: Canvas; color: CanvasText; -webkit-app-region: drag; }
+			main { text-align: center; max-width: 320px; }
+			h1 { font-size: 17px; margin: 0 0 6px; }
+			p { margin: 0 0 18px; opacity: 0.7; }
+			a { -webkit-app-region: no-drag; display: inline-block; padding: 7px 16px; border-radius: 999px; background: CanvasText; color: Canvas; text-decoration: none; }
+		</style>
+	</head>
+	<body>
+		<main>
+			<h1>Mandate can't be reached</h1>
+			<p>Check your connection, then try again.</p>
+			<a id="retry" href="https://app.oryxa.in">Try again</a>
+		</main>
+		<script>
+			const to = new URLSearchParams(location.search).get("to");
+			if (to) document.getElementById("retry").href = to;
+		</script>
+	</body>
+</html>
