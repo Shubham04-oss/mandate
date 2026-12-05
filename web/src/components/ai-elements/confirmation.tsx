@@ -21,13 +21,13 @@ export function Confirmation({
 	if (part.state !== "approval-requested") return null;
 	return (
 		// the canvas's card, with Home's gold hairline where it waits on you
-		<div className="flex flex-col gap-4 rounded-[22px] g2 bg-raised px-5 py-[18px] shadow-[inset_0_0_0_0.5px_var(--gold-hair)]">
+		<div className="flex flex-col gap-3 rounded-[18px] g2 bg-raised px-4 py-3.5 shadow-[inset_0_0_0_0.5px_var(--gold-hair)]">
 			<div className="flex items-center gap-3">
-				<span className="grid size-11 flex-none place-items-center rounded-[14px] g2 shadow-[inset_0_0_0_0.5px_var(--hair)]">
-					<StatusMark mark="needs-you" label="Needs your OK" size={18} />
+				<span className="grid size-9 flex-none place-items-center rounded-[12px] g2 shadow-[inset_0_0_0_0.5px_var(--hair)]">
+					<StatusMark mark="needs-you" label="Needs your OK" size={16} />
 				</span>
 				<div className="flex min-w-0 flex-col gap-0.5">
-					<span className="font-medium text-[16px] text-foreground tracking-[-0.015em]">
+					<span className="font-medium text-[15px] text-foreground tracking-[-0.01em]">
 						{toolTitle(part.toolName)}
 					</span>
 					<span className="text-[13px] text-muted-foreground tabular-nums">
@@ -36,7 +36,7 @@ export function Confirmation({
 					</span>
 				</div>
 			</div>
-			<div className="flex flex-col gap-3 [&_[data-slot=button]]:h-[38px] [&_[data-slot=button]]:rounded-[16px]">
+			<div className="flex flex-col gap-2.5 [&_[data-slot=button]]:h-[34px] [&_[data-slot=button]]:rounded-[14px]">
 				<Decide approval={approval} />
 			</div>
 		</div>

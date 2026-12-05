@@ -29,6 +29,7 @@ import {
 	AlertDialogHeader,
 	AlertDialogTitle,
 } from "#/components/ui/alert-dialog.tsx";
+import { Button } from "#/components/ui/button.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { MAX_AGENT_NAME, ownAgent, renameError } from "#/lib/agent-name.ts";
 import {
@@ -177,6 +178,8 @@ export function AgentCharacter({
 	onSaved: (agent: Agent) => void;
 }) {
 	const [pick, setPick] = useState<AvatarId>(() => avatarFor(agent));
+	// the 60 characters stay folded until asked for, so memory and schedules aren't pushed down
+	const [open, setOpen] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [saved, setSaved] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -190,6 +193,7 @@ export function AgentCharacter({
 			const updated = await api.agent.setAvatar(agent.id, pick);
 			onSaved(updated);
 			setSaved(`Saved. ${updated.name} is drawn as ${avatarName(pick)}.`);
+			setOpen(false);
 		} catch (err) {
 			setError(avatarError(err));
 		} finally {
@@ -199,7 +203,34 @@ export function AgentCharacter({
 	return (
 		<SettingsGroup id="character-h" title="Character">
 			<SettingsCard>
-				<li className="px-5 py-3.5">
+				{open ? null : (
+					<li className="flex items-center gap-3 px-5 py-3">
+						<AgentAvatar
+							character={avatarFor(agent)}
+							size={40}
+							className="flex-none"
+						/>
+						<span className="flex min-w-0 flex-1 flex-col">
+							<span className="text-foreground">
+								{avatarName(avatarFor(agent))}
+							</span>
+							<output className="text-meta text-muted-foreground empty:hidden">
+								{saved}
+							</output>
+						</span>
+						<Button
+							size="sm"
+							variant="outline"
+							onClick={() => {
+								setSaved("");
+								setOpen(true);
+							}}
+						>
+							Change
+						</Button>
+					</li>
+				)}
+				<li className={open ? "px-5 py-3.5" : "hidden"}>
 					<form onSubmit={save} className="flex flex-col gap-3">
 						<FormField
 							id="agent-character"
@@ -243,9 +274,17 @@ export function AgentCharacter({
 							>
 								Save
 							</BusyButton>
-							<output className="text-meta text-muted-foreground">
-								{saved}
-							</output>
+							<Button
+								variant="ghost"
+								className="h-10"
+								onClick={() => {
+									setPick(avatarFor(agent));
+									setError(null);
+									setOpen(false);
+								}}
+							>
+								Cancel
+							</Button>
 						</div>
 					</form>
 				</li>

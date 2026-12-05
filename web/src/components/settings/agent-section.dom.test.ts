@@ -482,6 +482,25 @@ describe("picking your agent's character", () => {
 		expect(said()).toBe("Saved. Atlas is drawn as Moon Fox.");
 	});
 
+	it("keeps the characters folded until Change, and Cancel puts the pick back", async () => {
+		const picker = () =>
+			host.querySelector("[aria-labelledby=character-h] form")?.closest("li");
+		const button = (name: string) =>
+			[
+				...host.querySelectorAll<HTMLButtonElement>(
+					"[aria-labelledby=character-h] button",
+				),
+			].find((b) => b.textContent === name);
+		expect(picker()?.className).toContain("hidden");
+		await act(async () => button("Change")?.click());
+		expect(picker()?.className).not.toContain("hidden");
+		await act(async () => radio("Moon Fox")?.click());
+		await act(async () => button("Cancel")?.click());
+		expect(picker()?.className).toContain("hidden");
+		expect(radio("Rocket")?.getAttribute("aria-checked")).toBe("true");
+		expect(api.setAvatar).not.toHaveBeenCalled();
+	});
+
 	it("says why when the core refuses, and keeps the pick", async () => {
 		api.setAvatar.mockRejectedValue(new ApiError("forbidden", "", 403));
 		await act(async () => radio("Moon Fox")?.click());

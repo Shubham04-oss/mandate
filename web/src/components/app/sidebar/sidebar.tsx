@@ -131,7 +131,7 @@ function useConnectedApps(settingsOpen: boolean): ToolApp[] {
 	return apps;
 }
 
-/** The main agent large with how it stands, and the viewer's other agents in a row under it. */
+/** The main agent in one row with how it stands, and the viewer's other agents small under it. */
 function Agents({ data }: { data: SidebarData }) {
 	const viewer = data.me.person.id;
 	const pick = sidebarMainAgent(viewer);
@@ -151,28 +151,30 @@ function Agents({ data }: { data: SidebarData }) {
 		);
 	const now = standing(main, data);
 	return (
-		<section
-			aria-label="Agents"
-			className="relative flex flex-col items-center pt-1"
-		>
+		// one row for the main agent, so the chats below get the room (5 Dec live test)
+		<section aria-label="Agents" className="relative flex flex-col gap-2">
 			<Link
 				{...agentChat(main, data.chats)}
 				aria-label={`Chat with ${main.name}, ${now.label}`}
-				className={`grid size-[104px] place-items-center rounded-full ${focusRing}`}
+				className={`flex items-center gap-3 rounded-[14px] px-1.5 py-1 transition-[background-color] duration-140 ease-finish hover:bg-state-hover ${focusRing}`}
 			>
 				<AgentAvatar
 					character={avatarFor(main)}
 					state={now.state}
-					size={104}
-					className="drop-shadow-character"
+					size={44}
+					className="flex-none drop-shadow-character"
 				/>
+				<span className="flex min-w-0 flex-col">
+					<span className="truncate font-semibold text-[15px] text-foreground tracking-[-0.01em]">
+						{main.name}
+					</span>
+					<span className="truncate text-meta text-muted-foreground">
+						{now.label}
+					</span>
+				</span>
 			</Link>
-			<p className="m-0 mt-2 max-w-full truncate font-semibold text-[20px] text-foreground tracking-[-0.015em]">
-				{main.name}
-			</p>
-			<p className="m-0 mt-0.5 text-muted-foreground text-ui">{now.label}</p>
 			{helpers.length ? (
-				<ul className="m-0 mt-4 flex list-none flex-wrap justify-center gap-2.5 p-0">
+				<ul className="m-0 flex list-none flex-wrap gap-1 px-1 py-0">
 					{helpers.map((h) => {
 						const s = standing(h, data);
 						return (
@@ -186,12 +188,12 @@ function Agents({ data }: { data: SidebarData }) {
 									}}
 									aria-label={`Chat with ${h.name}, ${s.label}`}
 									title={`${h.name} · ${s.label}`}
-									className={`lift-icon grid size-11 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 ${focusRing}`}
+									className={`lift-icon grid size-9 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 ${focusRing}`}
 								>
 									<AgentAvatar
 										character={avatarFor(h)}
 										state={s.state}
-										size={40}
+										size={30}
 										className="drop-shadow-character"
 									/>
 								</button>
@@ -206,9 +208,9 @@ function Agents({ data }: { data: SidebarData }) {
 
 /** Connected apps as plain logos, and a way to connect more. */
 function Apps({ apps, onApps }: { apps: ToolApp[]; onApps: () => void }) {
-	const tile = `lift-icon grid size-11 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 text-muted-foreground ${focusRing}`;
+	const tile = `lift-icon grid size-8 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 text-muted-foreground ${focusRing}`;
 	return (
-		<ul className="relative m-0 flex list-none flex-wrap justify-center gap-1.5 p-0">
+		<ul className="relative m-0 flex list-none flex-wrap gap-1 px-1 py-0">
 			{apps.map((a) => (
 				<li key={a.slug}>
 					<button
@@ -219,11 +221,11 @@ function Apps({ apps, onApps }: { apps: ToolApp[]; onApps: () => void }) {
 						className={tile}
 					>
 						{a.logo ? (
-							<img src={a.logo} alt="" className="size-7 object-contain" />
+							<img src={a.logo} alt="" className="size-5 object-contain" />
 						) : (
 							<span
 								aria-hidden="true"
-								className="grid size-7 place-items-center rounded-full bg-glass-on font-semibold text-foreground text-meta"
+								className="grid size-6 place-items-center rounded-full bg-glass-on font-semibold text-foreground text-meta"
 							>
 								{a.name[0]}
 							</span>
@@ -239,7 +241,7 @@ function Apps({ apps, onApps }: { apps: ToolApp[]; onApps: () => void }) {
 					title="Connect an app"
 					className={tile}
 				>
-					<Icon name="plus" size={20} strokeWidth={1.5} />
+					<Icon name="plus" size={18} strokeWidth={1.5} />
 				</button>
 			</li>
 		</ul>
