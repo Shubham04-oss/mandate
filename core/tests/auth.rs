@@ -2046,6 +2046,26 @@ async fn sign_up_is_dropped_after_three_wrong_codes() {
 
 #[tokio::test]
 #[ignore]
+async fn sign_up_codes_stop_after_a_days_wrong_guesses() {
+    let h = Harness::new().await;
+    fresh_minute().await;
+    let email = new_email("new");
+    let v = body_json(h.post("/v1/auth/sign-up", sign_up_body(&email)).await).await;
+    let code = emailed_code(&h, &email).await;
+    let fails = format!("sign-up-fails:{}", email.to_lowercase());
+    mandate::api::ratelimit::day_count(&h.store, &fails, mandate::api::auth::SIGN_UP_FAILS_PER_DAY)
+        .await
+        .unwrap();
+    // A fresh sign-up resets three guesses; the day's cap does not.
+    let r = h
+        .post("/v1/auth/verify-email", verify_body(&v["pending"], &code))
+        .await;
+    assert_eq!(body_json(r).await["error"]["code"], "daily_limit");
+    assert!(!h.fake.called("create-user"));
+}
+
+#[tokio::test]
+#[ignore]
 async fn a_password_workos_refuses_keeps_the_right_code() {
     let h = Harness::new().await;
     let email = new_email("new");

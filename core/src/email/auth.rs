@@ -406,16 +406,17 @@ impl AuthMail {
         let Some(c) = issue_sign_up_code(&self.store, id, now).await? else {
             return Ok(false);
         };
-        // The claim stays: this code is never sent; the person can ask for another.
-        let skip = |why: &str| {
-            tracing::info!(sign_up = %id, template = TAG, why, "auth email skipped");
-            Ok(false)
-        };
+        // A code that is never sent is voided, so it can't be guessed; the person can ask again.
+        let hash = sign_up_code_hash(id, &c.code);
         if self.suppressed(&c.email).await? {
-            return skip("address suppressed");
+            void_sign_up_code(&self.store, id, &hash).await?;
+            tracing::info!(sign_up = %id, template = TAG, why = "address suppressed", "auth email skipped");
+            return Ok(false);
         }
         if let Some(why) = self.over_budget(&c.email, now).await? {
-            return skip(why);
+            void_sign_up_code(&self.store, id, &hash).await?;
+            tracing::info!(sign_up = %id, template = TAG, why, "auth email skipped");
+            return Ok(false);
         }
         let template = self
             .templates
@@ -446,13 +447,16 @@ impl AuthMail {
             // Final for this address; the person can ask for the code again.
             Err(MailError::Rejected(code)) => {
                 tracing::warn!(sign_up = %id, template = TAG, %code, "auth email rejected");
+                void_sign_up_code(&self.store, id, &hash).await?;
                 Ok(false)
             }
             Err(err @ MailError::Retryable(_)) => {
                 let mut tx = self.store.begin_untenanted().await?;
-                sqlx::query("update sign_ups set sent_at = null where id = $1 and code_hash = $2")
+                sqlx::query(
+                    "update sign_ups set sent_at = null, code_hash = null where id = $1 and code_hash = $2",
+                )
                     .bind(id)
-                    .bind(sign_up_code_hash(id, &c.code).as_slice())
+                    .bind(hash.as_slice())
                     .execute(&mut *tx)
                     .await?;
                 tx.commit().await?;
@@ -520,6 +524,17 @@ pub struct SignUpCode {
 /// What `sign_ups.code_hash` holds for a sign-up's code.
 pub fn sign_up_code_hash(id: Uuid, code: &str) -> [u8; 32] {
     Sha256::digest(format!("sign-up-code:{id}:{code}").as_bytes()).into()
+}
+
+/// Voids a sign-up code that was never sent; a newer code (another round's) is left alone.
+async fn void_sign_up_code(store: &Store, id: Uuid, hash: &[u8; 32]) -> Result<(), AuthMailError> {
+    let mut tx = store.begin_untenanted().await?;
+    sqlx::query("update sign_ups set code_hash = null where id = $1 and code_hash = $2")
+        .bind(id)
+        .bind(hash.as_slice())
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx.commit().await?)
 }
 
 /// Gives a sign-up waiting for a code a new one and marks it sent, in one committed statement;

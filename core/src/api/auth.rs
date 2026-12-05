@@ -855,6 +855,9 @@ async fn settle(
 const MIN_PASSWORD: usize = 10;
 /// Wrong codes a sign-up takes; the last drops it. The per-email limit also caps guesses a minute.
 const SIGN_UP_TRIES: i32 = 3;
+/// Wrong sign-up codes one email takes in a UTC day, across sign-ups, before its sign-ups are
+/// refused until the next: a fresh sign-up per 3 guesses must not mean thousands a day.
+pub const SIGN_UP_FAILS_PER_DAY: i32 = 10;
 /// Codes one sign-up may be sent, its first included.
 const SIGN_UP_SENDS: i32 = 5;
 
@@ -1012,8 +1015,20 @@ async fn verify_email(
         .password
         .filter(|pw| pw.0.chars().count() >= MIN_PASSWORD)
         .ok_or_else(ApiError::invalid_input)?;
+    // Each guess takes one of the email's slots for the day before it is compared; a right one
+    // gives it back.
+    let fails = format!("sign-up-fails:{}", email.trim().to_lowercase());
+    if ratelimit::day_count(&s.store, &fails, 1).await? > SIGN_UP_FAILS_PER_DAY {
+        drop_pending(&s, &b.pending.0).await?;
+        return Err(TWO_STEP_LOCKED);
+    }
     let su = match check_sign_up_code(&s, id, &b.code.0).await? {
-        CodeCheck::Right(su) => su,
+        CodeCheck::Right(su) => {
+            if let Err(error) = ratelimit::day_count(&s.store, &fails, -1).await {
+                tracing::warn!(%error, "sign-up guess slot not given back");
+            }
+            su
+        }
         CodeCheck::Wrong => return Err(AuthError::CodeInvalid.into()),
         CodeCheck::Gone => return Err(pending_expired()),
     };

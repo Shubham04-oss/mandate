@@ -727,6 +727,8 @@ async fn a_sign_up_code_keeps_to_the_address_budget() {
     assert!(rig.mail.to().is_empty());
     // Passed, not tried every round; asking again later queues a new code.
     assert!(sign_up_state(id).await.1);
+    // The unsent code can't be guessed: nobody was told it.
+    assert!(sign_up_state(id).await.0.is_none());
     set_hour(&key, 0).await;
     // A sent code counts like any auth email.
     let other = format!("fresh-{}@acme.com", run_id());
