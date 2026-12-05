@@ -1080,7 +1080,7 @@ async fn create_org(s: &ApiState, user: AuthUser, org_name: &str) -> Result<Sign
         },
     )
     .await?;
-    sign_in(tx, &tenant, &member, Role::Owner, &profile, via).await
+    sign_in(tx, &tenant, &member, &user.id, Role::Owner, &profile, via).await
 }
 
 /// Always 202 for a step that exists: a sign-up's code is queued again for the auth email loop
@@ -1775,7 +1775,7 @@ async fn finish(s: &ApiState, mut a: Authenticated, via: Via) -> Result<SignedIn
     let mut tx = s.store.begin(&tenant).await?;
     let member = member_for(&mut tx, &a.user, via.method, role).await?;
     follow_name(&mut tx, &member, a.user.name.as_deref()).await?;
-    sign_in(tx, &tenant, &member, role, &profile, via).await
+    sign_in(tx, &tenant, &member, &a.user.id, role, &profile, via).await
 }
 
 /// The person's name follows WorkOS at every sign-in, so the web shows it rather than their email
@@ -1897,14 +1897,15 @@ async fn sign_in(
     mut tx: Tx,
     tenant: &TenantId,
     member: &MemberId,
+    user: &str,
     role: Role,
     profile: &Value,
     via: Via,
 ) -> Result<SignedIn, ApiError> {
     store::ensure_personal_agent(&mut tx, member).await?;
     session::follow_role(&mut tx, member, role, events::Actor::System).await?;
-    let token =
-        session::create(&mut tx, tenant, member, profile, OffsetDateTime::now_utc()).await?;
+    let now = OffsetDateTime::now_utc();
+    let token = session::create(&mut tx, tenant, member, user, profile, now).await?;
     // The sign-in's first tenant-scoped transaction, so its earlier steps are recorded here.
     if via.chose_org {
         let e = events::Event::OrganizationChosen {

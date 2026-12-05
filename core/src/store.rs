@@ -231,15 +231,23 @@ pub async fn set_directory_cursor(tx: &mut Tx, after: &str) -> Result<(), StoreE
 /// A missing email keeps the stored one. A changed email replaces the AuthKit link with
 /// `workos_user` (even `None`): a link made for the old address must not survive it. An
 /// unchanged email keeps an existing link when `workos_user` is `None`. Never links an AuthKit
-/// user that another member already holds.
+/// user that another member already holds. True if it replaced or cleared an existing link.
 pub async fn upsert_member(
     tx: &mut Tx,
     member: &MemberId,
     directory_user: &str,
     email: Option<&str>,
     workos_user: Option<&str>,
-) -> Result<(), StoreError> {
-    sqlx::query(
+) -> Result<bool, StoreError> {
+    // Locked first, so a sign-in linking this member meanwhile counts as a link replaced.
+    let before: Option<Option<String>> = sqlx::query_scalar(
+        "select workos_user_id from members \
+         where tenant_id = current_setting('mandate.tenant', true) and id = $1 for update",
+    )
+    .bind(member.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+    let after: Option<String> = sqlx::query_scalar(
         "insert into members (tenant_id, id, workos_directory_user_id, email, workos_user_id) \
          select current_setting('mandate.tenant'), $1, $2, $3, \
            case when exists (select 1 from members m where m.tenant_id = current_setting('mandate.tenant', true) \
@@ -247,15 +255,16 @@ pub async fn upsert_member(
          on conflict (tenant_id, id) do update set workos_directory_user_id = excluded.workos_directory_user_id, \
            email = coalesce(excluded.email, members.email), \
            workos_user_id = case when excluded.email is not null and lower(excluded.email) is distinct from lower(members.email) \
-             then excluded.workos_user_id else coalesce(excluded.workos_user_id, members.workos_user_id) end",
+             then excluded.workos_user_id else coalesce(excluded.workos_user_id, members.workos_user_id) end \
+         returning workos_user_id",
     )
     .bind(member.as_str())
     .bind(directory_user)
     .bind(email)
     .bind(workos_user)
-    .execute(&mut **tx)
+    .fetch_one(&mut **tx)
     .await?;
-    Ok(())
+    Ok(before.flatten().is_some_and(|b| after.as_ref() != Some(&b)))
 }
 
 /// Links an AuthKit user to the one unlinked member with this (verified) email; `None` if

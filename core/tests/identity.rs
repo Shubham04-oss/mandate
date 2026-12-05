@@ -1042,6 +1042,82 @@ async fn email_changes_relink_and_lookup_outages_do_not_halt_sync() {
     );
 }
 
+/// ORY-293: an email change that moves the member off its AuthKit user ends the web sessions
+/// and channel links that user made, in the sync's transaction; a sync that keeps the link
+/// keeps them. The member stays.
+#[tokio::test]
+#[ignore]
+async fn email_change_ends_the_old_users_sessions_and_channel_links() {
+    let _turn = SYNC.lock().await;
+    let s = app_store().await;
+    let o = org();
+    reset_cursor().await;
+    let ann = MemberId::parse("directory_user_ann").unwrap();
+    let new = "ann.new@example.com";
+    let users = FakeUsers(vec![
+        authkit("user_ann", "directory_user_ANN", &o, true),
+        ("user_ann_new".into(), new.into(), o.clone(), true),
+    ]);
+    let n = std::cell::Cell::new(0);
+    let next = |email: &str| {
+        n.set(n.get() + 1);
+        let mut u = user("directory_user_ANN", &o, "active");
+        u["email"] = json!(email);
+        source(vec![event(n.get(), "dsync.user.updated", u)])
+    };
+    let old = "directory_user_ANN@example.com";
+    sync_directory(&s, &next(old), &users).await.unwrap();
+    let t = tenant_of(&s, &o).await;
+    assert_eq!(
+        member_row(&s, &t, ann.as_str()).await.1.as_deref(),
+        Some("user_ann")
+    );
+    // Signed in on the web and linked to Slack as user_ann.
+    let mut tx = s.begin(&t).await.unwrap();
+    let now = OffsetDateTime::now_utc();
+    mandate::api::session::create(&mut tx, &t, &ann, "user_ann", &json!({}), now)
+        .await
+        .unwrap();
+    let slack = mandate::channels::ExternalUser {
+        kind: mandate::channels::ChannelKind::Slack,
+        id: mandate::channels::ExternalId::parse(&format!("T{}:U1", o.to_lowercase())).unwrap(),
+    };
+    assert!(
+        mandate::channels::identity::link(&mut tx, &ann, &slack, "oauth")
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+    let held = || async {
+        let admin = admin_pool().await;
+        let count = |table: &'static str| {
+            let (admin, t, ann) = (admin.clone(), t.clone(), ann.clone());
+            async move {
+                let sql =
+                    format!("select count(*) from {table} where tenant_id = $1 and member = $2");
+                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+                    .bind(t.as_str())
+                    .bind(ann.as_str())
+                    .fetch_one(&admin)
+                    .await
+                    .unwrap()
+            }
+        };
+        (count("sessions").await, count("channel_identities").await)
+    };
+    assert_eq!(held().await, (1, 1));
+    // Same email: the link, and what it holds, stay.
+    sync_directory(&s, &next(old), &users).await.unwrap();
+    assert_eq!(held().await, (1, 1));
+    // A new email with its own AuthKit user: user_ann's session and Slack link go with the link.
+    sync_directory(&s, &next(new), &users).await.unwrap();
+    assert_eq!(
+        member_row(&s, &t, ann.as_str()).await,
+        (Some(new.into()), Some("user_ann_new".into()))
+    );
+    assert_eq!(held().await, (0, 0));
+}
+
 // ---- WorkOS organization memberships (orgs without directory sync) ----
 
 /// Recorded shape of a WorkOS `organization_membership.*` event (trimmed of attributes Mandate ignores).
