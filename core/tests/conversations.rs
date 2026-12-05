@@ -878,7 +878,7 @@ async fn events_stream_as_sse() {
             Sse {
                 id: 1,
                 event: "message".into(),
-                data: json!({ "role": "user", "text": "hello" })
+                data: json!({ "role": "user", "text": "hello", "member": "ann" })
             },
             Sse {
                 id: 2,
@@ -1132,10 +1132,10 @@ async fn read_again(h: &Harness, t: &TenantId, id: &str) -> Seen {
 }
 
 /// ORY-290: the relay reads eve's stream with a `relay` token that no core route takes, as the
-/// run in a run's conversation; a finished conversation is never read, so no token goes to eve.
+/// run in a run's conversation; a finished, idle conversation is never read, so no token goes to eve.
 #[tokio::test]
 #[ignore]
-async fn the_relay_reads_with_a_relay_token_and_never_reads_a_finished_conversation() {
+async fn the_relay_reads_with_a_relay_token_and_never_reads_a_finished_idle_conversation() {
     let h = harness().await;
     let t = tenant();
     seed(&t).await;
@@ -1171,9 +1171,9 @@ async fn the_relay_reads_with_a_relay_token_and_never_reads_a_finished_conversat
     assert_eq!(a.principal(), Some(assertion::Principal::Agent { run }));
     assert_eq!(a.conversation, Some(conv));
 
-    // Finished: a kick reads nothing, and a conversation left working goes idle.
+    // Finished and idle: a kick reads nothing.
     sqlx::query(
-        "update conversations set finished_at = now(), state = 'working' \
+        "update conversations set finished_at = now(), state = 'idle' \
          where tenant_id = $1 and id = $2::uuid",
     )
     .bind(t.as_str())
@@ -1183,9 +1183,82 @@ async fn the_relay_reads_with_a_relay_token_and_never_reads_a_finished_conversat
     .unwrap();
     let before = stream_reads(&h).len();
     h.conv.kick(&t, conv);
-    wait_state(&h, &t, &id, "idle").await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(stream_reads(&h).len(), before);
+}
+
+/// The `error` events the browser reads for one conversation.
+async fn chat_errors(h: &Harness, t: &TenantId, id: &str) -> Vec<Value> {
+    let mut tx = h.store.begin(t).await.unwrap();
+    sqlx::query_scalar(
+        "select data from conversation_events where conversation = $1::uuid and kind = 'error' order by seq",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap()
+}
+
+/// Marks the conversation's eve session ended mid-turn, as the registry's `session.ended` does
+/// before the relay has read the turn's last lines.
+async fn end_mid_turn(t: &TenantId, id: &str) {
+    sqlx::query(
+        "update conversations set finished_at = now(), state = 'working' \
+         where tenant_id = $1 and id = $2::uuid",
+    )
+    .bind(t.as_str())
+    .bind(id)
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+}
+
+/// Live test 5 Dec: eve ended the session right after a turn, the registry finished the
+/// conversation first, and the relay dropped the answer and idled silently. The turn's last
+/// lines are still read, once, with the relay token.
+#[tokio::test]
+#[ignore]
+async fn a_session_that_ends_before_the_relay_reads_its_answer_still_shows_it() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    turn(&h.fake, 0, "hello", "Hi Ann");
+    let id = start(&h, &t, "hello").await;
+    h.settle(&t, &id).await;
+    turn(&h.fake, 1, "how many unread?", "You have 3 unread emails.");
+    h.fake.ended.store(true, Ordering::SeqCst);
+    end_mid_turn(&t, &id).await;
+    let read = read_again(&h, &t, &id).await;
+    assert_eq!(assertion_of(&read).purpose(), assertion::Purpose::Relay);
+    wait_state(&h, &t, &id, "idle").await;
+    let text = stored_text(&h, &t).await;
+    assert!(text.contains("You have 3 unread emails."), "{text}");
+    assert!(chat_errors(&h, &t, &id).await.is_empty());
+}
+
+/// A turn the session cut short with no answer says so instead of going quiet.
+#[tokio::test]
+#[ignore]
+async fn a_session_that_ends_mid_turn_without_an_answer_says_so() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    turn(&h.fake, 0, "hello", "Hi Ann");
+    let id = start(&h, &t, "hello").await;
+    h.settle(&t, &id).await;
+    h.fake.push(fact_line(json!([
+        { "type": "turn.started", "scope": { "turnId": "turn_1" }, "data": { "turnId": "turn_1" } }
+    ])));
+    h.fake.ended.store(true, Ordering::SeqCst);
+    end_mid_turn(&t, &id).await;
+    read_again(&h, &t, &id).await;
+    wait_state(&h, &t, &id, "idle").await;
+    let errors = chat_errors(&h, &t, &id).await;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(
+        errors[0]["message"],
+        "The agent stopped before it could answer."
+    );
 }
 
 /// A helper's conversation is its run's alone (ORY-229): its owner's typed turn is refused.
@@ -2463,7 +2536,10 @@ async fn a_hanging_eve_send_leaves_the_row_unlocked() {
     // The relay still runs, so what eve did with it is shown after the error.
     h.settle(&t, &id).await;
     let got = read_sse(&h.app(&t, "ann").await, &id, None, 7).await;
-    assert_eq!(got[3].data, json!({ "role": "user", "text": "again" }));
+    assert_eq!(
+        got[3].data,
+        json!({ "role": "user", "text": "again", "member": "ann" })
+    );
     assert_eq!(got[4].event, "error");
     assert_eq!(got[5].data, json!({ "role": "assistant", "text": "Later" }));
     assert_eq!(got[6].event, "done");
@@ -3268,7 +3344,7 @@ async fn continue_on_the_web_opens_a_linked_conversation_with_a_guarded_note() {
     assert_eq!(a.space, None);
     assert_eq!(seen[1].body["idempotencyKey"], format!("{id}:1"));
     let note = seen[1].body["message"].as_str().unwrap().to_owned();
-    assert!(note.contains(&source.to_string()), "{note}");
+    assert!(!note.contains(&source.to_string()), "{note}");
     assert!(note.contains("Slack"), "{note}");
     assert!(
         note.ends_with("Member: Book the Friday flight\nAgent: Booked: seat 12A"),
@@ -3296,6 +3372,50 @@ async fn continue_on_the_web_opens_a_linked_conversation_with_a_guarded_note() {
             "conversation.started.v1".to_owned(),
             json!({ "conversation": id, "channel": "web", "handoff_from": source.to_string() })
         )]
+    );
+}
+
+/// Live test 5 Dec: continuing your own web chat carried nothing over and said other people took
+/// part, since web lines named no member. Its messages now carry over.
+#[tokio::test]
+#[ignore]
+async fn continue_carries_your_own_web_chat_over() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    turn(&h.fake, 0, "my fruit is mango", "Noted: mango");
+    let source = start(&h, &t, "my fruit is mango").await;
+    h.settle(&t, &source).await;
+    // An older web line, logged before lines named their member, is still the starter's.
+    sqlx::query(
+        "insert into conversation_events (tenant_id, conversation, seq, kind, data) \
+         values ($1, $2::uuid, 100, 'message', $3)",
+    )
+    .bind(t.as_str())
+    .bind(&source)
+    .bind(json!({ "role": "user", "text": "and my colour is teal" }))
+    .execute(&common::admin_pool().await)
+    .await
+    .unwrap();
+    let before = h.fake.seen().len();
+    let source: Uuid = source.parse().unwrap();
+    let (status, body) = continue_on(&h, &t, "ann", source, json!({ "channel": "web" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let seen = h.fake.seen();
+    let note = seen[before..]
+        .iter()
+        .find_map(|s| s.body["message"].as_str())
+        .unwrap();
+    assert!(
+        note.starts_with("Continued from a web conversation. Its last messages"),
+        "{note}"
+    );
+    assert!(!note.contains("Other people"), "{note}");
+    assert!(
+        note.ends_with(
+            "Member: my fruit is mango\nAgent: Noted: mango\nMember: and my colour is teal"
+        ),
+        "{note}"
     );
 }
 
@@ -3335,7 +3455,7 @@ async fn continue_carries_no_text_from_a_conversation_others_spoke_in() {
             .iter()
             .find_map(|s| s.body["message"].as_str())
             .unwrap();
-        assert!(note.contains(&source.to_string()), "{note}");
+        assert!(!note.contains(&source.to_string()), "{note}");
         for text in ["Friday", "payroll"] {
             assert!(!note.contains(text), "{who}: {note}");
         }
@@ -3391,7 +3511,7 @@ async fn continue_withholds_a_summary_the_guard_blocks() {
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(note.contains(&source.to_string()), "{note}");
+    assert!(!note.contains(&source.to_string()), "{note}");
     assert!(
         !note.contains("SECRET") && !note.contains("Noted"),
         "{note}"
