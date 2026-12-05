@@ -135,6 +135,7 @@ pub async fn sign_in(s: &Store, t: &TenantId, m: &str) -> String {
         &mut tx,
         t,
         &member(m),
+        &format!("user_{m}"),
         &Value::Null,
         OffsetDateTime::now_utc(),
     )

@@ -11,7 +11,7 @@ use http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use mandate::api::auth::{
     AuthError, AuthProvider, AuthUser, Authenticated, Invitation, Membership, OrgRef, Secret, Step,
-    TotpEnrollment,
+    TOTP_FAILS_PER_DAY, TOTP_STEP_TRIES, TotpEnrollment,
 };
 use mandate::api::session::{self, Session};
 use mandate::api::{self, ApiState, ratelimit};
@@ -77,7 +77,7 @@ async fn add_member(store: &Store, t: &TenantId, m: &MemberId, admin: bool) {
 
 async fn new_session(store: &Store, t: &TenantId, m: &MemberId, now: OffsetDateTime) -> String {
     let mut tx = store.begin(t).await.unwrap();
-    let token = session::create(&mut tx, t, m, &json!({}), now)
+    let token = session::create(&mut tx, t, m, &format!("user_{m}"), &json!({}), now)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -3783,12 +3783,17 @@ async fn totp_guesses_are_limited_per_factor_across_steps() {
     };
     // Three guesses on one step, two on a fresh one: the factor's five.
     let a = pending_for(&h, &u, "mfa").await;
-    for _ in 0..3 {
+    for _ in 0..2 {
         assert_eq!(
             body_json(guess(a.clone()).await).await["error"]["code"],
             "code_invalid"
         );
     }
+    // The step's third wrong code drops it.
+    assert_eq!(
+        body_json(guess(a).await).await["error"]["code"],
+        "pending_expired"
+    );
     let b = pending_for(&h, &u, "mfa").await;
     for _ in 0..2 {
         assert_eq!(
@@ -3797,6 +3802,83 @@ async fn totp_guesses_are_limited_per_factor_across_steps() {
         );
     }
     assert_eq!(guess(b).await.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+#[ignore]
+async fn wrong_totp_codes_lock_the_factor_for_the_day() {
+    let h = Harness::new().await;
+    let u = h.user("member");
+    h.fake.update(&u.id, |u| u.totp = true);
+    // Earlier today the factor took all but one of its wrong codes.
+    let fails = format!("totp-fails:factor_{}", u.id);
+    ratelimit::day_count(&h.store, &fails, TOTP_FAILS_PER_DAY - 1)
+        .await
+        .unwrap();
+    fresh_minute().await;
+    let verify = |pending: String, code: &'static str| {
+        h.post(
+            "/v1/auth/mfa/verify",
+            json!({ "pending": pending, "code": code }),
+        )
+    };
+    // A right code spends none of them.
+    let a = pending_for(&h, &u, "mfa").await;
+    assert_eq!(verify(a, GOOD_CODE).await.status(), StatusCode::OK);
+    // The last wrong code is still told apart from a lock.
+    let b = pending_for(&h, &u, "mfa").await;
+    let r = verify(b.clone(), "000000").await;
+    assert_eq!(body_json(r).await["error"]["code"], "code_invalid");
+    // Now even the right code is refused, and the step is gone.
+    let r = verify(b.clone(), GOOD_CODE).await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(session_cookie(&r).is_none());
+    assert_eq!(body_json(r).await["error"]["code"], "daily_limit");
+    assert_eq!(
+        body_json(verify(b, GOOD_CODE).await).await["error"]["code"],
+        "pending_expired"
+    );
+    // Signing in with the password again gives a step, but not more guesses.
+    let c = pending_for(&h, &u, "mfa").await;
+    assert_eq!(
+        body_json(verify(c, GOOD_CODE).await).await["error"]["code"],
+        "daily_limit"
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_two_step_sign_in_is_dropped_after_three_wrong_codes() {
+    let h = Harness::new().await;
+    let u = h.user("member");
+    h.fake.update(&u.id, |u| u.totp = true);
+    fresh_minute().await;
+    let verify = |pending: String, code: &'static str| {
+        h.post(
+            "/v1/auth/mfa/verify",
+            json!({ "pending": pending, "code": code }),
+        )
+    };
+    assert_eq!(TOTP_STEP_TRIES, 3);
+    let a = pending_for(&h, &u, "mfa").await;
+    for _ in 1..TOTP_STEP_TRIES {
+        assert_eq!(
+            body_json(verify(a.clone(), "000000").await).await["error"]["code"],
+            "code_invalid"
+        );
+    }
+    // The last wrong code says the step is gone, so the web starts over.
+    assert_eq!(
+        body_json(verify(a.clone(), "000000").await).await["error"]["code"],
+        "pending_expired"
+    );
+    // More guesses need the password again.
+    assert_eq!(
+        body_json(verify(a, GOOD_CODE).await).await["error"]["code"],
+        "pending_expired"
+    );
+    let b = pending_for(&h, &u, "mfa").await;
+    assert_eq!(verify(b, GOOD_CODE).await.status(), StatusCode::OK);
 }
 
 #[tokio::test]
@@ -4039,6 +4121,47 @@ async fn removed_or_inactive_member_is_signed_out() {
         let r = h.get("/v1/me", Some(&cookie)).await;
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
     }
+}
+
+/// ORY-293: a session belongs to the WorkOS user who signed in. Once the member is linked to
+/// another user (a directory email change racing the sign-in), the re-check ends it, though
+/// the new user is active; the member stays.
+#[tokio::test]
+#[ignore]
+async fn session_ends_when_the_member_moves_to_another_workos_user() {
+    let h = Harness::new().await;
+    let old = h.user("member");
+    let cookie = signed_in(&h, &old).await;
+    let tenant = tenant_of(&old.memberships[0].org);
+    let new = FakeUser {
+        id: format!("user_{}", Uuid::new_v4().simple()),
+        email: format!("ann-{}@acme.test", Uuid::new_v4().simple()),
+        ..old.clone()
+    };
+    h.fake.users.lock().unwrap().push(new.clone());
+    let admin = common::admin_pool().await;
+    sqlx::query("update members set workos_user_id = $2 where tenant_id = $1")
+        .bind(tenant.as_str())
+        .bind(&new.id)
+        .execute(&admin)
+        .await
+        .unwrap();
+    age_check(&cookie, Duration::minutes(6), Duration::minutes(6)).await;
+    let r = h.get("/v1/me", Some(&cookie)).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let r = h.get("/v1/me", Some(&cookie)).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let members: i64 = sqlx::query_scalar("select count(*) from members where tenant_id = $1")
+        .bind(tenant.as_str())
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(members, 1);
+    // The new user signs in and keeps their session past the re-check.
+    let cookie = signed_in(&h, &new).await;
+    age_check(&cookie, Duration::minutes(6), Duration::minutes(6)).await;
+    let r = h.get("/v1/me", Some(&cookie)).await;
+    assert_eq!(r.status(), StatusCode::OK);
 }
 
 /// ORY-94: without directory sync, the re-check is how removal is noticed, so it removes
