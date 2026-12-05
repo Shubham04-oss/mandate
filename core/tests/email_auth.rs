@@ -3,12 +3,15 @@
 mod common;
 use async_trait::async_trait;
 use common::{admin_pool, app_store};
-use mandate::email::auth::{AuthMail, AuthSource, Body, Message, TEMPLATES, WorkosEvent};
+use mandate::email::auth::{
+    AuthMail, AuthSource, Body, Message, TEMPLATES, WorkosEvent, sign_up_code_hash,
+};
 use mandate::email::templates::Templates;
 use mandate::email::{Mail, MailError, Mailer, Names, address_hash};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use time::OffsetDateTime;
+use uuid::Uuid;
 
 /// The cursor is one row for the whole database, so these tests take turns.
 static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -452,4 +455,133 @@ async fn the_first_run_looks_back_only_minutes() {
         *rig.fake.since.lock().unwrap(),
         [now - time::Duration::minutes(2)]
     );
+}
+
+/// A sign-up waiting for its code, as `/v1/auth/sign-up` leaves it, expiring in `minutes`. Every
+/// other sign-up is cleared first, so the loop sends only this test's.
+async fn waiting_sign_up(email: &str, minutes: i64) -> Uuid {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "insert into sign_ups (id, email, name, org_name, expires_at) \
+         values ($1, $2, 'Ann Lee', 'Acme', now() + make_interval(mins => $3))",
+    )
+    .bind(id)
+    .bind(email)
+    .bind(minutes as i32)
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    id
+}
+
+async fn clear_sign_ups() {
+    sqlx::query("delete from sign_ups")
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+}
+
+/// `(code_hash, sent)` of a sign-up.
+async fn sign_up_state(id: Uuid) -> (Option<Vec<u8>>, bool) {
+    sqlx::query_as("select code_hash, sent_at is not null from sign_ups where id = $1")
+        .bind(id)
+        .fetch_one(&admin_pool().await)
+        .await
+        .unwrap()
+}
+
+/// The code a filled test template carries (`{{email}}|{{code}}|{{expires_in}}`).
+fn code_in(mail: &Mail) -> String {
+    mail.text.split('|').nth(1).unwrap().to_owned()
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_sign_up_code_is_sent_once_and_only_its_hash_is_kept() {
+    let _turn = TURN.lock().await;
+    clear_sign_ups().await;
+    let rig = rig(vec![]).await;
+    let email = format!("new-{}@acme.com", run_id());
+    let id = waiting_sign_up(&email, 10).await;
+    let now = OffsetDateTime::now_utc();
+    assert_eq!(rig.loop_.send_sign_up_codes(now).await.unwrap(), 1);
+    let sent = rig.mail.sent.lock().unwrap().clone();
+    assert_eq!(rig.mail.to(), [email.as_str()]);
+    let code = code_in(&sent[0]);
+    assert!(
+        code.len() == 6 && code.chars().all(|c| c.is_ascii_digit()),
+        "{code}"
+    );
+    assert!(sent[0].subject.starts_with("verify-email: "));
+    assert_eq!(
+        sent[0].tags,
+        [
+            ("template", "verify_email".to_owned()),
+            ("sign_up", id.to_string())
+        ]
+    );
+    // Only the code's hash is kept.
+    let (hash, was_sent) = sign_up_state(id).await;
+    assert!(was_sent);
+    assert_eq!(
+        hash.as_deref(),
+        Some(sign_up_code_hash(id, &code).as_slice())
+    );
+    // Sent once.
+    assert_eq!(rig.loop_.send_sign_up_codes(now).await.unwrap(), 0);
+    // Resend queues it again, and a new code replaces the hash.
+    sqlx::query("update sign_ups set sent_at = null where id = $1")
+        .bind(id)
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+    assert_eq!(rig.loop_.send_sign_up_codes(now).await.unwrap(), 1);
+    let again = code_in(&rig.mail.sent.lock().unwrap()[1]);
+    assert_eq!(
+        sign_up_state(id).await.0.as_deref(),
+        Some(sign_up_code_hash(id, &again).as_slice())
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_throttled_sign_up_code_is_sent_next_round() {
+    let _turn = TURN.lock().await;
+    clear_sign_ups().await;
+    let rig = rig(vec![]).await;
+    let email = format!("new-{}@acme.com", run_id());
+    let id = waiting_sign_up(&email, 10).await;
+    *rig.mail.refuse.lock().unwrap() = 1;
+    let now = OffsetDateTime::now_utc();
+    assert!(rig.loop_.send_sign_up_codes(now).await.is_err());
+    assert!(rig.mail.to().is_empty());
+    assert!(!sign_up_state(id).await.1, "released");
+    assert_eq!(rig.loop_.send_sign_up_codes(now).await.unwrap(), 1);
+    assert_eq!(rig.mail.to(), [email]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn expired_and_suppressed_sign_ups_get_no_code() {
+    let _turn = TURN.lock().await;
+    clear_sign_ups().await;
+    let rig = rig(vec![]).await;
+    let r = run_id();
+    let suppressed = format!("bounced-{r}@acme.com");
+    sqlx::query(
+        "insert into email_suppressions (address_hash, reason) values ($1, 'bounce') \
+         on conflict do nothing",
+    )
+    .bind(address_hash(&suppressed))
+    .execute(&admin_pool().await)
+    .await
+    .unwrap();
+    let expired = waiting_sign_up(&format!("late-{r}@acme.com"), -1).await;
+    let barred = waiting_sign_up(&suppressed, 10).await;
+    let now = OffsetDateTime::now_utc();
+    assert_eq!(rig.loop_.send_sign_up_codes(now).await.unwrap(), 0);
+    assert!(rig.mail.to().is_empty());
+    assert!(!sign_up_state(expired).await.1);
+    // The suppressed one is passed for good, not tried every round.
+    assert!(sign_up_state(barred).await.1);
 }

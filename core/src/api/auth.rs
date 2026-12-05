@@ -3,6 +3,7 @@
 //! a WorkOS token, and WorkOS's error text never leaves this module.
 use super::session::{self, NewPending, Session};
 use super::{ApiError, ApiState, Input, ratelimit};
+use crate::email::auth::sign_up_code_hash;
 use crate::events::{self, Role, SignInMethod};
 use crate::identity::{display_name, slug};
 use crate::ids::{InvitationId, MemberId, TenantId};
@@ -18,7 +19,9 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use std::fmt;
 use std::sync::Arc;
+use subtle::ConstantTimeEq;
 use time::OffsetDateTime;
+use uuid::Uuid;
 
 /// A WorkOS secret (a pending authentication token, a TOTP secret); never printed.
 #[derive(Clone, PartialEq, Eq)]
@@ -232,8 +235,12 @@ pub trait AuthProvider: Send + Sync {
     ) -> Result<AuthUser, AuthError>;
     /// Replaces the user's password (used only to neutralise an unconfirmed sign-up password).
     async fn set_password(&self, user: &str, password: &str) -> Result<(), AuthError>;
+    /// Empties the user's name (an unconfirmed sign-up's, when its password is neutralised).
+    async fn clear_name(&self, user: &str) -> Result<(), AuthError>;
     async fn invitation(&self, token: &str) -> Result<Invitation, AuthError>;
     async fn user(&self, id: &str) -> Result<AuthUser, AuthError>;
+    /// A new user whose email the caller already verified (sign-up's emailed code); `Conflict`
+    /// if the email has an account.
     async fn create_user(
         &self,
         email: &str,
@@ -241,7 +248,6 @@ pub trait AuthProvider: Send + Sync {
         name: &str,
     ) -> Result<AuthUser, AuthError>;
     async fn send_verification_email(&self, user: &str) -> Result<(), AuthError>;
-    async fn verify_email(&self, user: &str, code: &str) -> Result<AuthUser, AuthError>;
     async fn organization(&self, id: &str) -> Result<OrgRef, AuthError>;
     async fn create_organization(&self, name: &str) -> Result<OrgRef, AuthError>;
     async fn create_membership(&self, user: &str, org: &str, role: &str) -> Result<(), AuthError>;
@@ -362,6 +368,15 @@ fn account_exists() -> ApiError {
         StatusCode::CONFLICT,
         "conflict",
         "This email already has an account. Enter its password to join, or reset it with Forgot password on the sign-in page.",
+    )
+}
+
+/// A sign-up for an email that already has an account: told only to whoever has its emailed code.
+fn already_signed_up() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "This email already has an account. Sign in instead, or reset its password with Forgot password on the sign-in page.",
     )
 }
 
@@ -590,8 +605,10 @@ fn accepted(r: &Result<Authenticated, AuthError>) -> bool {
     }
 }
 
-/// Our sign-up's row for this WorkOS user or email: its user id (unknown if WorkOS never
-/// answered) and whether its password was already neutralised.
+/// The old sign-up's row for this WorkOS user or email: its user id and whether its password was
+/// already neutralised. Sign-up makes no rows since ORY-291; one with no user (WorkOS never
+/// answered) guards nobody, so it no longer blocks an account that existed before it.
+// ponytail: the guard and `sign_up_passwords` go once the rows made before ORY-291 drain.
 async fn sign_up_row(
     s: &ApiState,
     user: Option<&str>,
@@ -600,7 +617,8 @@ async fn sign_up_row(
     let mut tx = s.store.begin_untenanted().await?;
     let row = sqlx::query_as(
         "select workos_user_id, neutralised_at is not null from sign_up_passwords \
-         where workos_user_id = $1 or email = lower($2) order by workos_user_id = $1 desc nulls last limit 1",
+         where workos_user_id is not null and (workos_user_id = $1 or email = lower($2)) \
+         order by workos_user_id = $1 desc limit 1",
     )
     .bind(user)
     .bind(email.trim())
@@ -636,6 +654,8 @@ async fn forget_sign_up_password(
 /// marks the row. The row stays: a password WorkOS took before the new one landed is still refused.
 async fn neutralise(s: &ApiState, user: &str) -> Result<(), ApiError> {
     s.auth.set_password(user, &session::secret()?).await?;
+    // The name came from the same unconfirmed sign-up (F25). Best effort: the password is the guard.
+    quietly("clear sign-up name", s.auth.clear_name(user).await);
     let mut tx = s.store.begin_untenanted().await?;
     sqlx::query(
         "update sign_up_passwords set neutralised_at = now() \
@@ -769,6 +789,16 @@ struct PendingCode {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct VerifyCode {
+    pending: Opaque,
+    code: Code,
+    /// Sign-up's step only: the password chosen at sign-up, sent again (the core never keeps it).
+    #[serde(default)]
+    password: Option<Password>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PendingOnly {
     pending: Opaque,
 }
@@ -823,8 +853,14 @@ async fn settle(
 
 /// WorkOS's own password rules apply too; this floor is checked first, for every email alike.
 const MIN_PASSWORD: usize = 10;
+/// Wrong codes a sign-up takes; the last drops it. The per-email limit also caps guesses a minute.
+const SIGN_UP_TRIES: i32 = 3;
+/// Codes one sign-up may be sent, its first included.
+const SIGN_UP_SENDS: i32 = 5;
 
-/// Answers the same whether or not the email already has an account (no account discovery).
+/// Answers and works the same whether or not the email already has an account (no account
+/// discovery, by answer or by timing): nothing reaches WorkOS until the emailed code is verified,
+/// so an unverified sign-up claims no email and sets no password or name (ORY-291).
 async fn sign_up(
     State(s): State<Arc<ApiState>>,
     Input(b): Input<SignUp>,
@@ -832,81 +868,126 @@ async fn sign_up(
     if b.password.0.chars().count() < MIN_PASSWORD {
         return Err(ApiError::invalid_input());
     }
-    // Recorded before WorkOS has the user, so any failure later leaves the guard in place.
-    let recorded = record_sign_up_email(&s, b.email.as_str()).await?;
-    let data = match s
-        .auth
-        .create_user(b.email.as_str(), &b.password.0, &b.name.0)
-        .await
-    {
-        Ok(user) => {
-            // If this fails the row still guards by email.
-            claim_sign_up_row(&s, b.email.as_str(), &user.id).await?;
-            quietly(
-                "verification email",
-                s.auth.send_verification_email(&user.id).await,
-            );
-            json!({ "user": user.id, "org_name": b.org_name.0 })
-        }
-        // An existing account (or a password WorkOS refuses, whose answer could differ for
-        // one): a step that never verifies, answered exactly like a new one.
-        Err(AuthError::Conflict | AuthError::Invalid) => {
-            if recorded {
-                unrecord_sign_up_email(&s, b.email.as_str()).await?;
-            }
-            json!({ "decoy": true })
-        }
-        // Ambiguous (a timeout, a 5xx): WorkOS may have made the user, so the row stays.
-        Err(e) => return Err(e.into()),
+    let now = OffsetDateTime::now_utc();
+    let id = Uuid::new_v4();
+    let mut tx = s.store.begin_untenanted().await?;
+    sqlx::query("delete from sign_ups where expires_at <= $1")
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    // The auth email loop sends its code: the same work for every email.
+    sqlx::query(
+        "insert into sign_ups (id, email, name, org_name, expires_at) values ($1, $2, $3, $4, $5)",
+    )
+    .bind(id)
+    .bind(b.email.as_str())
+    .bind(&b.name.0)
+    .bind(&b.org_name.0)
+    .bind(now + session::PENDING_TTL)
+    .execute(&mut *tx)
+    .await?;
+    let step = NewPending {
+        kind: "sign_up",
+        workos_token: None,
+        email: Some(b.email.as_str()),
+        data: json!({ "sign_up": id }),
+        tenant: None,
     };
-    let pending = store_pending(&s, "sign_up", None, Some(b.email.as_str()), data).await?;
+    let pending = session::create_pending(&mut tx, step, now).await?;
+    tx.commit().await?;
     let body = json!({ "status": "next", "next": "verify_email", "pending": pending });
     Ok((StatusCode::ACCEPTED, axum::Json(body)).into_response())
 }
 
-/// A row for this email with no user yet; `false` if one exists already (kept as it is).
-async fn record_sign_up_email(s: &ApiState, email: &str) -> Result<bool, ApiError> {
+/// A sign-up step's sign-up; none for a step from before ORY-291, which can't finish.
+fn sign_up_id(p: &session::Pending) -> Option<Uuid> {
+    p.data["sign_up"]
+        .as_str()
+        .and_then(|v| Uuid::parse_str(v).ok())
+}
+
+struct SignUpRow {
+    email: String,
+    name: String,
+    org_name: String,
+}
+
+enum CodeCheck {
+    /// The right code: the sign-up is claimed, so a double submit gets `Gone`.
+    Right(SignUpRow),
+    Wrong,
+    /// Expired, being verified, dropped after its last wrong code, or never there.
+    Gone,
+}
+
+/// Checks a code against the sign-up's under its row lock: a right one claims the sign-up; a
+/// wrong one counts, and the last allowed drops it.
+async fn check_sign_up_code(s: &ApiState, id: Uuid, code: &str) -> Result<CodeCheck, ApiError> {
+    let now = OffsetDateTime::now_utc();
     let mut tx = s.store.begin_untenanted().await?;
-    let made: Option<bool> = sqlx::query_scalar(
-        "insert into sign_up_passwords (email) values (lower($1)) on conflict do nothing returning true",
+    let row: Option<(String, String, String, Option<Vec<u8>>)> = sqlx::query_as(
+        "select email, name, org_name, code_hash from sign_ups \
+         where id = $1 and claimed_at is null and expires_at > $2 for update",
     )
-    .bind(email.trim())
+    .bind(id)
+    .bind(now)
     .fetch_optional(&mut *tx)
     .await?;
-    tx.commit().await?;
-    Ok(made.is_some())
-}
-
-/// The new WorkOS user owns the email's row (a stale row from a deleted user starts over). An
-/// upsert: a concurrent sign-up that got Conflict may have dropped the row this one relied on.
-async fn claim_sign_up_row(s: &ApiState, email: &str, user: &str) -> Result<(), ApiError> {
-    let mut tx = s.store.begin_untenanted().await?;
-    sqlx::query(
-        "insert into sign_up_passwords (email, workos_user_id) values (lower($1), $2) \
-         on conflict (email) do update set workos_user_id = excluded.workos_user_id, neutralised_at = null",
+    let Some((email, name, org_name, hash)) = row else {
+        return Ok(CodeCheck::Gone);
+    };
+    // Before any code was sent there is no hash, and every code is wrong.
+    let right = hash.is_some_and(|h| bool::from(sign_up_code_hash(id, code).ct_eq(h.as_slice())));
+    if right {
+        sqlx::query("update sign_ups set claimed_at = $2 where id = $1")
+            .bind(id)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        return Ok(CodeCheck::Right(SignUpRow {
+            email,
+            name,
+            org_name,
+        }));
+    }
+    let wrong: i32 = sqlx::query_scalar(
+        "update sign_ups set wrong_codes = wrong_codes + 1 where id = $1 returning wrong_codes",
     )
-    .bind(email.trim())
-    .bind(user)
-    .execute(&mut *tx)
+    .bind(id)
+    .fetch_one(&mut *tx)
     .await?;
+    let last = wrong >= SIGN_UP_TRIES;
+    if last {
+        sqlx::query("delete from sign_ups where id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
-    Ok(())
+    Ok(if last {
+        CodeCheck::Gone
+    } else {
+        CodeCheck::Wrong
+    })
 }
 
-/// Drops the row this sign-up just made, when WorkOS made no user for it.
-async fn unrecord_sign_up_email(s: &ApiState, email: &str) -> Result<(), ApiError> {
+/// Ends a claimed sign-up: spent (`done`), or released so its right code can be tried again.
+async fn settle_sign_up(s: &ApiState, id: Uuid, done: bool) -> Result<(), ApiError> {
     let mut tx = s.store.begin_untenanted().await?;
-    sqlx::query("delete from sign_up_passwords where email = lower($1) and workos_user_id is null")
-        .bind(email.trim())
-        .execute(&mut *tx)
-        .await?;
+    let sql = if done {
+        "delete from sign_ups where id = $1"
+    } else {
+        "update sign_ups set claimed_at = null where id = $1"
+    };
+    sqlx::query(sql).bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }
 
 async fn verify_email(
     State(s): State<Arc<ApiState>>,
-    Input(b): Input<PendingCode>,
+    Input(b): Input<VerifyCode>,
 ) -> Result<Response, ApiError> {
     let p = find_pending(&s, &b.pending.0, &["verify_email", "sign_up"]).await?;
     // Per email too: a new step (a new sign-up, another password sign-in) must not mean new guesses.
@@ -926,15 +1007,39 @@ async fn verify_email(
         }
         return settle(&s, &b.pending.0, r, via).await;
     }
-    let (Some(user), Some(org_name)) = (p.data["user"].as_str(), p.data["org_name"].as_str())
-    else {
-        return Err(AuthError::CodeInvalid.into());
+    let id = sign_up_id(&p).ok_or_else(pending_expired)?;
+    let password = b
+        .password
+        .filter(|pw| pw.0.chars().count() >= MIN_PASSWORD)
+        .ok_or_else(ApiError::invalid_input)?;
+    let su = match check_sign_up_code(&s, id, &b.code.0).await? {
+        CodeCheck::Right(su) => su,
+        CodeCheck::Wrong => return Err(AuthError::CodeInvalid.into()),
+        CodeCheck::Gone => return Err(pending_expired()),
     };
-    // A wrong code keeps the step; a right one spends it before an org is made.
-    let user = s.auth.verify_email(user, &b.code.0).await?;
-    take_pending(&s, &b.pending.0, &["sign_up"]).await?;
-    forget_sign_up_password(&s, Some(&user.id), &user.email, false).await?;
-    create_org(&s, user, org_name).await?.into_json()
+    // Only the inbox's holder gets this far, so only they learn whether the email has an account.
+    match s.auth.create_user(&su.email, &password.0, &su.name).await {
+        Ok(user) => {
+            settle_sign_up(&s, id, true).await?;
+            drop_pending(&s, &b.pending.0).await?;
+            create_org(&s, user, &su.org_name).await?.into_json()
+        }
+        Err(AuthError::Conflict) => {
+            settle_sign_up(&s, id, true).await?;
+            drop_pending(&s, &b.pending.0).await?;
+            Err(already_signed_up())
+        }
+        // A password WorkOS refuses, or WorkOS down: the right code stands for another try.
+        // ponytail: if WorkOS made the user but the answer was lost, the retry hears "already has
+        // an account" and the org is never made; signing up again can't make it either.
+        Err(e) => {
+            settle_sign_up(&s, id, false).await?;
+            Err(match e {
+                AuthError::Invalid => weak_password(),
+                e => e.into(),
+            })
+        }
+    }
 }
 
 /// Self-serve sign-up: a new WorkOS organization and tenant with this person as its owner.
@@ -978,13 +1083,28 @@ async fn create_org(s: &ApiState, user: AuthUser, org_name: &str) -> Result<Sign
     sign_in(tx, &tenant, &member, Role::Owner, &profile, via).await
 }
 
-/// Always 202 for a step that exists; WorkOS sends the code again.
+/// Always 202 for a step that exists: a sign-up's code is queued again for the auth email loop
+/// (at most `SIGN_UP_SENDS` in all), and WorkOS sends a sign-in's again.
 async fn resend(
     State(s): State<Arc<ApiState>>,
     Input(b): Input<PendingOnly>,
 ) -> Result<StatusCode, ApiError> {
     let p = find_pending(&s, &b.pending.0, &["verify_email", "sign_up"]).await?;
-    if let Some(user) = p.data["user"].as_str() {
+    if p.kind == "sign_up" {
+        if let Some(id) = sign_up_id(&p) {
+            let mut tx = s.store.begin_untenanted().await?;
+            sqlx::query(
+                "update sign_ups set sent_at = null where id = $1 and sent_at is not null \
+                 and claimed_at is null and sends < $2 and expires_at > $3",
+            )
+            .bind(id)
+            .bind(SIGN_UP_SENDS)
+            .bind(OffsetDateTime::now_utc())
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+        }
+    } else if let Some(user) = p.data["user"].as_str() {
         quietly(
             "verification email",
             s.auth.send_verification_email(user).await,
@@ -1629,12 +1749,14 @@ async fn next(s: &ApiState, step: Step, via: Via) -> Result<Response, ApiError> 
 }
 
 /// WorkOS proved the person: map the org to its tenant, the user to a member, and sign in.
-async fn finish(s: &ApiState, a: Authenticated, via: Via) -> Result<SignedIn, ApiError> {
+async fn finish(s: &ApiState, mut a: Authenticated, via: Via) -> Result<SignedIn, ApiError> {
     // First, whatever happens next: this sign-in may have just verified the email in WorkOS.
     if let Some((row_user, neutralised)) = sign_up_row(s, Some(&a.user.id), &a.user.email).await? {
         if !neutralised && row_user.as_deref() == Some(a.user.id.as_str()) {
             neutralise(s, &a.user.id).await?;
         }
+        // Whoever signed up unconfirmed chose that name; it is not copied into the org.
+        a.user.name = None;
         // A password never signs in while our sign-up's password is unconfirmed.
         if via.password() {
             return Err(AuthError::InvalidCredentials.into());
@@ -2079,7 +2201,11 @@ fn auth_user(u: workos::User) -> AuthUser {
         .flatten()
         .collect::<Vec<_>>()
         .join(" ");
-    let name = u.name.or((!joined.is_empty()).then_some(joined));
+    // A cleared name is empty, not missing.
+    let name = u
+        .name
+        .filter(|n| !n.trim().is_empty())
+        .or((!joined.trim().is_empty()).then_some(joined));
     AuthUser {
         id: u.id,
         email: u.email,
@@ -2280,6 +2406,17 @@ impl AuthProvider for WorkosAuth {
         r.map(|_| ()).map_err(classify)
     }
 
+    #[tracing::instrument(name = "workos.clear_name", skip_all)]
+    async fn clear_name(&self, user: &str) -> Result<(), AuthError> {
+        let mut body = workos::user_management::UpdateUserParamsBody::new();
+        body.name = Some(String::new());
+        body.first_name = Some(String::new());
+        body.last_name = Some(String::new());
+        let p = workos::user_management::UpdateUserParams::new(body);
+        let r = self.client.user_management().update_user(user, p).await;
+        r.map(|_| ()).map_err(classify)
+    }
+
     #[tracing::instrument(name = "workos.invitation", skip_all)]
     async fn invitation(&self, token: &str) -> Result<Invitation, AuthError> {
         let i = self
@@ -2316,6 +2453,8 @@ impl AuthProvider for WorkosAuth {
         let mut body = workos::user_management::CreateUserParamsBody::new(email);
         body.first_name = Some(first);
         body.last_name = last;
+        // Only ever called once our own emailed code proved the address.
+        body.email_verified = Some(true);
         body.password = Some(workos::user_management::Password::Plaintext {
             password: password.to_owned(),
         });
@@ -2346,15 +2485,6 @@ impl AuthProvider for WorkosAuth {
             .send_verification_email(user, p)
             .await;
         r.map(|_| ()).map_err(classify)
-    }
-
-    #[tracing::instrument(name = "workos.verify_email", skip_all)]
-    async fn verify_email(&self, user: &str, code: &str) -> Result<AuthUser, AuthError> {
-        let p = workos::user_management::VerifyEmailParams::new(workos::VerifyEmailAddress {
-            code: code.into(),
-        });
-        let r = self.client.user_management().verify_email(user, p).await;
-        r.map(|r| auth_user(r.user)).map_err(classify)
     }
 
     #[tracing::instrument(name = "workos.organization", skip_all)]

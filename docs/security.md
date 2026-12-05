@@ -41,9 +41,20 @@
   passed in by the tunnel's sidecar on localhost. The core honours it only from a loopback peer:
   eve also reaches the core's port (for `/mcp`), but from its own address, so a header it sends is
   ignored and eve is limited by that address.
-- A leftover sign-up row (a sign-up nobody confirmed) blocks that email's password sign-ins until
-  a password reset clears it. A sign-up for an email that already has an account blocks its
-  password sign-in for one WorkOS round trip; the 5-per-minute limit caps how often.
+- **Sign-up reaches WorkOS only after its emailed code (ORY-291).** Until then it is a `sign_ups`
+  row (email, name, org name; never the password), so an unverified sign-up claims no email, sets
+  no password or name, and locks no one out. Every sign-up does the same work and gets the same
+  answer whether or not the email has an account: the auth email loop sends a code either way, and
+  WorkOS is not called. The verify step sends the password again; only then is the WorkOS user made
+  (email verified), so only whoever holds the code learns that the email already has an account
+  (409: sign in, or reset the password).
+- Sign-up codes are Mandate's own: 6 digits, a new one per send (at most 5 per sign-up), stored
+  only as a SHA-256 bound to the sign-up, single use, 10 minutes, 3 wrong codes, and the per-email
+  limit above. Like phone codes, a stored hash of 6 digits is reversible by anyone who can read the
+  table; it lives 10 minutes.
+- Rows the old sign-up left (`sign_up_passwords`) still guard the WorkOS users it made until each
+  is confirmed or reset, and the name that sign-up chose is cleared when its password is
+  neutralised. A row with no user (WorkOS never answered) no longer blocks anyone.
 
 ## Session membership
 
@@ -332,7 +343,9 @@ logs go to CloudWatch only, as before.
   event. Reset and invitation links point into the app (`/reset-password`, `/invite`), never to
   WorkOS. An expired code, a withdrawn invitation and a suppressed address are skipped. The first run
   reads only the last 2 minutes of events, so turning email on never mails old codes or invitations.
-  Claims (`auth_email_sends`) and the cursor hold WorkOS event ids only.
+  Claims (`auth_email_sends`) and the cursor hold WorkOS event ids only. Sign-up codes are the
+  exception: Mandate makes them (see Sign-in rate limits), the loop sends them from `sign_ups` with
+  the same claim and release rules, and only their hash is stored.
 
 ## Dev network (infra/envs/dev)
 

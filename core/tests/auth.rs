@@ -15,6 +15,7 @@ use mandate::api::auth::{
 };
 use mandate::api::session::{self, Session};
 use mandate::api::{self, ApiState, ratelimit};
+use mandate::email::auth::issue_sign_up_code;
 use mandate::ids::{AgentId, MemberId, TenantId};
 use mandate::store::Store;
 use serde_json::{Value, json};
@@ -611,13 +612,6 @@ struct FakeUser {
     totp: bool,
 }
 
-#[derive(Default)]
-struct CreateRace {
-    calls: std::sync::atomic::AtomicUsize,
-    created: tokio::sync::Notify,
-    release: tokio::sync::Notify,
-}
-
 /// WorkOS as the sign-in API sees it, in memory. Pending tokens look like `pat_<user>` and
 /// must never reach the browser.
 #[derive(Default)]
@@ -630,15 +624,10 @@ struct Fake {
     sso_codes: Mutex<HashMap<String, String>>,
     invitations: Mutex<HashMap<String, Invitation>>,
     orgs: Mutex<Vec<OrgRef>>,
-    /// When set, `verify_email` waits here: lets a test line up two submits of one step.
-    verify_barrier: Mutex<Option<Arc<tokio::sync::Barrier>>>,
     /// When set, `set_password` fails as WorkOS being down would.
     set_password_fails: Mutex<bool>,
     /// One-shot: the next `set_password` waits at the first barrier (arrived), then the second.
     set_password_gate: Mutex<Option<(Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>)>>,
-    /// Lines up two `create_user` calls for one email: the first waits until the second has
-    /// made the user; the second then waits for the first barrier's release.
-    create_race: Mutex<Option<Arc<CreateRace>>>,
     /// One-shot: `create_user` makes the user, then answers with this error anyway.
     create_user_error: Mutex<Option<AuthError>>,
     /// While set, `memberships` fails as WorkOS being down would.
@@ -713,7 +702,7 @@ impl Fake {
             id: u.id.clone(),
             email: u.email.clone(),
             email_verified: u.verified,
-            name: Some(u.name.clone()),
+            name: (!u.name.is_empty()).then(|| u.name.clone()),
             avatar_url: None,
         }
     }
@@ -919,6 +908,12 @@ impl AuthProvider for Fake {
         Ok(())
     }
 
+    async fn clear_name(&self, user: &str) -> Result<(), AuthError> {
+        self.call(format!("clear-name {user}"));
+        self.update(user, |u| u.name.clear());
+        Ok(())
+    }
+
     async fn invitation(&self, token: &str) -> Result<Invitation, AuthError> {
         self.invitations
             .lock()
@@ -941,15 +936,6 @@ impl AuthProvider for Fake {
         name: &str,
     ) -> Result<AuthUser, AuthError> {
         self.call(format!("create-user {email}"));
-        let race = self.create_race.lock().unwrap().clone();
-        let second = match &race {
-            Some(r) if r.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 => {
-                r.created.notified().await;
-                false
-            }
-            Some(_) => true,
-            None => false,
-        };
         if self.by_email(email).is_some() {
             return Err(AuthError::Conflict);
         }
@@ -960,16 +946,13 @@ impl AuthProvider for Fake {
             id: format!("user_{}", Uuid::new_v4().simple()),
             email: email.to_owned(),
             password: password.to_owned(),
-            verified: false,
+            // Created with `email_verified`: our own code already proved the address.
+            verified: true,
             name: name.to_owned(),
             memberships: vec![],
             totp: false,
         };
         self.users.lock().unwrap().push(u.clone());
-        if let Some(r) = race.filter(|_| second) {
-            r.created.notify_one();
-            r.release.notified().await;
-        }
         let error = self.create_user_error.lock().unwrap().take();
         if let Some(e) = error {
             return Err(e);
@@ -980,21 +963,6 @@ impl AuthProvider for Fake {
     async fn send_verification_email(&self, user: &str) -> Result<(), AuthError> {
         self.call(format!("send-verification {user}"));
         Ok(())
-    }
-
-    async fn verify_email(&self, user: &str, code: &str) -> Result<AuthUser, AuthError> {
-        self.call(format!("verify-email {user}"));
-        let barrier = self.verify_barrier.lock().unwrap().clone();
-        if let Some(b) = barrier {
-            b.wait().await;
-        }
-        if code != GOOD_CODE {
-            return Err(AuthError::CodeInvalid);
-        }
-        self.update(user, |u| u.verified = true);
-        self.by_id(user)
-            .map(|u| Self::auth_user(&u))
-            .ok_or(AuthError::NotFound)
     }
 
     async fn organization(&self, id: &str) -> Result<OrgRef, AuthError> {
@@ -1756,14 +1724,62 @@ async fn lifecycle(
 }
 
 fn sign_up_body(email: &str) -> Value {
-    json!({ "email": email, "password": "a long passphrase", "name": "Ann Lee", "org_name": "Acme Robotics" })
+    json!({ "email": email, "password": SIGN_UP_PASSWORD, "name": "Ann Lee", "org_name": "Acme Robotics" })
+}
+
+fn new_email(prefix: &str) -> String {
+    format!("{prefix}-{}@acme.test", Uuid::new_v4().simple())
+}
+
+/// A sign-up's verify body: its code and the password sent again.
+fn verify_body(pending: &Value, code: &str) -> Value {
+    json!({ "pending": pending, "code": code, "password": SIGN_UP_PASSWORD })
+}
+
+/// The code the auth email loop sends next for the newest sign-up of `email` (each send issues
+/// a new one); panics if none is waiting to be sent.
+async fn emailed_code(h: &Harness, email: &str) -> String {
+    let id: Uuid = sqlx::query_scalar(
+        "select id from sign_ups where email = $1 order by expires_at desc limit 1",
+    )
+    .bind(email)
+    .fetch_one(&common::admin_pool().await)
+    .await
+    .unwrap();
+    issue_sign_up_code(&h.store, id, OffsetDateTime::now_utc())
+        .await
+        .unwrap()
+        .map(|c| c.code)
+        .expect("a code waiting to be sent")
+}
+
+/// A code that is surely not `code`.
+fn not(code: &str) -> String {
+    format!("{:06}", (code.parse::<u32>().unwrap() + 1) % 1_000_000)
+}
+
+/// Sign-ups of `email` waiting for a code to be sent.
+async fn waiting_codes(email: &str) -> i64 {
+    sqlx::query_scalar("select count(*) from sign_ups where email = $1 and sent_at is null")
+        .bind(email)
+        .fetch_one(&common::admin_pool().await)
+        .await
+        .unwrap()
+}
+
+/// Signs `email` up and verifies it with the emailed code; the verify answer.
+async fn sign_up_and_verify(h: &Harness, email: &str) -> axum::response::Response {
+    let v = body_json(h.post("/v1/auth/sign-up", sign_up_body(email)).await).await;
+    let code = emailed_code(h, email).await;
+    h.post("/v1/auth/verify-email", verify_body(&v["pending"], &code))
+        .await
 }
 
 #[tokio::test]
 #[ignore]
 async fn sign_up_answers_next_verify_email() {
     let h = Harness::new().await;
-    let email = format!("new-{}@acme.test", Uuid::new_v4().simple());
+    let email = new_email("new");
     let r = h.post("/v1/auth/sign-up", sign_up_body(&email)).await;
     assert_eq!(r.status(), StatusCode::ACCEPTED);
     assert!(session_cookie(&r).is_none());
@@ -1771,9 +1787,7 @@ async fn sign_up_answers_next_verify_email() {
     assert_eq!(v["status"], "next");
     assert_eq!(v["next"], "verify_email");
     assert!(v["pending"].as_str().is_some_and(|p| p.len() == 43));
-    let user = h.fake.by_email(&email).unwrap();
-    assert!(h.fake.called(&format!("send-verification {}", user.id)));
-    // An existing account gets exactly the same answer, and no second user or email.
+    // An existing account gets exactly the same answer.
     let existing = h.user("member");
     let r = h
         .post("/v1/auth/sign-up", sign_up_body(&existing.email))
@@ -1783,9 +1797,14 @@ async fn sign_up_answers_next_verify_email() {
     assert_eq!(w["status"], v["status"]);
     assert_eq!(w["next"], v["next"]);
     assert!(w["pending"].as_str().is_some_and(|p| p.len() == 43));
-    assert!(!h.fake.called(&format!("send-verification {}", existing.id)));
-    // Too short a password is refused for every email alike, before WorkOS.
-    let mut short = sign_up_body(&format!("x-{}@acme.test", Uuid::new_v4().simple()));
+    // And the same work (F7): neither reaches WorkOS; each waits for its own emailed code.
+    assert!(!h.fake.called("create-user"));
+    assert!(!h.fake.called("send-verification"));
+    assert!(h.fake.by_email(&email).is_none());
+    assert_eq!(waiting_codes(&email).await, 1);
+    assert_eq!(waiting_codes(&existing.email).await, 1);
+    // Too short a password is refused for every email alike.
+    let mut short = sign_up_body(&new_email("x"));
     short["password"] = json!("short");
     let r = h.post("/v1/auth/sign-up", short).await;
     assert_eq!(body_json(r).await["error"]["code"], "invalid_input");
@@ -1795,22 +1814,26 @@ async fn sign_up_answers_next_verify_email() {
 #[ignore]
 async fn verify_email_creates_org_and_owner_member() {
     let h = Harness::new().await;
-    let email = format!("new-{}@acme.test", Uuid::new_v4().simple());
+    let email = new_email("new");
     let v = body_json(h.post("/v1/auth/sign-up", sign_up_body(&email)).await).await;
-    let pending = v["pending"].as_str().unwrap().to_owned();
-    // A wrong code keeps the step.
+    let pending = v["pending"].clone();
+    let code = emailed_code(&h, &email).await;
+    // The password must come again: the core kept none.
     let r = h
         .post(
             "/v1/auth/verify-email",
-            json!({ "pending": pending, "code": "000000" }),
+            json!({ "pending": pending, "code": code }),
         )
         .await;
-    assert_eq!(body_json(r).await["error"]["code"], "code_invalid");
+    assert_eq!(body_json(r).await["error"]["code"], "invalid_input");
+    // A wrong code keeps the step.
     let r = h
-        .post(
-            "/v1/auth/verify-email",
-            json!({ "pending": pending, "code": GOOD_CODE }),
-        )
+        .post("/v1/auth/verify-email", verify_body(&pending, &not(&code)))
+        .await;
+    assert_eq!(body_json(r).await["error"]["code"], "code_invalid");
+    assert!(h.fake.by_email(&email).is_none());
+    let r = h
+        .post("/v1/auth/verify-email", verify_body(&pending, &code))
         .await;
     assert_eq!(r.status(), StatusCode::OK);
     assert!(session_cookie(&r).is_some());
@@ -1823,9 +1846,12 @@ async fn verify_email_creates_org_and_owner_member() {
         v["me"]["org"]["summary"],
         json!({ "people": 1, "agents": 1 })
     );
-    // WorkOS: an org with that name, the person its owner (ORY-93 step 2).
+    // WorkOS made the user only now: verified, with the sign-up's name and the password sent again.
     let user = h.fake.by_email(&email).unwrap();
     assert!(user.verified);
+    assert_eq!(user.name, "Ann Lee");
+    assert_eq!(user.password, SIGN_UP_PASSWORD);
+    // An org with that name, the person its owner (ORY-93 step 2).
     let m = &user.memberships[0];
     assert_eq!(
         (m.org_name.as_str(), m.role.as_str()),
@@ -1865,37 +1891,51 @@ async fn verify_email_creates_org_and_owner_member() {
     drop(tx);
     // The step is used up.
     let r = h
-        .post(
-            "/v1/auth/verify-email",
-            json!({ "pending": pending, "code": GOOD_CODE }),
-        )
+        .post("/v1/auth/verify-email", verify_body(&pending, &code))
         .await;
     assert_eq!(body_json(r).await["error"]["code"], "pending_expired");
-    // A decoy step (existing email) never verifies.
+}
+
+#[tokio::test]
+#[ignore]
+async fn verifying_a_sign_up_for_an_existing_account_says_so_and_changes_nothing() {
+    let h = Harness::new().await;
     let existing = h.user("member");
-    let v = body_json(
-        h.post("/v1/auth/sign-up", sign_up_body(&existing.email))
-            .await,
-    )
-    .await;
+    let before = h.fake.by_id(&existing.id).unwrap();
+    let mut body = sign_up_body(&existing.email);
+    body["name"] = json!("Mallory");
+    let v = body_json(h.post("/v1/auth/sign-up", body).await).await;
+    let code = emailed_code(&h, &existing.email).await;
+    // Only the inbox's holder, who has the code, learns the email has an account.
     let r = h
-        .post(
-            "/v1/auth/verify-email",
-            json!({ "pending": v["pending"], "code": GOOD_CODE }),
-        )
+        .post("/v1/auth/verify-email", verify_body(&v["pending"], &code))
         .await;
-    assert_eq!(body_json(r).await["error"]["code"], "code_invalid");
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert!(session_cookie(&r).is_none());
+    assert_eq!(body_json(r).await["error"]["code"], "conflict");
+    // The account is untouched: no new password, no new name (F25), and it still signs in (F27).
+    let after = h.fake.by_id(&existing.id).unwrap();
+    assert_eq!(
+        (after.password, after.name, after.verified),
+        (before.password, before.name, before.verified)
+    );
+    assert!(!h.fake.called("set-password"));
+    signed_in_member(&h, &existing).await;
+    let r = h
+        .post("/v1/auth/verify-email", verify_body(&v["pending"], &code))
+        .await;
+    assert_eq!(body_json(r).await["error"]["code"], "pending_expired");
 }
 
 #[tokio::test]
 #[ignore]
 async fn sign_up_step_is_spent_once() {
     let h = Harness::new().await;
-    let email = format!("new-{}@acme.test", Uuid::new_v4().simple());
+    let email = new_email("new");
     let v = body_json(h.post("/v1/auth/sign-up", sign_up_body(&email)).await).await;
-    // A double submit: both codes check out at WorkOS before either finishes.
-    *h.fake.verify_barrier.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(2)));
-    let body = json!({ "pending": v["pending"], "code": GOOD_CODE });
+    let code = emailed_code(&h, &email).await;
+    // A double submit of the right code.
+    let body = verify_body(&v["pending"], &code);
     let (a, b) = tokio::join!(
         h.post("/v1/auth/verify-email", body.clone()),
         h.post("/v1/auth/verify-email", body)
@@ -1903,40 +1943,52 @@ async fn sign_up_step_is_spent_once() {
     let mut codes = [a.status(), b.status()];
     codes.sort();
     assert_eq!(codes, [StatusCode::OK, StatusCode::BAD_REQUEST]);
-    let orgs = h
-        .fake
-        .calls
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|c| c.starts_with("create-org"))
-        .count();
-    assert_eq!(orgs, 1, "one organization");
+    let count = |prefix: &str| {
+        h.fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.starts_with(prefix))
+            .count()
+    };
+    assert_eq!(count("create-user"), 1, "one user");
+    assert_eq!(count("create-org"), 1, "one organization");
 }
 
 #[tokio::test]
 #[ignore]
-async fn resend_is_202() {
+async fn resend_queues_a_new_code() {
     let h = Harness::new().await;
-    let email = format!("new-{}@acme.test", Uuid::new_v4().simple());
+    fresh_minute().await;
+    let email = new_email("new");
     let v = body_json(h.post("/v1/auth/sign-up", sign_up_body(&email)).await).await;
-    let user = h.fake.by_email(&email).unwrap();
-    h.fake.calls.lock().unwrap().clear();
-    let r = h
-        .post(
+    let resend = || {
+        h.post(
             "/v1/auth/verify-email/resend",
             json!({ "pending": v["pending"] }),
         )
-        .await;
-    assert_eq!(r.status(), StatusCode::ACCEPTED);
-    assert!(h.fake.called(&format!("send-verification {}", user.id)));
-    // A decoy answers the same.
+    };
+    let first = emailed_code(&h, &email).await;
+    assert_eq!(waiting_codes(&email).await, 0);
+    assert_eq!(resend().await.status(), StatusCode::ACCEPTED);
+    assert_eq!(waiting_codes(&email).await, 1);
+    // The new code replaces the first.
+    let second = emailed_code(&h, &email).await;
+    if first != second {
+        let r = h
+            .post("/v1/auth/verify-email", verify_body(&v["pending"], &first))
+            .await;
+        assert_eq!(body_json(r).await["error"]["code"], "code_invalid");
+    }
+    // An existing account's step answers and queues the same; WorkOS hears nothing.
     let existing = h.user("member");
     let w = body_json(
         h.post("/v1/auth/sign-up", sign_up_body(&existing.email))
             .await,
     )
     .await;
+    emailed_code(&h, &existing.email).await;
     let r = h
         .post(
             "/v1/auth/verify-email/resend",
@@ -1944,20 +1996,112 @@ async fn resend_is_202() {
         )
         .await;
     assert_eq!(r.status(), StatusCode::ACCEPTED);
+    assert_eq!(waiting_codes(&existing.email).await, 1);
+    assert!(!h.fake.called("send-verification"));
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_sign_up_is_sent_at_most_five_codes() {
+    let h = Harness::new().await;
+    fresh_minute().await;
+    let email = new_email("new");
+    let v = body_json(h.post("/v1/auth/sign-up", sign_up_body(&email)).await).await;
+    let resend = || {
+        h.post(
+            "/v1/auth/verify-email/resend",
+            json!({ "pending": v["pending"] }),
+        )
+    };
+    emailed_code(&h, &email).await;
+    for _ in 0..4 {
+        assert_eq!(resend().await.status(), StatusCode::ACCEPTED);
+        emailed_code(&h, &email).await;
+    }
+    // The sixth ask still answers 202, and queues nothing.
+    assert_eq!(resend().await.status(), StatusCode::ACCEPTED);
+    assert_eq!(waiting_codes(&email).await, 0);
+}
+
+#[tokio::test]
+#[ignore]
+async fn sign_up_is_dropped_after_three_wrong_codes() {
+    let h = Harness::new().await;
+    fresh_minute().await;
+    let email = new_email("new");
+    let v = body_json(h.post("/v1/auth/sign-up", sign_up_body(&email)).await).await;
+    let code = emailed_code(&h, &email).await;
+    let try_code = |c: String| h.post("/v1/auth/verify-email", verify_body(&v["pending"], &c));
+    for _ in 0..2 {
+        let r = try_code(not(&code)).await;
+        assert_eq!(body_json(r).await["error"]["code"], "code_invalid");
+    }
+    let r = try_code(not(&code)).await;
+    assert_eq!(body_json(r).await["error"]["code"], "pending_expired");
+    // Even the right code can't finish it now.
+    let r = try_code(code).await;
+    assert_eq!(body_json(r).await["error"]["code"], "pending_expired");
+    assert!(!h.fake.called("create-user"));
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_password_workos_refuses_keeps_the_right_code() {
+    let h = Harness::new().await;
+    let email = new_email("new");
+    let v = body_json(h.post("/v1/auth/sign-up", sign_up_body(&email)).await).await;
+    let code = emailed_code(&h, &email).await;
+    let r = h
+        .post(
+            "/v1/auth/verify-email",
+            json!({ "pending": v["pending"], "code": code, "password": WEAK_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let e = body_json(r).await;
+    assert_eq!(e["error"]["code"], "invalid_input");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("stronger password")
+    );
+    // Another password, with the same code, finishes the sign-up.
+    let r = h
+        .post("/v1/auth/verify-email", verify_body(&v["pending"], &code))
+        .await;
+    assert_eq!(body_json(r).await["status"], "signed_in");
+}
+
+#[tokio::test]
+#[ignore]
+async fn password_sign_in_before_verifying_reads_like_a_wrong_password() {
+    let h = Harness::new().await;
+    // F8: an unverified sign-up's password answers exactly as an existing account's wrong one.
+    let email = new_email("new");
+    h.post("/v1/auth/sign-up", sign_up_body(&email)).await;
+    let existing = h.user("member");
+    h.post("/v1/auth/sign-up", sign_up_body(&existing.email))
+        .await;
+    let sign_in = |email: String| {
+        h.post(
+            "/v1/auth/password",
+            json!({ "email": email, "password": SIGN_UP_PASSWORD }),
+        )
+    };
+    let new = sign_in(email).await;
+    let old = sign_in(existing.email.clone()).await;
+    assert_eq!(new.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(old.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(body_json(new).await, body_json(old).await);
 }
 
 #[tokio::test]
 #[ignore]
 async fn sign_up_records_org_and_member_created() {
     let h = Harness::new().await;
-    let email = format!("new-{}@acme.test", Uuid::new_v4().simple());
-    let v = body_json(h.post("/v1/auth/sign-up", sign_up_body(&email)).await).await;
-    let r = h
-        .post(
-            "/v1/auth/verify-email",
-            json!({ "pending": v["pending"], "code": GOOD_CODE }),
-        )
-        .await;
+    let email = new_email("new");
+    let r = sign_up_and_verify(&h, &email).await;
     let me = body_json(r).await["me"].clone();
     let member = me["person"]["id"].as_str().unwrap().to_owned();
     let tenant = TenantId::parse(me["org"]["id"].as_str().unwrap()).unwrap();
@@ -2033,15 +2177,9 @@ fn signed_in_as(member: &str, method: &str) -> (String, Value) {
 #[ignore]
 async fn sign_up_records_signed_up_then_signed_in() {
     let h = Harness::new().await;
-    let email = format!("new-{}@acme.test", Uuid::new_v4().simple());
-    let v = body_json(h.post("/v1/auth/sign-up", sign_up_body(&email)).await).await;
+    let email = new_email("new");
     // Nothing is recorded before the email is verified: there is no tenant yet.
-    let r = h
-        .post(
-            "/v1/auth/verify-email",
-            json!({ "pending": v["pending"], "code": GOOD_CODE }),
-        )
-        .await;
+    let r = sign_up_and_verify(&h, &email).await;
     let me = body_json(r).await["me"].clone();
     let member = me["person"]["id"].as_str().unwrap();
     let tenant = TenantId::parse(me["org"]["id"].as_str().unwrap()).unwrap();
@@ -3284,12 +3422,25 @@ async fn sign_up_row(h: &Harness, user: &str) -> Option<bool> {
 /// The password `sign_up_body` sets: the attacker's, in the pre-hijacking tests.
 const SIGN_UP_PASSWORD: &str = "a long passphrase";
 
-/// An attacker signs up with someone else's email; returns that WorkOS user.
+/// What an attacker's sign-up with someone else's email left before ORY-291: an unverified
+/// WorkOS user with the attacker's password and name, and our row for it. Returns that user.
 async fn pre_hijacked(h: &Harness) -> FakeUser {
-    let email = format!("victim-{}@acme.test", Uuid::new_v4().simple());
-    let r = h.post("/v1/auth/sign-up", sign_up_body(&email)).await;
-    assert_eq!(r.status(), StatusCode::ACCEPTED);
-    let u = h.fake.by_email(&email).unwrap();
+    let u = FakeUser {
+        id: format!("user_{}", Uuid::new_v4().simple()),
+        email: new_email("victim"),
+        password: SIGN_UP_PASSWORD.into(),
+        verified: false,
+        name: "Mallory".into(),
+        memberships: vec![],
+        totp: false,
+    };
+    h.fake.users.lock().unwrap().push(u.clone());
+    sqlx::query("insert into sign_up_passwords (email, workos_user_id) values (lower($1), $2)")
+        .bind(&u.email)
+        .bind(&u.id)
+        .execute(&common::admin_pool().await)
+        .await
+        .unwrap();
     assert_eq!(sign_up_row(h, &u.id).await, Some(false));
     u
 }
@@ -3324,13 +3475,18 @@ async fn another_sign_in_neutralises_an_unconfirmed_sign_up_password() {
             json!({ "code": GOOD_CODE }),
         )
         .await;
-    assert_eq!(body_json(r).await["status"], "signed_in");
+    let v = body_json(r).await;
+    assert_eq!(v["status"], "signed_in");
     assert_neutralised(&h, &victim.id);
     assert_eq!(
         sign_up_row(&h, &victim.id).await,
         Some(true),
         "kept, marked"
     );
+    // The attacker's name is gone from WorkOS and never reached the org (F25).
+    assert!(h.fake.called(&format!("clear-name {}", victim.id)));
+    assert_eq!(h.fake.by_id(&victim.id).unwrap().name, "");
+    assert_eq!(v["me"]["person"]["name"], victim.email.as_str());
     let r = h
         .post(
             "/v1/auth/password",
@@ -3416,19 +3572,12 @@ async fn failed_neutralisation_issues_no_session() {
 
 #[tokio::test]
 #[ignore]
-async fn sign_up_verify_confirms_its_password() {
+async fn a_verified_sign_up_leaves_no_row_and_its_password_signs_in() {
     let h = Harness::new().await;
-    let email = format!("new-{}@acme.test", Uuid::new_v4().simple());
-    let v = body_json(h.post("/v1/auth/sign-up", sign_up_body(&email)).await).await;
-    let u = h.fake.by_email(&email).unwrap();
-    let r = h
-        .post(
-            "/v1/auth/verify-email",
-            json!({ "pending": v["pending"], "code": GOOD_CODE }),
-        )
-        .await;
+    let email = new_email("new");
+    let r = sign_up_and_verify(&h, &email).await;
     assert_eq!(body_json(r).await["status"], "signed_in");
-    assert_eq!(sign_up_row(&h, &u.id).await, None);
+    assert_eq!(sign_up_row_by_email(&h, &email).await, None);
     let r = h
         .post(
             "/v1/auth/password",
@@ -3700,6 +3849,7 @@ async fn sign_up_for_an_existing_account_records_nothing() {
             .await
             .unwrap();
     assert_eq!(rows, 0);
+    assert!(!h.fake.called("create-user"));
 }
 
 #[tokio::test]
@@ -3740,15 +3890,16 @@ async fn untagged_verify_email_step_leaves_the_row() {
 #[ignore]
 async fn verify_email_codes_are_limited_per_email() {
     let h = Harness::new().await;
-    let email = format!("new-{}@acme.test", Uuid::new_v4().simple());
+    let email = new_email("new");
     fresh_minute().await;
-    // Sign-up counts once against the email; then two guesses on its step.
+    // Sign-up counts once against the email; then two guesses on its step (no code sent yet, so
+    // every code is wrong).
     let first = body_json(h.post("/v1/auth/sign-up", sign_up_body(&email)).await).await;
     for _ in 0..2 {
         let r = h
             .post(
                 "/v1/auth/verify-email",
-                json!({ "pending": first["pending"], "code": "000000" }),
+                verify_body(&first["pending"], "000000"),
             )
             .await;
         assert_eq!(body_json(r).await["error"]["code"], "code_invalid");
@@ -3758,7 +3909,7 @@ async fn verify_email_codes_are_limited_per_email() {
     let guess = || {
         h.post(
             "/v1/auth/verify-email",
-            json!({ "pending": second["pending"], "code": "000000" }),
+            verify_body(&second["pending"], "000000"),
         )
     };
     assert_eq!(
@@ -3855,57 +4006,39 @@ async fn sign_up_row_by_email(h: &Harness, email: &str) -> Option<(Option<String
 
 #[tokio::test]
 #[ignore]
-async fn concurrent_sign_ups_leave_the_row_with_the_created_user() {
+async fn ambiguous_create_user_failure_keeps_the_right_code() {
     let h = Harness::new().await;
-    let email = format!("race-{}@acme.test", Uuid::new_v4().simple());
-    let race = Arc::new(CreateRace::default());
-    *h.fake.create_race.lock().unwrap() = Some(race.clone());
-    let sign_up = || {
-        h.app.clone().oneshot(auth_post(
-            "/v1/auth/sign-up",
-            &random_ip(),
-            sign_up_body(&email),
-        ))
-    };
-    // A records the row first, then waits in WorkOS until B has made the user.
-    let a = tokio::spawn(sign_up());
-    while !h.fake.called(&format!("create-user {email}")) {
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
-    let b = tokio::spawn(sign_up());
-    // A gets Conflict and drops the row it made, all before B records its user.
-    assert_eq!(a.await.unwrap().unwrap().status(), StatusCode::ACCEPTED);
-    race.release.notify_one();
-    assert_eq!(b.await.unwrap().unwrap().status(), StatusCode::ACCEPTED);
-    let user = h.fake.by_email(&email).unwrap();
-    assert_eq!(
-        sign_up_row_by_email(&h, &email).await,
-        Some((Some(user.id), false))
-    );
+    let email = new_email("timeout");
+    let v = body_json(h.post("/v1/auth/sign-up", sign_up_body(&email)).await).await;
+    let code = emailed_code(&h, &email).await;
+    // WorkOS made the user but the answer was lost.
+    *h.fake.create_user_error.lock().unwrap() = Some(AuthError::Upstream("status 504".into()));
+    let r = h
+        .post("/v1/auth/verify-email", verify_body(&v["pending"], &code))
+        .await;
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(session_cookie(&r).is_none());
+    // No lock row is left behind; the same code may be tried again, and WorkOS has the account now.
+    assert_eq!(sign_up_row_by_email(&h, &email).await, None);
+    let r = h
+        .post("/v1/auth/verify-email", verify_body(&v["pending"], &code))
+        .await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
 }
 
 #[tokio::test]
 #[ignore]
-async fn ambiguous_create_user_failure_keeps_the_row() {
+async fn an_old_row_without_a_user_no_longer_blocks_sign_in() {
     let h = Harness::new().await;
-    let email = format!("timeout-{}@acme.test", Uuid::new_v4().simple());
-    // WorkOS made the user but the answer was lost.
-    *h.fake.create_user_error.lock().unwrap() = Some(AuthError::Upstream("status 504".into()));
-    let r = h.post("/v1/auth/sign-up", sign_up_body(&email)).await;
-    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(sign_up_row_by_email(&h, &email).await, Some((None, false)));
-    // So that password is refused even after the email gets verified some other way.
-    let inviter = h.user("admin");
-    let u = h.fake.by_email(&email).unwrap();
-    victim_ready(&h, &inviter, &u);
-    let r = h
-        .post(
-            "/v1/auth/password",
-            json!({ "email": email, "password": SIGN_UP_PASSWORD }),
-        )
-        .await;
-    assert!(session_cookie(&r).is_none());
-    assert_eq!(body_json(r).await["error"]["code"], "invalid_credentials");
+    // F24: an old sign-up whose WorkOS call failed left a row for an account that already existed.
+    let u = h.user("member");
+    sqlx::query("insert into sign_up_passwords (email) values (lower($1))")
+        .bind(&u.email)
+        .execute(&common::admin_pool().await)
+        .await
+        .unwrap();
+    signed_in_member(&h, &u).await;
+    assert!(!h.fake.called("set-password"));
 }
 
 /// Moves a session's last good WorkOS check (and last attempt) into the past.
