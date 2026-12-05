@@ -286,6 +286,7 @@ fn who(t: &TenantId, member: &str, agent: &str, space: Option<&str>) -> Assertio
         thread: None,
         body: None,
         purpose: None,
+        source: None,
         expires_at: 0,
     }
 }

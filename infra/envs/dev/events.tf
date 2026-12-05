@@ -21,6 +21,7 @@ locals {
       "team.member_removed.v1",
       "channel.installed.v1", "channel.updated.v1", "channel.removed.v1", "channel_identity.linked.v1",
       "channel_identity.unlinked.v1", "conversation.session_replaced.v1", "conversation.joined.v1",
+      "conversation.turn_completed.v1",
       "approval.expired.v1", "notification.sent.v1", "message.withheld.v1",
       "memory.written.v1", "memory.removed.v1", "schedule.created.v1", "schedule.updated.v1",
       "schedule.removed.v1", "schedule.fired.v1", "member_request.created.v1", "member_request.delegated.v1",

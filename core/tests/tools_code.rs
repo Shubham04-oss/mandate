@@ -168,6 +168,7 @@ impl World {
             thread: None,
             body: None,
             purpose: None,
+            source: None,
             expires_at: 0,
         }
     }

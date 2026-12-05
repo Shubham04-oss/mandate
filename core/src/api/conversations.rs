@@ -5,7 +5,7 @@
 use crate::agent_state;
 use crate::api::session::{self, Session};
 use crate::api::{ApiError, ApiState, Input, approvals, ratelimit};
-use crate::assertion::{Assertion, Purpose, TTL_SECS, sign};
+use crate::assertion::{Assertion, ModelSource, Purpose, TTL_SECS, sign};
 use crate::channels::ChannelKind;
 use crate::channels::registry::{self, Kick, Registry};
 use crate::documents;
@@ -39,6 +39,8 @@ use std::time::Duration;
 use time::OffsetDateTime;
 use tracing::Instrument;
 use uuid::Uuid;
+
+pub mod local;
 
 const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 pub(crate) const PAGE: i64 = 50;
@@ -311,6 +313,7 @@ impl Conversations {
             body: None,
             // Absent on the wire means `turn`, as every token before purposes.
             purpose: (purpose != Purpose::Turn).then_some(purpose),
+            source: None,
             expires_at: OffsetDateTime::now_utc().unix_timestamp() + TTL_SECS,
         }
     }
@@ -971,7 +974,19 @@ async fn apply(
             }
             push(tx, id, "done", json!({})).await?;
             set_state(tx, id, "idle").await?;
-            helper_settled(tx, id, d["outcome"] == "failed").await?;
+            let failed = d["outcome"] == "failed";
+            helper_settled(tx, id, failed).await?;
+            let event = events::Event::ConversationTurnCompleted {
+                conversation: id,
+                member: who.speaker().cloned(),
+                source: ModelSource::Gateway,
+                outcome: if failed {
+                    events::TurnOutcome::Failed
+                } else {
+                    events::TurnOutcome::Replied
+                },
+            };
+            events::publish(tx, event).await?;
         }
         _ => {}
     }
@@ -2193,6 +2208,7 @@ impl Conversations {
             thread: Some(thread),
             body: None,
             purpose: Some(Purpose::Forward),
+            source: None,
             expires_at: OffsetDateTime::now_utc().unix_timestamp() + TTL_SECS,
         };
         let token = sign(&a, &self.app.assertion_signing_key);
@@ -3344,6 +3360,7 @@ async fn readable(tx: &mut Tx, id: Uuid, member: &MemberId) -> Result<bool, sqlx
 pub fn routes(conv: Arc<Conversations>) -> Router<Arc<ApiState>> {
     Router::new()
         .route("/v1/conversations", get(list).post(start))
+        .route("/v1/conversations/local", post(local::start))
         .route("/v1/conversations/{id}", get(get_one).patch(update))
         .route("/v1/conversations/{id}/messages", post(send))
         .route("/v1/conversations/{id}/events", get(events))

@@ -12,6 +12,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     mkdir core/src && echo 'fn main() {}' > core/src/main.rs && touch core/src/lib.rs \
  && cargo build --release --locked -p mandate && rm -r core/src
 COPY core core
+# The core serves eve's agent instructions to a member's own AI app (ORY-304, `mcp::INSTRUCTIONS`).
+COPY agents/agent/instructions.md agents/agent/instructions.md
 # Newer mtimes than the stubs, so cargo rebuilds the crate itself.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     touch core/src/main.rs core/src/lib.rs \

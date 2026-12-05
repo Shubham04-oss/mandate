@@ -182,6 +182,7 @@ fn dev_assert(
         thread: None,
         body: None,
         purpose: None,
+        source: None,
         expires_at: OffsetDateTime::now_utc().unix_timestamp() + TTL_SECS,
     };
     println!("{}", sign(&a, &key));
@@ -500,6 +501,8 @@ async fn serve() -> Result<()> {
     // for a turn it reported (ORY-89).
     if let Some(conv) = &conv {
         app = app.merge(conversations::registry_routes(conv.clone()));
+        // A local AI app's turn reports and renewal (ORY-304): bearer-only, called by the Mac app.
+        app = app.merge(conversations::local::routes(conv.clone()));
     }
     if let Some(routes) = channel_routes {
         app = app.merge(routes);

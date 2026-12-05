@@ -279,6 +279,7 @@ fn who(t: &TenantId, member: &str, conversation: Option<Uuid>) -> Assertion {
         thread: None,
         body: None,
         purpose: None,
+        source: None,
         expires_at: 0,
     }
 }
