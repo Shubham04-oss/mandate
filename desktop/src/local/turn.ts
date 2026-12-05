@@ -201,7 +201,8 @@ export function turnRequest(raw: unknown): TurnRequest | undefined {
 		"model",
 	]);
 	if (Object.keys(r).some((k) => !known.has(k))) return undefined;
-	if (r.source !== "claude" && r.source !== "codex") return undefined;
+	if (r.source !== "claude" && r.source !== "codex" && r.source !== "agy")
+		return undefined;
 	if (
 		typeof r.message !== "string" ||
 		!r.message.trim() ||

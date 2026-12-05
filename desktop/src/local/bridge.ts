@@ -3,23 +3,41 @@
  * checked again here: only Mandate's own page in the window's top frame gets an answer.
  */
 import { homedir } from "node:os";
-import { ipcMain, type Session, type WebContents } from "electron";
+import { join } from "node:path";
+import { app, ipcMain, type Session, type WebContents } from "electron";
 import { bridgeAllowed } from "../rules.ts";
+import * as agy from "./agy.ts";
+import { BetaStore, isBeta, refusal, shown } from "./beta.ts";
 import * as claude from "./claude.ts";
 import * as codex from "./codex.ts";
 import { openMcpProxy } from "./proxy.ts";
 import { Sources } from "./sources.ts";
 import { runTurn, type TurnEvent, turnRequest } from "./turn.ts";
 
+const runners = {
+	claude: claude.runTurn,
+	codex: codex.runTurn,
+	agy: agy.runTurn,
+};
+
 export function installBridge(
 	s: Session,
 	appOrigin: string,
 	api: string | undefined,
 ) {
-	const sources = new Sources({
-		claude: (limitedUntil) => claude.check(homedir(), limitedUntil),
-		codex: (limitedUntil) => codex.check(homedir(), limitedUntil),
-	});
+	const beta = new BetaStore(
+		join(app.getPath("userData"), "local-sources.json"),
+	);
+	const loaded = beta.load();
+	const sources = new Sources(
+		{
+			claude: (limitedUntil) => claude.check(homedir(), limitedUntil),
+			codex: (limitedUntil) => codex.check(homedir(), limitedUntil),
+			agy: (limitedUntil) => agy.check(homedir(), limitedUntil),
+		},
+		undefined,
+		(kind) => beta.state().disabled.includes(kind),
+	);
 	let running: AbortController | undefined;
 
 	const allowed = (e: Electron.IpcMainInvokeEvent) =>
@@ -33,8 +51,27 @@ export function installBridge(
 		if (!allowed(e)) return [];
 		// with no core to talk to (a local web app without MANDATE_API_URL) nothing can run
 		if (!api) return [];
-		return sources.list(fresh === true);
+		await loaded;
+		const all = await sources.list(fresh === true);
+		return all.map((r) => shown(r, beta.state()));
 	});
+
+	ipcMain.handle("local-sources:acknowledge-beta", async (e, kind: unknown) => {
+		if (!allowed(e) || !isBeta(kind)) return false;
+		await loaded;
+		await beta.acknowledge(kind);
+		return true;
+	});
+
+	ipcMain.handle(
+		"local-sources:set-enabled",
+		async (e, kind: unknown, on: unknown) => {
+			if (!allowed(e) || !isBeta(kind) || typeof on !== "boolean") return false;
+			await loaded;
+			await beta.setEnabled(kind, on);
+			return true;
+		},
+	);
 
 	ipcMain.handle("local-sources:cancel", (e) => {
 		if (allowed(e)) running?.abort();
@@ -46,6 +83,10 @@ export function installBridge(
 		const req = turnRequest(raw);
 		if (!req)
 			return { ok: false, code: "invalid", message: "Invalid request." };
+		await loaded;
+		// a beta source runs only once its warning is accepted, and never while switched off
+		const refused = refusal(req.source, beta.state());
+		if (refused) return refused;
 		if (running)
 			return { ok: false, code: "busy", message: "A turn is already running." };
 		const page: WebContents = e.sender;
@@ -61,11 +102,7 @@ export function installBridge(
 					source: (kind) => sources.get(kind),
 					openProxy: openMcpProxy,
 					run: ({ source, ...t }, onText, signal) =>
-						(source === "codex" ? codex.runTurn : claude.runTurn)(
-							t,
-							onText,
-							signal,
-						),
+						runners[source](t, onText, signal),
 					limited: (kind, until) => sources.limited(kind, until),
 					emit: (event: TurnEvent) => {
 						if (!page.isDestroyed()) page.send("local-sources:event", event);
