@@ -55,8 +55,10 @@ export interface TurnDeps {
 		target: string,
 		token: () => string,
 	) => Promise<{ url: string; secret: string; close(): Promise<void> }>;
+	/** Runs the turn on the driver for `t.source`. */
 	run: (
 		t: {
+			source: SourceKind;
 			path: string;
 			mcpUrl: string;
 			secret: string;
@@ -145,6 +147,7 @@ export async function runTurn(
 		proxy = await d.openProxy(`${d.api}/mcp`, () => token);
 		const end = await d.run(
 			{
+				source: req.source,
 				path: source.path,
 				mcpUrl: proxy.url,
 				secret: proxy.secret,
@@ -198,7 +201,7 @@ export function turnRequest(raw: unknown): TurnRequest | undefined {
 		"model",
 	]);
 	if (Object.keys(r).some((k) => !known.has(k))) return undefined;
-	if (r.source !== "claude") return undefined;
+	if (r.source !== "claude" && r.source !== "codex") return undefined;
 	if (
 		typeof r.message !== "string" ||
 		!r.message.trim() ||

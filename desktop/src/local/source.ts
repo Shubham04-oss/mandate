@@ -3,12 +3,13 @@
  * sees it. Pure, so every rule is tested without Electron or the AI app.
  */
 
-/** The AI apps a turn can run on; Codex and agy come later (ORY-307, ORY-309). */
-export type SourceKind = "claude";
+/** The AI apps a turn can run on; agy comes later (ORY-309). */
+export type SourceKind = "claude" | "codex";
 
 /** The core's name for each source (`ModelSource` in core/src/assertion.rs). */
 export const coreSource: Record<SourceKind, string> = {
 	claude: "local_claude",
+	codex: "local_codex",
 };
 
 /** Why a source can't run a turn now. */

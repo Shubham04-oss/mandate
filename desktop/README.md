@@ -43,6 +43,14 @@ A chat can run on Claude Code installed and signed in on this Mac instead of Man
   why. A turn never falls back after a tool has run, so no action runs twice.
 - Claude Code uses its own sign-in. The app never reads, copies or sends it.
 
+**Codex** (`local/codex.ts`, ORY-307) works the same way through `codex app-server` (0.136.0 or
+newer). The check reads version, account, models and the plan's limit, with no thread started. A
+turn starts an ephemeral thread in an empty temp folder with a read-only sandbox, approvals set to
+never, plugins, shell, web search and other built-in features off, the person's own MCP servers
+switched off by name, and the loopback proxy as its only MCP server. Every approval or question
+Codex asks is declined. Codex uses its own sign-in; the app never reads it. Re-check OpenAI's terms
+for driving a person's Codex from another app before release.
+
 A shipped app talks to api.oryxa.in. A local web app needs `MANDATE_API_URL` as well, or local AI
 apps stay off.
 
