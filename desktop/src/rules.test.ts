@@ -33,33 +33,61 @@ describe("the web app's origin", () => {
 });
 
 describe("navigation in the window", () => {
+	const home = `${app}/agent/cnv_1`;
+	const flow = "https://accounts.google.com/signin";
+
 	it("keeps Mandate's pages", () => {
-		expect(navigation(`${app}/needs-you`, app)).toBe("allow");
+		expect(navigation(`${app}/needs-you`, app, home)).toBe("allow");
+		expect(navigation(`${app}/agent`, app, flow)).toBe("allow");
 	});
 
-	it("lets sign-in and app-connect redirects through over https", () => {
-		expect(navigation("https://api.oryxa.in/v1/auth/sso/callback", app)).toBe(
-			"allow",
-		);
-		expect(navigation("https://accounts.google.com/o/oauth2/auth", app)).toBe(
-			"allow",
-		);
+	it("starts sign-in and Slack install here, from a Mandate page", () => {
+		for (const url of [
+			"https://api.oryxa.in/v1/auth/sso/start",
+			"https://api.workos.com/sso/authorize?x=1",
+			"https://auth.workos.com/sso",
+			"https://slack.com/oauth/v2/authorize",
+		])
+			expect(navigation(url, app, home), url).toBe("allow");
+	});
+
+	it("opens any other site from a Mandate page in the browser", () => {
+		for (const url of [
+			"https://www.notion.so/acme/Plan-123",
+			// connecting an app finishes in the browser: the connection is made before it leaves
+			"https://connect.composio.dev/link/ln_1",
+			"https://backend.composio.dev/api/v3/s/abc",
+			"https://acme.slack.com/archives/C1",
+			"https://slack.com.evil.example/x",
+			"https://connect.composio.dev.evil.example/x",
+			"https://api.oryxa.in.evil.example/",
+		])
+			expect(navigation(url, app, home), url).toBe("browser");
+	});
+
+	it("lets a flow that has left Mandate go anywhere over https", () => {
+		expect(
+			navigation("https://api.notion.com/v1/oauth/authorize", app, flow),
+		).toBe("allow");
+		// a server's redirect is judged as part of a flow (main.ts passes no page)
+		expect(navigation("https://login.okta.com/x", app, "")).toBe("allow");
 	});
 
 	it("sends mail links to the mail app", () => {
-		expect(navigation("mailto:someone@example.com", app)).toBe("browser");
+		expect(navigation("mailto:someone@example.com", app, home)).toBe("browser");
 	});
 
-	it("refuses plain http, local files, scripts and other apps' links", () => {
-		for (const url of [
-			"http://example.com",
-			"file:///etc/passwd",
-			"javascript:alert(1)",
-			"data:text/html,hi",
-			"slack://open",
-			"not a url",
-		])
-			expect(navigation(url, app), url).toBe("block");
+	it("refuses plain http, local files, scripts and other apps' links, from anywhere", () => {
+		for (const from of [home, flow])
+			for (const url of [
+				"http://example.com",
+				"file:///etc/passwd",
+				"javascript:alert(1)",
+				"data:text/html,hi",
+				"slack://open",
+				"not a url",
+			])
+				expect(navigation(url, app, from), url).toBe("block");
 	});
 
 	it("treats a look-alike host as another site", () => {
