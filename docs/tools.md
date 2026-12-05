@@ -1908,14 +1908,17 @@ A path is relative, at most 200 characters of letters, digits, `.`, `_`, `-` and
   "session": "kept" }
 ```
 
-- stdout and stderr are cut to 20,000 characters, each file to 50,000; each goes through
-  `guard::screen`, all at once so the guard's time does not add up: masked text as masked, a block
+- stdout and stderr are cut to 20,000 characters, each file to 50,000, as the sandbox streams them
+  (nothing larger is held in the core). A call sends the shared guard at most 60,000 characters in
+  all, stdout, stderr then files in order; a file cut by that budget says `"truncated": true`. Each
+  goes through `guard::screen`, all at once so the guard's time does not add up: masked text as masked, a block
   or a guard failure as `[withheld by the output guard]`.
 - A file that starts with the PNG signature and is at most 2 MB is recorded as a document
   (`source = 'code'`, `media_type = 'image/png'`) for the speaker, in a member's conversation only
   (`reason: "no_conversation"` otherwise); other bytes are `not_text`, an absent file `not_found`.
   The image is the member's own data and is not guarded. One chart is kept per call (the documents
   panel links one document to a call); another is `one_chart_per_call`, one over 2 MB `too_large`.
+  An org keeps at most 50 MB of charts per rolling day; past that a chart is `over_budget`.
 - Start and run share a 40 s budget, which with the guard's 10 s ends inside the 60 s MCP timeout.
 - 30 runs per org per minute (`limit`).
 

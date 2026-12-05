@@ -9,7 +9,9 @@ use mandate::guard::{Guard, GuardError, Verdict};
 use mandate::ids::{AgentId, MemberId, TenantId, ToolId};
 use mandate::policy::{Effect, Policy};
 use mandate::store::Store;
-use mandate::tools::code::{CodeBackend, CodeRun, File, Got, Ran, WITHHELD, sweep};
+use mandate::tools::code::{
+    CHART_BYTES_PER_DAY, CodeBackend, CodeRun, File, Got, MAX_GUARDED_CHARS, Ran, WITHHELD, sweep,
+};
 use mandate::tools::{Tool, ToolError};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -277,6 +279,27 @@ async fn output_is_guarded_capped_and_a_failed_sandbox_ends_its_session() {
         .unwrap();
     assert_eq!(out["files"][0]["text"], "mail {EMAIL}");
     assert_eq!(out["stdout"].as_str().unwrap().chars().count(), 20_000);
+    // One budget for everything a call sends the shared guard: what is past it is cut, not sent.
+    let files = json!([
+        { "path": "a.txt", "text": "a".repeat(30_000) },
+        { "path": "b.txt", "text": "b".repeat(29_000) },
+    ]);
+    let out = w
+        .run(
+            Some(c),
+            json!({ "code": "x".repeat(25_000), "files": files, "read": ["a.txt", "b.txt"] }),
+        )
+        .await
+        .unwrap();
+    let len = |v: &Value| v.as_str().unwrap().chars().count();
+    let first = MAX_GUARDED_CHARS - 20_000;
+    assert_eq!(len(&out["files"][0]["text"]), first.min(30_000));
+    assert_eq!(out["files"][0].get("truncated").is_some(), first < 30_000);
+    assert_eq!(
+        20_000 + len(&out["files"][0]["text"]) + len(&out["files"][1]["text"]),
+        MAX_GUARDED_CHARS
+    );
+    assert_eq!(out["files"][1]["truncated"], true);
     // A guard that fails withholds too: fail closed.
     let out = w
         .run(Some(c), json!({ "code": "GUARD_DOWN" }))
@@ -495,6 +518,52 @@ async fn a_png_goes_to_the_members_documents_and_never_to_the_agent() {
     assert_eq!(
         out["charts"],
         json!([{ "path": "chart.png", "shown": false, "reason": "no_conversation" }])
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn charts_stop_being_kept_past_the_tenants_daily_budget() {
+    let w = World::new().await;
+    let c = w.conversation(false).await;
+    let filler = |age_hours: i32, bytes: usize| {
+        let t = w.t.clone();
+        async move {
+            sqlx::query(
+                "insert into documents (tenant_id, id, conversation, agent, member, tool, \
+                 args_hash, source, title, body, media_type, data, created_at) \
+                 values ($1, gen_random_uuid(), $2, 'ann-bot', 'bob', 'code.run', '\\x00', \
+                 'code', 'old.png', '', 'image/png', convert_to(repeat('x', $3), 'UTF8'), \
+                 now() - make_interval(hours => $4))",
+            )
+            .bind(t.as_str())
+            .bind(c)
+            .bind(i32::try_from(bytes).unwrap())
+            .bind(age_hours)
+            .execute(&admin_pool().await)
+            .await
+            .unwrap();
+        }
+    };
+    let chart = json!({ "code": "plot", "read": ["chart.png"] });
+    // A full budget a day ago no longer counts.
+    filler(25, CHART_BYTES_PER_DAY).await;
+    filler(1, CHART_BYTES_PER_DAY - 2 * PNG.len()).await;
+    let out = w.run(Some(c), chart.clone()).await.unwrap();
+    assert_eq!(
+        out["charts"],
+        json!([{ "path": "chart.png", "shown": true }])
+    );
+    let out = w.run(Some(c), chart.clone()).await.unwrap();
+    assert_eq!(
+        out["charts"],
+        json!([{ "path": "chart.png", "shown": true }])
+    );
+    // Any member's charts count: the budget is the tenant's.
+    let out = w.run(Some(c), chart).await.unwrap();
+    assert_eq!(
+        out["charts"],
+        json!([{ "path": "chart.png", "shown": false, "reason": "over_budget" }])
     );
 }
 

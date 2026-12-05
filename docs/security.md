@@ -542,7 +542,9 @@ mediates every call; eve holds no AWS credentials and calls none of these.
 - **Every run asks.** Until the sandbox has its own VPC with a DNS Firewall, `code.run` is `External`, so a decider approves each run (Shubham, 2026-12-05; audit F15).
 - **Output is guarded.** stdout, stderr and file text pass `guard::screen` before the agent sees
   them; a block withholds that piece only. A chart is kept for its member as a PNG (the signature is
-  checked, at most 2 MB) and the web shows it as an image only, never as markup.
+  checked, at most 2 MB, 50 MB per org per rolling day) and the web shows it as an image only,
+  never as markup. Output is capped as it streams in, and a call sends the shared guard at most
+  60,000 characters (audit F13, F20, F21).
 - **Scoped to one conversation and speaker.** A session belongs to one agent, conversation and
   speaker; another caller never reaches it. It ends after 15 idle minutes, when the conversation
   finishes, or when its member is removed; AgentCore's one-hour timeout is the backstop.
