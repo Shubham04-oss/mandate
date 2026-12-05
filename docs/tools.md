@@ -686,8 +686,10 @@ items: `ask_member` and `web.session.handoff` from an agent principal are refuse
    hop over 2 (`hop_limit`: the hop is 0 in an ordinary conversation, and the parent's hop + 1 in a
    conversation the core opened to draft an answer, `conversations.origin_request`); the same
    agent, asker, target and question hash waiting, or settled in the last 24 hours (`repeat`, with
-   the existing id); more than 10 asks an hour by Bo. The question passes the screen and the output
-   guard (`screened_out`). Then one transaction: `pending_items` (`waiting`, expires in 24 h) +
+   the existing id); more than 10 asks an hour by Bo; a drafting conversation that used anything
+   but public or org-wide sources (`private_context`, since the question could carry it). The
+   question passes the screen and the output guard (`screened_out`). Then one transaction, which
+   checks again under a per-member advisory lock: `pending_items` (`waiting`, expires in 24 h) +
    `member_requests` + `member_request.created.v1`. Result: `Pending`.
 2. **Notify.** `member-request-notify` renders it for Ana on every channel in her
    `approvals.channels` (a card to her DM: "Bo asks you, through Bo's operator: <guarded
@@ -704,7 +706,8 @@ items: `ask_member` and `web.session.handoff` from an agent principal are refuse
    `member_request.answer` is accepted only in that conversation, by Ana. **Brokered answers
    (ORY-212):** the gate records every call it runs in that conversation (tool and effect, in
    `member_request_sources`, in the run's transaction). If each is a public web read or an
-   org-wide directory read (`pending::sources::classify`), the answer goes to Bo at once
+   org-wide directory read (`directory.expand`; `directory.resolve` ranks by whom Ana works with,
+   so it holds; `pending::sources::classify`), the answer goes to Bo at once
    (`answer_path = auto`) and Ana sees it under FYI; anything else (her connected accounts, memory,
    browser, pending items, or a tool the core does not know) holds the draft
    (`member_request.held.v1`), and Ana sees the question, the draft and its sources in Needs you
@@ -1981,10 +1984,11 @@ session as a turn; eve never addresses another agent.
 - **Who may ask.** A member's turn (not a guest: `guest`), a scheduled or trigger run (for its
   creator) whose effective mode is `read_write` (else `run_mode`), or a thread's answering side
   (one hop on, for the chain's root asker, only while nothing private was used in its thread:
-  `private_context`, since the question could carry it). A helper's run or a turn in a helper's
-  conversation is refused `helper`. Any call from a space that is not a 1:1 DM, whatever the
-  principal, is `shared_space` (others would read the reply). A run that asked stays open until
-  each of its threads' first reply reached it (`schedules::close_run`).
+  `private_context`, since the question could carry it; the same holds for its follow-ups in that
+  thread, and for asks and follow-ups from a member request's drafting conversation). A helper's
+  run or a turn in a helper's conversation is refused `helper`. Any call from a space that is not
+  a 1:1 DM, whatever the principal, is `shared_space` (others would read the reply). A run that
+  asked stays open until each of its threads' first reply reached it (`schedules::close_run`).
 - **When a reply goes back on its own** (the brokered-answer rule of ORY-212): the gate records every
   call the answering side runs (`agent_thread_sources`, in the run's transaction). If each is a
   public web read or an org-wide directory read, the reply goes at once
