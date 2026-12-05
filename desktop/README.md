@@ -10,9 +10,10 @@ and the window's blur behind a see-through sidebar (the web app turns that on wh
 
 ## Rules (src/rules.ts, tested)
 
-- Mandate's pages stay in the window. Sign-in with SSO, Slack's install and connecting an app leave
-  by a full-page https redirect and come back, so https pages may load in the window; its title
-  then names the site.
+- Mandate's pages stay in the window. From a Mandate page, only the start of a sign-in or app
+  connect (the core, WorkOS, Composio, Slack) loads in the window, since those come back with the
+  session cookie; any other link opens in the default browser. Once a flow has left Mandate, its
+  https pages load in the window until it returns; the title then names the site.
 - `target=_blank` and `window.open`: Mandate's pages open in the window, other https sites and
   mail links in the default browser. Everything else (http, `file:`, `javascript:`, other apps'
   links) is refused.

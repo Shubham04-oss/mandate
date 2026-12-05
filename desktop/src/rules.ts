@@ -53,20 +53,42 @@ export function isApp(url: string, origin: string): boolean {
 }
 
 /**
- * A navigation inside the window. Mandate's own pages stay. Sign-in with SSO, Slack's install and
- * connecting an app leave Mandate by a full-page redirect and come back with a session cookie, so
- * any https page may load here too; the window's title names its site (main.ts). Mail links open
+ * Where sign-in with SSO, Slack's install and connecting an app start: the core, WorkOS, Composio
+ * and Slack. Mandate sends the window there by a full-page redirect, and the flow comes back with
+ * a session cookie, so these must load in the window rather than in the browser.
+ */
+const flowStarts = [
+	/^api\.oryxa\.in$/,
+	/(^|\.)workos\.com$/,
+	/^(connect|backend)\.composio\.dev$/,
+	/^slack\.com$/,
+];
+
+function startsFlow(host: string): boolean {
+	return flowStarts.some((p) => p.test(host));
+}
+
+/**
+ * A navigation inside the window, from the page at `from`. Mandate's own pages stay. From a
+ * Mandate page, only a sign-in or app-connect start loads here; any other site (a Notion link in
+ * a chat) opens in the default browser. Once a flow has left Mandate, its pages may go anywhere
+ * over https until it comes back; the window's title names the site (main.ts). Mail links open
  * the mail app; anything else (http, file:, javascript:, other apps' links) is refused.
  */
-// ponytail: SSO and app-connect pages load in the window, which has no address bar; the follow-up
-// is sign-in through the default browser with a link back into the app (RFC 8252).
-export function navigation(url: string, origin: string): Navigation {
+// ponytail: sign-in and app-connect pages load in the window, which has no address bar; the
+// follow-up is sign-in through the default browser with a link back into the app (RFC 8252).
+export function navigation(
+	url: string,
+	origin: string,
+	from: string,
+): Navigation {
 	const target = parse(url);
 	if (!target) return "block";
 	if (target.origin === origin) return "allow";
-	if (target.protocol === "https:") return "allow";
 	if (target.protocol === "mailto:") return "browser";
-	return "block";
+	if (target.protocol !== "https:") return "block";
+	if (!isApp(from, origin)) return "allow";
+	return startsFlow(target.hostname) ? "allow" : "browser";
 }
 
 /**

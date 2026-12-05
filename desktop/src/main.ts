@@ -74,14 +74,19 @@ function createWindow(): BrowserWindow {
 		return { action: "deny" };
 	});
 
-	const guard = (event: { preventDefault(): void }, url: string) => {
-		const decision = navigation(url, origin);
+	// a server's redirect continues a navigation already let through, so it is judged as a flow
+	const guard = (
+		event: { preventDefault(): void },
+		url: string,
+		redirect = false,
+	) => {
+		const decision = navigation(url, origin, redirect ? "" : page.getURL());
 		if (decision === "allow") return;
 		event.preventDefault();
 		if (decision === "browser") openInBrowser(url);
 	};
 	page.on("will-navigate", (event) => guard(event, event.url));
-	page.on("will-redirect", (event) => guard(event, event.url));
+	page.on("will-redirect", (event) => guard(event, event.url, true));
 	page.on("will-frame-navigate", (event) => {
 		if (!event.isMainFrame) return;
 		guard(event, event.url);
