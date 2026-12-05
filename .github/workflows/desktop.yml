@@ -35,10 +35,13 @@ jobs:
       - run: npm run dist:mac
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
-      # the app must open: start it, give it a few seconds, and fail if it has already exited
+          # electron-builder skips all signing on pull requests, ad-hoc too; that needs no secrets
+          CSC_FOR_PULL_REQUEST: "true"
+      # the app must be signed (ad-hoc) and open: start it, give it a few seconds, and fail if it has already exited
       - name: Launch check
         run: |
           app="$(find release -maxdepth 3 -name 'Mandate.app' -type d | head -n1)"
+          codesign --verify --deep --strict "$app"
           "$app/Contents/MacOS/Mandate" &
           pid=$!
           sleep 8

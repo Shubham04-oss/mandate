@@ -16,7 +16,10 @@ import {
 	windowTitle,
 } from "./rules.ts";
 
-const origin = appOrigin(process.env.MANDATE_APP_URL);
+// a shipped app always shows app.oryxa.in; pointing it elsewhere is for development only
+const origin = appOrigin(
+	app.isPackaged ? undefined : process.env.MANDATE_APP_URL,
+);
 const mac = process.platform === "darwin";
 const offlinePage = fileURLToPath(
 	new URL("../static/offline.html", import.meta.url),
