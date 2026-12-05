@@ -262,6 +262,8 @@ What the gateway does with a verified request, in order:
    comes after step 9's filter, so only a message that would be forwarded once linked prompts.
 7. Core actions: a Slack `block_actions` with `action_id` `mandate:decide`, or a Twilio
    `ButtonPayload` starting `d1.`, goes to `CoreActions` (stream B, section 8). Never forwarded.
+   A Slack click counts only on a card the core posted: its `container` names a `channel_messages`
+   row of the installation, else it is dropped.
 8. Other interactive payloads (eve's `eve_input:` actions included) → dropped. eve renders no
    controls in v1.
 9. Messages: forward only `app_mention`, DMs (`channel_type` `im`), and messages in a thread that
@@ -477,7 +479,9 @@ withholds.
   pass). Once a message is withheld, the proxy replaces it with the notice (`guard::NOTICE`) and
   answers later pieces for it with `{ "ok": true }` without sending them. With the org setting
   `channels.streaming` off, the proxy holds every piece and posts the guarded final text once.
-  *ponytail: kept in process; one core task.*
+  Pieces go only to a stream whose `chat.startStream` the proxy answered; a message's text is
+  capped at 160 KiB (`mandate_too_long`), and an installation holds at most 128 messages, the
+  oldest making room. *ponytail: kept in process; one core task.*
 - **Long replies:** eve uploads replies over 12,000 characters as a snippet. The proxy guards the
   upload bytes (text types only; eve has no sandbox, so other types are refused) and
   `initial_comment`. *As built:* the upload names no channel, so a blocked upload is never sent to

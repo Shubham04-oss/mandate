@@ -528,11 +528,24 @@ fn parse_interaction(body: &[u8]) -> Result<Inbound, ChannelError> {
     if token.is_empty() || token.len() > MAX_DECISION_TOKEN {
         return Err(ChannelError::Malformed);
     }
+    // The message the button was on, as the core records its own cards (`<channel>:<ts>`).
+    let c = &v["container"];
+    let card = match (
+        c["type"].as_str(),
+        c["channel_id"].as_str(),
+        c["message_ts"].as_str(),
+    ) {
+        (Some("message"), Some(channel), Some(ts)) => {
+            MessageRef::parse(&format!("{channel}:{ts}")).map_err(|_| ChannelError::Malformed)?
+        }
+        _ => return Err(ChannelError::Malformed),
+    };
     let team = id(&v["team"]["id"])?;
     Ok(Inbound::CoreAction {
         sender: user(&team, &v["user"]["id"])?,
         install: InstallKey::Team(team),
         token: token.to_owned(),
+        card: Some(card),
     })
 }
 
@@ -1301,27 +1314,52 @@ mod tests {
         assert!(bad.is_err());
     }
 
-    fn interaction(payload: Value) -> Inbound {
+    fn try_interaction(payload: Value) -> Result<Inbound, ChannelError> {
         let body = serde_urlencoded::to_string([("payload", payload.to_string())]).unwrap();
         let mut h = HeaderMap::new();
         h.insert(
             header::CONTENT_TYPE,
             "application/x-www-form-urlencoded".parse().unwrap(),
         );
-        adapter().parse(&h, body.as_bytes()).unwrap()
+        adapter().parse(&h, body.as_bytes())
+    }
+
+    fn interaction(payload: Value) -> Inbound {
+        try_interaction(payload).unwrap()
     }
 
     #[test]
     fn only_the_cores_decide_buttons_are_core_actions() {
-        let base =
-            json!({ "type": "block_actions", "team": { "id": "T1" }, "user": { "id": "U1" } });
+        let base = json!({ "type": "block_actions", "team": { "id": "T1" }, "user": { "id": "U1" },
+            "container": { "type": "message", "channel_id": "C1", "message_ts": "3.3" } });
         let mut decide = base.clone();
         decide["actions"] = json!([{ "action_id": "mandate:decide", "value": "d1.x.y" }]);
-        let Inbound::CoreAction { sender, token, .. } = interaction(decide) else {
+        let Inbound::CoreAction {
+            sender,
+            token,
+            card,
+            ..
+        } = interaction(decide.clone())
+        else {
             panic!("not a core action")
         };
         assert_eq!(sender.id.as_str(), "T1:U1");
         assert_eq!(token, "d1.x.y");
+        // The message clicked, for the gateway to check against the core's cards.
+        assert_eq!(
+            card.map(|c| c.as_str().to_owned()).as_deref(),
+            Some("C1:3.3")
+        );
+        for container in [
+            json!(null),
+            json!({ "type": "view", "view_id": "V1" }),
+            json!({ "type": "message", "channel_id": "C1" }),
+            json!({ "type": "message", "channel_id": "C1", "message_ts": "3.3 x" }),
+        ] {
+            let mut d = decide.clone();
+            d["container"] = container.clone();
+            assert!(try_interaction(d).is_err(), "{container}");
+        }
         let mut eve = base.clone();
         eve["actions"] = json!([{ "action_id": "eve_input:abc", "value": "approve" }]);
         assert!(matches!(interaction(eve), Inbound::Ignore));

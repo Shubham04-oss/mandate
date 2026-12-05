@@ -12,7 +12,9 @@ use http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use mandate::channels::Secret;
 use mandate::channels::credentials::MemoryStore;
-use mandate::channels::proxy::{PROXY_KEY_HEADER, Proxy, private_routes};
+use mandate::channels::proxy::{
+    MAX_STREAM_TEXT, MAX_STREAMS, PROXY_KEY_HEADER, Proxy, private_routes,
+};
 use mandate::channels::slack::SlackAdapter;
 use mandate::ids::TenantId;
 use mandate::store::Store;
@@ -1064,4 +1066,135 @@ async fn an_edit_cannot_attach_other_files_and_an_upload_name_is_guarded() {
     .await;
     let last = e.slack.calls().pop().unwrap();
     assert_eq!(last.fields["filename"], "notes.md");
+}
+
+/// Records `external_ref` as a card the core posted in `C1`'s installation.
+async fn core_card(e: &Env, external_ref: &str) {
+    let mut tx = e.s.begin(&e.t).await.unwrap();
+    sqlx::query(
+        "insert into channel_messages (tenant_id, id, installation, cause, external_ref) \
+         select tenant_id, $1, installation, $2, $3 from channel_spaces where id = 'sp-1'",
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .bind(external_ref)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// A stream piece goes only to a stream the proxy saw start, and no method that names a message
+/// reaches a core card: a guard block or a masked stop would have the core itself rewrite it.
+#[tokio::test]
+#[ignore]
+async fn stream_pieces_need_a_started_stream_and_nothing_names_a_core_card() {
+    let e = env().await;
+    core_card(&e, "C1:9.9").await;
+    for method in ["chat.appendStream", "chat.stopStream"] {
+        let card = json!({ "channel": "C1", "ts": "9.9", "markdown_text": "the SECRET" });
+        let v = api(&e, method, card).await;
+        assert_eq!(error(&v), Some("mandate_not_allowed"), "{method}: {v}");
+        let unknown = json!({ "channel": "C1", "ts": "7.7", "markdown_text": "hi" });
+        let v = api(&e, method, unknown).await;
+        assert_eq!(error(&v), Some("mandate_invalid"), "{method}: {v}");
+    }
+    for method in ["reactions.add", "reactions.remove"] {
+        let v = api(
+            &e,
+            method,
+            json!({ "channel": "C1", "timestamp": "9.9", "name": "x" }),
+        )
+        .await;
+        assert_eq!(error(&v), Some("mandate_not_allowed"), "{method}: {v}");
+    }
+    assert!(e.slack.calls().is_empty(), "{:?}", e.slack.methods());
+    // An edit is no stream: it can't be continued as one.
+    api(
+        &e,
+        "chat.update",
+        json!({ "channel": "C1", "ts": "5.5", "text": "a" }),
+    )
+    .await;
+    let piece = json!({ "channel": "C1", "ts": "5.5", "markdown_text": "b" });
+    assert_eq!(
+        error(&api(&e, "chat.appendStream", piece).await),
+        Some("mandate_invalid")
+    );
+    // A stream the proxy started still takes its pieces and its stop.
+    e.slack.answer(
+        "chat.startStream",
+        json!({ "ok": true, "channel": "C1", "ts": "6.6" }),
+    );
+    let start = json!({ "channel": "C1", "thread_ts": "1.1", "markdown_text": "a" });
+    assert_eq!(api(&e, "chat.startStream", start).await["ts"], "6.6");
+    let piece = json!({ "channel": "C1", "ts": "6.6", "markdown_text": "b" });
+    assert_eq!(api(&e, "chat.appendStream", piece).await["ok"], true);
+    let stop = json!({ "channel": "C1", "ts": "6.6" });
+    assert_eq!(api(&e, "chat.stopStream", stop).await["ok"], true);
+}
+
+/// The stream state the proxy keeps is bounded: a ts is a Slack ts, a message's text has a cap,
+/// and an installation holds at most `MAX_STREAMS` messages, the oldest making room.
+#[tokio::test]
+#[ignore]
+async fn stream_state_is_bounded() {
+    let e = env().await;
+    for ts in ["1".repeat(33), "5.5; x".into(), "".into()] {
+        let edit = json!({ "channel": "C1", "ts": ts, "text": "a" });
+        assert_eq!(
+            error(&api(&e, "chat.update", edit).await),
+            Some("mandate_invalid"),
+            "{ts}"
+        );
+    }
+    let edit = json!({ "channel": "C1", "ts": 5.5, "text": "a" });
+    assert_eq!(
+        error(&api(&e, "chat.update", edit).await),
+        Some("mandate_invalid")
+    );
+    assert!(e.slack.calls().is_empty());
+    // A message's whole text is capped; the piece that would pass it is refused, not kept.
+    e.slack.answer(
+        "chat.startStream",
+        json!({ "ok": true, "channel": "C1", "ts": "6.6" }),
+    );
+    let start = json!({ "channel": "C1", "thread_ts": "1.1", "markdown_text": "a" });
+    api(&e, "chat.startStream", start).await;
+    let big = "b".repeat(MAX_STREAM_TEXT);
+    let piece = json!({ "channel": "C1", "ts": "6.6", "markdown_text": big });
+    assert_eq!(
+        error(&api(&e, "chat.appendStream", piece).await),
+        Some("mandate_too_long")
+    );
+    let piece = json!({ "channel": "C1", "ts": "6.6", "markdown_text": "c" });
+    assert_eq!(api(&e, "chat.appendStream", piece).await["ok"], true);
+    let edit = json!({ "channel": "C1", "ts": "5.5", "text": "d".repeat(MAX_STREAM_TEXT + 1) });
+    assert_eq!(
+        error(&api(&e, "chat.update", edit).await),
+        Some("mandate_too_long")
+    );
+    let start = json!({ "channel": "C1", "thread_ts": "1.1", "markdown_text": "e".repeat(MAX_STREAM_TEXT + 1) });
+    assert_eq!(
+        error(&api(&e, "chat.startStream", start).await),
+        Some("mandate_too_long")
+    );
+    // `MAX_STREAMS` newer streams push 6.6 out; its later pieces are refused.
+    for n in 0..MAX_STREAMS {
+        let ts = format!("7.{n}");
+        e.slack.answer(
+            "chat.startStream",
+            json!({ "ok": true, "channel": "C1", "ts": ts }),
+        );
+        let start = json!({ "channel": "C1", "thread_ts": "1.1", "markdown_text": "a" });
+        assert_eq!(api(&e, "chat.startStream", start).await["ts"], ts);
+    }
+    let old = json!({ "channel": "C1", "ts": "6.6", "markdown_text": "f" });
+    assert_eq!(
+        error(&api(&e, "chat.appendStream", old).await),
+        Some("mandate_invalid")
+    );
+    let newest =
+        json!({ "channel": "C1", "ts": format!("7.{}", MAX_STREAMS - 1), "markdown_text": "f" });
+    assert_eq!(api(&e, "chat.appendStream", newest).await["ok"], true);
 }
