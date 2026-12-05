@@ -11,6 +11,7 @@
 //! loop also sends those, from the `sign_ups` rows waiting for one, keeping only each code's hash.
 use super::templates::Templates;
 use super::{Mail, MailError, Mailer, Names, address_hash, expires_in};
+use crate::api::ratelimit;
 use crate::store::{Store, StoreError};
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
@@ -45,6 +46,21 @@ pub const TEMPLATES: &[(&str, &[&str])] = &[
 /// expired, and an old invitation must not be emailed again.
 const FIRST_LOOK_BACK: time::Duration = time::Duration::minutes(2);
 const TICK: Duration = Duration::from_secs(2);
+
+/// Auth emails one address gets at most in an hour, whatever asked for them, so the sign-in form
+/// can't flood an inbox. No daily cap: anyone who knows an address could spend it to stop that
+/// person's sign-in codes until midnight.
+pub const PER_ADDRESS_PER_HOUR: i32 = 10;
+/// Auth emails to everyone in an hour. Past it they stop until the hour ends and an error is
+/// reported, so sends sprayed at made-up addresses can't bounce SES into pausing every tenant's mail.
+pub const ALL_PER_HOUR: i32 = 1000;
+
+const ALL_KEY: &str = "auth-email-all";
+
+/// The key of one address's hourly budget, however the address is typed.
+fn hour_key(to: &str) -> String {
+    format!("auth-email-hour:{}", to.trim().to_lowercase())
+}
 
 /// A WorkOS event, as far as the loop needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,6 +236,9 @@ impl AuthMail {
         if self.suppressed(&m.email).await? {
             return skip("address suppressed");
         }
+        if let Some(why) = self.over_budget(&m.email, now).await? {
+            return skip(why);
+        }
         let Some(values) = self.values(&m, now).await? else {
             return skip("invitation to no organization");
         };
@@ -238,7 +257,11 @@ impl AuthMail {
             text: filled.text,
             tags: vec![("template", tag.to_owned()), ("event", e.id.clone())],
         };
-        self.send_once(e, tag, &mail).await
+        let sent = self.send_once(e, tag, &mail).await?;
+        if sent {
+            self.spend(&mail.to, now).await;
+        }
+        Ok(sent)
     }
 
     /// The template's values; `None` for an invitation to no organization, which Mandate has no
@@ -383,10 +406,16 @@ impl AuthMail {
         let Some(c) = issue_sign_up_code(&self.store, id, now).await? else {
             return Ok(false);
         };
-        // The claim stays: a suppressed address is never sent this code.
+        // The claim stays: this code is never sent; the person can ask for another.
+        let skip = |why: &str| {
+            tracing::info!(sign_up = %id, template = TAG, why, "auth email skipped");
+            Ok(false)
+        };
         if self.suppressed(&c.email).await? {
-            tracing::info!(sign_up = %id, template = TAG, why = "address suppressed", "auth email skipped");
-            return Ok(false);
+            return skip("address suppressed");
+        }
+        if let Some(why) = self.over_budget(&c.email, now).await? {
+            return skip(why);
         }
         let template = self
             .templates
@@ -410,7 +439,10 @@ impl AuthMail {
         };
         let span = tracing::info_span!("email.send", "email.template" = TAG);
         match self.mailer.send(&mail).instrument(span).await {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                self.spend(&mail.to, now).await;
+                Ok(true)
+            }
             // Final for this address; the person can ask for the code again.
             Err(MailError::Rejected(code)) => {
                 tracing::warn!(sign_up = %id, template = TAG, %code, "auth email rejected");
@@ -425,6 +457,44 @@ impl AuthMail {
                     .await?;
                 tx.commit().await?;
                 Err(err.into())
+            }
+        }
+    }
+
+    /// Which budget this email is over, if any. Only reads: an email counts once it is sent
+    /// (`spend`), so a retry after a throttled send costs nothing.
+    // ponytail: read, then counted after the send, so two runners can each pass the last slot.
+    async fn over_budget(
+        &self,
+        to: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<&'static str>, AuthMailError> {
+        let hour = ratelimit::window_count(&self.store, &hour_key(to), 3600, now).await?;
+        if hour >= PER_ADDRESS_PER_HOUR {
+            return Ok(Some("address over its hourly budget"));
+        }
+        let all = ratelimit::window_count(&self.store, ALL_KEY, 3600, now).await?;
+        if all >= ALL_PER_HOUR {
+            // The alert: errors reach error tracking, once an hour here.
+            if ratelimit::count_window(&self.store, "auth-email-ceiling-alert", 3600, now).await?
+                == 1
+            {
+                tracing::error!(
+                    ceiling = ALL_PER_HOUR,
+                    "auth emails stopped for the hour: ceiling reached"
+                );
+            }
+            return Ok(Some("hourly ceiling reached"));
+        }
+        Ok(None)
+    }
+
+    /// Counts a sent email against the address's budget and everyone's.
+    async fn spend(&self, to: &str, now: OffsetDateTime) {
+        for key in [hour_key(to), ALL_KEY.to_owned()] {
+            if let Err(error) = ratelimit::count_window(&self.store, &key, 3600, now).await {
+                // Already sent; an uncounted email only loosens the budget by one.
+                tracing::warn!(%error, "auth email sent but not counted");
             }
         }
     }

@@ -3,18 +3,24 @@
 mod common;
 use async_trait::async_trait;
 use common::{admin_pool, app_store};
+use mandate::api::ratelimit;
 use mandate::email::auth::{
-    AuthMail, AuthSource, Body, Message, TEMPLATES, WorkosEvent, sign_up_code_hash,
+    ALL_PER_HOUR, AuthMail, AuthSource, Body, Message, PER_ADDRESS_PER_HOUR, TEMPLATES,
+    WorkosEvent, sign_up_code_hash,
 };
 use mandate::email::templates::Templates;
 use mandate::email::{Mail, MailError, Mailer, Names, address_hash};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// The cursor is one row for the whole database, so these tests take turns.
 static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The hourly count of auth emails to everyone, as the core keys it in `rate_limits`.
+const ALL_KEY: &str = "auth-email-all";
 
 #[derive(Default)]
 struct Outbox {
@@ -171,6 +177,25 @@ async fn rig(stored: Vec<Stored>) -> Rig {
     let store = app_store().await;
     // A fresh stream for each test: no cursor yet.
     sqlx::query("delete from auth_email_cursor")
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+    // Fresh budgets, so earlier runs this hour or day don't use them up.
+    let mut keys = vec![
+        Sha256::digest(ALL_KEY.as_bytes()).to_vec(),
+        Sha256::digest(b"auth-email-ceiling-alert").to_vec(),
+    ];
+    for (_, to, ..) in &stored {
+        let to = to.trim().to_lowercase();
+        for k in [
+            format!("auth-email-hour:{to}"),
+            format!("auth-email-day:{to}"),
+        ] {
+            keys.push(Sha256::digest(k.as_bytes()).to_vec());
+        }
+    }
+    sqlx::query("delete from rate_limits where key = any($1)")
+        .bind(&keys)
         .execute(&admin_pool().await)
         .await
         .unwrap();
@@ -490,6 +515,66 @@ async fn sign_up_state(id: Uuid) -> (Option<Vec<u8>>, bool) {
         .unwrap()
 }
 
+/// Sets `key`'s count for this clock hour and the next, as the hourly budgets window it, so an hour
+/// passing mid-test finds the same count.
+async fn set_hour(key: &str, count: i32) {
+    let t = OffsetDateTime::now_utc().unix_timestamp();
+    let start = t - t.rem_euclid(3600);
+    for w in [start, start + 3600] {
+        sqlx::query(
+            "insert into rate_limits (key, window_start, count) values ($1, $2, $3) \
+             on conflict (key, window_start) do update set count = excluded.count",
+        )
+        .bind(Sha256::digest(key.as_bytes()).as_slice())
+        .bind(OffsetDateTime::from_unix_timestamp(w).unwrap())
+        .bind(count)
+        .execute(&admin_pool().await)
+        .await
+        .unwrap();
+    }
+}
+
+fn code(r: &str, n: u32, to: &str) -> Stored {
+    (ev(r, n, "magic_auth.created"), to.into(), 10, || {
+        Body::Code("1".into())
+    })
+}
+
+#[tokio::test]
+#[ignore]
+async fn one_address_gets_at_most_its_hourly_budget() {
+    let _turn = TURN.lock().await;
+    let r = run_id();
+    let bombed = format!("bombed-{r}@acme.com");
+    let mut stored: Vec<Stored> = (1..=PER_ADDRESS_PER_HOUR as u32 + 2)
+        .map(|n| code(&r, n, &bombed))
+        .collect();
+    // However it is typed.
+    stored.push(code(&r, 50, &format!(" BOMBED-{r}@acme.com")));
+    stored.push(code(&r, 51, &format!("other-{r}@acme.com")));
+    let rig = rig(stored).await;
+    let now = OffsetDateTime::now_utc();
+    assert_eq!(
+        rig.loop_.run_once(now).await.unwrap(),
+        PER_ADDRESS_PER_HOUR as usize + 1
+    );
+    let to = rig.mail.to();
+    assert_eq!(
+        to.iter().filter(|t| **t == bombed).count(),
+        PER_ADDRESS_PER_HOUR as usize
+    );
+    assert_eq!(to.last().unwrap(), &format!("other-{r}@acme.com"));
+    // The skipped ones are passed, not retried.
+    assert_eq!(cursor().await, Some(format!("event_{r}_051")));
+}
+
+/// The hourly count of `key`, without adding one.
+async fn hour(key: &str) -> i32 {
+    ratelimit::window_count(&app_store().await, key, 3600, OffsetDateTime::now_utc())
+        .await
+        .unwrap()
+}
+
 /// The code a filled test template carries (`{{email}}|{{code}}|{{expires_in}}`).
 fn code_in(mail: &Mail) -> String {
     mail.text.split('|').nth(1).unwrap().to_owned()
@@ -584,4 +669,68 @@ async fn expired_and_suppressed_sign_ups_get_no_code() {
     assert!(!sign_up_state(expired).await.1);
     // The suppressed one is passed for good, not tried every round.
     assert!(sign_up_state(barred).await.1);
+}
+
+/// A throttled send that is retried counts once, when it is sent, so throttling can't spend an
+/// address's budget and drop its code.
+#[tokio::test]
+#[ignore]
+async fn a_retried_send_counts_against_the_budget_once() {
+    let _turn = TURN.lock().await;
+    let r = run_id();
+    let to = format!("retried-{r}@acme.com");
+    let rig = rig(vec![code(&r, 1, &to)]).await;
+    let tries = PER_ADDRESS_PER_HOUR as usize + 2;
+    *rig.mail.refuse.lock().unwrap() = tries;
+    let now = OffsetDateTime::now_utc();
+    for _ in 0..tries {
+        assert!(rig.loop_.run_once(now).await.is_err());
+    }
+    assert_eq!(rig.loop_.run_once(now).await.unwrap(), 1);
+    assert_eq!(rig.mail.to(), std::slice::from_ref(&to));
+    assert_eq!(hour(&format!("auth-email-hour:{to}")).await, 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn auth_emails_stop_for_everyone_past_the_hourly_ceiling() {
+    let _turn = TURN.lock().await;
+    let r = run_id();
+    let rig = rig(vec![
+        code(&r, 1, &format!("a-{r}@acme.com")),
+        code(&r, 2, &format!("b-{r}@acme.com")),
+    ])
+    .await;
+    set_hour(ALL_KEY, ALL_PER_HOUR).await;
+    assert_eq!(
+        rig.loop_.run_once(OffsetDateTime::now_utc()).await.unwrap(),
+        0
+    );
+    assert!(rig.mail.to().is_empty());
+    // Skipped and passed, not retried.
+    assert_eq!(cursor().await, Some(format!("event_{r}_002")));
+    set_hour(ALL_KEY, 0).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_sign_up_code_keeps_to_the_address_budget() {
+    let _turn = TURN.lock().await;
+    clear_sign_ups().await;
+    let rig = rig(vec![]).await;
+    let email = format!("busy-{}@acme.com", run_id());
+    let key = format!("auth-email-hour:{email}");
+    let id = waiting_sign_up(&email, 10).await;
+    set_hour(&key, PER_ADDRESS_PER_HOUR).await;
+    let now = OffsetDateTime::now_utc();
+    assert_eq!(rig.loop_.send_sign_up_codes(now).await.unwrap(), 0);
+    assert!(rig.mail.to().is_empty());
+    // Passed, not tried every round; asking again later queues a new code.
+    assert!(sign_up_state(id).await.1);
+    set_hour(&key, 0).await;
+    // A sent code counts like any auth email.
+    let other = format!("fresh-{}@acme.com", run_id());
+    waiting_sign_up(&other, 10).await;
+    assert_eq!(rig.loop_.send_sign_up_codes(now).await.unwrap(), 1);
+    assert_eq!(hour(&format!("auth-email-hour:{other}")).await, 1);
 }
