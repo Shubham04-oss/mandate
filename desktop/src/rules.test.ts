@@ -41,13 +41,11 @@ describe("navigation in the window", () => {
 		expect(navigation(`${app}/agent`, app, flow)).toBe("allow");
 	});
 
-	it("starts sign-in and app-connect flows here, from a Mandate page", () => {
+	it("starts sign-in and Slack install here, from a Mandate page", () => {
 		for (const url of [
 			"https://api.oryxa.in/v1/auth/sso/start",
 			"https://api.workos.com/sso/authorize?x=1",
 			"https://auth.workos.com/sso",
-			"https://connect.composio.dev/link/ln_1",
-			"https://backend.composio.dev/api/v3/s/abc",
 			"https://slack.com/oauth/v2/authorize",
 		])
 			expect(navigation(url, app, home), url).toBe("allow");
@@ -56,6 +54,9 @@ describe("navigation in the window", () => {
 	it("opens any other site from a Mandate page in the browser", () => {
 		for (const url of [
 			"https://www.notion.so/acme/Plan-123",
+			// connecting an app finishes in the browser: the connection is made before it leaves
+			"https://connect.composio.dev/link/ln_1",
+			"https://backend.composio.dev/api/v3/s/abc",
 			"https://acme.slack.com/archives/C1",
 			"https://slack.com.evil.example/x",
 			"https://connect.composio.dev.evil.example/x",

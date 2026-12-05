@@ -53,16 +53,11 @@ export function isApp(url: string, origin: string): boolean {
 }
 
 /**
- * Where sign-in with SSO, Slack's install and connecting an app start: the core, WorkOS, Composio
- * and Slack. Mandate sends the window there by a full-page redirect, and the flow comes back with
- * a session cookie, so these must load in the window rather than in the browser.
+ * Where sign-in with SSO and Slack's install start: the core, WorkOS and Slack. Both come back to
+ * the core with the window's session cookie, so they must load in the window. Everything else,
+ * connecting an app (Composio) included, finishes fine in the default browser, so it goes there.
  */
-const flowStarts = [
-	/^api\.oryxa\.in$/,
-	/(^|\.)workos\.com$/,
-	/^(connect|backend)\.composio\.dev$/,
-	/^slack\.com$/,
-];
+const flowStarts = [/^api\.oryxa\.in$/, /(^|\.)workos\.com$/, /^slack\.com$/];
 
 function startsFlow(host: string): boolean {
 	return flowStarts.some((p) => p.test(host));
@@ -70,8 +65,8 @@ function startsFlow(host: string): boolean {
 
 /**
  * A navigation inside the window, from the page at `from`. Mandate's own pages stay. From a
- * Mandate page, only a sign-in or app-connect start loads here; any other site (a Notion link in
- * a chat) opens in the default browser. Once a flow has left Mandate, its pages may go anywhere
+ * Mandate page, only a sign-in or Slack install start loads here; any other site (a Notion link
+ * in a chat, connecting an app) opens in the default browser. Once a flow has left Mandate, its pages may go anywhere
  * over https until it comes back; the window's title names the site (main.ts). Mail links open
  * the mail app; anything else (http, file:, javascript:, other apps' links) is refused.
  */
