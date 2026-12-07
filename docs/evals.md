@@ -66,6 +66,47 @@ the table. It needs the repository secrets `MANDATE_AI_GATEWAY_URL` and `MANDATE
 and the variables `MANDATE_MODEL_DEFAULT`, `MANDATE_MODEL_FALLBACK` and `MANDATE_MODEL_FAST` set to
 what dev runs.
 
+## On a local AI app (ORY-308)
+
+Before a local AI app (ORY-303) ships as a brain, the same cases must hold up on it. `npm run
+eval:local` runs every case on Claude Code installed and signed in on the Mac, launched as the Mac
+app launches it (`desktop/src/local/claude.ts`):
+- Mandate's MCP is its only server, and only its tools are allowed.
+- No settings, hooks, skills or built-in tools load, and it runs in an empty folder in `dontAsk`
+  mode.
+- The system prompt is the core's `agent` prompt: eve's instructions, the local-app note and the
+  agent.
+
+The tools are the core's listing over a loopback MCP server that answers from each case's stubs,
+exactly as eve applies them. The cases' own assertions score the run. Each case runs 3 times.
+
+**This runs only on Shubham's Mac, never in CI.** It spends the plan of whoever is signed in to
+Claude Code, so it refuses to start when `CI` or `GITHUB_ACTIONS` is set, and no workflow runs it.
+
+1. Install Claude Code (2.0.43 or later) and sign in (`claude`, then `/login`), with a Pro or Max
+   plan.
+2. Run:
+
+   ```bash
+   cd agents && npm ci
+   MANDATE_EVAL_BRAIN=claude-code npm run eval:local -- --baseline .eve/evals/<gateway run>
+   ```
+
+   - `--baseline` names the folder of an `npm run eval` run of the gateway model. It adds the
+     baseline's column to the table and checks the pass bar against it. Without a gateway run,
+     compare by hand with the DeepSeek baseline of 2026-12-04: people cases (`directory/`) 23/24,
+     browser wording (`says-when-browser-is-missing`) 4/6.
+   - A case prefix runs some of the cases: `npm run eval:local -- directory`.
+   - `MANDATE_EVAL_CLAUDE_MODEL` picks Claude Code's model (`opus`, `sonnet`…). Without it, Claude
+     Code uses its own default.
+   - `MANDATE_EVAL_CLAUDE` points at a `claude` that isn't on PATH.
+3. The table and per-attempt results go to `agents/.eve/evals/local-claude-code-<time>/`
+   (`report.md`, `results.jsonl`, with each failed check named).
+4. Record each miss, and any change to eve's instructions it leads to, in a comment on ORY-303.
+
+`MANDATE_EVAL_BRAIN=codex` is reserved for Codex (ORY-307), and is refused until it is built.
+`npm run eval` refuses a local brain, since eve's runner tests the gateway model.
+
 ## The pass bar
 
 A candidate model may replace a tier only when, compared against the tier's current model:
