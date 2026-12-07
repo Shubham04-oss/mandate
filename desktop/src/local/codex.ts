@@ -151,13 +151,16 @@ export function mandateTool(item: ThreadItem): boolean {
 	return i.type === "mcpToolCall" && i.server === SERVER;
 }
 
-/** Item types a turn shows; any other item is a tool the model ran. */
+/** Item types a turn shows that are not tools; any other item is a tool the model ran. */
 const NOT_TOOLS = new Set([
 	"agentMessage",
 	"reasoning",
 	"userMessage",
 	"plan",
 	"hookPrompt",
+	"contextCompaction",
+	"enteredReviewMode",
+	"exitedReviewMode",
 ]);
 
 export interface CodexTurnState {
@@ -382,6 +385,8 @@ export async function runTurn(
 					cwd,
 					{
 						notification: (method, params) => {
+							// nothing reaches the page once the turn has ended
+							if (done) return;
 							const end = classify(method, params, state, onText, Date.now());
 							if (end) finish(end);
 						},
@@ -396,6 +401,8 @@ export async function runTurn(
 				// closing the app-server ends the turn; nothing it started outlives it
 				const stop = () => finish({ kind: "failed" });
 				signal.addEventListener("abort", stop, { once: true });
+				// Stop pressed while the temp folder was made: the listener above never fires
+				if (signal.aborted) stop();
 				void (async () => {
 					await initialize(rpc);
 					const mcpOff = await codexReadOnlyMcpOff(rpc, cwd);

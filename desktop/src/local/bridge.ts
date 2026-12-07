@@ -27,7 +27,7 @@ export function installBridge(
 	s: Session,
 	appOrigin: string,
 	api: string | undefined,
-): { stop(): Promise<void> } {
+): { running(): boolean; stop(): Promise<void> } {
 	const beta = new BetaStore(
 		join(app.getPath("userData"), "local-sources.json"),
 	);
@@ -130,6 +130,7 @@ export function installBridge(
 	});
 
 	return {
+		running: () => running !== undefined,
 		/** Stops a running turn and waits a little for its report to reach the core. */
 		async stop() {
 			running?.abort();

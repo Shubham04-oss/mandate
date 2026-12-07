@@ -328,6 +328,17 @@ describe("Codex's lock-down, checked as the turn runs", () => {
 		expect(s.started).toBe(true);
 	});
 
+	it("doesn't take a compaction or review-mode item for a tool", () => {
+		const s = fresh();
+		for (const type of [
+			"contextCompaction",
+			"enteredReviewMode",
+			"exitedReviewMode",
+		])
+			expect(started({ type }, s)).toBeUndefined();
+		expect(s.toolUsed).toBe(false);
+	});
+
 	it("lets Mandate's tools run and stops the turn on any other tool", () => {
 		const s = fresh();
 		expect(
