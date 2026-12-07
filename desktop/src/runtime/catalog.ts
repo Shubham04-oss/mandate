@@ -180,12 +180,16 @@ export function agentStatus(provider: RuntimeProvider): {
 	return { status: "ready" };
 }
 
-/** Text from the runtime shown only when it doesn't name the runtime; else the fallback. */
+/**
+ * Text from the runtime, shown only when it reads as plain words for a person; else the fallback.
+ * It is dropped when it names the runtime, or carries an address, a command or a path in the
+ * runtime's own settings ("Settings → Providers"), which point at screens and tools Mandate hasn't.
+ */
 export function scrub(
 	text: string | null | undefined,
 	fallback: string,
 ): string {
-	if (!text || /\bT3\b/i.test(text)) return fallback;
+	if (!text || /\bT3\b|https?:\/\/|`|→/i.test(text)) return fallback;
 	return text;
 }
 

@@ -263,6 +263,19 @@ describe("the catalog", () => {
 		]);
 	});
 
+	it("says plainly when the catalog can't be reached", async () => {
+		const r = setup({
+			"server.searchAcpRegistry": () => {
+				throw new Error(
+					"Could not fetch index from https://cdn.example.com/x.json",
+				);
+			},
+		});
+		await expect(r.service.search("g")).rejects.toThrow(
+			"Couldn't reach the AI app catalog. Try again.",
+		);
+	});
+
 	it("prepares an agent before adding it under its name", async () => {
 		const r = setup({
 			"server.searchAcpRegistry": () => ({

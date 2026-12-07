@@ -247,6 +247,15 @@ describe("the runtime's words", () => {
 			"Turned off.",
 		);
 		expect(scrub(null, "Turned off.")).toBe("Turned off.");
+		// addresses, commands and the runtime's own settings screens mean nothing in Mandate
+		expect(
+			scrub(
+				"Could not fetch ACP Registry index from https://cdn.example.com/registry.json.",
+				"x",
+			),
+		).toBe("x");
+		expect(scrub("Run `claude auth login` and try again.", "x")).toBe("x");
+		expect(scrub("Check Settings → Providers → Codex.", "x")).toBe("x");
 	});
 });
 

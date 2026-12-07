@@ -232,6 +232,8 @@ export function runtimeEnv(
  */
 export function redact(line: string): string {
 	if (/token|pair/i.test(line)) return "[a line about pairing, not shown]";
+	// the pairing link is also drawn as a QR code in block characters, one row per line
+	if (/[\u2580-\u259f]/.test(line)) return "[a line about pairing, not shown]";
 	return line.replace(/[A-Za-z0-9_-]{12,}/g, "[…]");
 }
 

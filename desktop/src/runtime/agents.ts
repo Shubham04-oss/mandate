@@ -153,10 +153,15 @@ export class AgentsService {
 
 	async search(query: string): Promise<CatalogEntry[]> {
 		const rpc = await this.#client();
-		const result = await rpc.request("server.searchAcpRegistry", {
-			query: query.trim(),
-			limit: searchLimit,
-		});
+		// the catalog is fetched from the internet; its own error names an address, so say it plainly
+		const result = await rpc
+			.request("server.searchAcpRegistry", {
+				query: query.trim(),
+				limit: searchLimit,
+			})
+			.catch(() => {
+				throw new Error("Couldn't reach the AI app catalog. Try again.");
+			});
 		const entries = toCatalog(
 			result,
 			this.#config ?? (await this.#fetchConfig(rpc)),

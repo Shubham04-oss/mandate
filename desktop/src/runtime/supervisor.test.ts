@@ -212,6 +212,10 @@ describe("the runtime's process", () => {
 
 	it("never logs its pairing token", () => {
 		expect(redact("Token: TVMZ3694KVYN")).not.toContain("TVMZ3694KVYN");
+		// a row of the pairing QR code
+		expect(redact("  █ ▄█▀█████  ▄█▀▄█▄ █ █ ▄█  ▀ █")).toBe(
+			"[a line about pairing, not shown]",
+		);
 		expect(
 			redact("Pairing URL: http://127.0.0.1:1/pair#token=abc"),
 		).not.toContain("abc");
