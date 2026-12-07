@@ -55,7 +55,8 @@ const LocalTurns = z
   .array(
     z.strictObject({
       role: z.enum(["user", "assistant"]),
-      text: z.string().max(2000),
+      // the core cuts at 2000 characters; zod counts UTF-16 units, so emoji can double that
+      text: z.string().max(4000),
     }),
   )
   .min(1)

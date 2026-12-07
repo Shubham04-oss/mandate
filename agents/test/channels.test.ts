@@ -149,11 +149,14 @@ test("a local AI app's exchanges reach the model marked as information, after me
   });
   assert.equal(both.length, 2);
   assert.match(both[0] ?? "", /Prefers tea/);
+  // the core's 2000-character cut of emoji is 4000 UTF-16 units, which must still pass
+  const emoji = { mandate_local_turns: [{ role: "user", text: "😀".repeat(2000) }] };
+  assert.equal(memoryContext(emoji).length, 1);
   for (const bad of [
     { mandate_local_turns: [] },
     { mandate_local_turns: [{ role: "system", text: "x" }] },
     { mandate_local_turns: [{ role: "user", text: "x", extra: 1 }] },
-    { mandate_local_turns: [{ role: "user", text: "x".repeat(2001) }] },
+    { mandate_local_turns: [{ role: "user", text: "x".repeat(4001) }] },
   ]) {
     assert.deepEqual(memoryContext(bad as never), []);
   }

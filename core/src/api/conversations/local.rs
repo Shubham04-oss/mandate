@@ -421,29 +421,40 @@ pub(crate) async fn local_exchanges(tx: &mut Tx, id: Uuid) -> Result<Option<Valu
 /// The key eve reads the local exchanges under (`agents/agent/channels/eve.ts`).
 pub const LOCAL_TURNS_KEY: &str = "mandate_local_turns";
 
-/// eve's turn context with the chat's local exchanges added, if it has any.
+/// eve's turn context with the chat's local exchanges added, if it has any. Best effort, like the
+/// rest of the context: the message is already committed, so a failed read must not strand it.
 pub(crate) async fn with_local_exchanges(
     store: &store::Store,
     tenant: &crate::ids::TenantId,
     id: Uuid,
     context: Option<Value>,
-) -> Result<Option<Value>, StoreError> {
-    let mut tx = store.begin(tenant).await?;
-    let exchanges = local_exchanges(&mut tx, id).await?;
-    tx.commit().await?;
-    let Some(exchanges) = exchanges else {
-        return Ok(context);
+) -> Option<Value> {
+    let read = async {
+        let mut tx = store.begin(tenant).await?;
+        let exchanges = local_exchanges(&mut tx, id).await?;
+        tx.commit().await?;
+        Ok::<_, StoreError>(exchanges)
+    };
+    let exchanges = match read.await {
+        Ok(Some(e)) => e,
+        Ok(None) => return context,
+        Err(e) => {
+            tracing::warn!(error = %e, conversation = %id, "local exchanges unavailable; eve runs without them");
+            return context;
+        }
     };
     let mut out = match context {
         Some(Value::Object(m)) => m,
         _ => serde_json::Map::new(),
     };
     out.insert(LOCAL_TURNS_KEY.to_owned(), exchanges);
-    Ok(Some(Value::Object(out)))
+    Some(Value::Object(out))
 }
 
 /// Whether a live local turn holds this chat. A turn the Mac app stopped renewing is settled here
-/// first, so an abandoned turn never keeps the chat (or a team's bot) busy past `STALE_SECS`.
+/// first, so an abandoned turn never blocks the chat's next start, message or Stop.
+// ponytail: settling is lazy; until that next call an abandoned chat still shows "working" (its
+// token is dead after `TTL_SECS` either way). A sweep would clear it sooner.
 pub(crate) async fn busy(tx: &mut Tx, id: Uuid) -> Result<bool, StoreError> {
     let stale: Vec<String> = sqlx::query_scalar(
         "select turn_id from conversation_turns where tenant_id = current_setting('mandate.tenant', true) \
@@ -933,7 +944,7 @@ async fn fall_back(
     let context = s
         .turn_context(&who.tenant, speaker, &c.agent, c.at(), text)
         .await;
-    let context = with_local_exchanges(&s.app.store, &who.tenant, id, context).await?;
+    let context = with_local_exchanges(&s.app.store, &who.tenant, id, context).await;
     s.deliver(&who.tenant, id, &c.eve, &token, text, seq, context.as_ref())
         .await
 }

@@ -3150,7 +3150,7 @@ async fn send(
     let context = s
         .turn_context(&session.tenant, &session.member, &c.agent, c.at(), text)
         .await;
-    let context = local::with_local_exchanges(&api.store, &session.tenant, id, context).await?;
+    let context = local::with_local_exchanges(&api.store, &session.tenant, id, context).await;
     s.deliver(
         &session.tenant,
         id,
@@ -3174,11 +3174,12 @@ async fn cancel(
     let c = mine(&api.store, &session, id, false).await?;
     // Stopping the agent stops the helpers it started here too (ORY-229), idle or not.
     let mut tx = s.app.store.begin(&session.tenant).await?;
+    // The conversation row first, as `finish` takes it, so a Stop racing a finish can't deadlock.
+    lock(&mut tx, id).await?;
     pending::cancel_helpers(&mut tx, Some(id), None).await?;
     // A run held open only for those helpers ends with them, once no turn of it is going.
     crate::schedules::finish_run(&mut tx, id).await?;
     // A member's own AI app answering (ORY-304): its turn and token end now; eve runs nothing.
-    lock(&mut tx, id).await?;
     let local = local::settle_open(&mut tx, id, None).await?;
     tx.commit().await?;
     if local {
