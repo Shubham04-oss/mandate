@@ -821,6 +821,8 @@ fn turn(t: &TenantId, agent: &str) -> Assertion {
         thread: None,
         body: None,
         purpose: None,
+        source: None,
+        turn: None,
         expires_at: 0,
     }
 }

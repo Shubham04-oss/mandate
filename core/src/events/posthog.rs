@@ -5,7 +5,7 @@ use super::{
     Actor, AnswerVia, Audience, BatchHandler, CallPrincipal, Decision, Envelope, Event,
     HandlerError, MemoryScope, ScheduleState, Source, TaskKind, TaskOutcome,
 };
-use crate::ids::ToolId;
+use crate::ids::{MemberId, ToolId};
 use async_trait::async_trait;
 use serde_json::{Map, Value, json};
 use std::time::Duration;
@@ -174,6 +174,20 @@ fn capture(env: &Envelope, event: &Event) -> Value {
         } => {
             props.insert("conversation_id".into(), id(conversation));
             ("conversation_joined", Some(member.as_str()))
+        }
+        Event::ConversationTurnCompleted {
+            conversation,
+            member,
+            source,
+            outcome,
+        } => {
+            props.insert("conversation_id".into(), id(conversation));
+            props.insert("source".into(), source.as_str().into());
+            props.insert("outcome".into(), outcome.as_str().into());
+            (
+                "conversation_turn_completed",
+                member.as_ref().map(MemberId::as_str),
+            )
         }
         Event::ChannelInstalled {
             installation,

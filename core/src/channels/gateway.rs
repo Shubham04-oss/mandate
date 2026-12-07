@@ -402,6 +402,8 @@ impl Gateway {
             thread: Some(thread),
             body: Some(BodyHash::of(&forwarded)),
             purpose: Some(Purpose::Forward),
+            source: None,
+            turn: None,
             expires_at: OffsetDateTime::now_utc().unix_timestamp() + TTL_SECS,
         };
         let sent = self

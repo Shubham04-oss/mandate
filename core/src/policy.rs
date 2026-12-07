@@ -1,4 +1,6 @@
-//! Cedar policy: turns a tool-call request into Run, Ask or Refuse.
+//! Cedar policy: turns a tool-call request into Run, Ask or Refuse, and decides which brain may
+//! answer a member's turn.
+use crate::assertion::ModelSource;
 use crate::ids::{AgentId, MemberId, TeamId, TenantId, ToolId};
 use cedar_policy::{
     Authorizer, Context, Decision as CedarDecision, Entities, Entity, EntityUid, PolicySet,
@@ -82,6 +84,39 @@ pub struct PolicyInput {
     pub run_mode: RunMode,
 }
 
+/// What kind of turn a model would answer (ORY-304): only `Interactive` is a person typing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunKind {
+    Interactive,
+    Scheduled,
+    Helper,
+    Brokered,
+}
+
+impl RunKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RunKind::Interactive => "interactive",
+            RunKind::Scheduled => "scheduled",
+            RunKind::Helper => "helper",
+            RunKind::Brokered => "brokered",
+        }
+    }
+}
+
+/// Whether `member` may have `source` answer a turn of `agent` (`Action::"use_model"`).
+#[derive(Debug, Clone)]
+pub struct ModelInput {
+    pub member: MemberId,
+    pub agent: AgentId,
+    pub source: ModelSource,
+    pub run_kind: RunKind,
+    /// The member started this turn.
+    pub started_turn: bool,
+    /// The agent's team, if any, lets members use their own AI apps.
+    pub team_allows: bool,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PolicyError {
     #[error("{}: {msg}", path.display())]
@@ -156,6 +191,45 @@ impl Policy {
             Some(false) => Decision::Ask,
             None => Decision::Refuse,
         }
+    }
+
+    /// Fails closed: any evaluation problem is a no.
+    pub fn may_use_model(&self, input: &ModelInput) -> bool {
+        let uid = |ty: &str, id: &str| EntityUid::from_str(&format!("{ty}::{id:?}")).ok();
+        let decided = || {
+            let member = uid("Member", input.member.as_str())?;
+            let agent = uid("Agent", input.agent.as_str())?;
+            let action = uid("Action", "use_model")?;
+            let entities = Entities::from_entities(
+                [
+                    Entity::new_no_attrs(member.clone(), HashSet::new()),
+                    Entity::new_no_attrs(agent.clone(), HashSet::new()),
+                ],
+                Some(&self.schema),
+            )
+            .ok()?;
+            let string = |v: &str| RestrictedExpression::new_string(v.to_owned());
+            let context = Context::from_pairs([
+                ("source".to_owned(), string(input.source.as_str())),
+                ("run_kind".to_owned(), string(input.run_kind.as_str())),
+                (
+                    "started_turn".to_owned(),
+                    RestrictedExpression::new_bool(input.started_turn),
+                ),
+                (
+                    "team_allows".to_owned(),
+                    RestrictedExpression::new_bool(input.team_allows),
+                ),
+            ])
+            .ok()?;
+            let request = Request::new(member, action, agent, context, Some(&self.schema)).ok()?;
+            let resp = Authorizer::new().is_authorized(&request, &self.set, &entities);
+            if resp.diagnostics().errors().next().is_some() {
+                return None;
+            }
+            Some(resp.decision() == CedarDecision::Allow)
+        };
+        decided() == Some(true)
     }
 
     /// `None` on any build or evaluation error, including diagnostics errors.
@@ -390,5 +464,66 @@ mod tests {
             ],
         );
         assert_eq!(ok.unwrap(), vec![PathBuf::from("/p/b.cedar")]);
+    }
+
+    fn model(source: ModelSource) -> ModelInput {
+        ModelInput {
+            member: MemberId::parse("m1").unwrap(),
+            agent: AgentId::parse("a1").unwrap(),
+            source,
+            run_kind: RunKind::Interactive,
+            started_turn: true,
+            team_allows: true,
+        }
+    }
+
+    #[test]
+    fn a_member_may_have_their_own_ai_app_answer_only_their_own_interactive_turn() {
+        let p = real();
+        for source in [
+            ModelSource::Gateway,
+            ModelSource::LocalClaude,
+            ModelSource::LocalCodex,
+            ModelSource::LocalAgy,
+        ] {
+            assert!(p.may_use_model(&model(source)), "{source:?}");
+        }
+        let local = || model(ModelSource::LocalClaude);
+        for kind in [RunKind::Scheduled, RunKind::Helper, RunKind::Brokered] {
+            let m = ModelInput {
+                run_kind: kind,
+                ..local()
+            };
+            assert!(!p.may_use_model(&m), "{kind:?}");
+        }
+        let not_theirs = ModelInput {
+            started_turn: false,
+            ..local()
+        };
+        let team_off = ModelInput {
+            team_allows: false,
+            ..local()
+        };
+        assert!(!p.may_use_model(&not_theirs));
+        assert!(!p.may_use_model(&team_off));
+    }
+
+    #[test]
+    fn the_gateway_answers_every_kind_of_turn_whatever_the_team_switch() {
+        let p = real();
+        for kind in [
+            RunKind::Interactive,
+            RunKind::Scheduled,
+            RunKind::Helper,
+            RunKind::Brokered,
+        ] {
+            let m = ModelInput {
+                run_kind: kind,
+                started_turn: false,
+                team_allows: false,
+                ..model(ModelSource::Gateway)
+            };
+            assert!(p.may_use_model(&m), "{kind:?}");
+        }
     }
 }

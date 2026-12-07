@@ -389,6 +389,8 @@ impl Registry {
             thread: None,
             body: None,
             purpose: Some(Purpose::Turn),
+            source: None,
+            turn: None,
             expires_at,
         };
         Ok(json!({

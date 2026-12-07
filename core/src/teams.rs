@@ -168,27 +168,37 @@ pub async fn create_manual(tx: &mut Tx, name: &str, actor: Actor) -> Result<Team
     Ok(team)
 }
 
-/// Renames a locked team, sets its approvals rule and/or whether its bots answer agents from the
-/// rest of the org (ORY-232); publishes `team.updated.v1` if anything changed. True if so.
+/// What `update` may change on a team; `None` leaves a field as it is.
+#[derive(Debug, Default)]
+pub struct TeamChanges<'a> {
+    pub name: Option<&'a str>,
+    pub approvals: Option<Approvals>,
+    /// Whether its bots answer agents from the rest of the org (ORY-232).
+    pub bots_answer_org: Option<bool>,
+    /// Whether members may run its bots on their own AI apps (ORY-304).
+    pub local_ai_apps: Option<bool>,
+}
+
+/// Changes a locked team; publishes `team.updated.v1` if anything changed. True if so.
 pub async fn update(
     tx: &mut Tx,
     team: &Team,
-    name: Option<&str>,
-    approvals: Option<Approvals>,
-    bots_answer_org: Option<bool>,
+    c: TeamChanges<'_>,
     actor: Actor,
 ) -> Result<bool, TeamError> {
     let changed = sqlx::query(
         "update teams set name = coalesce($2, name), approvals = coalesce($3, approvals), \
-         bots_answer_org = coalesce($4, bots_answer_org) \
+         bots_answer_org = coalesce($4, bots_answer_org), local_ai_apps = coalesce($5, local_ai_apps) \
          where tenant_id = current_setting('mandate.tenant', true) and id = $1 \
          and (name is distinct from coalesce($2, name) or approvals <> coalesce($3, approvals) \
-           or bots_answer_org <> coalesce($4, bots_answer_org))",
+           or bots_answer_org <> coalesce($4, bots_answer_org) \
+           or local_ai_apps <> coalesce($5, local_ai_apps))",
     )
     .bind(team.id.as_str())
-    .bind(name)
-    .bind(approvals.map(Approvals::as_str))
-    .bind(bots_answer_org)
+    .bind(c.name)
+    .bind(c.approvals.map(Approvals::as_str))
+    .bind(c.bots_answer_org)
+    .bind(c.local_ai_apps)
     .execute(&mut **tx)
     .await
     .map_err(classify)?
@@ -210,6 +220,19 @@ pub async fn update(
 pub async fn bots_answer_org(tx: &mut Tx, team: &TeamId) -> Result<bool, StoreError> {
     let on: Option<bool> = sqlx::query_scalar(
         "select bots_answer_org from teams where tenant_id = current_setting('mandate.tenant', true) \
+         and id = $1",
+    )
+    .bind(team.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(on.unwrap_or(false))
+}
+
+/// Whether members may run the team's bots on their own AI apps (ORY-304): on until a team admin
+/// turns it off, and off for a team that is gone.
+pub async fn local_ai_apps(tx: &mut Tx, team: &TeamId) -> Result<bool, StoreError> {
+    let on: Option<bool> = sqlx::query_scalar(
+        "select local_ai_apps from teams where tenant_id = current_setting('mandate.tenant', true) \
          and id = $1",
     )
     .bind(team.as_str())
@@ -315,7 +338,11 @@ pub async fn add_member(
         };
         events::publish(tx, event).await?;
         if approver {
-            update(tx, team, None, Some(Approvals::Approvers), None, actor).await?;
+            let approvers = TeamChanges {
+                approvals: Some(Approvals::Approvers),
+                ..TeamChanges::default()
+            };
+            update(tx, team, approvers, actor).await?;
         }
     }
     Ok(added)
@@ -378,7 +405,11 @@ pub async fn set_member(
         events::publish(tx, event).await?;
     }
     if approver == Some(true) {
-        update(tx, team, None, Some(Approvals::Approvers), None, actor).await?;
+        let approvers = TeamChanges {
+            approvals: Some(Approvals::Approvers),
+            ..TeamChanges::default()
+        };
+        update(tx, team, approvers, actor).await?;
     }
     Ok(Some(changed))
 }
