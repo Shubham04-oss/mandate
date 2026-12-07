@@ -21,7 +21,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 # The email templates, built to HTML and text with {{placeholders}} the core fills in (emails/README.md).
 # The same pinned image as eve's (agents/Dockerfile).
-FROM node:24-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4 AS emails
+FROM node:26-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS emails
 WORKDIR /emails
 COPY emails/package.json emails/package-lock.json ./
 RUN npm ci --ignore-scripts
