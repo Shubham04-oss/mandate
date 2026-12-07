@@ -112,7 +112,10 @@ export async function runTurn(
 	let expiresAt = started.expires_at * 1000;
 	const now = d.now ?? Date.now;
 	let renewal: ReturnType<typeof setTimeout> | undefined;
+	let over = false;
 	const schedule = () => {
+		// a renewal still in flight when the turn ended must not start another
+		if (over) return;
 		renewal = setTimeout(
 			() => {
 				core
@@ -133,6 +136,7 @@ export async function runTurn(
 	};
 
 	const finish = async (r: core.Report): Promise<TurnResult> => {
+		over = true;
 		clearTimeout(renewal);
 		d.emit({ type: "ended", conversation, outcome: r.outcome });
 		try {
@@ -156,7 +160,10 @@ export async function runTurn(
 	signal.addEventListener("abort", stop, { once: true });
 	const limit = setTimeout(stop, TURN_MAX_MS);
 	try {
+		// Stop (or quitting) while the turn opens: report it before any slow step
+		if (run.signal.aborted) return await finish({ outcome: "failed" });
 		const source = await d.source(req.source);
+		if (run.signal.aborted) return await finish({ outcome: "failed" });
 		if (source.unavailableReason || !source.path)
 			return await finish({
 				outcome: "fell_back",

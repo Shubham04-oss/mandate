@@ -200,15 +200,16 @@ if (!app.requestSingleInstanceLock()) {
 	app.enableSandbox();
 	app.on("second-instance", show);
 	app.on("activate", show);
-	let stopTurn: (() => Promise<void>) | undefined;
-	let turnStopped = false;
+	let bridge: { running(): boolean; stop(): Promise<void> } | undefined;
+	let stopping = false;
 	app.on("before-quit", (event) => {
 		quitting = true;
 		// a turn still running is stopped and reported first, so the chat isn't left busy
-		if (stopTurn && !turnStopped) {
+		if (bridge?.running() && !stopping) {
 			event.preventDefault();
-			turnStopped = true;
-			void stopTurn().finally(() => app.quit());
+			stopping = true;
+			// once only: a turn that outlives the wait doesn't hold the quit again
+			void bridge.stop().finally(() => app.quit());
 		}
 	});
 	app.on("window-all-closed", () => {
@@ -234,7 +235,7 @@ if (!app.requestSingleInstanceLock()) {
 			permits(permission, requestingOrigin, origin),
 		);
 		s.setDevicePermissionHandler(() => false);
-		stopTurn = installBridge(s, origin, api).stop;
+		bridge = installBridge(s, origin, api);
 		Menu.setApplicationMenu(menu());
 		show();
 	});
