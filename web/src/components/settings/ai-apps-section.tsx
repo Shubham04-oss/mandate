@@ -279,8 +279,9 @@ function AppRow({
 	// the rare steps, in a menu so the row keeps one control
 	const menu: [Step, string][] = [];
 	if (signedIn(agent)) menu.push(["sign_out", "Sign out"]);
-	// Try again already checks
-	if (control !== "retry") menu.push(["check", "Check again"]);
+	// Try again and Check again already check
+	if (control !== "retry" && control !== "check")
+		menu.push(["check", "Check again"]);
 	if (!agent.builtIn) menu.push(["remove", "Remove"]);
 
 	return (
@@ -441,7 +442,8 @@ function AddDialog({
 					</div>
 					<InlineError>{error}</InlineError>
 					{!results ? (
-						<Quiet>Searching…</Quiet>
+						// a failed search shows its error alone, not a search that never ends
+						!error && <Quiet>Searching…</Quiet>
 					) : results.length === 0 ? (
 						<Quiet>No AI app matches.</Quiet>
 					) : (

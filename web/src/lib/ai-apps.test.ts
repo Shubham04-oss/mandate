@@ -44,6 +44,13 @@ describe("an AI app's status line", () => {
 		expect(statusLine(agent({ status: "not_installed" }))).toBe(
 			"Not installed",
 		);
+		// a step only the app itself can take says where to take it
+		expect(statusLine(agent({ status: "sign_in", canSignIn: false }))).toBe(
+			"Sign in from Claude Code itself, then check again",
+		);
+		expect(
+			statusLine(agent({ status: "not_installed", canInstall: false })),
+		).toBe("Not installed. Install it, then check again");
 		expect(statusLine(agent({ status: "off" }))).toBe("Off");
 		expect(statusLine(agent({ status: "needs_update" }))).toBe(
 			"Update available",
@@ -95,13 +102,13 @@ describe("an AI app's one control", () => {
 		expect(agentControl(agent({ status: "error" }))).toBe("retry");
 	});
 
-	it("is nothing it can't do, and nothing while checking", () => {
+	it("is Check again for a step only the app itself can take, and nothing while checking", () => {
 		expect(
 			agentControl(agent({ status: "not_installed", canInstall: false })),
-		).toBeNull();
-		expect(
-			agentControl(agent({ status: "sign_in", canSignIn: false })),
-		).toBeNull();
+		).toBe("check");
+		expect(agentControl(agent({ status: "sign_in", canSignIn: false }))).toBe(
+			"check",
+		);
 		expect(agentControl(agent({ status: "checking" }))).toBeNull();
 		// an update it can't install still runs as it is
 		expect(

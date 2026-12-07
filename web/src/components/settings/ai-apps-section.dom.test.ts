@@ -326,4 +326,18 @@ describe("Settings › AI apps, adding one", () => {
 		expect(pressable("Add Aider")).toBeUndefined();
 		expect(bridge.list.mock.calls.length).toBe(reads + 1);
 	});
+
+	it("shows only the error when the catalog can't be reached", async () => {
+		bridge.search.mockRejectedValue(
+			new Error("Couldn't reach the AI app catalog. Try again."),
+		);
+		await show();
+		await press("Add an AI app");
+		const dialog = document.querySelector("[role=dialog]");
+		expect(dialog?.textContent).toContain(
+			"Couldn't reach the AI app catalog. Try again.",
+		);
+		// not also a search that never ends
+		expect(dialog?.textContent).not.toContain("Searching…");
+	});
 });

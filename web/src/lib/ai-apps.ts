@@ -81,7 +81,8 @@ export type AgentControl =
 	| "install"
 	| "sign_in"
 	| "update"
-	| "retry";
+	| "retry"
+	| "check";
 
 export function agentControl(agent: Agent): AgentControl | null {
 	switch (agent.status) {
@@ -90,10 +91,11 @@ export function agentControl(agent: Agent): AgentControl | null {
 		// still on; it comes back by itself once the limit resets
 		case "limited":
 			return "switch";
+		// a step only the app itself can take: the person does it there, then has it looked at again
 		case "not_installed":
-			return agent.canInstall ? "install" : null;
+			return agent.canInstall ? "install" : "check";
 		case "sign_in":
-			return agent.canSignIn ? "sign_in" : null;
+			return agent.canSignIn ? "sign_in" : "check";
 		// an update is installed over the old one; without the installer it still runs as it is
 		case "needs_update":
 			return agent.canInstall ? "update" : "switch";
@@ -109,6 +111,7 @@ export const controlLabel: Record<Exclude<AgentControl, "switch">, string> = {
 	sign_in: "Sign in",
 	update: "Update",
 	retry: "Try again",
+	check: "Check again",
 };
 
 /** How many models the status line names before it counts the rest. */
@@ -140,9 +143,13 @@ export function statusLine(agent: Agent, now = new Date()): string {
 				? `Ready · ${modelList(agent.models)}`
 				: "Ready";
 		case "sign_in":
-			return "Sign in to use it";
+			return agent.canSignIn
+				? "Sign in to use it"
+				: `Sign in from ${agent.name} itself, then check again`;
 		case "not_installed":
-			return "Not installed";
+			return agent.canInstall
+				? "Not installed"
+				: "Not installed. Install it, then check again";
 		case "off":
 			return "Off";
 		case "needs_update":
