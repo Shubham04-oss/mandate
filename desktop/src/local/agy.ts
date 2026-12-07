@@ -155,7 +155,7 @@ export interface AgyTurnState {
 }
 
 /** Tool kinds an MCP tool call may carry; agy's own file, shell and web tools carry others. */
-const MCP_KINDS = new Set([undefined, null, "other", "think"]);
+const MCP_KINDS = new Set([undefined, null, "other"]);
 
 /** How long a tool call agy announces may take to reach the proxy before the turn stops. */
 export const CALL_WAIT_MS = 5_000;
@@ -359,26 +359,30 @@ export async function runTurn(
 					toolUsed: false,
 				};
 				let done = false;
+				const checks: ReturnType<typeof setTimeout>[] = [];
 				const finish = (end: TurnEnd) => {
 					if (done) return;
 					done = true;
 					clearTimeout(deadline);
+					for (const c of checks) clearTimeout(c);
 					signal.removeEventListener("abort", stop);
 					rpc.close();
 					resolve(end);
 				};
 				const rpc = spawnAgy(t.path, cwd, {
 					notification: (method, params) => {
-						if (method !== CLIENT_METHODS.session_update) return;
+						if (done || method !== CLIENT_METHODS.session_update) return;
 						const before = state.calls?.size ?? 0;
 						classify(params, state, onText);
 						if (state.violation) return finish({ kind: "failed" });
 						const announced = state.calls?.size ?? 0;
 						// agy's own tools and the person's MCP servers never reach the proxy
 						if (announced > before)
-							setTimeout(() => {
-								if (toolCalls() < announced) finish({ kind: "failed" });
-							}, t.callWaitMs ?? CALL_WAIT_MS);
+							checks.push(
+								setTimeout(() => {
+									if (toolCalls() < announced) finish({ kind: "failed" });
+								}, t.callWaitMs ?? CALL_WAIT_MS),
+							);
 					},
 					exit: () => finish(failure(state, undefined, Date.now())),
 				});
@@ -389,6 +393,7 @@ export async function runTurn(
 				// closing agy ends the turn; nothing it started outlives it
 				const stop = () => finish({ kind: "failed" });
 				signal.addEventListener("abort", stop, { once: true });
+				if (signal.aborted) stop();
 				void (async () => {
 					const init = (await rpc.request(
 						AGENT_METHODS.initialize,
@@ -420,6 +425,9 @@ export async function runTurn(
 						// a turn with tool calls runs longer than one request's timeout
 						10 * 60_000,
 					)) as PromptResponse;
+					// a reply can't stand if a tool call it announced never reached the proxy
+					if (toolCalls() < (state.calls?.size ?? 0))
+						return finish({ kind: "failed" });
 					finish(ended(r, state, model, Date.now()));
 				})().catch((e) => finish(failure(state, e, Date.now())));
 			}),

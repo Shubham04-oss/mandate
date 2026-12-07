@@ -29,19 +29,19 @@ export interface McpProxy {
 	close(): Promise<void>;
 }
 
-/** Whether a JSON-RPC body (or batch) holds a `tools/call`. */
-export function isToolCall(payload: Buffer): boolean {
+/** How many `tools/call` frames a JSON-RPC body (or batch) holds. */
+export function toolCalls(payload: Buffer): number {
 	try {
 		const v: unknown = JSON.parse(payload.toString("utf8"));
 		const frames = Array.isArray(v) ? v : [v];
-		return frames.some(
+		return frames.filter(
 			(f) =>
 				typeof f === "object" &&
 				f !== null &&
 				(f as { method?: unknown }).method === "tools/call",
-		);
+		).length;
 	} catch {
-		return false;
+		return 0;
 	}
 }
 
@@ -81,7 +81,7 @@ export async function openMcpProxy(
 				res.writeHead(413).end();
 				return;
 			}
-			if (isToolCall(payload)) calls += 1;
+			calls += toolCalls(payload);
 			const headers: Record<string, string> = {
 				authorization: `Bearer ${token()}`,
 			};

@@ -56,10 +56,10 @@ function prompt(id) {
     return send({ id, error: { code: -32603, message: "RESOURCE_EXHAUSTED" } });
   }
   if (scenario === "silent") return; // never answers: the first-token deadline ends it
-  if (scenario === "builtin-tool" || scenario === "mcp-tool") {
+  if (scenario === "builtin-tool" || scenario === "mcp-tool" || scenario === "mcp-tool-quick") {
     update({ sessionUpdate: "tool_call", toolCallId: "x1", title: "tool", kind: scenario === "builtin-tool" ? "read" : "other", status: "pending" });
     chunk("Done");
-    return setTimeout(() => done("end_turn"), 300);
+    return setTimeout(() => done("end_turn"), scenario === "mcp-tool-quick" ? 0 : 300);
   }
 }
 function handle(f) {
@@ -302,6 +302,12 @@ describe("an agy turn", () => {
 
 	it("stops the turn when a tool call never reaches Mandate's proxy", async () => {
 		expect((await turn("mcp-tool", undefined, () => 0)).end).toEqual({
+			kind: "failed",
+		});
+	});
+
+	it("refuses a reply that comes before an unproxied tool call is checked", async () => {
+		expect((await turn("mcp-tool-quick", undefined, () => 0)).end).toEqual({
 			kind: "failed",
 		});
 	});
