@@ -1,7 +1,7 @@
 {
   "name": "mandate-desktop",
   "productName": "Mandate",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Mandate for Mac: a window onto app.oryxa.in that can run chats on the person's own AI app",
   "private": true,
   "type": "module",

@@ -85,14 +85,19 @@ function createWindow(): BrowserWindow {
 		return { action: "deny" };
 	});
 
-	const guard = (event: { preventDefault(): void }, url: string) => {
-		const decision = navigation(url, origin);
+	// a server's redirect continues a navigation already let through, so it is judged as a flow
+	const guard = (
+		event: { preventDefault(): void },
+		url: string,
+		redirect = false,
+	) => {
+		const decision = navigation(url, origin, redirect ? "" : page.getURL());
 		if (decision === "allow") return;
 		event.preventDefault();
 		if (decision === "browser") openInBrowser(url);
 	};
 	page.on("will-navigate", (event) => guard(event, event.url));
-	page.on("will-redirect", (event) => guard(event, event.url));
+	page.on("will-redirect", (event) => guard(event, event.url, true));
 	page.on("will-frame-navigate", (event) => {
 		if (!event.isMainFrame) return;
 		guard(event, event.url);
@@ -195,8 +200,16 @@ if (!app.requestSingleInstanceLock()) {
 	app.enableSandbox();
 	app.on("second-instance", show);
 	app.on("activate", show);
-	app.on("before-quit", () => {
+	let stopTurn: (() => Promise<void>) | undefined;
+	let turnStopped = false;
+	app.on("before-quit", (event) => {
 		quitting = true;
+		// a turn still running is stopped and reported first, so the chat isn't left busy
+		if (stopTurn && !turnStopped) {
+			event.preventDefault();
+			turnStopped = true;
+			void stopTurn().finally(() => app.quit());
+		}
 	});
 	app.on("window-all-closed", () => {
 		if (!mac) app.quit();
@@ -221,7 +234,7 @@ if (!app.requestSingleInstanceLock()) {
 			permits(permission, requestingOrigin, origin),
 		);
 		s.setDevicePermissionHandler(() => false);
-		installBridge(s, origin, api);
+		stopTurn = installBridge(s, origin, api).stop;
 		Menu.setApplicationMenu(menu());
 		show();
 	});

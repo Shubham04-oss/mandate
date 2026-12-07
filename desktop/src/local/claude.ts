@@ -5,9 +5,9 @@
  */
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import {
 	type AccountInfo,
@@ -16,10 +16,7 @@ import {
 	type SDKMessage,
 	type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import {
-	CLAUDE_HOOKS_OFF,
-	isEnterpriseRefusal,
-} from "../third_party/orca/claude-background-run-isolation.ts";
+import { CLAUDE_HOOKS_OFF } from "../third_party/orca/claude-background-run-isolation.ts";
 import {
 	labelFromModelId,
 	withoutClaudeVendor,
@@ -68,6 +65,7 @@ export async function find(paths: string[]): Promise<string | undefined> {
 export async function version(path: string): Promise<string | undefined> {
 	const { stdout } = await promisify(execFile)(path, ["--version"], {
 		timeout: 5_000,
+		env: { ...process.env, PATH: childPath(path, process.env) },
 	}).catch(() => ({ stdout: "" }));
 	return parseVersion(stdout);
 }
@@ -104,10 +102,27 @@ export function signedIn(a: AccountInfo): boolean {
 	return set(a.tokenSource) || set(a.apiKeySource);
 }
 
+/**
+ * The child's PATH: its own folder and the installers' usual places first. A Mac app opened from
+ * Finder gets only /usr/bin:/bin:/usr/sbin:/sbin, where an npm-installed `claude` (a node script)
+ * finds no `node`.
+ */
+export function childPath(path: string, env: NodeJS.ProcessEnv): string {
+	return [
+		dirname(path),
+		"/opt/homebrew/bin",
+		"/usr/local/bin",
+		...(env.PATH ?? "").split(delimiter),
+	]
+		.filter((d, i, all) => d && all.indexOf(d) === i)
+		.join(delimiter);
+}
+
 /** Options shared by checks and turns: no settings, hooks, skills or tools of the person's own. */
 function locked(path: string, cwd: string): Options {
 	return {
 		pathToClaudeCodeExecutable: path,
+		env: { ...process.env, PATH: childPath(path, process.env) },
 		cwd,
 		settingSources: [],
 		settings: CLAUDE_HOOKS_OFF,
@@ -182,26 +197,35 @@ export async function check(
 	});
 }
 
-/** The options for one turn: Mandate's MCP as the only server and its tools the only ones allowed. */
-export function turnOptions(t: {
-	path: string;
-	cwd: string;
-	mcpUrl: string;
-	secret: string;
-	systemPrompt: string;
-	model?: string;
-	strictMcp: boolean;
-}): Options {
-	return {
-		...locked(t.path, t.cwd),
-		strictMcpConfig: t.strictMcp,
+/** Mandate's MCP server as Claude Code's `--mcp-config` file reads it. */
+export function mcpConfig(mcpUrl: string, secret: string): string {
+	return JSON.stringify({
 		mcpServers: {
 			mandate: {
 				type: "http",
-				url: t.mcpUrl,
-				headers: { Authorization: `Bearer ${t.secret}` },
+				url: mcpUrl,
+				headers: { Authorization: `Bearer ${secret}` },
 			},
 		},
+	});
+}
+
+/**
+ * The options for one turn: Mandate's MCP as the only server (strict: no other config loads) and
+ * its tools the only ones allowed. The server comes from a file only this user can read, never
+ * the command line, where any process on the Mac could read the proxy's secret (`ps`).
+ */
+export function turnOptions(t: {
+	path: string;
+	cwd: string;
+	mcpConfigPath: string;
+	systemPrompt: string;
+	model?: string;
+}): Options {
+	return {
+		...locked(t.path, t.cwd),
+		strictMcpConfig: true,
+		extraArgs: { "mcp-config": t.mcpConfigPath },
 		allowedTools: ["mcp__mandate__*"],
 		permissionMode: "dontAsk",
 		systemPrompt: t.systemPrompt,
@@ -244,7 +268,8 @@ export function classify(m: SDKMessage, state: TurnState): TurnEnd | undefined {
 				state.model = m.message.model;
 			if (m.message.content.some((b) => b.type === "tool_use"))
 				state.toolUsed = true;
-			if (m.error && state.toolUsed) return { kind: "failed" };
+			// once a tool ran or text reached the page, eve answering too would double the turn
+			if (m.error && (state.toolUsed || state.text)) return { kind: "failed" };
 			if (m.error === "rate_limit" || m.error === "billing_error")
 				return {
 					kind: "fell_back",
@@ -287,8 +312,8 @@ export function textDelta(m: SDKMessage): string | undefined {
 
 /**
  * Runs one turn. `onText` streams the reply; with no first token by FIRST_TOKEN_MS, or a process
- * that dies before replying, the turn falls back. Retries once without strict MCP when an
- * enterprise MCP config refuses it (Orca's rule).
+ * that dies before replying, the turn falls back. Strict MCP only: when an enterprise MCP config
+ * refuses it, the turn falls back rather than loading the organization's servers beside Mandate's.
  */
 export async function runTurn(
 	t: {
@@ -302,12 +327,18 @@ export async function runTurn(
 	onText: (delta: string) => void,
 	signal: AbortSignal,
 ): Promise<TurnEnd> {
-	return withTempDir(async (cwd) => {
-		for (const strictMcp of [true, false]) {
-			let stderr = "";
+	if (signal.aborted) return { kind: "failed" };
+	return withTempDir((configDir) =>
+		withTempDir(async (cwd) => {
+			// the config sits outside the AI app's folder, readable by this user only
+			const mcpConfigPath = join(configDir, "mcp.json");
+			await writeFile(mcpConfigPath, mcpConfig(t.mcpUrl, t.secret), {
+				mode: 0o600,
+			});
 			const abort = new AbortController();
 			const stop = () => abort.abort();
 			signal.addEventListener("abort", stop, { once: true });
+			if (signal.aborted) abort.abort();
 			const state: TurnState = { text: "" };
 			let started = false;
 			const deadline = setTimeout(() => {
@@ -316,11 +347,8 @@ export async function runTurn(
 			const q = query({
 				prompt: t.message,
 				options: {
-					...turnOptions({ ...t, cwd, strictMcp }),
+					...turnOptions({ ...t, cwd, mcpConfigPath }),
 					abortController: abort,
-					stderr: (d) => {
-						stderr = (stderr + d).slice(-4_000);
-					},
 				},
 			});
 			try {
@@ -336,13 +364,11 @@ export async function runTurn(
 					const end = classify(m, state);
 					if (end) return end;
 				}
-				if (!started && strictMcp && isEnterpriseRefusal(stderr)) continue;
 				return started || state.toolUsed
 					? { kind: "failed" }
 					: { kind: "fell_back", reason: "crashed" };
 			} catch {
 				if (signal.aborted) return { kind: "failed" };
-				if (!started && strictMcp && isEnterpriseRefusal(stderr)) continue;
 				if (!started && !state.toolUsed)
 					return {
 						kind: "fell_back",
@@ -354,7 +380,6 @@ export async function runTurn(
 				signal.removeEventListener("abort", stop);
 				q.close();
 			}
-		}
-		return { kind: "fell_back", reason: "crashed" };
-	});
+		}),
+	);
 }
