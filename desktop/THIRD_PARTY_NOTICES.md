@@ -13,7 +13,11 @@ also carries a header naming its source.
   `src/third_party/orca/codex-structured-read-only.ts` (adapted: the features-off list and the
   check that switches off the person's own MCP servers),
   `src/third_party/orca/codex-error-info.ts` (adapted: the error-variant reader and the sign-out
-  test)
+  test),
+  `src/third_party/orca/antigravity-quota-words.ts` (unchanged),
+  `src/third_party/orca/provider-reset-wait.ts` (unchanged),
+  `src/third_party/orca/antigravity-quota-notice.ts` (adapted: the notice test, and the quota
+  failure reduced to when the limit lifts)
 - Licence: MIT, below and in `src/third_party/orca/LICENSE`
 
 ```
@@ -45,7 +49,9 @@ SOFTWARE.
 - Source: https://github.com/pingdotgg/t3code, read at commit 4215e0d
 - Files: `src/third_party/t3code/codex-app-server-protocol.ts` (adapted: the `codex app-server`
   message types a turn uses, from `packages/effect-codex-app-server/src/_generated/`, as plain
-  TypeScript types)
+  TypeScript types),
+  `src/third_party/t3code/acp-protocol.ts` (adapted: the ACP v1 message types and method names a
+  turn uses, from `packages/effect-acp/src/_generated/`, as plain TypeScript types)
 - Licence: MIT, below and in `src/third_party/t3code/LICENSE`
 
 ```

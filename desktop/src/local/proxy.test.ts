@@ -1,7 +1,7 @@
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { openMcpProxy } from "./proxy.ts";
+import { openMcpProxy, toolCalls } from "./proxy.ts";
 
 const closers: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -89,5 +89,16 @@ describe("the turn's MCP proxy", () => {
 		const p = await openMcpProxy("http://127.0.0.1:1/mcp", () => "tok");
 		closers.push(p.close);
 		expect(new URL(p.url).hostname).toBe("127.0.0.1");
+	});
+});
+
+describe("toolCalls", () => {
+	it("counts every tools/call frame in a batch, and nothing in other bodies", () => {
+		const call = { jsonrpc: "2.0", id: 1, method: "tools/call" };
+		const list = { jsonrpc: "2.0", id: 2, method: "tools/list" };
+		expect(toolCalls(Buffer.from(JSON.stringify(call)))).toBe(1);
+		expect(toolCalls(Buffer.from(JSON.stringify([call, call, list])))).toBe(2);
+		expect(toolCalls(Buffer.from(JSON.stringify(list)))).toBe(0);
+		expect(toolCalls(Buffer.from("not json"))).toBe(0);
 	});
 });

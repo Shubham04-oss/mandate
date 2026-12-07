@@ -61,7 +61,12 @@ export interface TurnDeps {
 	openProxy: (
 		target: string,
 		token: () => string,
-	) => Promise<{ url: string; secret: string; close(): Promise<void> }>;
+	) => Promise<{
+		url: string;
+		secret: string;
+		calls(): number;
+		close(): Promise<void>;
+	}>;
 	/** Runs the turn on the driver for `t.source`. */
 	run: (
 		t: {
@@ -69,6 +74,8 @@ export interface TurnDeps {
 			path: string;
 			mcpUrl: string;
 			secret: string;
+			/** `tools/call` requests through the proxy so far. */
+			toolCalls: () => number;
 			message: string;
 			systemPrompt: string;
 			model?: string;
@@ -179,6 +186,7 @@ export async function runTurn(
 				path: source.path,
 				mcpUrl: proxy.url,
 				secret: proxy.secret,
+				toolCalls: proxy.calls,
 				message: req.message,
 				systemPrompt: core.systemPrompt(
 					instructions,
@@ -239,7 +247,8 @@ export function turnRequest(raw: unknown): TurnRequest | undefined {
 		"model",
 	]);
 	if (Object.keys(r).some((k) => !known.has(k))) return undefined;
-	if (r.source !== "claude" && r.source !== "codex") return undefined;
+	if (r.source !== "claude" && r.source !== "codex" && r.source !== "agy")
+		return undefined;
 	if (
 		typeof r.message !== "string" ||
 		!r.message.trim() ||

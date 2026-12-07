@@ -19,6 +19,12 @@ if (origin && window.location.origin === origin && window.top === window) {
 			/** Runs one turn: `{ source, message, conversation?, agent?, model? }`. */
 			runTurn: (request: unknown) =>
 				ipcRenderer.invoke("local-sources:run-turn", request),
+			/** Records that the person accepted a beta source's warning (`"agy"`). */
+			acknowledgeBeta: (source: unknown) =>
+				ipcRenderer.invoke("local-sources:acknowledge-beta", source),
+			/** Switches a beta source on or off on this Mac; off, it is never started. */
+			setEnabled: (source: unknown, on: unknown) =>
+				ipcRenderer.invoke("local-sources:set-enabled", source, on),
 			/** Stops the running turn. */
 			cancel: () => ipcRenderer.invoke("local-sources:cancel"),
 			/** `started`, `text` and `ended` events of the running turn; returns an unsubscribe. */

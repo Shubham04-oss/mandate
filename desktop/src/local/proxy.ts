@@ -23,7 +23,26 @@ const MAX_BODY = 4 * 1024 * 1024;
 export interface McpProxy {
 	url: string;
 	secret: string;
+	/** How many `tools/call` requests came through, so a driver can tell Mandate's tool calls
+	 *  from any other tool the AI app might run. */
+	calls(): number;
 	close(): Promise<void>;
+}
+
+/** How many `tools/call` frames a JSON-RPC body (or batch) holds. */
+export function toolCalls(payload: Buffer): number {
+	try {
+		const v: unknown = JSON.parse(payload.toString("utf8"));
+		const frames = Array.isArray(v) ? v : [v];
+		return frames.filter(
+			(f) =>
+				typeof f === "object" &&
+				f !== null &&
+				(f as { method?: unknown }).method === "tools/call",
+		).length;
+	} catch {
+		return 0;
+	}
 }
 
 function authorized(req: IncomingMessage, secret: Buffer): boolean {
@@ -50,6 +69,7 @@ export async function openMcpProxy(
 ): Promise<McpProxy> {
 	const secret = randomBytes(32).toString("base64url");
 	const secretBytes = Buffer.from(secret);
+	let calls = 0;
 	const server: Server = createServer((req, res) => {
 		void (async () => {
 			if (req.url !== "/mcp" || !authorized(req, secretBytes)) {
@@ -61,6 +81,7 @@ export async function openMcpProxy(
 				res.writeHead(413).end();
 				return;
 			}
+			calls += toolCalls(payload);
 			const headers: Record<string, string> = {
 				authorization: `Bearer ${token()}`,
 			};
@@ -98,6 +119,7 @@ export async function openMcpProxy(
 	return {
 		url: `http://127.0.0.1:${port}/mcp`,
 		secret,
+		calls: () => calls,
 		close: () =>
 			new Promise((resolve) => {
 				server.closeAllConnections();
