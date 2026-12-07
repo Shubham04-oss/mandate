@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { TurnEnd } from "./claude.ts";
-import { systemPrompt } from "./core.ts";
+import { proof, systemPrompt } from "./core.ts";
 import type { LocalSource } from "./source.ts";
 import { runTurn, type TurnDeps, type TurnEvent, turnRequest } from "./turn.ts";
 
@@ -36,6 +36,9 @@ function deps(over: {
 	start?: Response;
 	source?: LocalSource & { path?: string };
 	end?: TurnEnd;
+	cookie?: string | null;
+	onRun?: () => void;
+	beforeProxy?: () => void;
 }) {
 	const session: Call[] = [];
 	const plain: Call[] = [];
@@ -45,6 +48,8 @@ function deps(over: {
 	const d: TurnDeps = {
 		api,
 		appOrigin: app,
+		cookie: async () =>
+			over.cookie === null ? undefined : (over.cookie ?? "acme.s3cret"),
 		sessionFetch: async (url, init) => {
 			session.push({ url, init });
 			return (
@@ -56,6 +61,10 @@ function deps(over: {
 					expires_at: Math.floor(Date.now() / 1000) + 300,
 					memory: [
 						{ id: "m1", text: "Likes tea", scope: "member", saved_at: "x" },
+					],
+					history: [
+						{ role: "user", text: "Earlier ask" },
+						{ role: "assistant", text: "Earlier answer" },
 					],
 				})
 			);
@@ -71,13 +80,17 @@ function deps(over: {
 			return reply(202, undefined);
 		},
 		source: async () => over.source ?? ready,
-		openProxy: async () => ({
-			url: "http://127.0.0.1:1/mcp",
-			secret: "sec",
-			close: closed,
-		}),
+		openProxy: async () => {
+			over.beforeProxy?.();
+			return {
+				url: "http://127.0.0.1:1/mcp",
+				secret: "sec",
+				close: closed,
+			};
+		},
 		run: async (t, onText) => {
 			ran.push(t);
+			over.onRun?.();
 			onText("Hi ");
 			return (
 				over.end ?? {
@@ -97,6 +110,55 @@ function deps(over: {
 
 const body = (c: Call | undefined) => JSON.parse(String(c?.init.body));
 
+describe("the start's proof", () => {
+	it("matches the core's: base64url SHA-256 of the cookie, prefixed", () => {
+		// core/src/api/conversations/local.rs `proof`
+		expect(proof("acme.s3cret")).toMatch(/^[A-Za-z0-9_-]{43}$/);
+		expect(proof("acme.s3cret")).not.toBe(proof("acme.other"));
+	});
+});
+
+describe("a stopped turn", () => {
+	it("starts nothing when Stop came first", async () => {
+		const t = deps({});
+		const abort = new AbortController();
+		abort.abort();
+		const r = await runTurn(
+			t.d,
+			{ source: "claude", message: "hi" },
+			abort.signal,
+		);
+		expect(r).toMatchObject({ ok: false, code: "cancelled" });
+		expect(t.session).toHaveLength(0);
+	});
+
+	it("never runs the AI app when Stop comes while the turn opens, and reports it", async () => {
+		const abort = new AbortController();
+		const t = deps({ beforeProxy: () => abort.abort() });
+		const r = await runTurn(
+			t.d,
+			{ source: "claude", message: "hi" },
+			abort.signal,
+		);
+		expect(r).toEqual({ ok: true, conversation: "c1", outcome: "failed" });
+		expect(t.ran).toHaveLength(0);
+		const report = t.plain.find((c) => c.url.endsWith("/turns/local"));
+		expect(body(report)).toEqual({ turn: "t1", outcome: "failed" });
+		expect(t.closed).toHaveBeenCalled();
+	});
+
+	it("needs the session cookie, which only this app can read", async () => {
+		const t = deps({ cookie: null });
+		const r = await runTurn(
+			t.d,
+			{ source: "claude", message: "hi" },
+			new AbortController().signal,
+		);
+		expect(r).toMatchObject({ ok: false, code: "signed_out" });
+		expect(t.session).toHaveLength(0);
+	});
+});
+
 describe("a turn on Claude Code", () => {
 	it("starts with the page's session, runs on the turn token and reports the reply", async () => {
 		const t = deps({});
@@ -112,6 +174,7 @@ describe("a turn on Claude Code", () => {
 		expect(start?.init.headers).toMatchObject({
 			Origin: app,
 			"X-Mandate": "1",
+			"X-Mandate-Local-Proof": proof("acme.s3cret"),
 		});
 		expect(body(start)).toEqual({ message: "hello", source: "local_claude" });
 		// only the start call uses the session; everything after carries the token
@@ -129,6 +192,7 @@ describe("a turn on Claude Code", () => {
 		expect(t.ran[0]?.mcpUrl).toBe("http://127.0.0.1:1/mcp");
 		expect(t.ran[0]?.systemPrompt).toContain("Be Ann's agent.");
 		expect(t.ran[0]?.systemPrompt).toContain("Likes tea");
+		expect(t.ran[0]?.systemPrompt).toContain("Earlier answer");
 
 		const report = t.plain.find((c) => c.url.endsWith("/turns/local"));
 		expect(report?.url).toBe(`${api}/v1/conversations/c1/turns/local`);
