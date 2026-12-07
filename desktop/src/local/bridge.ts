@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { ipcMain, type Session, type WebContents } from "electron";
 import { bridgeAllowed } from "../rules.ts";
 import * as claude from "./claude.ts";
+import * as codex from "./codex.ts";
 import { openMcpProxy } from "./proxy.ts";
 import { Sources } from "./sources.ts";
 import { runTurn, type TurnEvent, turnRequest } from "./turn.ts";
@@ -20,6 +21,7 @@ export function installBridge(
 ): { running(): boolean; stop(): Promise<void> } {
 	const sources = new Sources({
 		claude: (limitedUntil) => claude.check(homedir(), limitedUntil),
+		codex: (limitedUntil) => codex.check(homedir(), limitedUntil),
 	});
 	let running: AbortController | undefined;
 	let finished: Promise<unknown> | undefined;
@@ -65,7 +67,12 @@ export function installBridge(
 					fetch: (url, init) => fetch(url, init),
 					source: (kind) => sources.get(kind),
 					openProxy: openMcpProxy,
-					run: claude.runTurn,
+					run: ({ source, ...t }, onText, signal) =>
+						(source === "codex" ? codex.runTurn : claude.runTurn)(
+							t,
+							onText,
+							signal,
+						),
 					limited: (kind, until) => sources.limited(kind, until),
 					emit: (event: TurnEvent) => {
 						if (!page.isDestroyed()) page.send("local-sources:event", event);

@@ -8,7 +8,10 @@ import { record } from "./source.ts";
 /** A check older than this is run again before a turn uses the source. */
 const FRESH_MS = 60_000;
 
-const names: Record<SourceKind, string> = { claude: "Claude Code" };
+const names: Record<SourceKind, string> = {
+	claude: "Claude Code",
+	codex: "Codex",
+};
 
 export type Checker = (
 	limitedUntil: string | undefined,

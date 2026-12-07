@@ -207,6 +207,7 @@ describe("a turn on Claude Code", () => {
 			params: { name: "agent" },
 		});
 
+		expect(t.ran[0]?.source).toBe("claude");
 		expect(t.ran[0]?.mcpUrl).toBe("http://127.0.0.1:1/mcp");
 		expect(t.ran[0]?.systemPrompt).toContain("Be Ann's agent.");
 		expect(t.ran[0]?.systemPrompt).toContain("Likes tea");
@@ -318,6 +319,13 @@ describe("the page's request", () => {
 			message: "hi",
 			conversation: "c1",
 			model: "opus",
+		});
+	});
+
+	it("takes Codex as a source too", () => {
+		expect(turnRequest({ source: "codex", message: "hi" })).toEqual({
+			source: "codex",
+			message: "hi",
 		});
 	});
 
