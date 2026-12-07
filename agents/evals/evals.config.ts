@@ -3,6 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { defineEvalConfig } from "eve/evals";
+import { evalBrain } from "#evals/local/brain.ts";
 import { type FakeCore, startFakeCore } from "#evals/world/core.ts";
 import { modelEnv } from "#evals/world/model.ts";
 
@@ -24,6 +25,10 @@ export default defineEvalConfig<FakeCore>({
   timeoutMs: 180_000,
   // Runs before eve's local server starts, in the same process, so the server reads this env.
   async setup() {
+    // eve's runner tests the gateway model; a local AI app runs through its own harness (ORY-308).
+    if (evalBrain(process.env) !== "gateway") {
+      throw new Error("MANDATE_EVAL_BRAIN names a local AI app: run `npm run eval:local` instead");
+    }
     // Named on purpose: the world would otherwise fall back to DATABASE_URL, the core's database.
     if (!process.env.WORKFLOW_POSTGRES_URL) {
       throw new Error("set WORKFLOW_POSTGRES_URL to a scratch database for eve's workflow world");
