@@ -147,6 +147,24 @@ describe("a stopped turn", () => {
 		expect(t.closed).toHaveBeenCalled();
 	});
 
+	it("reports Stop pressed while the AI app is being checked, without running it", async () => {
+		const abort = new AbortController();
+		const t = deps({});
+		const source = t.d.source;
+		t.d.source = async (kind) => {
+			abort.abort();
+			return source(kind);
+		};
+		const r = await runTurn(
+			t.d,
+			{ source: "claude", message: "hi" },
+			abort.signal,
+		);
+		expect(r).toEqual({ ok: true, conversation: "c1", outcome: "failed" });
+		expect(t.ran).toHaveLength(0);
+		expect(t.plain.some((c) => c.url.endsWith("/mcp"))).toBe(false);
+	});
+
 	it("needs the session cookie, which only this app can read", async () => {
 		const t = deps({ cookie: null });
 		const r = await runTurn(

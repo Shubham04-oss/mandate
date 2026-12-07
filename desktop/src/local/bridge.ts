@@ -17,7 +17,7 @@ export function installBridge(
 	s: Session,
 	appOrigin: string,
 	api: string | undefined,
-): { stop(): Promise<void> } {
+): { running(): boolean; stop(): Promise<void> } {
 	const sources = new Sources({
 		claude: (limitedUntil) => claude.check(homedir(), limitedUntil),
 	});
@@ -83,6 +83,7 @@ export function installBridge(
 	});
 
 	return {
+		running: () => running !== undefined,
 		/** Stops a running turn and waits a little for its report to reach the core. */
 		async stop() {
 			running?.abort();
