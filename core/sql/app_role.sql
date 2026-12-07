@@ -116,7 +116,8 @@ grant select, insert, delete on settings to :"role";
 grant update (value, updated_by, updated_at) on settings to :"role";
 -- Turns are appended and settled.
 grant select, insert on conversation_turns to :"role";
-grant update (settled_at) on conversation_turns to :"role";
+-- A local turn (ORY-304) is also renewed (`seen_at`) and may fall back to eve.
+grant update (settled_at, seen_at, fell_back) on conversation_turns to :"role";
 -- Spent forward tokens (ORY-104): recorded once, deleted once expired.
 grant select, insert, delete on forward_token_uses to :"role";
 -- Agent tools, T1 (docs/tools.md 3.2, 3.3). Browser sessions are bookkeeping that mirrors

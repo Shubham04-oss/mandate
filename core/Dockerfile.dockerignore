@@ -6,6 +6,7 @@
 !core/src
 !core/migrations
 !core/sql
+!agents/agent/instructions.md
 !policies
 !emails/package.json
 !emails/package-lock.json

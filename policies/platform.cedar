@@ -30,3 +30,27 @@ when { context.scheduled && context.run_mode != "read_write" && resource.effect 
 forbid (principal, action, resource is Tool)
 when { context.scheduled && context.run_mode != "read_only"
        && context.run_mode != "writes_ask" && context.run_mode != "read_write" };
+
+// Any brain may answer a member's turn; the forbids below limit the member's own AI app (ORY-304).
+permit (principal is Member, action == Action::"use_model", resource is Agent);
+
+// A local AI app answers only a person typing: never a schedule, trigger, helper or brokered ask.
+@id("local_source_interactive_only")
+forbid (principal, action == Action::"use_model", resource)
+when { context.source != "gateway" && context.run_kind != "interactive" };
+
+// Only for the member who started the turn: their app, their plan, their turn.
+@id("local_source_own_turn")
+forbid (principal, action == Action::"use_model", resource)
+when { context.source != "gateway" && !context.started_turn };
+
+// A team admin can turn local AI apps off for the team's bots.
+@id("local_source_team_switch")
+forbid (principal, action == Action::"use_model", resource)
+when { context.source != "gateway" && !context.team_allows };
+
+// An unknown source fails closed.
+@id("local_source_known")
+forbid (principal, action == Action::"use_model", resource)
+when { context.source != "gateway" && context.source != "local_claude"
+       && context.source != "local_codex" && context.source != "local_agy" };

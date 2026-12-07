@@ -17,8 +17,9 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use http::StatusCode;
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
-    ListToolsResult, MetaObject, PaginatedRequestParams, ServerCapabilities, ServerConfig,
-    Tool as McpTool, ToolAnnotations,
+    GetPromptRequestParams, GetPromptResponse, GetPromptResult, ListPromptsResult, ListToolsResult,
+    MetaObject, PaginatedRequestParams, Prompt, PromptMessage, Role as PromptRole,
+    ServerCapabilities, ServerConfig, Tool as McpTool, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
@@ -90,7 +91,42 @@ struct Mcp(Arc<AppState>);
 
 impl ServerHandler for Mcp {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        let caps = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_prompts()
+            .build();
+        ServerConfig::new(caps)
+    }
+
+    async fn list_prompts(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        let p = Prompt::new(
+            AGENT_PROMPT,
+            Some("How this Mandate agent works, and who it is, for this turn"),
+            None,
+        );
+        Ok(ListPromptsResult::with_all_items(vec![p]))
+    }
+
+    async fn get_prompt(
+        &self,
+        req: GetPromptRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        if req.name != AGENT_PROMPT {
+            return Err(ErrorData::invalid_params("unknown prompt", None));
+        }
+        let who = caller(&ctx)?;
+        let text = agent_prompt(&self.0, &who).await.map_err(|e| {
+            tracing::warn!(error = %e, "agent prompt failed");
+            ErrorData::internal_error("the prompt failed", None)
+        })?;
+        let text = text.ok_or_else(|| ErrorData::invalid_params("no agent for this turn", None))?;
+        let msg = PromptMessage::new_text(PromptRole::User, text);
+        Ok(GetPromptResult::new(vec![msg]).into())
     }
 
     async fn list_tools(
@@ -199,6 +235,74 @@ impl ServerHandler for Mcp {
     }
 }
 
+/// The agent's instructions, as eve runs them (ORY-304: a local AI app answers like eve).
+const INSTRUCTIONS: &str = include_str!("../../agents/agent/instructions.md");
+/// The one prompt: the agent's instructions and profile for the caller's turn.
+pub const AGENT_PROMPT: &str = "agent";
+/// What differs for a local AI app: it calls the core's tools directly, and has nothing else.
+const LOCAL_NOTE: &str = "# In this app\n\nYou are running in the person's own AI app on their \
+Mac, as their Mandate agent. Your only tools are the `mandate` MCP server's tools: call them \
+directly. Where these instructions say `eve__search` or `eve__tool`, list and call the `mandate` \
+tools instead. You have no shell, files or web access of your own.";
+
+/// The instructions eve's agent runs with, the local-app note, and who this agent is: its name and
+/// description, and for a team bot its team and the team admins' instructions. Only for a speaker
+/// who may use the agent; `None` otherwise. Text the admins wrote is marked as theirs.
+async fn agent_prompt(s: &AppState, who: &Assertion) -> Result<Option<String>, StoreError> {
+    let Some(member) = who.speaker() else {
+        return Ok(None);
+    };
+    let mut tx = s.store.begin(&who.tenant).await?;
+    if !crate::store::may_use_agent(&mut tx, member, &who.agent).await? {
+        return Ok(None);
+    }
+    let (name, description, team): (Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "select name, description, owner_team from agents \
+             where tenant_id = current_setting('mandate.tenant', true) and id = $1",
+        )
+        .bind(who.agent.as_str())
+        .fetch_one(&mut *tx)
+        .await?;
+    let mut out = format!("{INSTRUCTIONS}\n{LOCAL_NOTE}\n\n# This agent\n\n");
+    out += &format!("Name: {}\n", name.as_deref().unwrap_or(who.agent.as_str()));
+    if let Some(d) = description.filter(|d| !d.trim().is_empty()) {
+        out += &format!("Description: {d}\n");
+    }
+    if let Some(team) = team {
+        let team = crate::ids::TeamId::parse(&team)?;
+        let team_name: Option<Option<String>> = sqlx::query_scalar(
+            "select name from teams where tenant_id = current_setting('mandate.tenant', true) \
+             and id = $1",
+        )
+        .bind(team.as_str())
+        .fetch_optional(&mut *tx)
+        .await?;
+        let team_name = team_name.flatten().unwrap_or_else(|| team.to_string());
+        out += &format!("You are a bot of the team {team_name}, answering one of its members.\n");
+        if let Some(i) = crate::teams::instructions(&mut tx, &team).await? {
+            out += &format!("\n# What the team's admins tell you\n\n{i}\n");
+        }
+    }
+    tx.commit().await?;
+    Ok(Some(out))
+}
+
+/// Whether a local AI app's token may still act: its turn open, its member still in the org.
+/// Fails closed.
+async fn local_live(s: &AppState, who: &Assertion) -> bool {
+    let checked = async {
+        let mut tx = s.store.begin(&who.tenant).await?;
+        let live = crate::api::conversations::local::live(&mut tx, who).await?;
+        tx.commit().await?;
+        Ok::<_, StoreError>(live)
+    };
+    checked.await.unwrap_or_else(|error| {
+        tracing::warn!(%error, "local turn check failed");
+        false
+    })
+}
+
 /// What the agent reads of a tool that ran.
 fn ran(id: &ToolId, out: Result<Value, ToolError>) -> CallToolResult {
     match out {
@@ -263,6 +367,10 @@ async fn bearer(State(s): State<Arc<AppState>>, mut req: Request, next: Next) ->
     // `verify` takes only live `turn` tokens: a `forward` or `answer` token is 401 here.
     let who = bearer_token(&req).and_then(|t| verify(t, &s.assertion_key, now).ok());
     match who {
+        // A local AI app's token works only while its turn is open (ORY-304).
+        Some(a) if a.source().is_local() && !local_live(&s, &a).await => {
+            StatusCode::UNAUTHORIZED.into_response()
+        }
         Some(a) => {
             crate::telemetry::record_tenant(a.tenant.as_str());
             req.extensions_mut().insert(a);
