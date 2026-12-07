@@ -391,6 +391,7 @@ async fn issue(
         purpose: None,
         // Never outlives the WorkOS proof it came from.
         source: None,
+        turn: None,
         expires_at: (now + TTL_SECS).min(c.expires_at),
     }))
 }

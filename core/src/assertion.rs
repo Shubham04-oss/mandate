@@ -125,6 +125,9 @@ pub struct Assertion {
     /// Set only on a local AI app's turn token; such a token works only while its turn is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<ModelSource>,
+    /// The one local turn a local token is for; a token from an earlier turn works for nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Uuid>,
     pub expires_at: i64,
 }
 
@@ -162,10 +165,14 @@ impl Assertion {
     fn well_formed(&self) -> bool {
         let forward = self.purpose() == Purpose::Forward;
         // A local AI app answers one member's turn in one conversation, nothing else (ORY-304).
-        let local_ok = !self.source().is_local()
-            || (self.purpose() == Purpose::Turn
+        let local_ok = if self.source().is_local() {
+            self.purpose() == Purpose::Turn
                 && self.principal_kind() == PrincipalKind::Member
-                && self.conversation.is_some());
+                && self.conversation.is_some()
+                && self.turn.is_some()
+        } else {
+            self.turn.is_none()
+        };
         self.principal().is_some()
             && (forward || (self.thread.is_none() && self.body.is_none()))
             && (!forward || self.thread.is_some())
@@ -253,6 +260,7 @@ mod tests {
             body: None,
             purpose: None,
             source: None,
+            turn: None,
             expires_at: 1000,
         }
     }
@@ -521,6 +529,7 @@ mod tests {
         let local = Assertion {
             source: Some(ModelSource::LocalClaude),
             conversation: Some(Uuid::from_u128(1)),
+            turn: Some(Uuid::from_u128(2)),
             ..sample(Some("s1"))
         };
         let back = verify(&sign(&local, &key(1)), &vk, 0).unwrap();
@@ -551,7 +560,15 @@ mod tests {
             purpose: Some(Purpose::Answer),
             ..local.clone()
         };
-        for bad in [no_conversation, agent, answer] {
+        let no_turn = Assertion {
+            turn: None,
+            ..local.clone()
+        };
+        let gateway_with_turn = Assertion {
+            source: None,
+            ..local.clone()
+        };
+        for bad in [no_conversation, agent, answer, no_turn, gateway_with_turn] {
             assert_eq!(
                 verify_with_grace(&sign(&bad, &key(1)), &vk, 0, 0),
                 Err(AssertionError::Malformed),

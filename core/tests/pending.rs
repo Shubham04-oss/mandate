@@ -280,6 +280,7 @@ fn who(t: &TenantId, member: &str, conversation: Option<Uuid>) -> Assertion {
         body: None,
         purpose: None,
         source: None,
+        turn: None,
         expires_at: 0,
     }
 }

@@ -948,12 +948,21 @@ answer their turn in place of eve. It is another brain with no authority, like e
 
 - **One turn, one token.** `POST /v1/conversations/local` (session cookie, CSRF) opens one turn of
   the member's own web chat and returns a turn token carrying `source` (`local_claude`,
-  `local_codex`, `local_agy`). The token is a member principal bound to that conversation; a local
-  source on any other kind of token is malformed. It lives 5 minutes and renews
-  (`POST /v1/assertions/local/renew`) only while that turn is open, under 2 h old, its member still
-  in the org, still allowed the agent, and still allowed the source.
-- **Dead with its turn.** `/mcp` refuses a local token unless its turn is still open, so a token
-  copied off the Mac reaches nothing after the turn's report (`POST /v1/conversations/{id}/turns/local`).
+  `local_codex`, `local_agy`) and the turn's id. The token is a member principal bound to that
+  conversation and that turn; a local source on any other kind of token is malformed. It lives 5
+  minutes and renews (`POST /v1/assertions/local/renew`) only while that turn is open, under 2 h
+  old, its member still in the org, still allowed the agent, and still allowed the source.
+- **Only the Mac app can start one.** The start also needs `X-Mandate-Local-Proof`, a hash of the
+  session cookie's value. The cookie is `HttpOnly`, so no script in the page (an XSS included) can
+  compute it; the Mac app's main process reads it from its own cookie store. Whoever holds the
+  cookie's value already holds the session.
+- **Dead with its turn.** `/mcp` refuses a local token unless its own turn is still open, so a
+  token copied off the Mac reaches nothing after the turn's report
+  (`POST /v1/conversations/{id}/turns/local`), after Stop, or once the Mac app stops renewing it (a
+  turn not renewed for 6 minutes is abandoned, and settles at the chat's next start, message or
+  Stop).
+- **One brain at a time.** While a local turn is open the chat takes no typed message and no
+  second local turn.
 - **The gate is unchanged.** The local app reaches tools only through `/mcp`; assertion, Cedar,
   grants, consent, approvals and audit apply exactly as for eve. The chat's tool steps come from the
   gate's own audit, never from the Mac app's report.
@@ -962,6 +971,12 @@ answer their turn in place of eve. It is another brain with no authority, like e
   not know, and never for a team bot whose team admins turned `local_ai_apps` off.
 - **Guarded the same way.** The reported reply passes the output guard before it is stored; a
   blocked reply is withheld and audited by hash, as eve's is.
+- **What leaves Mandate's guarded path.** Tool results, recalled memory and the agent's
+  instructions (for a team bot, its team admins' too) go unguarded to the member's own AI app and
+  its provider (Anthropic, OpenAI or Google, outside India), as they would to a model; only the
+  final reply is guarded. Team bots allow it by default too (Shubham, 7 Dec 2026: the member's
+  own app first, the gateway when it can't answer); a team admin turns `local_ai_apps` off for a
+  team whose shared accounts must stay on the guarded path.
 - **The Mac app holds a credential now.** This changes `desktop/`'s "holds no credentials" rule:
   its main process (never the page) may hold one local turn token for minutes. It never reads,
   stores or sends the AI app's own login: the AI app runs with its own sign-in, with Mandate's

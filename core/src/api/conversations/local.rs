@@ -24,10 +24,13 @@ use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Extension, Json, Router};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use http::{HeaderMap, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
+use subtle::ConstantTimeEq;
 use time::OffsetDateTime;
 use tower_http::limit::RequestBodyLimitLayer;
 use uuid::Uuid;
@@ -37,13 +40,21 @@ const TURN_PREFIX: &str = "local:";
 const MAX_REPLY_BYTES: usize = 64 * 1024;
 const MAX_REPORT_BYTES: usize = 128 * 1024;
 const MAX_MODEL_CHARS: usize = 100;
+/// A local turn the Mac app has not renewed for this long is abandoned: a token lives `TTL_SECS`,
+/// and the app renews it before then.
+const STALE_SECS: i64 = TTL_SECS + 60;
+/// The earlier messages a local turn starts with, and those eve is told the local app handled.
+const HISTORY: i64 = 20;
+const HISTORY_CHARS: usize = 2000;
+/// The header that proves a start comes from the Mac app's main process (see `proof`).
+pub const PROOF_HEADER: &str = "x-mandate-local-proof";
 
 const LOCAL_OFF: ApiError = ApiError::new(
     StatusCode::FORBIDDEN,
     "local_source_off",
     "Your own AI app can't answer this chat.",
 );
-const BUSY: ApiError = ApiError::conflict("The agent is still answering.");
+pub(super) const BUSY: ApiError = ApiError::conflict("The agent is still answering.");
 const NO_TURN: ApiError = ApiError::new(
     StatusCode::FORBIDDEN,
     "forbidden",
@@ -51,6 +62,25 @@ const NO_TURN: ApiError = ApiError::new(
 );
 const UNAUTHORIZED: ApiError =
     ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized", "Not authorized.");
+
+/// What only a holder of the session cookie's value can send: the page never can, as the cookie
+/// is `HttpOnly`, while the Mac app's main process reads it from its own cookie store. So a script
+/// in the page (an XSS) can start nothing that hands it a turn token.
+pub fn proof(cookie: &str) -> String {
+    B64.encode(Sha256::digest(
+        format!("mandate-local-start:{cookie}").as_bytes(),
+    ))
+}
+
+fn proven(headers: &HeaderMap) -> bool {
+    let (Some(cookie), Some(sent)) = (
+        crate::api::session::cookie(headers),
+        headers.get(PROOF_HEADER).and_then(|h| h.to_str().ok()),
+    ) else {
+        return false;
+    };
+    proof(cookie).as_bytes().ct_eq(sent.as_bytes()).into()
+}
 
 /// The open local turn a token names.
 pub(crate) struct OpenTurn {
@@ -60,18 +90,20 @@ pub(crate) struct OpenTurn {
     started_at: OffsetDateTime,
 }
 
-/// The open turn `who` (a local token) is for: started by its member in its conversation from
-/// its source, under `RENEW_GRACE` old, in a live conversation of its agent; `turn` narrows it to
-/// one. Anything else is `None`, so a leaked token works for one turn at most.
+/// The open turn `who` (a local token) is for: the token's own turn, started by its member in its
+/// conversation from its source, under `RENEW_GRACE` old and renewed within `STALE_SECS`, in a
+/// live conversation of its agent. `turn`, if given, must be the token's. Anything else is `None`,
+/// so a leaked token works for its one turn at most.
 pub(crate) async fn open_turn(
     tx: &mut Tx,
     who: &Assertion,
     turn: Option<Uuid>,
 ) -> Result<Option<OpenTurn>, StoreError> {
-    let (Some(conversation), Some(member)) = (who.conversation, who.speaker()) else {
+    let (Some(conversation), Some(member), Some(own)) = (who.conversation, who.speaker(), who.turn)
+    else {
         return Ok(None);
     };
-    if !who.source().is_local() {
+    if !who.source().is_local() || turn.is_some_and(|t| t != own) {
         return Ok(None);
     }
     let row: Option<(String, Option<i64>, OffsetDateTime)> = sqlx::query_as(
@@ -80,16 +112,16 @@ pub(crate) async fn open_turn(
          where t.tenant_id = current_setting('mandate.tenant', true) and t.conversation = $1 \
          and t.principal_kind = 'member' and t.member = $2 and t.source = $3 \
          and t.settled_at is null and t.started_at > now() - make_interval(secs => $4) \
-         and c.agent = $5 and c.finished_at is null \
-         and ($6::text is null or t.turn_id = $6) \
-         order by t.started_at desc limit 1",
+         and t.seen_at > now() - make_interval(secs => $7) \
+         and c.agent = $5 and c.finished_at is null and t.turn_id = $6",
     )
     .bind(conversation)
     .bind(member.as_str())
     .bind(who.source().as_str())
     .bind(RENEW_GRACE as f64)
     .bind(who.agent.as_str())
-    .bind(turn.map(|t| format!("{TURN_PREFIX}{t}")))
+    .bind(format!("{TURN_PREFIX}{own}"))
+    .bind(STALE_SECS as f64)
     .fetch_optional(&mut **tx)
     .await?;
     Ok(row.map(|(turn_id, message_seq, started_at)| OpenTurn {
@@ -180,9 +212,14 @@ pub(super) async fn start(
     State(api): State<Arc<ApiState>>,
     Extension(s): Extension<Arc<Conversations>>,
     session: Session,
+    headers: HeaderMap,
     Input(body): Input<StartBody>,
 ) -> Result<Response, ApiError> {
-    let out = started(&api, &s, &session, body).await;
+    let out = if proven(&headers) {
+        started(&api, &s, &session, body).await
+    } else {
+        Err(ApiError::forbidden())
+    };
     let outcome = match &out {
         Ok(_) => "started",
         Err(e) => e.code(),
@@ -220,6 +257,9 @@ async fn started(
     let (id, agent, space) = match existing {
         Some(c) => {
             lock(&mut tx, c.id).await?;
+            if busy(&mut tx, c.id).await? {
+                return Err(BUSY);
+            }
             match state_in(&mut tx, c.id).await?.as_deref() {
                 Some("waiting") => return Err(WAITING),
                 // eve is answering: one brain per turn.
@@ -283,6 +323,7 @@ async fn started(
     set_state(&mut tx, id, "working").await?;
     let turn = Uuid::new_v4();
     turn_started(&mut tx, id, turn, &session.member, source, seq).await?;
+    let history = history(&mut tx, id, seq).await?;
     tx.commit().await.map_err(StoreError::from)?;
     let fresh = body.conversation.is_none();
     if fresh {
@@ -291,6 +332,7 @@ async fn started(
     }
     let who = Assertion {
         source: Some(source),
+        turn: Some(turn),
         ..s.who(
             &session.tenant,
             &session.member,
@@ -318,7 +360,156 @@ async fn started(
         "assertion": sign(&who, &s.app.assertion_signing_key),
         "expires_at": who.expires_at,
         "memory": memory.unwrap_or(Value::Null),
+        "history": history,
     }))
+}
+
+/// The chat's last `HISTORY` messages before `before`, oldest first, for a local app that starts
+/// each turn knowing nothing: `[{ role, text }]`, each text cut to `HISTORY_CHARS`.
+async fn history(tx: &mut Tx, id: Uuid, before: i64) -> Result<Vec<Value>, StoreError> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "select data->>'role', data->>'text' from conversation_events \
+         where tenant_id = current_setting('mandate.tenant', true) and conversation = $1 \
+         and kind = 'message' and seq < $2 and data->>'role' in ('user', 'assistant') \
+         and data->>'text' is not null order by seq desc limit $3",
+    )
+    .bind(id)
+    .bind(before)
+    .bind(HISTORY)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .rev()
+        .map(|(r, t)| message_json(&r, &t))
+        .collect())
+}
+
+fn message_json(role: &str, text: &str) -> Value {
+    json!({ "role": role, "text": text.chars().take(HISTORY_CHARS).collect::<String>() })
+}
+
+/// The exchanges local apps answered in this chat, which eve's own session never saw, for eve's
+/// next turn here: the last `HISTORY` of them, oldest first, or `None`.
+pub(crate) async fn local_exchanges(tx: &mut Tx, id: Uuid) -> Result<Option<Value>, StoreError> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "select e.data->>'role', e.data->>'text' from conversation_events e \
+         where e.tenant_id = current_setting('mandate.tenant', true) and e.conversation = $1 \
+         and e.kind = 'message' and e.data->>'text' is not null and ( \
+           (e.data->>'role' = 'assistant' and e.data->>'source' like 'local\\_%') \
+           or (e.data->>'role' = 'user' and exists (select 1 from conversation_turns t \
+             where t.tenant_id = e.tenant_id and t.conversation = e.conversation \
+             and t.source <> 'gateway' and t.message_seq = e.seq \
+             and t.settled_at is not null and not t.fell_back))) \
+         order by e.seq desc limit $2",
+    )
+    .bind(id)
+    .bind(HISTORY)
+    .fetch_all(&mut **tx)
+    .await?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let out: Vec<Value> = rows
+        .into_iter()
+        .rev()
+        .map(|(r, t)| message_json(&r, &t))
+        .collect();
+    Ok(Some(Value::Array(out)))
+}
+
+/// The key eve reads the local exchanges under (`agents/agent/channels/eve.ts`).
+pub const LOCAL_TURNS_KEY: &str = "mandate_local_turns";
+
+/// eve's turn context with the chat's local exchanges added, if it has any.
+pub(crate) async fn with_local_exchanges(
+    store: &store::Store,
+    tenant: &crate::ids::TenantId,
+    id: Uuid,
+    context: Option<Value>,
+) -> Result<Option<Value>, StoreError> {
+    let mut tx = store.begin(tenant).await?;
+    let exchanges = local_exchanges(&mut tx, id).await?;
+    tx.commit().await?;
+    let Some(exchanges) = exchanges else {
+        return Ok(context);
+    };
+    let mut out = match context {
+        Some(Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    out.insert(LOCAL_TURNS_KEY.to_owned(), exchanges);
+    Ok(Some(Value::Object(out)))
+}
+
+/// Whether a live local turn holds this chat. A turn the Mac app stopped renewing is settled here
+/// first, so an abandoned turn never keeps the chat (or a team's bot) busy past `STALE_SECS`.
+pub(crate) async fn busy(tx: &mut Tx, id: Uuid) -> Result<bool, StoreError> {
+    let stale: Vec<String> = sqlx::query_scalar(
+        "select turn_id from conversation_turns where tenant_id = current_setting('mandate.tenant', true) \
+         and conversation = $1 and source <> 'gateway' and settled_at is null \
+         and (seen_at <= now() - make_interval(secs => $2) \
+           or started_at <= now() - make_interval(secs => $3))",
+    )
+    .bind(id)
+    .bind(STALE_SECS as f64)
+    .bind(RENEW_GRACE as f64)
+    .fetch_all(&mut **tx)
+    .await?;
+    if !stale.is_empty() {
+        settle_open(tx, id, Some("The agent's AI app stopped answering.")).await?;
+    }
+    let open: bool = sqlx::query_scalar(
+        "select exists (select 1 from conversation_turns \
+         where tenant_id = current_setting('mandate.tenant', true) and conversation = $1 \
+         and source <> 'gateway' and settled_at is null)",
+    )
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(open)
+}
+
+/// Settles every open local turn of a chat without a reply (Stop, or an abandoned turn): its
+/// token dies at once, the chat says `why` if anything and goes idle, and each turn is `failed`.
+/// True if any.
+pub(crate) async fn settle_open(
+    tx: &mut Tx,
+    id: Uuid,
+    why: Option<&str>,
+) -> Result<bool, StoreError> {
+    let settled: Vec<(String, Option<String>)> = sqlx::query_as(
+        "update conversation_turns set settled_at = now() \
+         where tenant_id = current_setting('mandate.tenant', true) and conversation = $1 \
+         and source <> 'gateway' and settled_at is null returning source, member",
+    )
+    .bind(id)
+    .fetch_all(&mut **tx)
+    .await?;
+    if settled.is_empty() {
+        return Ok(false);
+    }
+    if let Some(why) = why {
+        push(
+            tx,
+            id,
+            "error",
+            json!({ "code": "internal", "message": why }),
+        )
+        .await?;
+    }
+    push(tx, id, "done", json!({})).await?;
+    set_state(tx, id, "idle").await?;
+    for (source, member) in settled {
+        let event = events::Event::ConversationTurnCompleted {
+            conversation: id,
+            member: member.as_deref().and_then(|m| MemberId::parse(m).ok()),
+            source: ModelSource::parse(&source).unwrap_or_default(),
+            outcome: TurnOutcome::Failed,
+        };
+        events::publish(tx, event).await?;
+    }
+    Ok(true)
 }
 
 /// Records the local turn; a member's first turn in the conversation is `conversation.joined.v1`,
@@ -458,6 +649,15 @@ async fn renewed(
     {
         return Err(LOCAL_OFF);
     }
+    sqlx::query(
+        "update conversation_turns set seen_at = now() \
+         where tenant_id = current_setting('mandate.tenant', true) and conversation = $1 and turn_id = $2",
+    )
+    .bind(conversation)
+    .bind(format!("{TURN_PREFIX}{}", body.turn))
+    .execute(&mut *tx)
+    .await
+    .map_err(StoreError::from)?;
     tx.commit().await.map_err(StoreError::from)?;
     let fresh = Assertion {
         expires_at: OffsetDateTime::now_utc().unix_timestamp() + TTL_SECS,
@@ -610,6 +810,13 @@ async fn reported(
         (ReportOutcome::FellBack, None) => return Err(ApiError::invalid_input()),
         _ => None,
     };
+    // The turn must be open before the guard spends anything on the reply.
+    let mut tx = s.app.store.begin(&who.tenant).await?;
+    let open = open_turn(&mut tx, &who, Some(body.turn)).await?.is_some();
+    tx.commit().await.map_err(StoreError::from)?;
+    if !open {
+        return Err(NO_TURN);
+    }
     // Screened before the transaction: no row lock waits on the guard.
     let verdict = match reply {
         Some(r) => Some(screen(s.guard.as_ref(), r).await),
@@ -673,11 +880,12 @@ async fn reported(
         set_state(&mut tx, id, "idle").await?;
     }
     sqlx::query(
-        "update conversation_turns set settled_at = now() \
+        "update conversation_turns set settled_at = now(), fell_back = $3 \
          where tenant_id = current_setting('mandate.tenant', true) and conversation = $1 and turn_id = $2",
     )
     .bind(id)
     .bind(&turn.turn_id)
+    .bind(outcome == TurnOutcome::FellBack)
     .execute(&mut *tx)
     .await
     .map_err(StoreError::from)?;
@@ -725,6 +933,7 @@ async fn fall_back(
     let context = s
         .turn_context(&who.tenant, speaker, &c.agent, c.at(), text)
         .await;
+    let context = with_local_exchanges(&s.app.store, &who.tenant, id, context).await?;
     s.deliver(&who.tenant, id, &c.eve, &token, text, seq, context.as_ref())
         .await
 }

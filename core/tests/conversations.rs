@@ -2248,6 +2248,7 @@ async fn a_settled_read_shows_its_document_card_to_its_reader_only() {
         body: None,
         purpose: None,
         source: None,
+        turn: None,
         expires_at: 0,
     };
     let read = Read {
@@ -4142,6 +4143,7 @@ fn turn_token(t: &TenantId, member: &str, conversation: &str, expires_in: i64) -
             body: None,
             purpose: Some(assertion::Purpose::Turn),
             source: None,
+            turn: None,
             expires_at: OffsetDateTime::now_utc().unix_timestamp() + expires_in,
         },
         &key(),
@@ -5603,15 +5605,34 @@ async fn mcp(app: &axum::Router, bearer: &str, method: &str, params: Value) -> (
     bearer_post(app, "/mcp", Some(bearer), body).await
 }
 
-/// Opens a local turn as ann; returns the response body.
+/// Opens a local turn as ann, from the Mac app (with the cookie's proof); returns the response.
 async fn start_local(h: &Harness, t: &TenantId, body: Value) -> (StatusCode, Value) {
-    call(
-        &h.app(t, "ann").await,
-        "POST",
-        "/v1/conversations/local",
-        Some(body),
+    start_local_as(&h.app(t, "ann").await, body, true).await
+}
+
+async fn start_local_as(who: &Who, body: Value, proven: bool) -> (StatusCode, Value) {
+    let mut req = who
+        .request("POST", "/v1/conversations/local")
+        .header("content-type", "application/json");
+    if proven {
+        let cookie = who.cookie.as_deref().unwrap();
+        req = req.header(
+            mandate::api::conversations::local::PROOF_HEADER,
+            mandate::api::conversations::local::proof(cookie),
+        );
+    }
+    let res = who
+        .router
+        .clone()
+        .oneshot(req.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
-    .await
 }
 
 async fn opened_local(h: &Harness, t: &TenantId) -> (String, String, String) {
@@ -5745,6 +5766,7 @@ async fn local_renewal_needs_this_members_open_turn_within_grace() {
     };
     let gateway = Assertion {
         source: None,
+        turn: None,
         ..who.clone()
     };
     for bad in [stale, gateway] {
@@ -5959,4 +5981,201 @@ async fn a_local_app_gets_exactly_the_gates_tools_and_the_chat_shows_what_the_ga
         events[1].1,
         json!({ "name": "web.read_page", "status": "failed" })
     );
+}
+
+#[tokio::test]
+#[ignore]
+async fn only_the_mac_app_can_start_a_local_turn() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let ann = h.app(&t, "ann").await;
+    let body = json!({ "message": "hello", "source": "local_claude" });
+    // The page has the cookie but cannot read it, so it cannot send the proof.
+    let (status, _) = start_local_as(&ann, body.clone(), false).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let bob = h.app(&t, "bob").await;
+    let mut req = ann
+        .request("POST", "/v1/conversations/local")
+        .header("content-type", "application/json");
+    // A proof made from another session's cookie proves nothing.
+    req = req.header(
+        mandate::api::conversations::local::PROOF_HEADER,
+        mandate::api::conversations::local::proof(bob.cookie.as_deref().unwrap()),
+    );
+    let res = ann
+        .router
+        .clone()
+        .oneshot(req.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(h.event_count(&t).await, 0);
+    let (status, _) = start_local_as(&ann, body, true).await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_local_token_works_for_its_own_turn_only() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let app = local_app(&h);
+    let (id, turn, first) = opened_local(&h, &t).await;
+    let path = format!("/v1/conversations/{id}/turns/local");
+    let done = json!({ "turn": turn, "outcome": "replied", "reply": "One" });
+    assert_eq!(
+        bearer_post(&app, &path, Some(&first), done).await.0,
+        StatusCode::ACCEPTED
+    );
+    let body = json!({ "message": "again", "source": "local_claude", "conversation": id });
+    let (status, v) = start_local(&h, &t, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    let second_turn = v["turn"].as_str().unwrap().to_owned();
+    let second = v["assertion"].as_str().unwrap().to_owned();
+    // The first turn's token, still unexpired, reaches nothing during the second turn.
+    assert_eq!(
+        mcp(&app, &first, "tools/list", json!({})).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let renew = json!({ "turn": second_turn });
+    let (status, _) = bearer_post(
+        &app,
+        "/v1/assertions/local/renew",
+        Some(&first),
+        renew.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        mcp(&app, &second, "tools/list", json!({})).await.0,
+        StatusCode::OK
+    );
+    // The second turn starts knowing the chat so far.
+    assert_eq!(
+        v["history"],
+        json!([
+            { "role": "user", "text": "hello" },
+            { "role": "assistant", "text": "One" }
+        ])
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn stop_ends_a_local_turn_and_its_token() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let app = local_app(&h);
+    let (id, turn, token) = opened_local(&h, &t).await;
+    let ann = h.app(&t, "ann").await;
+    let (status, _) = call(
+        &ann,
+        "POST",
+        &format!("/v1/conversations/{id}/cancel"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(h.state(&t, &id).await, "idle");
+    // eve was not asked to cancel anything: only the session create reached it.
+    assert_eq!(h.fake.seen().len(), 1, "{:?}", h.fake.seen());
+    assert_eq!(
+        mcp(&app, &token, "tools/list", json!({})).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let path = format!("/v1/conversations/{id}/turns/local");
+    let late = json!({ "turn": turn, "outcome": "replied", "reply": "late" });
+    assert_eq!(
+        bearer_post(&app, &path, Some(&token), late).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let done = outbox(&h.store, &t)
+        .await
+        .into_iter()
+        .find(|(k, _)| k == "conversation.turn_completed.v1")
+        .expect("turn completed");
+    assert_eq!(done.1["outcome"], "failed");
+}
+
+#[tokio::test]
+#[ignore]
+async fn one_brain_at_a_time_and_an_abandoned_local_turn_frees_the_chat() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let app = local_app(&h);
+    let (id, _turn, token) = opened_local(&h, &t).await;
+    let ann = h.app(&t, "ann").await;
+    let path = format!("/v1/conversations/{id}/messages");
+    // The local app is answering: no typed turn, no second local turn.
+    let (status, _) = call(&ann, "POST", &path, Some(json!({ "message": "hi" }))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let again = json!({ "message": "again", "source": "local_claude", "conversation": id });
+    assert_eq!(start_local(&h, &t, again).await.0, StatusCode::CONFLICT);
+    // The Mac app stops renewing: the turn is abandoned, and the next message settles it.
+    let pool = common::admin_pool().await;
+    sqlx::query(
+        "update conversation_turns set seen_at = now() - interval '7 minutes' \
+         where tenant_id = $1 and conversation = $2::uuid",
+    )
+    .bind(t.as_str())
+    .bind(&id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        mcp(&app, &token, "tools/list", json!({})).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    turn(&h.fake, 0, "hi", "Hi Ann");
+    let (status, v) = call(&ann, "POST", &path, Some(json!({ "message": "hi" }))).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{v}");
+    let errors = chat_errors(&h, &t, &id).await;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    h.settle(&t, &id).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn eve_is_told_what_the_local_app_answered() {
+    let h = harness().await;
+    let t = tenant();
+    seed(&t).await;
+    let app = local_app(&h);
+    let (id, turn_id, token) = opened_local(&h, &t).await;
+    let report = json!({ "turn": turn_id, "outcome": "replied", "reply": "Hi from Claude" });
+    let path = format!("/v1/conversations/{id}/turns/local");
+    assert_eq!(
+        bearer_post(&app, &path, Some(&token), report).await.0,
+        StatusCode::ACCEPTED
+    );
+    turn(&h.fake, 0, "and now?", "Hi from Mandate");
+    let ann = h.app(&t, "ann").await;
+    let (status, _) = call(
+        &ann,
+        "POST",
+        &format!("/v1/conversations/{id}/messages"),
+        Some(json!({ "message": "and now?" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let sent = h
+        .fake
+        .seen()
+        .into_iter()
+        .find(|s| s.body.get("message").is_some())
+        .expect("message sent to eve");
+    assert_eq!(
+        sent.body["clientContext"]["mandate_local_turns"],
+        json!([
+            { "role": "user", "text": "hello" },
+            { "role": "assistant", "text": "Hi from Claude" }
+        ]),
+        "{}",
+        sent.body
+    );
+    h.settle(&t, &id).await;
 }

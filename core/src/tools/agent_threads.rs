@@ -949,6 +949,7 @@ mod tests {
             body: None,
             purpose: None,
             source: None,
+            turn: None,
             expires_at: 0,
         }
     }

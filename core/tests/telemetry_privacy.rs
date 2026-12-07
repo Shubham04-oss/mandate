@@ -715,6 +715,7 @@ async fn no_canary_reaches_telemetry() {
             body: None,
             purpose: None,
             source: None,
+            turn: None,
             expires_at: OffsetDateTime::now_utc().unix_timestamp() + 300,
         },
         &key,

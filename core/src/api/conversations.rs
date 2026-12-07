@@ -314,6 +314,7 @@ impl Conversations {
             // Absent on the wire means `turn`, as every token before purposes.
             purpose: (purpose != Purpose::Turn).then_some(purpose),
             source: None,
+            turn: None,
             expires_at: OffsetDateTime::now_utc().unix_timestamp() + TTL_SECS,
         }
     }
@@ -2209,6 +2210,7 @@ impl Conversations {
             body: None,
             purpose: Some(Purpose::Forward),
             source: None,
+            turn: None,
             expires_at: OffsetDateTime::now_utc().unix_timestamp() + TTL_SECS,
         };
         let token = sign(&a, &self.app.assertion_signing_key);
@@ -3128,6 +3130,11 @@ async fn send(
     if state_in(&mut tx, id).await?.as_deref() == Some("waiting") {
         return Err(WAITING);
     }
+    // One brain per turn: a member's own AI app is answering (ORY-304).
+    if local::busy(&mut tx, id).await? {
+        tx.commit().await?;
+        return Err(local::BUSY);
+    }
     // Someone who left the bot's team, or a bot paused since, takes no new turn (ORY-194).
     usable(&mut tx, &session.member, &c.agent).await?;
     let seq = push(
@@ -3143,6 +3150,7 @@ async fn send(
     let context = s
         .turn_context(&session.tenant, &session.member, &c.agent, c.at(), text)
         .await;
+    let context = local::with_local_exchanges(&api.store, &session.tenant, id, context).await?;
     s.deliver(
         &session.tenant,
         id,
@@ -3169,7 +3177,13 @@ async fn cancel(
     pending::cancel_helpers(&mut tx, Some(id), None).await?;
     // A run held open only for those helpers ends with them, once no turn of it is going.
     crate::schedules::finish_run(&mut tx, id).await?;
+    // A member's own AI app answering (ORY-304): its turn and token end now; eve runs nothing.
+    lock(&mut tx, id).await?;
+    let local = local::settle_open(&mut tx, id, None).await?;
     tx.commit().await?;
+    if local {
+        return Ok(StatusCode::ACCEPTED);
+    }
     // Nothing is running: cancelling must not restart the relay or mark the conversation working.
     if !matches!(
         s.state(&session.tenant, id).await?.as_deref(),

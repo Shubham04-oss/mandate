@@ -99,6 +99,7 @@ fn token(t: &TenantId, expires_at: i64) -> String {
         body: None,
         purpose: None,
         source: None,
+        turn: None,
         expires_at,
     };
     assertion::sign(&a, &key())
@@ -221,6 +222,7 @@ async fn missing_or_bad_assertion_is_401() {
             body: None,
             purpose: None,
             source: None,
+            turn: None,
             expires_at: i64::MAX,
         },
         &SigningKey::from_bytes(&[8; 32]),
@@ -376,6 +378,7 @@ async fn mcp_refuses_forward_answer_and_relay_tokens() {
         body: None,
         purpose: None,
         source: None,
+        turn: None,
         expires_at: OffsetDateTime::now_utc().unix_timestamp() + 300,
     };
     let forward = Assertion {
@@ -729,6 +732,7 @@ fn turn_token(t: &TenantId, member: &str, conversation: Option<Uuid>, expires_at
         body: None,
         purpose: None,
         source: None,
+        turn: None,
         expires_at,
     };
     assertion::sign(&a, &key())

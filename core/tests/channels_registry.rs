@@ -104,6 +104,7 @@ fn forward(t: &TenantId, member: &str, thread: Uuid) -> Assertion {
         body: Some(BodyHash::of(b"{}")),
         purpose: Some(Purpose::Forward),
         source: None,
+        turn: None,
         expires_at: now() + TTL_SECS,
     }
 }

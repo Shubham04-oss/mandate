@@ -228,8 +228,8 @@ pub async fn bots_answer_org(tx: &mut Tx, team: &TeamId) -> Result<bool, StoreEr
     Ok(on.unwrap_or(false))
 }
 
-/// Whether members may run the team's bots on their own AI apps (ORY-304); on by default, and
-/// on for no team at all (a personal agent).
+/// Whether members may run the team's bots on their own AI apps (ORY-304): on until a team admin
+/// turns it off, and off for a team that is gone.
 pub async fn local_ai_apps(tx: &mut Tx, team: &TeamId) -> Result<bool, StoreError> {
     let on: Option<bool> = sqlx::query_scalar(
         "select local_ai_apps from teams where tenant_id = current_setting('mandate.tenant', true) \
@@ -238,7 +238,7 @@ pub async fn local_ai_apps(tx: &mut Tx, team: &TeamId) -> Result<bool, StoreErro
     .bind(team.as_str())
     .fetch_optional(&mut **tx)
     .await?;
-    Ok(on.unwrap_or(true))
+    Ok(on.unwrap_or(false))
 }
 
 /// What the team's admins tell its bots (ORY-211), if anything.

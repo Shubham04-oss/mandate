@@ -228,6 +228,7 @@ fn run_who(t: &TenantId, agent: &str, run: Uuid, conv: Option<Uuid>) -> Assertio
         body: None,
         purpose: None,
         source: None,
+        turn: None,
         expires_at: 0,
     }
 }

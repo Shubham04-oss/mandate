@@ -194,6 +194,7 @@ fn who(t: &TenantId, member: &str, agent: &str, conversation: Option<Uuid>) -> A
         body: None,
         purpose: None,
         source: None,
+        turn: None,
         expires_at: 0,
     }
 }
