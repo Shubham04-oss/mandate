@@ -25,6 +25,7 @@ import {
 	type ModelListResponse,
 	type RateLimitSnapshot,
 	SERVER_REQUESTS,
+	type ThreadItem,
 	type ThreadStartParams,
 	type ThreadStartResponse,
 	type ThreadTokenUsageUpdatedNotification,
@@ -141,6 +142,15 @@ export function threadParams(t: {
 	};
 }
 
+/** Items that are not the model's output, so they don't meet the first-token deadline. */
+const NOT_OUTPUT = new Set(["userMessage", "hookPrompt"]);
+
+/** Whether an item is a call to Mandate's MCP server, the only tool a turn may use. */
+export function mandateTool(item: ThreadItem): boolean {
+	const i = item as ThreadItem & { server?: unknown };
+	return i.type === "mcpToolCall" && i.server === SERVER;
+}
+
 /** Item types a turn shows; any other item is a tool the model ran. */
 const NOT_TOOLS = new Set([
 	"agentMessage",
@@ -179,9 +189,12 @@ export function classify(
 		}
 		case "item/started": {
 			const { item } = params as ItemNotification;
-			state.started = true;
-			if (!NOT_TOOLS.has(item.type)) state.toolUsed = true;
-			return undefined;
+			// the person's own message and hooks come before the model says anything
+			if (!NOT_OUTPUT.has(item.type)) state.started = true;
+			if (NOT_TOOLS.has(item.type)) return undefined;
+			state.toolUsed = true;
+			// a tool that isn't Mandate's means the lock-down failed: stop the app-server now
+			return mandateTool(item) ? undefined : { kind: "failed" };
 		}
 		case "thread/tokenUsage/updated": {
 			const { last } = (params as ThreadTokenUsageUpdatedNotification)
@@ -345,6 +358,7 @@ export async function runTurn(
 	onText: (delta: string) => void,
 	signal: AbortSignal,
 ): Promise<TurnEnd> {
+	if (signal.aborted) return { kind: "failed" };
 	return withTempDir(
 		(cwd) =>
 			new Promise<TurnEnd>((resolve) => {

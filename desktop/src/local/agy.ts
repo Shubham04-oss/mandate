@@ -148,7 +148,17 @@ export interface AgyTurnState {
 	toolUsed: boolean;
 	/** agy's own notice that the quota ran out, held back from the reply. */
 	quota?: string;
+	/** Tool calls agy announced, by id: each must reach Mandate's proxy. */
+	calls?: Set<string>;
+	/** agy ran (or tried) a tool that isn't Mandate's: the turn stops. */
+	violation?: boolean;
 }
+
+/** Tool kinds an MCP tool call may carry; agy's own file, shell and web tools carry others. */
+const MCP_KINDS = new Set([undefined, null, "other", "think"]);
+
+/** How long a tool call agy announces may take to reach the proxy before the turn stops. */
+export const CALL_WAIT_MS = 5_000;
 
 /** Reads one `session/update`; text streams to onText, tool calls mark the turn. */
 export function classify(
@@ -177,11 +187,22 @@ export function classify(
 			state.started = true;
 			return;
 		case "tool_call":
-		case "tool_call_update":
+		case "tool_call_update": {
 			// counted even if declined: once a tool may have run, the turn never goes to eve
 			state.started = true;
 			state.toolUsed = true;
+			const call = update as { toolCallId?: unknown; kind?: unknown };
+			if (!MCP_KINDS.has(call.kind as string | undefined))
+				state.violation = true;
+			if (
+				update.sessionUpdate === "tool_call" &&
+				typeof call.toolCallId === "string"
+			) {
+				state.calls ??= new Set();
+				state.calls.add(call.toolCallId);
+			}
 			return;
+		}
 		default:
 			return;
 	}
@@ -315,6 +336,10 @@ export async function runTurn(
 		path: string;
 		mcpUrl: string;
 		secret: string;
+		/** `tools/call` requests through Mandate's proxy so far. */
+		toolCalls?: () => number;
+		/** For tests: how long an announced tool call may take to reach the proxy. */
+		callWaitMs?: number;
 		message: string;
 		systemPrompt: string;
 		model?: string;
@@ -322,6 +347,9 @@ export async function runTurn(
 	onText: (delta: string) => void,
 	signal: AbortSignal,
 ): Promise<TurnEnd> {
+	if (signal.aborted) return { kind: "failed" };
+	// with no proxy count to compare, no tool call can be shown to be Mandate's
+	const toolCalls = t.toolCalls ?? (() => 0);
 	return withTempDir(
 		(cwd) =>
 			new Promise<TurnEnd>((resolve) => {
@@ -341,8 +369,16 @@ export async function runTurn(
 				};
 				const rpc = spawnAgy(t.path, cwd, {
 					notification: (method, params) => {
-						if (method === CLIENT_METHODS.session_update)
-							classify(params, state, onText);
+						if (method !== CLIENT_METHODS.session_update) return;
+						const before = state.calls?.size ?? 0;
+						classify(params, state, onText);
+						if (state.violation) return finish({ kind: "failed" });
+						const announced = state.calls?.size ?? 0;
+						// agy's own tools and the person's MCP servers never reach the proxy
+						if (announced > before)
+							setTimeout(() => {
+								if (toolCalls() < announced) finish({ kind: "failed" });
+							}, t.callWaitMs ?? CALL_WAIT_MS);
 					},
 					exit: () => finish(failure(state, undefined, Date.now())),
 				});

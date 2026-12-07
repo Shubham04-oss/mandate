@@ -2,8 +2,11 @@ import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it } from "vitest";
 import {
 	candidates,
+	childPath,
 	classify,
+	mcpConfig,
 	modelRow,
+	runTurn,
 	signedIn,
 	type TurnState,
 	textDelta,
@@ -41,25 +44,36 @@ describe("model rows", () => {
 
 describe("a turn's options", () => {
 	const o = turnOptions({
-		path: "/usr/local/bin/claude",
+		path: "/opt/homebrew/bin/claude",
 		cwd: "/tmp/mandate-turn-x",
-		mcpUrl: "http://127.0.0.1:5000/mcp",
-		secret: "s3cret",
+		mcpConfigPath: "/tmp/mandate-turn-y/mcp.json",
 		systemPrompt: "You are Ann's agent.",
-		strictMcp: true,
 	});
 
 	it("give Claude Mandate's MCP as its only server, and its tools as the only ones allowed", () => {
 		expect(o.strictMcpConfig).toBe(true);
-		expect(Object.keys(o.mcpServers ?? {})).toEqual(["mandate"]);
-		expect(o.mcpServers?.mandate).toEqual({
-			type: "http",
-			url: "http://127.0.0.1:5000/mcp",
-			headers: { Authorization: "Bearer s3cret" },
+		expect(o.extraArgs).toEqual({
+			"mcp-config": "/tmp/mandate-turn-y/mcp.json",
 		});
+		expect(o.mcpServers).toBeUndefined();
 		expect(o.tools).toEqual([]);
 		expect(o.allowedTools).toEqual(["mcp__mandate__*"]);
 		expect(o.permissionMode).toBe("dontAsk");
+	});
+
+	it("keep the proxy's secret off the command line, in the config file", () => {
+		expect(JSON.stringify(o)).not.toContain("s3cret");
+		expect(
+			JSON.parse(mcpConfig("http://127.0.0.1:5000/mcp", "s3cret")),
+		).toEqual({
+			mcpServers: {
+				mandate: {
+					type: "http",
+					url: "http://127.0.0.1:5000/mcp",
+					headers: { Authorization: "Bearer s3cret" },
+				},
+			},
+		});
 	});
 
 	it("load none of the person's settings, hooks or saved sessions", () => {
@@ -68,7 +82,36 @@ describe("a turn's options", () => {
 		expect(o.persistSession).toBe(false);
 		expect(o.cwd).toBe("/tmp/mandate-turn-x");
 		expect(o.systemPrompt).toBe("You are Ann's agent.");
-		expect(o.env).toBeUndefined();
+	});
+
+	it("find node next to an npm-installed claude, even from Finder's short PATH", () => {
+		const path = childPath("/opt/homebrew/bin/claude", {
+			PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+		}).split(":");
+		expect(path[0]).toBe("/opt/homebrew/bin");
+		expect(path).toContain("/usr/local/bin");
+		expect(path).toContain("/usr/bin");
+		expect(new Set(path).size).toBe(path.length);
+		expect(o.env?.PATH?.split(":")[0]).toBe("/opt/homebrew/bin");
+	});
+});
+
+describe("a stopped turn", () => {
+	it("never starts Claude Code once Stop was pressed", async () => {
+		const abort = new AbortController();
+		abort.abort();
+		const end = await runTurn(
+			{
+				path: "/nonexistent/claude",
+				mcpUrl: "http://127.0.0.1:1/mcp",
+				secret: "s",
+				message: "hi",
+				systemPrompt: "x",
+			},
+			() => undefined,
+			abort.signal,
+		);
+		expect(end).toEqual({ kind: "failed" });
 	});
 });
 
@@ -129,6 +172,12 @@ describe("reading a turn", () => {
 		expect(
 			classify(assistant({ error: "authentication_failed" }), { text: "" }),
 		).toEqual({ kind: "fell_back", reason: "signed_out" });
+	});
+
+	it("never falls back once text reached the page, so eve's reply can't follow a partial one", () => {
+		expect(
+			classify(assistant({ error: "rate_limit" }), { text: "Half a rep" }),
+		).toEqual({ kind: "failed" });
 	});
 
 	it("never falls back once a tool has run, so Mandate's model can't run it again", () => {

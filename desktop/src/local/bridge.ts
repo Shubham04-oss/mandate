@@ -20,11 +20,14 @@ const runners = {
 	agy: agy.runTurn,
 };
 
+/** How long quitting waits for a stopped turn's report. */
+const QUIT_WAIT_MS = 5_000;
+
 export function installBridge(
 	s: Session,
 	appOrigin: string,
 	api: string | undefined,
-) {
+): { stop(): Promise<void> } {
 	const beta = new BetaStore(
 		join(app.getPath("userData"), "local-sources.json"),
 	);
@@ -36,9 +39,13 @@ export function installBridge(
 			agy: (limitedUntil) => agy.check(homedir(), limitedUntil),
 		},
 		undefined,
-		(kind) => beta.state().disabled.includes(kind),
+		// a beta source isn't even checked (which starts it) until its warning is accepted
+		(kind) =>
+			beta.state().disabled.includes(kind) ||
+			(isBeta(kind) && !beta.state().acknowledged.includes(kind)),
 	);
 	let running: AbortController | undefined;
+	let finished: Promise<unknown> | undefined;
 
 	const allowed = (e: Electron.IpcMainInvokeEvent) =>
 		bridgeAllowed(
@@ -93,11 +100,14 @@ export function installBridge(
 		const abort = new AbortController();
 		running = abort;
 		try {
-			return await runTurn(
+			const turn = runTurn(
 				{
 					api,
 					appOrigin,
 					sessionFetch: (url, init) => s.fetch(url, init),
+					cookie: async () =>
+						(await s.cookies.get({ url: api, name: "mandate_session" }))[0]
+							?.value,
 					fetch: (url, init) => fetch(url, init),
 					source: (kind) => sources.get(kind),
 					openProxy: openMcpProxy,
@@ -111,8 +121,20 @@ export function installBridge(
 				req,
 				abort.signal,
 			);
+			finished = turn;
+			return await turn;
 		} finally {
 			running = undefined;
+			finished = undefined;
 		}
 	});
+
+	return {
+		/** Stops a running turn and waits a little for its report to reach the core. */
+		async stop() {
+			running?.abort();
+			const wait = new Promise((r) => setTimeout(r, QUIT_WAIT_MS));
+			await Promise.race([finished, wait]);
+		},
+	};
 }

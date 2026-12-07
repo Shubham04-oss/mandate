@@ -14,6 +14,11 @@ import {
 
 /** Renew this long before the token expires (tokens live 5 minutes). */
 const RENEW_EARLY_MS = 60_000;
+/** Renewal waits at least this, and at most this, whatever the Mac's clock says of the expiry. */
+const RENEW_MIN_MS = 30_000;
+const RENEW_MAX_MS = 240_000;
+/** A turn runs this long at most; then it stops, so one hung AI app never holds the app. */
+export const TURN_MAX_MS = 15 * 60_000;
 
 /** What the page asks for: no ids it does not already have, no tokens, no paths. */
 export interface TurnRequest {
@@ -48,13 +53,20 @@ export interface TurnDeps {
 	appOrigin: string;
 	/** The page's session (cookies), for the start call only. */
 	sessionFetch: core.Fetch;
+	/** The session cookie's value, for the start's proof; the page never sees it. */
+	cookie: () => Promise<string | undefined>;
 	/** Plain fetch, for calls carrying the turn token. */
 	fetch: core.Fetch;
 	source: (kind: SourceKind) => Promise<LocalSource & { path?: string }>;
 	openProxy: (
 		target: string,
 		token: () => string,
-	) => Promise<{ url: string; secret: string; close(): Promise<void> }>;
+	) => Promise<{
+		url: string;
+		secret: string;
+		calls(): number;
+		close(): Promise<void>;
+	}>;
 	/** Runs the turn on the driver for `t.source`. */
 	run: (
 		t: {
@@ -62,6 +74,8 @@ export interface TurnDeps {
 			path: string;
 			mcpUrl: string;
 			secret: string;
+			/** `tools/call` requests through the proxy so far. */
+			toolCalls: () => number;
 			message: string;
 			systemPrompt: string;
 			model?: string;
@@ -80,9 +94,14 @@ export async function runTurn(
 	req: TurnRequest,
 	signal: AbortSignal,
 ): Promise<TurnResult> {
+	if (signal.aborted)
+		return { ok: false, code: "cancelled", message: "Stopped." };
 	let started: core.Started;
 	try {
-		started = await core.start(d.sessionFetch, d.api, d.appOrigin, {
+		const cookie = await d.cookie();
+		if (!cookie)
+			return { ok: false, code: "signed_out", message: "Sign in to Mandate." };
+		started = await core.start(d.sessionFetch, d.api, d.appOrigin, cookie, {
 			message: req.message,
 			source: coreSource[req.source],
 			...(req.conversation ? { conversation: req.conversation } : {}),
@@ -113,7 +132,10 @@ export async function runTurn(
 					// a refused renewal (team switch off, member removed) ends the turn's tools
 					.catch(() => undefined);
 			},
-			Math.max(0, expiresAt - now() - RENEW_EARLY_MS),
+			Math.min(
+				RENEW_MAX_MS,
+				Math.max(RENEW_MIN_MS, expiresAt - now() - RENEW_EARLY_MS),
+			),
 		);
 	};
 
@@ -133,30 +155,41 @@ export async function runTurn(
 		}
 	};
 
-	const source = await d.source(req.source);
-	if (source.unavailableReason || !source.path)
-		return finish({
-			outcome: "fell_back",
-			reason: fallbackFor(source.unavailableReason ?? "not_installed"),
-		});
-
 	schedule();
 	let proxy: Awaited<ReturnType<TurnDeps["openProxy"]>> | undefined;
+	// Stop, or the turn's own time limit, ends the AI app's run
+	const run = new AbortController();
+	const stop = () => run.abort();
+	signal.addEventListener("abort", stop, { once: true });
+	const limit = setTimeout(stop, TURN_MAX_MS);
 	try {
+		const source = await d.source(req.source);
+		if (source.unavailableReason || !source.path)
+			return await finish({
+				outcome: "fell_back",
+				reason: fallbackFor(source.unavailableReason ?? "not_installed"),
+			});
 		const instructions = await core.agentPrompt(d.fetch, d.api, token);
 		proxy = await d.openProxy(`${d.api}/mcp`, () => token);
+		// Stop pressed while the turn was opening: the AI app never starts
+		if (run.signal.aborted) return await finish({ outcome: "failed" });
 		const end = await d.run(
 			{
 				source: req.source,
 				path: source.path,
 				mcpUrl: proxy.url,
 				secret: proxy.secret,
+				toolCalls: proxy.calls,
 				message: req.message,
-				systemPrompt: core.systemPrompt(instructions, started.memory),
+				systemPrompt: core.systemPrompt(
+					instructions,
+					started.memory,
+					started.history,
+				),
 				...(req.model ? { model: req.model } : {}),
 			},
 			(delta) => d.emit({ type: "text", conversation, delta }),
-			signal,
+			run.signal,
 		);
 		if (end.kind === "fell_back" && end.limitedUntil)
 			d.limited(req.source, end.limitedUntil);
@@ -178,9 +211,15 @@ export async function runTurn(
 					: { outcome: "failed" },
 		);
 	} catch {
-		return finish({ outcome: "fell_back", reason: "crashed" });
+		return finish(
+			run.signal.aborted
+				? { outcome: "failed" }
+				: { outcome: "fell_back", reason: "crashed" },
+		);
 	} finally {
 		clearTimeout(renewal);
+		clearTimeout(limit);
+		signal.removeEventListener("abort", stop);
 		await proxy?.close();
 	}
 }

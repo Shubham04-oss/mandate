@@ -56,6 +56,11 @@ function prompt(id) {
     return send({ id, error: { code: -32603, message: "RESOURCE_EXHAUSTED" } });
   }
   if (scenario === "silent") return; // never answers: the first-token deadline ends it
+  if (scenario === "builtin-tool" || scenario === "mcp-tool") {
+    update({ sessionUpdate: "tool_call", toolCallId: "x1", title: "tool", kind: scenario === "builtin-tool" ? "read" : "other", status: "pending" });
+    chunk("Done");
+    return setTimeout(() => done("end_turn"), 300);
+  }
 }
 function handle(f) {
   log(f);
@@ -97,6 +102,7 @@ async function frames(): Promise<Record<string, unknown>[]> {
 async function turn(
 	scenario: string,
 	model?: string,
+	toolCalls?: () => number,
 ): Promise<{ end: TurnEnd; text: string }> {
 	process.env.FAKE_AGY = scenario;
 	await writeFile(logFile, "");
@@ -109,6 +115,8 @@ async function turn(
 			message: "hello",
 			systemPrompt: "Be Ann's agent.",
 			...(model ? { model } : {}),
+			...(toolCalls ? { toolCalls } : {}),
+			callWaitMs: 100,
 		},
 		(d) => {
 			text += d;
@@ -284,6 +292,23 @@ describe("an agy turn", () => {
 
 	it("never falls back once a tool has run", async () => {
 		expect((await turn("tool-then-limit")).end).toEqual({ kind: "failed" });
+	});
+
+	it("stops the turn when agy runs one of its own file, shell or web tools", async () => {
+		expect((await turn("builtin-tool", undefined, () => 1)).end).toEqual({
+			kind: "failed",
+		});
+	});
+
+	it("stops the turn when a tool call never reaches Mandate's proxy", async () => {
+		expect((await turn("mcp-tool", undefined, () => 0)).end).toEqual({
+			kind: "failed",
+		});
+	});
+
+	it("lets a tool call that reached Mandate's proxy run", async () => {
+		const { end } = await turn("mcp-tool", undefined, () => 1);
+		expect(end).toMatchObject({ kind: "replied", reply: "Done" });
 	});
 
 	it("falls back when agy dies before answering", async () => {
