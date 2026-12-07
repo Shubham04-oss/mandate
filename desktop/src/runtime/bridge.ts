@@ -9,9 +9,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	app,
-	ipcMain,
 	type IpcMainEvent,
 	type IpcMainInvokeEvent,
+	ipcMain,
 	type Session,
 	shell,
 	type WebContents,
@@ -33,8 +33,8 @@ import {
 	freePort,
 	probe,
 	runtimeEnv,
-	spawnRuntime,
 	Supervisor,
+	spawnRuntime,
 } from "./supervisor.ts";
 import type { AgentsEvent } from "./types.ts";
 
