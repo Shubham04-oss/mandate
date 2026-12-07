@@ -309,3 +309,37 @@ describe("Codex rules", () => {
 		).toEqual({ kind: "failed" });
 	});
 });
+
+describe("Codex's lock-down, checked as the turn runs", () => {
+	const fresh = (): CodexTurnState => ({
+		text: "",
+		started: false,
+		toolUsed: false,
+	});
+	const started = (item: Record<string, unknown>, s: CodexTurnState) =>
+		classify("item/started", { item: { id: "i", ...item } }, s, () => {}, 0);
+
+	it("doesn't count the person's own message as the model's first output", () => {
+		const s = fresh();
+		expect(started({ type: "userMessage" }, s)).toBeUndefined();
+		expect(started({ type: "hookPrompt" }, s)).toBeUndefined();
+		expect(s.started).toBe(false);
+		started({ type: "reasoning" }, s);
+		expect(s.started).toBe(true);
+	});
+
+	it("lets Mandate's tools run and stops the turn on any other tool", () => {
+		const s = fresh();
+		expect(
+			started({ type: "mcpToolCall", server: "mandate", tool: "x" }, s),
+		).toBeUndefined();
+		expect(s.toolUsed).toBe(true);
+		for (const item of [
+			{ type: "mcpToolCall", server: "github", tool: "x" },
+			{ type: "commandExecution" },
+			{ type: "fileChange" },
+			{ type: "webSearch" },
+		])
+			expect(started(item, fresh())).toEqual({ kind: "failed" });
+	});
+});

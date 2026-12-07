@@ -4,7 +4,7 @@
  * the process.
  */
 import { type ChildProcess, spawn } from "node:child_process";
-import { createInterface } from "node:readline";
+import { childPath } from "./claude.ts";
 
 /** A frame larger than this ends the connection; no Mandate turn needs one. */
 const MAX_LINE = 8 * 1024 * 1024;
@@ -41,11 +41,24 @@ export class CodexRpc {
 		this.child = spawn(path, [...args], {
 			cwd,
 			stdio: ["pipe", "pipe", "ignore"],
+			env: { ...process.env, PATH: childPath(path, process.env) },
 		});
-		const lines = createInterface({
-			input: this.child.stdout as NodeJS.ReadableStream,
+		// lines by hand, so one that never ends is cut off at MAX_LINE, not buffered whole
+		let buf = "";
+		this.child.stdout?.setEncoding("utf8");
+		this.child.stdout?.on("data", (chunk: string) => {
+			buf += chunk;
+			let nl = buf.indexOf("\n");
+			while (nl >= 0) {
+				this.receive(buf.slice(0, nl));
+				buf = buf.slice(nl + 1);
+				nl = buf.indexOf("\n");
+			}
+			if (buf.length > MAX_LINE) {
+				buf = "";
+				this.close();
+			}
 		});
-		lines.on("line", (line) => this.receive(line));
 		this.child.on("error", () => this.end(null));
 		this.child.on("exit", (code) => this.end(code));
 	}
