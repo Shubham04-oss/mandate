@@ -76,7 +76,12 @@ export function aiAppsBridge(): MandateAgents | undefined {
 }
 
 /** The one control a row shows on its right: a switch, or the single step the app needs first. */
-export type AgentControl = "switch" | "install" | "sign_in" | "update" | "retry";
+export type AgentControl =
+	| "switch"
+	| "install"
+	| "sign_in"
+	| "update"
+	| "retry";
 
 export function agentControl(agent: Agent): AgentControl | null {
 	switch (agent.status) {
