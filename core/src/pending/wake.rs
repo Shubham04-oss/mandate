@@ -123,6 +123,8 @@ async fn audience_of(
         thread: None,
         body: None,
         purpose: None,
+        source: None,
+        turn: None,
         expires_at: 0,
     };
     memory::audience(tx, &who).await

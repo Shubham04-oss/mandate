@@ -13,3 +13,13 @@ action invoke, invoke_unattended appliesTo {
         scheduled: Bool, run_mode: String
     }
 };
+
+// Which brain answers a member's turn (ORY-304): Mandate's own gateway, or the member's own AI app
+// on their Mac. source: gateway | local_claude | local_codex | local_agy. run_kind: interactive |
+// scheduled | helper | brokered. started_turn: the principal started this turn. team_allows: the
+// agent's team (if any) lets members use their own AI apps.
+action use_model appliesTo {
+    principal: Member,
+    resource: Agent,
+    context: { source: String, run_kind: String, started_turn: Bool, team_allows: Bool }
+};

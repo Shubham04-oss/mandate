@@ -94,6 +94,8 @@ fn member_who(t: &TenantId, m: &str, agent: &str, conv: Uuid) -> Assertion {
         thread: None,
         body: None,
         purpose: None,
+        source: None,
+        turn: None,
         expires_at: 0,
     }
 }
