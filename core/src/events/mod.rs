@@ -365,6 +365,26 @@ impl Setting {
     }
 }
 
+/// How a turn ended (ORY-304).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnOutcome {
+    Replied,
+    Failed,
+    /// A local AI app could not answer; the turn went on through Mandate's gateway.
+    FellBack,
+}
+
+impl TurnOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TurnOutcome::Replied => "replied",
+            TurnOutcome::Failed => "failed",
+            TurnOutcome::FellBack => "fell_back",
+        }
+    }
+}
+
 /// Why the output guard withheld an outgoing message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -616,6 +636,16 @@ pub enum Event {
         conversation: Uuid,
         #[schemars(with = "String")]
         member: MemberId,
+    },
+    /// A web turn settled, answered by `source`: Mandate's gateway or the member's own AI app.
+    #[serde(rename = "conversation.turn_completed.v1")]
+    ConversationTurnCompleted {
+        conversation: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<String>")]
+        member: Option<MemberId>,
+        source: crate::assertion::ModelSource,
+        outcome: TurnOutcome,
     },
     #[serde(rename = "channel.installed.v1")]
     ChannelInstalled {
@@ -1301,6 +1331,7 @@ impl Event {
             Event::ConversationStarted { .. } => "conversation.started.v1",
             Event::ConversationSessionReplaced { .. } => "conversation.session_replaced.v1",
             Event::ConversationJoined { .. } => "conversation.joined.v1",
+            Event::ConversationTurnCompleted { .. } => "conversation.turn_completed.v1",
             Event::ChannelInstalled { .. } => "channel.installed.v1",
             Event::ChannelUpdated { .. } => "channel.updated.v1",
             Event::ChannelRemoved { .. } => "channel.removed.v1",
@@ -1457,6 +1488,7 @@ impl Event {
             Event::ConversationStarted { conversation, .. }
             | Event::ConversationSessionReplaced { conversation }
             | Event::ConversationJoined { conversation, .. }
+            | Event::ConversationTurnCompleted { conversation, .. }
             | Event::ConversationFinished { conversation }
             | Event::ConversationChanged { conversation, .. }
             | Event::ConversationShared { conversation, .. }
@@ -1660,6 +1692,12 @@ pub(crate) fn samples() -> Vec<Event> {
         Event::ConversationJoined {
             conversation: u,
             member: m.clone(),
+        },
+        Event::ConversationTurnCompleted {
+            conversation: u,
+            member: Some(m.clone()),
+            source: crate::assertion::ModelSource::LocalClaude,
+            outcome: TurnOutcome::FellBack,
         },
         Event::ConversationFinished { conversation: u },
         Event::ConversationChanged {
@@ -2086,7 +2124,7 @@ mod tests {
     #[test]
     fn type_names_are_versioned() {
         let all = samples();
-        assert_eq!(all.len(), 96, "add every new variant to samples()");
+        assert_eq!(all.len(), 97, "add every new variant to samples()");
         for e in &all {
             let t = e.event_type();
             assert!(EventType::parse(t).is_ok(), "{t}");

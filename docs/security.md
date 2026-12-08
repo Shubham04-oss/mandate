@@ -9,6 +9,7 @@
 | Models | Text in, text out | Anything they say about permissions |
 | Browser sessions | Acting on a page for one task | Long-lived credentials |
 | Web app | Showing what the core returns | Any decision |
+| Mac app | Driving the member's own AI app for one turn, with a local turn token (ORY-304) | Any decision, the AI app's login, other people's data |
 
 ## Rules
 
@@ -940,6 +941,48 @@ who a name means, never access: every call it leads to still goes through the ga
 - **On with the memory setting.** `inbox.add` is granted like `memory.recall`
   (`Builtin(tools.memory, Never)`): an org that turns memory off turns off filing too.
 
+## Local AI apps (ORY-304)
+
+A member's own AI app on their Mac (Claude Code, Codex, later agy), driven by the Mac app, can
+answer their turn in place of eve. It is another brain with no authority, like eve.
+
+- **One turn, one token.** `POST /v1/conversations/local` (session cookie, CSRF) opens one turn of
+  the member's own web chat and returns a turn token carrying `source` (`local_claude`,
+  `local_codex`, `local_agy`) and the turn's id. The token is a member principal bound to that
+  conversation and that turn; a local source on any other kind of token is malformed. It lives 5
+  minutes and renews (`POST /v1/assertions/local/renew`) only while that turn is open, under 2 h
+  old, its member still in the org, still allowed the agent, and still allowed the source.
+- **Only the Mac app can start one.** The start also needs `X-Mandate-Local-Proof`, a hash of the
+  session cookie's value. The cookie is `HttpOnly`, so no script in the page (an XSS included) can
+  compute it; the Mac app's main process reads it from its own cookie store. Whoever holds the
+  cookie's value already holds the session.
+- **Dead with its turn.** `/mcp` refuses a local token unless its own turn is still open, so a
+  token copied off the Mac reaches nothing after the turn's report
+  (`POST /v1/conversations/{id}/turns/local`), after Stop, or once the Mac app stops renewing it (a
+  turn not renewed for 6 minutes is abandoned, and settles at the chat's next start, message or
+  Stop).
+- **One brain at a time.** While a local turn is open the chat takes no typed message and no
+  second local turn.
+- **The gate is unchanged.** The local app reaches tools only through `/mcp`; assertion, Cedar,
+  grants, consent, approvals and audit apply exactly as for eve. The chat's tool steps come from the
+  gate's own audit, never from the Mac app's report.
+- **Who may use one** is Cedar's `use_model`, proven in CI: only the member's own interactive turn,
+  never a schedule, trigger, helper, agent thread or brokered ask, never a source the policy does
+  not know, and never for a team bot whose team admins turned `local_ai_apps` off.
+- **Guarded the same way.** The reported reply passes the output guard before it is stored; a
+  blocked reply is withheld and audited by hash, as eve's is.
+- **What leaves Mandate's guarded path.** Tool results, recalled memory and the agent's
+  instructions (for a team bot, its team admins' too) go unguarded to the member's own AI app and
+  its provider (Anthropic, OpenAI or Google, outside India), as they would to a model; only the
+  final reply is guarded. Team bots allow it by default too (Shubham, 7 Dec 2026: the member's
+  own app first, the gateway when it can't answer); a team admin turns `local_ai_apps` off for a
+  team whose shared accounts must stay on the guarded path.
+- **The Mac app holds a credential now.** This changes `desktop/`'s "holds no credentials" rule:
+  its main process (never the page) may hold one local turn token for minutes. It never reads,
+  stores or sends the AI app's own login: the AI app runs with its own sign-in, with Mandate's
+  `/mcp` as its only tool server and its built-in shell, file and web tools off.
+- **Telemetry** carries the source, outcome, model id and token counts only, never text.
+
 ## What a compromise of each part can do
 
 - **eve:** stall or confuse conversations; request tools the core will refuse; post guarded text
@@ -947,6 +990,9 @@ who a name means, never access: every call it leads to still goes through the ga
 - **A browser session:** act within the one task it was opened for, with whatever login that task
   had; recorded.
 - **The web app:** show wrong information; cannot approve without the core verifying the approver.
+- **The Mac app, or the member's local AI app:** act as that member's agent for the turn it holds,
+  within what the gate allows that member, until the turn ends; post a reply into that member's
+  own chat (guarded). No other member, conversation or agent.
 - **Composio (or its project key):** act in every connected account of every tenant on this
   environment, within each account's OAuth scopes; it holds those tokens. It cannot widen what an
   agent may do in Mandate. Rotate the key in Secrets Manager and at Composio.

@@ -5,7 +5,7 @@
 use crate::agent_state;
 use crate::api::session::{self, Session};
 use crate::api::{ApiError, ApiState, Input, approvals, ratelimit};
-use crate::assertion::{Assertion, Purpose, TTL_SECS, sign};
+use crate::assertion::{Assertion, ModelSource, Purpose, TTL_SECS, sign};
 use crate::channels::ChannelKind;
 use crate::channels::registry::{self, Kick, Registry};
 use crate::documents;
@@ -39,6 +39,8 @@ use std::time::Duration;
 use time::OffsetDateTime;
 use tracing::Instrument;
 use uuid::Uuid;
+
+pub mod local;
 
 const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 pub(crate) const PAGE: i64 = 50;
@@ -311,6 +313,8 @@ impl Conversations {
             body: None,
             // Absent on the wire means `turn`, as every token before purposes.
             purpose: (purpose != Purpose::Turn).then_some(purpose),
+            source: None,
+            turn: None,
             expires_at: OffsetDateTime::now_utc().unix_timestamp() + TTL_SECS,
         }
     }
@@ -971,7 +975,19 @@ async fn apply(
             }
             push(tx, id, "done", json!({})).await?;
             set_state(tx, id, "idle").await?;
-            helper_settled(tx, id, d["outcome"] == "failed").await?;
+            let failed = d["outcome"] == "failed";
+            helper_settled(tx, id, failed).await?;
+            let event = events::Event::ConversationTurnCompleted {
+                conversation: id,
+                member: who.speaker().cloned(),
+                source: ModelSource::Gateway,
+                outcome: if failed {
+                    events::TurnOutcome::Failed
+                } else {
+                    events::TurnOutcome::Replied
+                },
+            };
+            events::publish(tx, event).await?;
         }
         _ => {}
     }
@@ -2193,6 +2209,8 @@ impl Conversations {
             thread: Some(thread),
             body: None,
             purpose: Some(Purpose::Forward),
+            source: None,
+            turn: None,
             expires_at: OffsetDateTime::now_utc().unix_timestamp() + TTL_SECS,
         };
         let token = sign(&a, &self.app.assertion_signing_key);
@@ -3112,6 +3130,11 @@ async fn send(
     if state_in(&mut tx, id).await?.as_deref() == Some("waiting") {
         return Err(WAITING);
     }
+    // One brain per turn: a member's own AI app is answering (ORY-304).
+    if local::busy(&mut tx, id).await? {
+        tx.commit().await?;
+        return Err(local::BUSY);
+    }
     // Someone who left the bot's team, or a bot paused since, takes no new turn (ORY-194).
     usable(&mut tx, &session.member, &c.agent).await?;
     let seq = push(
@@ -3127,6 +3150,7 @@ async fn send(
     let context = s
         .turn_context(&session.tenant, &session.member, &c.agent, c.at(), text)
         .await;
+    let context = local::with_local_exchanges(&api.store, &session.tenant, id, context).await;
     s.deliver(
         &session.tenant,
         id,
@@ -3150,10 +3174,17 @@ async fn cancel(
     let c = mine(&api.store, &session, id, false).await?;
     // Stopping the agent stops the helpers it started here too (ORY-229), idle or not.
     let mut tx = s.app.store.begin(&session.tenant).await?;
+    // The conversation row first, as `finish` takes it, so a Stop racing a finish can't deadlock.
+    lock(&mut tx, id).await?;
     pending::cancel_helpers(&mut tx, Some(id), None).await?;
     // A run held open only for those helpers ends with them, once no turn of it is going.
     crate::schedules::finish_run(&mut tx, id).await?;
+    // A member's own AI app answering (ORY-304): its turn and token end now; eve runs nothing.
+    let local = local::settle_open(&mut tx, id, None).await?;
     tx.commit().await?;
+    if local {
+        return Ok(StatusCode::ACCEPTED);
+    }
     // Nothing is running: cancelling must not restart the relay or mark the conversation working.
     if !matches!(
         s.state(&session.tenant, id).await?.as_deref(),
@@ -3344,6 +3375,7 @@ async fn readable(tx: &mut Tx, id: Uuid, member: &MemberId) -> Result<bool, sqlx
 pub fn routes(conv: Arc<Conversations>) -> Router<Arc<ApiState>> {
     Router::new()
         .route("/v1/conversations", get(list).post(start))
+        .route("/v1/conversations/local", post(local::start))
         .route("/v1/conversations/{id}", get(get_one).patch(update))
         .route("/v1/conversations/{id}/messages", post(send))
         .route("/v1/conversations/{id}/events", get(events))

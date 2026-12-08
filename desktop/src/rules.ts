@@ -123,3 +123,40 @@ export function windowTitle(
 export function userAgent(base: string, version: string): string {
 	return `${base} MandateDesktop/${version}`;
 }
+
+/** The core behind app.oryxa.in. */
+export const defaultApiUrl = "https://api.oryxa.in";
+
+/**
+ * The core's origin, for running chats on an AI app on this Mac: MANDATE_API_URL when set, the
+ * production core for the production web app, and none otherwise (local AI apps stay off).
+ */
+export function apiOrigin(
+	appOrigin: string,
+	override: string | undefined,
+): string | undefined {
+	if (override) {
+		const url = parse(override);
+		if (
+			!url ||
+			(url.protocol !== "https:" && !(url.protocol === "http:" && isLocal(url)))
+		)
+			throw new Error(
+				"MANDATE_API_URL must be an https address, or http on localhost",
+			);
+		return url.origin;
+	}
+	return appOrigin === defaultAppUrl ? defaultApiUrl : undefined;
+}
+
+/**
+ * The bridge to local AI apps answers only Mandate's own page in the window's top frame, never
+ * an SSO or connect page loaded in the window, nor a frame inside the page.
+ */
+export function bridgeAllowed(
+	frameUrl: string | undefined,
+	isTopFrame: boolean,
+	origin: string,
+): boolean {
+	return isTopFrame && frameUrl !== undefined && isApp(frameUrl, origin);
+}

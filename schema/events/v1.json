@@ -250,6 +250,46 @@
       ]
     },
     {
+      "description": "A web turn settled, answered by `source`: Mandate's gateway or the member's own AI app.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "conversation.turn_completed.v1"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "conversation": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "member": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "$ref": "#/$defs/ModelSource"
+            },
+            "outcome": {
+              "$ref": "#/$defs/TurnOutcome"
+            }
+          },
+          "required": [
+            "conversation",
+            "source",
+            "outcome"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
       "type": "object",
       "properties": {
         "type": {
@@ -3268,6 +3308,33 @@
         "slack",
         "whatsapp",
         "sms"
+      ]
+    },
+    "ModelSource": {
+      "description": "Which brain a turn token is for (ORY-304): Mandate's gateway (eve), or the member's own AI app\ndriven by the Mac app. Absent on the wire means `gateway`, so every older token still verifies.",
+      "type": "string",
+      "enum": [
+        "gateway",
+        "local_claude",
+        "local_codex",
+        "local_agy"
+      ]
+    },
+    "TurnOutcome": {
+      "description": "How a turn ended (ORY-304).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "replied",
+            "failed"
+          ]
+        },
+        {
+          "description": "A local AI app could not answer; the turn went on through Mandate's gateway.",
+          "type": "string",
+          "const": "fell_back"
+        }
       ]
     },
     "Actor": {
