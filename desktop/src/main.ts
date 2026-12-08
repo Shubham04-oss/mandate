@@ -17,7 +17,6 @@ import {
 	userAgent,
 	windowTitle,
 } from "./rules.ts";
-import { registerAgents } from "./runtime/bridge.ts";
 
 // a shipped app always shows app.oryxa.in; pointing it elsewhere is for development only
 const origin = appOrigin(
@@ -237,8 +236,6 @@ if (!app.requestSingleInstanceLock()) {
 		);
 		s.setDevicePermissionHandler(() => false);
 		bridge = installBridge(s, origin, api);
-		// AI apps on this Mac, for Mandate's page; the runtime starts only once the page asks
-		registerAgents(s, origin);
 		Menu.setApplicationMenu(menu());
 		show();
 	});
