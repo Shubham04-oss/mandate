@@ -271,7 +271,11 @@ async fn open_splits_read_hosts_from_one_external_host_and_returns_the_host_only
         calls[1].ends_with(" docs.example.com,wiki.example.com"),
         "{calls:?}"
     );
-    assert!(calls[3].ends_with(" shop.example.com"), "{calls:?}");
+    // An external open reaches its own host and that host's www twin, nothing else.
+    assert!(
+        calls[3].ends_with(" shop.example.com,www.shop.example.com"),
+        "{calls:?}"
+    );
     // Neither the AgentCore session id nor a live view URL reaches the agent.
     assert!(out.get("live_view_url").is_none());
     // the backend's id is a JSON string starting "be-"; a bare "be-" can occur inside any uuid

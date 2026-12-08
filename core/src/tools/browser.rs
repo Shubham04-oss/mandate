@@ -111,9 +111,27 @@ pub(crate) fn reject_nul(v: &Value) -> Result<(), ToolError> {
     }
 }
 
-/// The one host of an already checked URL.
+/// The host of an already checked URL, first, then its `www.` twin, so a site's redirect between
+/// `example.com` and `www.example.com` still loads. Never a twin for an IP or a one-label rest.
+// ponytail: no public-suffix list, so `www.co.in` would twin `co.in`; add one if that ever matters.
 pub(crate) fn own_host(url: &Url) -> Vec<String> {
-    url.host_str().map(str::to_owned).into_iter().collect()
+    let Some(url::Host::Domain(host)) = url.host() else {
+        return url.host_str().map(str::to_owned).into_iter().collect();
+    };
+    // A trailing dot would count as a second label and twin a bare TLD (`ai.` -> `www.ai.`).
+    if host.ends_with('.') {
+        return vec![host.to_owned()];
+    }
+    let twin = match host.strip_prefix("www.") {
+        Some(bare) => bare.to_owned(),
+        None => format!("www.{host}"),
+    };
+    let bare = twin.strip_prefix("www.").unwrap_or(&twin);
+    let mut hosts = vec![host.to_owned()];
+    if bare.contains('.') {
+        hosts.push(twin);
+    }
+    hosts
 }
 
 fn to_json(mut page: Page) -> Value {
@@ -262,5 +280,41 @@ impl Tool for SubmitForm {
                 .fill_and_submit(&url, &fields, &own_host(&url))
                 .await?,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::own_host;
+    use url::Url;
+
+    fn hosts(u: &str) -> Vec<String> {
+        own_host(&Url::parse(u).unwrap())
+    }
+
+    #[test]
+    fn a_site_and_its_www_twin_and_nothing_else() {
+        assert_eq!(
+            hosts("https://example.com/a"),
+            ["example.com", "www.example.com"]
+        );
+        assert_eq!(
+            hosts("https://www.example.com/"),
+            ["www.example.com", "example.com"]
+        );
+        assert_eq!(
+            hosts("https://www.example.co.in/"),
+            ["www.example.co.in", "example.co.in"]
+        );
+        // A subdomain gets only its own www twin, never its parent.
+        assert_eq!(
+            hosts("https://docs.example.com/"),
+            ["docs.example.com", "www.docs.example.com"]
+        );
+        // A one-label rest would be a public suffix: no twin.
+        assert_eq!(hosts("https://www.com/"), ["www.com"]);
+        assert_eq!(hosts("https://8.8.8.8/"), ["8.8.8.8"]);
+        assert_eq!(hosts("https://ai./"), ["ai."]);
+        assert_eq!(hosts("https://www.com./"), ["www.com."]);
     }
 }
