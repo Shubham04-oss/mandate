@@ -324,7 +324,8 @@ export function AppsSection({
 											) : null}
 										</span>
 									</span>
-									<span className="flex items-center justify-between gap-2">
+									{/* wraps when two chips leave no room, so the count never leaves the tile */}
+									<span className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
 										<StateChips state={app.state} />
 										<span className="flex-none text-meta text-muted-foreground tabular-nums">
 											{actionsLabel(app.actions)}
