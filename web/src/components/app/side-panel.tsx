@@ -15,9 +15,18 @@ import { NeedsYouList } from "#/components/app/needs-you-list.tsx";
 import { quietLink } from "#/components/app/page.tsx";
 import { RowItem } from "#/components/app/row-item.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
-import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
-import { feedRow, foldActivity, groupByDay } from "#/lib/activity.ts";
+import {
+	Tooltip,
+	TooltipContent,
+	TooltipTrigger,
+} from "#/components/ui/tooltip.tsx";
+import {
+	type FeedEntry,
+	feedRow,
+	foldActivity,
+	groupByDay,
+} from "#/lib/activity.ts";
 import {
 	type Activity,
 	type AgentThread,
@@ -31,7 +40,16 @@ import {
 	type NeedsYouType,
 } from "#/lib/needs-you.ts";
 import { clock, usePref } from "#/lib/preferences.ts";
-import { type Side, type SideSearch, toNeedsYou } from "#/lib/side-panel.ts";
+import {
+	type FeedFilter,
+	feedFilters,
+	feedMatches,
+	foldRuns,
+	rowMatches,
+	type Side,
+	type SideSearch,
+	toNeedsYou,
+} from "#/lib/side-panel.ts";
 
 const appRoute = getRouteApi("/_app");
 
@@ -313,6 +331,9 @@ export function Feed({ me }: { me: string }) {
 	const [failed, setFailed] = useState(false);
 	const [attempt, retry] = useReducer((n: number) => n + 1, 0);
 	const [shut, setShut] = useState<Record<string, boolean>>({});
+	const [unfolded, setUnfolded] = useState<Record<string, boolean>>({});
+	const [filter, setFilter] = useState<FeedFilter>("all");
+	const [q, setQ] = useState("");
 	const timeFormat = usePref(clock);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a retry loads it again
 	useEffect(() => {
@@ -336,17 +357,82 @@ export function Feed({ me }: { me: string }) {
 	}, [attempt]);
 	if (failed) return <Failed what="Activity" retry={retry} />;
 	if (!items) return <Loading />;
-	const days = groupByDay(foldActivity(items));
-	if (!days.length && !threads)
+	const feed = foldActivity(items);
+	if (!feed.length && !threads)
 		return (
 			<p className="m-0 px-2 py-1.5 text-[13px] text-muted-foreground">
 				Nothing yet. What your agents do shows up here.
 			</p>
 		);
+	// a filter whose last row went falls back to all
+	const present = feedFilters.filter(
+		(f) => f.key === "all" || feed.some((e) => feedMatches(e, f.key)),
+	);
+	const shown = present.some((f) => f.key === filter) ? filter : "all";
+	const row = (e: FeedEntry) => feedRow(e, me, timeFormat);
+	const days = groupByDay(
+		feed.filter((e) => feedMatches(e, shown) && rowMatches(row(e), q)),
+	);
+	// the conversations are neither tools nor approvals; a search narrows them too
+	const talks =
+		shown === "all"
+			? threads?.items
+					.map((t) => threadRow(t, threads.names, timeFormat))
+					.filter((r) => rowMatches(r, q))
+			: undefined;
+	const narrowed = shown !== "all" || !!q.trim();
+	const clear = () => {
+		setFilter("all");
+		setQ("");
+	};
 	const threadsOpen = !(shut.threads ?? false);
 	return (
 		<>
-			{threads ? (
+			<div className="flex flex-col gap-1 px-2 pb-1">
+				{present.length > 1 ? (
+					<fieldset className="m-0 flex flex-wrap gap-x-4 gap-y-1 border-0 p-0">
+						<legend className="sr-only">Show</legend>
+						{present.map((f) => (
+							<button
+								key={f.key}
+								type="button"
+								aria-pressed={shown === f.key}
+								onClick={() => setFilter(f.key)}
+								className={`h-7 cursor-pointer rounded-sm border-0 bg-transparent p-0 font-label text-ui outline-none transition-[color] duration-140 ease-finish focus-visible:ring-2 focus-visible:ring-ring/60 ${shown === f.key ? "text-foreground" : "text-muted-foreground hover:text-soft-foreground"}`}
+							>
+								{f.label}
+							</button>
+						))}
+					</fieldset>
+				) : null}
+				<label className="g2 flex h-8 items-center gap-2 rounded-xl px-2.5 shadow-field transition-[box-shadow] duration-140 ease-finish focus-within:shadow-field-focus">
+					<Icon
+						name="search"
+						size={14}
+						strokeWidth={1.8}
+						className="flex-none text-muted-foreground"
+					/>
+					<span className="sr-only">Search Activity</span>
+					<input
+						type="search"
+						value={q}
+						placeholder="Search"
+						maxLength={200}
+						onChange={(e) => setQ(e.target.value)}
+						// 16px on a phone, so iOS doesn't zoom the page on focus
+						className="min-w-0 flex-1 border-0 bg-transparent p-0 text-foreground text-ui outline-none placeholder:text-muted-foreground max-md:text-[16px]"
+					/>
+				</label>
+			</div>
+			{narrowed && !days.length && !talks?.length ? (
+				<div className="flex items-center gap-3 px-2 py-1.5 text-[13px] text-muted-foreground">
+					<output>Nothing matches.</output>
+					<button type="button" onClick={clear} className={quietLink}>
+						Clear
+					</button>
+				</div>
+			) : null}
+			{talks?.length ? (
 				<Section
 					title="Agent conversations"
 					icon={<Icon name="chat" size={16} strokeWidth={1.5} />}
@@ -354,17 +440,17 @@ export function Feed({ me }: { me: string }) {
 					onToggle={() => setShut((s) => ({ ...s, threads: threadsOpen }))}
 				>
 					<ul className="-ml-5 m-0 flex list-none flex-col gap-0.5 p-0">
-						{threads.items.map((t) => (
-							<li key={t.id}>
-								<RowItem row={threadRow(t, threads.names, timeFormat)} />
+						{talks.map((r) => (
+							<li key={r.id}>
+								<RowItem row={r} />
 							</li>
 						))}
 					</ul>
 				</Section>
 			) : null}
 			{days.map((day, i) => {
-				// the latest day opens; older ones wait to be asked for
-				const open = !(shut[day.key] ?? i > 0);
+				// the latest day opens, and every day while narrowed; older ones wait to be asked for
+				const open = !(shut[day.key] ?? (i > 0 && !narrowed));
 				return (
 					<Section
 						key={day.key}
@@ -374,11 +460,42 @@ export function Feed({ me }: { me: string }) {
 						onToggle={() => setShut((s) => ({ ...s, [day.key]: open }))}
 					>
 						<ul className="-ml-5 m-0 flex list-none flex-col gap-0.5 p-0">
-							{day.entries.map((e) => (
-								<li key={e.id}>
-									<RowItem row={feedRow(e, me, timeFormat)} />
-								</li>
-							))}
+							{foldRuns(day.entries).map((run) => {
+								const first = row(run[0]);
+								if (run.length === 1)
+									return (
+										<li key={first.id}>
+											<RowItem row={first} />
+										</li>
+									);
+								const out = !!unfolded[first.id];
+								return (
+									<li key={first.id}>
+										<RowItem
+											row={{
+												...first,
+												title: `${first.title} ${run.length} times`,
+												detail: out ? "Hide each" : "Show each",
+												conversationId: undefined,
+												approvalId: undefined,
+											}}
+											expanded={out}
+											onToggle={() =>
+												setUnfolded((u) => ({ ...u, [first.id]: !out }))
+											}
+										/>
+										{out ? (
+											<ul className="m-0 flex animate-in list-none flex-col gap-0.5 fade-in-0 p-0 pl-4 duration-120 ease-finish">
+												{run.map((e) => (
+													<li key={e.id}>
+														<RowItem row={row(e)} />
+													</li>
+												))}
+											</ul>
+										) : null}
+									</li>
+								);
+							})}
 						</ul>
 					</Section>
 				);
@@ -388,7 +505,7 @@ export function Feed({ me }: { me: string }) {
 }
 
 /**
- * The sidebar's one way into the panel: Needs you when something waits (its gold needs-you mark), else
+ * The sidebar's one way into the panel: Needs you when something waits (its inbox turns gold), else
  * Activity; lit while the panel is open, and closing it again.
  */
 export function SidePanelButton({
@@ -400,25 +517,33 @@ export function SidePanelButton({
 }) {
 	const { side, show } = useSidePanel();
 	return (
-		<button
-			type="button"
-			onClick={() => show(side ? null : waiting ? "needs" : "activity")}
-			aria-label={
-				waiting
-					? "Needs you and Activity, something needs you"
-					: "Needs you and Activity"
-			}
-			aria-pressed={!!side}
-			title="Needs you and Activity"
-			// the panel gives focus back here when it closes
-			data-side-toggle=""
-			className={`grid size-8 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted-foreground outline-none transition-[background-color,color] duration-140 ease-finish hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 aria-pressed:bg-selected aria-pressed:text-foreground ${className}`}
-		>
-			{waiting ? (
-				<StatusMark mark="needs-you" size={18} />
-			) : (
-				<Icon name="clock" size={18} strokeWidth={1.5} />
-			)}
-		</button>
+		<Tooltip>
+			<TooltipTrigger
+				render={
+					<button
+						type="button"
+						onClick={() => show(side ? null : waiting ? "needs" : "activity")}
+						aria-label={
+							waiting
+								? "Needs you and Activity, something needs you"
+								: "Needs you and Activity"
+						}
+						aria-pressed={!!side}
+						// the panel gives focus back here when it closes
+						data-side-toggle=""
+						className={`grid size-8 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted-foreground outline-none transition-[background-color,color] duration-140 ease-finish hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 aria-pressed:bg-selected aria-pressed:text-foreground ${className}`}
+					/>
+				}
+			>
+				{/* gold while something waits on you, no badge (ORY-319) */}
+				<Icon
+					name="inbox"
+					size={18}
+					strokeWidth={1.5}
+					className={waiting ? "text-gold-text" : undefined}
+				/>
+			</TooltipTrigger>
+			<TooltipContent side="bottom">Needs you and Activity</TooltipContent>
+		</Tooltip>
 	);
 }

@@ -50,9 +50,30 @@ function RowMark({ kind }: { kind: string }) {
 	) : null;
 }
 
-/** One line of what happened: a link when it opens a conversation or an approval, otherwise a row. */
-export function RowItem({ row }: { row: Row }) {
-	const link = row.conversationId ? (
+// a warning's words carry its colour, so it stands out without a badge (ORY-319)
+const detailTone: Record<string, string> = {
+	refused: "text-destructive",
+	failed: "text-destructive",
+	waiting: "text-gold-text",
+	"waiting-you": "text-gold-text",
+};
+
+/**
+ * One line of what happened: a link when it opens a conversation or an approval, a button when it
+ * folds rows of its own (`onToggle`), otherwise a row.
+ */
+export function RowItem({
+	row,
+	expanded,
+	onToggle,
+}: {
+	row: Row;
+	expanded?: boolean;
+	onToggle?: () => void;
+}) {
+	const link = onToggle ? (
+		<button type="button" aria-expanded={expanded} onClick={onToggle} />
+	) : row.conversationId ? (
 		<Link
 			to="/agent/$conversationId"
 			params={{ conversationId: row.conversationId }}
@@ -85,7 +106,12 @@ export function RowItem({ row }: { row: Row }) {
 				<ItemTitle className="block w-full truncate font-label text-foreground text-ui">
 					{row.title}
 				</ItemTitle>
-				<ItemDescription className="truncate text-meta text-muted-foreground tabular-nums">
+				<ItemDescription
+					className={cn(
+						"truncate text-meta tabular-nums",
+						detailTone[row.kind] ?? "text-muted-foreground",
+					)}
+				>
 					{row.detail}
 				</ItemDescription>
 			</ItemContent>

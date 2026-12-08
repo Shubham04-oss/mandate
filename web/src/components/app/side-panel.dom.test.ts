@@ -126,7 +126,13 @@ describe("the side panel", () => {
 		const before = new Date(now);
 		before.setDate(now.getDate() - 1);
 		await act(async () =>
-			answer({ items: [ran("a1", now), ran("a2", now), ran("a3", before)] }),
+			answer({
+				items: [
+					ran("a1", now),
+					{ ...ran("a2", now), tool: "web.read_page" },
+					ran("a3", before),
+				],
+			}),
 		);
 		const days = [...host.querySelectorAll("button[aria-expanded]")].map(
 			(b) => [b.textContent, b.getAttribute("aria-expanded")],
@@ -218,6 +224,76 @@ describe("the side panel", () => {
 		toggle.remove();
 	});
 
+	it("folds one agent's runs of one tool into a row that opens, but never a refusal", async () => {
+		mocks.search = { side: "activity" };
+		const now = new Date();
+		mocks.activity.mockResolvedValue({
+			items: [
+				ran("a1", now),
+				ran("a2", now),
+				{ ...ran("a3", now), decision: "refuse", reason: "Not allowed" },
+				ran("a4", now),
+			],
+		});
+		await render(createElement(SidePanel, { me: ada.id }));
+		const group = [
+			...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]"),
+		].find((b) => b.textContent?.includes("2 times"));
+		expect(group?.textContent).toContain("Ops bot replied in Slack 2 times");
+		expect(group?.getAttribute("aria-expanded")).toBe("false");
+		const refused = [...host.querySelectorAll("li")].find((l) =>
+			l.textContent?.includes("Not allowed"),
+		);
+		// the refusal stands on its own, its reason in the warning colour
+		expect(refused?.querySelector(".text-destructive")?.textContent).toBe(
+			"Not allowed",
+		);
+		const rows = () => host.querySelectorAll("li").length;
+		const before = rows();
+		await act(async () => group?.click());
+		expect(group?.getAttribute("aria-expanded")).toBe("true");
+		expect(rows()).toBe(before + 2);
+	});
+
+	it("filters by plain words and a search, and clears when nothing matches", async () => {
+		mocks.search = { side: "activity" };
+		const now = new Date();
+		mocks.activity.mockResolvedValue({
+			items: [
+				ran("a1", now),
+				{ ...ran("a2", now), decision: "refuse", reason: "Not allowed" },
+			],
+		});
+		await render(createElement(SidePanel, { me: ada.id }));
+		const filters = [...host.querySelectorAll("fieldset button")];
+		// Approvals has nothing to show, so it isn't offered
+		expect(filters.map((b) => b.textContent)).toEqual([
+			"All",
+			"Needs attention",
+			"Tools",
+		]);
+		await act(async () => (filters[1] as HTMLElement).click());
+		expect(host.textContent).toContain("Not allowed");
+		expect(host.textContent).not.toContain("For you");
+		const search = host.querySelector<HTMLInputElement>("input[type=search]");
+		await act(async () => {
+			if (!search) return;
+			Object.getOwnPropertyDescriptor(
+				HTMLInputElement.prototype,
+				"value",
+			)?.set?.call(search, "nothing like it");
+			search.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+		expect(host.querySelector("output")?.textContent).toBe("Nothing matches.");
+		const clear = [...host.querySelectorAll("button")].find(
+			(b) => b.textContent === "Clear",
+		);
+		await act(async () => clear?.click());
+		expect(search?.value).toBe("");
+		expect(filters[0].getAttribute("aria-pressed")).toBe("true");
+		expect(host.textContent).toContain("For you");
+	});
+
 	it("closes, replacing the step so Back doesn't reopen it", async () => {
 		mocks.search = { side: "activity" };
 		mocks.activity.mockResolvedValue({ items: [] });
@@ -287,8 +363,10 @@ describe("the sidebar's button for it", () => {
 		mocks.search = {};
 		await render(createElement(SidePanelButton, { waiting: true }));
 		const button = host.querySelector("button");
-		// what waits on you is its gold mark, in place of the clock
-		expect(button?.querySelector("[data-mark=needs-you]")).not.toBeNull();
+		// what waits on you turns its inbox gold, with no badge
+		expect(button?.querySelector("svg")?.getAttribute("class")).toContain(
+			"text-gold-text",
+		);
 		expect(button?.getAttribute("aria-label")).toBe(
 			"Needs you and Activity, something needs you",
 		);
@@ -296,6 +374,9 @@ describe("the sidebar's button for it", () => {
 		expect(mocks.navigate.mock.calls.at(-1)?.[0].replace).toBe(false);
 		expect(lastSearch().side).toBe("needs");
 		await render(createElement(SidePanelButton, { waiting: false }));
+		expect(
+			host.querySelector("button svg")?.getAttribute("class") ?? "",
+		).not.toContain("text-gold-text");
 		await act(async () => host.querySelector("button")?.click());
 		expect(lastSearch().side).toBe("activity");
 	});
