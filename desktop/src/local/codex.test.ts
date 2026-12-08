@@ -130,6 +130,7 @@ describe("a Codex check", () => {
 			installed: true,
 			version: "0.150.0",
 			auth: "signed_in",
+			account: { email: "a@b.c", plan: "plus" },
 			models: [{ id: "gpt-5.5-codex", label: "GPT-5.5 Codex" }],
 		});
 		expect(r.limitedUntil).toBeUndefined();

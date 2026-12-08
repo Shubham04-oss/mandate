@@ -34,7 +34,7 @@ import {
 } from "../third_party/t3code/codex-app-server-protocol.ts";
 import { FIRST_TOKEN_MS, find, type TurnEnd, version } from "./claude.ts";
 import { CodexRpc, type Handlers } from "./codex-rpc.ts";
-import type { Check, Model } from "./source.ts";
+import { account as accountOf, type Check, type Model } from "./source.ts";
 
 /** Orca's minimum supported Codex: older app-servers lack the v2 thread and turn methods. */
 export const MINIMUM_VERSION = "0.136.0";
@@ -267,7 +267,7 @@ async function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
 	}
 }
 
-async function initialize(rpc: CodexRpc) {
+export async function initialize(rpc: CodexRpc) {
 	await rpc.request("initialize", {
 		clientInfo: { name: "mandate_desktop", title: "Mandate", version: "0.1.0" },
 		capabilities: { experimentalApi: true },
@@ -331,9 +331,14 @@ export async function check(
 					: undefined;
 			// a limit a turn ran into stands until it lifts, even if this read missed it
 			const until = limitedUntil(limits?.rateLimits, Date.now()) ?? seenLimit;
+			const who =
+				account.account?.type === "chatgpt"
+					? accountOf(account.account.email, account.account.planType)
+					: undefined;
 			return {
 				...base,
 				auth: "signed_in" as const,
+				...(who ? { account: who } : {}),
 				models: modelRows(models),
 				...(until ? { limitedUntil: until } : {}),
 			};

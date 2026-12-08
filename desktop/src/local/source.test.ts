@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	account,
 	type Check,
 	compareVersions,
 	fallbackFor,
@@ -96,6 +97,34 @@ describe("a source's record", () => {
 				now,
 			).status,
 		).toBe("error");
+	});
+});
+
+describe("the account", () => {
+	it("keeps only fields that hold something", () => {
+		expect(account(" ann@x.com ", "max")).toEqual({
+			email: "ann@x.com",
+			plan: "max",
+		});
+		expect(account(null, "")).toBeUndefined();
+		expect(account(undefined, "plus")).toEqual({ plan: "plus" });
+	});
+
+	it("shows only while signed in", () => {
+		const who = { email: "ann@x.com", plan: "max" };
+		expect(
+			record("claude", "Claude Code", { ...good, account: who }, undefined, now)
+				.account,
+		).toEqual(who);
+		expect(
+			record(
+				"claude",
+				"Claude Code",
+				{ ...good, auth: "signed_out", account: who },
+				undefined,
+				now,
+			).account,
+		).toBeUndefined();
 	});
 });
 

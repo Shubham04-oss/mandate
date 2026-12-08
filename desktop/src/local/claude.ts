@@ -22,6 +22,7 @@ import {
 	withoutClaudeVendor,
 } from "../third_party/orca/model-id-label.ts";
 import {
+	account as accountOf,
 	type Check,
 	type FallbackReason,
 	type Model,
@@ -182,9 +183,11 @@ export async function check(
 				CHECK_MS,
 			);
 			const auth = signedIn(account) ? "signed_in" : "signed_out";
+			const who = accountOf(account.email, account.subscriptionType);
 			return {
 				...base,
 				auth,
+				...(who ? { account: who } : {}),
 				models: models.map(modelRow),
 				...(limitedUntil ? { limitedUntil } : {}),
 			};
