@@ -17,6 +17,7 @@ import {
 	filterAgents,
 	findTeammates,
 	firstName,
+	initialOf,
 	litTab,
 	mandatesFor,
 	needSearch,
@@ -104,6 +105,14 @@ describe("the team page's words and pictures", () => {
 	it("asks for someone by their first name", () => {
 		expect(firstName("  Kabir Shah ")).toBe("Kabir");
 		expect(firstName("Ann")).toBe("Ann");
+	});
+
+	it("draws a face's letter from the first letter, never half an emoji", () => {
+		expect(initialOf("🦊 Ramona")).toBe("R");
+		expect(initialOf(" Ada")).toBe("A");
+		expect(initialOf("ömer")).toBe("Ö");
+		expect(initialOf("")).toBe("?");
+		expect(initialOf("🦊")).toBe("?");
 	});
 
 	it("paints each team with one scene, the same every time", () => {

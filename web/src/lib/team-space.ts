@@ -92,9 +92,9 @@ export function teamMeta(
 export const firstName = (name: string): string =>
 	name.trim().split(/\s+/)[0] || name;
 
-/** A face's letter when there is no picture. */
+/** A face's letter when there is no picture: the first letter or digit, so an emoji is never split. */
 export const initialOf = (name: string): string =>
-	(name.trim()[0] ?? "?").toUpperCase();
+	(name.match(/[\p{L}\p{N}]/u)?.[0] ?? "?").toUpperCase();
 
 /** The painted scenes a team's tile may show (`assets/scenes`). */
 export const teamScenes = [
