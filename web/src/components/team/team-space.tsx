@@ -224,11 +224,6 @@ function BotsBlock({
 		<Block
 			id="team-bots-h"
 			title="Team bots"
-			count={
-				bots.length
-					? `${bots.filter((b) => b.enabled).length} of ${bots.length} on`
-					: null
-			}
 			action={changes.manage ? <AddBot to="bots" /> : null}
 		>
 			<ChangeError error={changes.error} />
@@ -263,7 +258,6 @@ function NeedsBlock({ items }: { items: InboxItem[] }) {
 		<Block
 			id="team-needs-h"
 			title="Needs you"
-			count={items.length}
 			action={
 				<Link to="." search={toNeedsYou()} className={quietLink}>
 					All

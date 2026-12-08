@@ -179,7 +179,6 @@ export function TeamBots({
 	if ("error" in data.bots) return <BotsUnavailable error={data.bots.error} />;
 
 	const bots = data.bots.items;
-	const on = bots.filter((b) => b.enabled).length;
 
 	return (
 		<>
@@ -191,7 +190,6 @@ export function TeamBots({
 			<Block
 				id="team-bots-h"
 				title="Team bots"
-				count={bots.length ? `${on} of ${bots.length} on` : null}
 				action={
 					<>
 						<Link

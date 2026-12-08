@@ -535,10 +535,7 @@ export function TeamSidebar({
 					</div>
 				</Group>
 				{v.bots.length ? (
-					<Group
-						label="Team bots"
-						meta={`${v.bots.filter((b) => botState(b) === "Idle").length} on`}
-					>
+					<Group label="Team bots">
 						<div className="flex flex-wrap gap-x-0.5 gap-y-1 px-0.5">
 							{v.bots.map((b) => (
 								<BotChip key={b.id} bot={b} data={data} />

@@ -399,7 +399,6 @@ export function TeammatesBlock({
 		<Block
 			id="team-mates-h"
 			title="Teammates"
-			count={list.length}
 			action={
 				list.length > 1 ? (
 					<label className="g2 flex h-8 w-[200px] max-w-full items-center gap-2 rounded-[10px] bg-[var(--tp-field)] px-2.5 shadow-[inset_0_0_0_0.5px_var(--tp-field-ring)] focus-within:shadow-[inset_0_0_0_0.5px_#ffffff40]">
@@ -437,12 +436,10 @@ export function TeammatesBlock({
 export function AgentsBlock({ cards }: { cards: AgentCard[] }) {
 	const [filter, setFilter] = useState<AgentFilter>("all");
 	const shown = filterAgents(cards, filter);
-	const working = cards.filter((a) => a.state === "working").length;
 	return (
 		<Block
 			id="team-agents-h"
 			title="Their agents"
-			count={`${cards.length} · ${working} working`}
 			action={
 				<fieldset className="m-0 flex gap-1 rounded-full border-0 p-[3px] shadow-[inset_0_0_0_0.5px_var(--tp-field-ring)]">
 					<legend className="sr-only">Show agents</legend>

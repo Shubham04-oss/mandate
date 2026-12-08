@@ -207,7 +207,7 @@ describe("Home's header", () => {
 });
 
 describe("Your agents", () => {
-	it("shows and counts only the viewer's own agents, each opening its chat", () => {
+	it("shows only the viewer's own agents, with no count, each opening its chat", () => {
 		render(data({ pending: [] }));
 		const tiles = [
 			...section("Your agents").querySelectorAll("a[aria-label^='Chat']"),
@@ -217,7 +217,7 @@ describe("Your agents", () => {
 			"Chat with Atlas, Working",
 		]);
 		expect(tiles[0].getAttribute("href")).toBe("/agent/cnv_1");
-		expect(text()).toContain("1 · 1 working");
+		expect(text()).not.toContain("1 · 1 working");
 		expect(text()).not.toContain("New agent");
 	});
 

@@ -15,11 +15,7 @@ export type AppsData = { items: ToolApp[] } | { error: unknown };
 export function AppsBlock({ apps, team }: { apps: AppsData; team: string }) {
 	const items = "items" in apps ? apps.items : [];
 	return (
-		<Block
-			id="team-apps-h"
-			title={`Connected to ${team}`}
-			count={items.length || null}
-		>
+		<Block id="team-apps-h" title={`Connected to ${team}`}>
 			{"error" in apps ? (
 				<p
 					role={

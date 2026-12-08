@@ -171,17 +171,9 @@ function YourAgents({
 			chats: data.chats,
 		}),
 	}));
-	const working = standing.filter((s) => s.state === "working").length;
 	return (
 		<section aria-label="Your agents">
-			<SectionHead
-				title="Your agents"
-				count={
-					agents.length
-						? `${agents.length}${working ? ` · ${working} working` : ""}`
-						: undefined
-				}
-			>
+			<SectionHead title="Your agents">
 				<Link to="/" search={{ settings: "agent" }} className={quietLink}>
 					Manage
 					<Icon name="chevron-right" size={14} />
@@ -376,16 +368,11 @@ function NeedsYou({ data }: { data: DashboardData }) {
 				cur.id,
 			)
 		: null;
-	const count = data.needsCount ?? data.needs.length;
 	// nothing waiting: the header's line says so, and the section isn't there
 	if (!card) return null;
 	return (
 		<section aria-label="Needs you">
-			<SectionHead
-				title="Needs you"
-				count={count ? String(count) : undefined}
-				className="text-gold-text"
-			/>
+			<SectionHead title="Needs you" className="text-gold-text" />
 			<div
 				data-item={card.item.id}
 				className="flex flex-col gap-4 rounded-[28px] px-5 py-6 g2 shadow-[inset_0_0_0_0.5px_var(--gold-hair)] sm:flex-row sm:gap-6 sm:px-[30px] sm:pt-7 sm:pb-[26px]"

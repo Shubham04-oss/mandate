@@ -506,7 +506,8 @@ describe("a team's space", () => {
 		]);
 		expect(host.querySelector('input[aria-label^="Ask "]')).toBeNull();
 		expect(host.textContent).toContain("2 people · 2 agents · 2 bots");
-		expect(host.textContent).toContain("1 of 2 on");
+		// headings carry no counts (ORY-319); each bot shows its own switch
+		expect(host.textContent).not.toContain("1 of 2 on");
 		expect(host.textContent).toContain("ops bot");
 		expect(host.textContent).toContain("night bot");
 		expect(host.textContent).toContain("Paused");
@@ -661,7 +662,7 @@ describe("a team's space", () => {
 					.join("|"),
 			);
 		expect(cards()).toEqual(["Bob's agent|Bob|Idle", "Your agent|Yours|Idle"]);
-		expect(host.textContent).toContain("2 · 0 working");
+		expect(host.textContent).not.toContain("2 · 0 working");
 		await act(async () => buttons(/^Yours$/)[0].click());
 		expect(cards()).toEqual(["Your agent|Yours|Idle"]);
 		expect(buttons(/^Yours$/)[0].getAttribute("aria-pressed")).toBe("true");
