@@ -1,7 +1,12 @@
-import { getRouteApi } from "@tanstack/react-router";
-import { useState } from "react";
+import { getRouteApi, useRouter } from "@tanstack/react-router";
+import { type FormEvent, useRef, useState } from "react";
 import { toast } from "sonner";
-import { PersonAvatar } from "#/components/auth/parts.tsx";
+import { BusyButton, InlineError } from "#/components/app/form.tsx";
+import {
+	CodeInput,
+	MfaFactor,
+	PersonAvatar,
+} from "#/components/auth/parts.tsx";
 import {
 	SettingRow,
 	SettingsCard,
@@ -9,8 +14,18 @@ import {
 	SettingsScene,
 } from "#/components/settings/parts.tsx";
 import { Button } from "#/components/ui/button.tsx";
-import { api } from "#/lib/api/index.ts";
+import {
+	Dialog,
+	DialogBody,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+} from "#/components/ui/dialog.tsx";
+import { ApiError, api, type MfaSetup } from "#/lib/api/index.ts";
 import { errorText } from "#/lib/errors.ts";
+import { OTP_LENGTH } from "#/lib/otp.ts";
 import { roleLabel } from "#/lib/people.ts";
 
 const appRoute = getRouteApi("/_app");
@@ -19,6 +34,8 @@ const appRoute = getRouteApi("/_app");
 export function AccountSection() {
 	const { me } = appRoute.useLoaderData();
 	const [sending, setSending] = useState(false);
+	// on at once after setup here, before the app's `me` reloads
+	const [mfaOn, setMfaOn] = useState(me.mfa_enabled);
 	const email = me.person.email;
 	const sendReset = async () => {
 		if (!email) return;
@@ -72,17 +89,177 @@ export function AccountSection() {
 				<SettingRow
 					title="Two-step sign-in"
 					description={
-						me.mfa_enabled
+						mfaOn
 							? "A code from your authenticator app is asked at sign-in."
 							: "Ask for a code from an authenticator app at sign-in."
 					}
-					control={
-						<span className="text-ui text-soft-foreground">
-							{me.mfa_enabled ? "On" : "Off"}
-						</span>
-					}
+					control={<TwoStepSetup on={mfaOn} onEnabled={() => setMfaOn(true)} />}
 				/>
 			</SettingsCard>
 		</SettingsScene>
+	);
+}
+
+/** Why a code didn't turn two-step on, in plain words; `expired` means the QR must be fetched again. */
+function codeError(e: unknown): { text: string; expired?: true } {
+	if (e instanceof ApiError && e.code === "pending_expired")
+		return {
+			text: "This setup timed out. Try again to get a new QR code.",
+			expired: true,
+		};
+	return {
+		text: errorText(e, {
+			code_invalid: "That code isn't right. Enter the one your app shows now.",
+			code_expired: "That code has expired. Enter the one your app shows now.",
+		}),
+	};
+}
+
+/** "On", or "Set up" and its dialog: scan the QR (or type its key), then enter the code it shows. */
+export function TwoStepSetup({
+	on,
+	onEnabled,
+}: {
+	on: boolean;
+	onEnabled: () => void;
+}) {
+	const router = useRouter();
+	const [open, setOpen] = useState(false);
+	// kept between openings, so a QR already scanned still works
+	const [setup, setSetup] = useState<MfaSetup | null>(null);
+	const [loading, setLoading] = useState(false);
+	const [checking, setChecking] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	// a new key clears the six wells after a wrong code
+	const [attempt, setAttempt] = useState(0);
+	// "Set up" is gone once it's on, so focus lands on the "On" that replaced it
+	const onText = useRef<HTMLSpanElement>(null);
+
+	const fetchSetup = async () => {
+		setLoading(true);
+		setError(null);
+		try {
+			setSetup(await api.auth.mfaSetup());
+		} catch (e) {
+			setError(errorText(e));
+		} finally {
+			setLoading(false);
+		}
+	};
+
+	const enable = async (e: FormEvent<HTMLFormElement>) => {
+		e.preventDefault();
+		if (!setup || checking) return;
+		const code = String(new FormData(e.currentTarget).get("code") ?? "");
+		if (code.length !== OTP_LENGTH) {
+			setError(`Enter the ${OTP_LENGTH}-digit code your app shows.`);
+			return;
+		}
+		setChecking(true);
+		setError(null);
+		try {
+			await api.auth.mfaEnable({ challenge: setup.challenge, code });
+			setOpen(false);
+			onEnabled();
+			toast(
+				"Two-step sign-in is on. You'll enter a code next time you sign in.",
+			);
+			void router.invalidate();
+		} catch (err) {
+			const { text, expired } = codeError(err);
+			setError(text);
+			if (expired) setSetup(null);
+			setAttempt((n) => n + 1);
+		} finally {
+			setChecking(false);
+		}
+	};
+
+	return (
+		<>
+			{on ? (
+				<span
+					ref={onText}
+					tabIndex={-1}
+					className="text-ui text-soft-foreground outline-none"
+				>
+					On
+				</span>
+			) : (
+				<Button
+					variant="secondary"
+					size="sm"
+					onClick={() => {
+						setOpen(true);
+						if (!setup) void fetchSetup();
+					}}
+				>
+					Set up
+				</Button>
+			)}
+			<Dialog
+				open={open}
+				onOpenChange={(next) => {
+					setOpen(next);
+					if (!next) setError(null);
+				}}
+			>
+				<DialogContent
+					className="w-[420px]"
+					finalFocus={() => onText.current ?? true}
+				>
+					<DialogBody>
+						<DialogHeader>
+							<DialogTitle>Set up two-step sign-in</DialogTitle>
+							<DialogDescription>
+								Scan the QR code with an authenticator app, then enter the{" "}
+								{OTP_LENGTH}-digit code it shows.
+							</DialogDescription>
+						</DialogHeader>
+						<form
+							id="two-step-form"
+							onSubmit={enable}
+							className="flex flex-col gap-4"
+						>
+							<MfaFactor setup={setup} />
+							<CodeInput
+								key={attempt}
+								id="two-step-code"
+								label="Code from your authenticator app"
+								autoFocus={attempt > 0}
+							/>
+							<InlineError>{error}</InlineError>
+						</form>
+						<DialogFooter className="justify-end">
+							{!setup && !loading && error ? (
+								<Button
+									type="button"
+									variant="outline"
+									onClick={() => void fetchSetup()}
+								>
+									Try again
+								</Button>
+							) : (
+								<Button
+									type="button"
+									variant="outline"
+									onClick={() => setOpen(false)}
+								>
+									Cancel
+								</Button>
+							)}
+							<BusyButton
+								type="submit"
+								form="two-step-form"
+								busy={checking || !setup}
+								saving={checking ? "Checking…" : undefined}
+							>
+								Turn on
+							</BusyButton>
+						</DialogFooter>
+					</DialogBody>
+				</DialogContent>
+			</Dialog>
+		</>
 	);
 }

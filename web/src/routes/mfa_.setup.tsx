@@ -1,5 +1,4 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { cn } from "cn";
 import { useEffect, useState } from "react";
 import {
 	Aside,
@@ -13,12 +12,10 @@ import {
 	TextLink,
 	Title,
 } from "#/components/auth/auth-layout.tsx";
-import { authTile, CodeInput } from "#/components/auth/parts.tsx";
+import { CodeInput, MfaFactor } from "#/components/auth/parts.tsx";
 import { StartAgain } from "#/components/auth/start-again.tsx";
 import { field, useSignIn } from "#/components/auth/use-sign-in.ts";
-import { Badge } from "#/components/ui/badge.tsx";
 import { Button } from "#/components/ui/button.tsx";
-import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { api, type MfaSetup as Setup } from "#/lib/api/index.ts";
 import { brand } from "#/lib/brand.ts";
 import { readFlow, rememberSetup } from "#/lib/sign-in-flow.ts";
@@ -31,10 +28,6 @@ export const Route = createFileRoute("/mfa_/setup")({
 	ssr: false,
 	component: MfaSetup,
 });
-
-/** The QR arrives as SVG text; an <img> shows it without letting it run anything. */
-const qrSrc = (svg: string) =>
-	`data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 
 function MfaSetup() {
 	const [flow] = useState(readFlow);
@@ -82,37 +75,7 @@ function MfaSetup() {
 					Your organization asks for a code from an authenticator app. Scan this
 					with one, then enter the code it shows.
 				</Lead>
-				<div
-					className={cn(
-						"flex items-center gap-4 bg-raised p-3 shadow-raised",
-						authTile,
-					)}
-				>
-					{setup ? (
-						<img
-							src={qrSrc(setup.qr_svg)}
-							alt="QR code for your authenticator app"
-							width={112}
-							height={112}
-							className="shrink-0 rounded-item bg-[image:var(--tile-face)] p-2 shadow-app-tile"
-						/>
-					) : (
-						<Skeleton className="size-28 shrink-0 rounded-item" />
-					)}
-					<div className="flex flex-col gap-2 text-meta text-muted-foreground">
-						<span>Can't scan it? Enter this key instead.</span>
-						{setup ? (
-							<Badge
-								variant="secondary"
-								className="w-fit font-mono text-meta tabular-nums"
-							>
-								{setup.secret.replace(/(.{4})/g, "$1 ").trim()}
-							</Badge>
-						) : (
-							<Skeleton className="h-6 w-40" />
-						)}
-					</div>
-				</div>
+				<MfaFactor setup={setup} />
 				<FormError message={error} />
 				{!setup && error && !busy ? (
 					<Button

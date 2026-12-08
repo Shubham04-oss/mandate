@@ -42,6 +42,12 @@ const toggles: {
 		description:
 			"Agents can ask other people here a question; each person can still turn this off for themselves.",
 	},
+	{
+		name: "memory.learning",
+		title: "Learn from chats",
+		description:
+			"Agents save lasting facts about people from their chats; each person can still turn this off for themselves.",
+	},
 ];
 
 type MemoryPreset = "off" | "personal" | "shared";

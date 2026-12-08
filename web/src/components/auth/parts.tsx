@@ -3,6 +3,7 @@ import {
 	type ComponentProps,
 	type KeyboardEvent,
 	type ReactNode,
+	useEffect,
 	useRef,
 	useState,
 } from "react";
@@ -35,7 +36,8 @@ import {
 	ItemMedia,
 	ItemTitle,
 } from "#/components/ui/item.tsx";
-import type { Invitation, Org, Person } from "#/lib/api/index.ts";
+import { Skeleton } from "#/components/ui/skeleton.tsx";
+import type { Invitation, MfaSetup, Org, Person } from "#/lib/api/index.ts";
 import { normalizeOtp, OTP_LENGTH } from "#/lib/otp.ts";
 import { checkPassword } from "#/lib/password.ts";
 
@@ -201,6 +203,76 @@ export function CodeInput({
 				))}
 			</InputOTPGroup>
 		</InputOTP>
+	);
+}
+
+/** The QR arrives as SVG text; an <img> shows it without letting it run anything. */
+const qrSrc = (svg: string) =>
+	`data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+
+/**
+ * Setting up two-step sign-in: the QR for an authenticator app and its key to type or copy instead.
+ * Placeholders stand in until `setup` comes.
+ */
+export function MfaFactor({ setup }: { setup: MfaSetup | null }) {
+	const [copied, setCopied] = useState(false);
+	useEffect(() => {
+		if (!copied) return;
+		const t = setTimeout(() => setCopied(false), 1500);
+		return () => clearTimeout(t);
+	}, [copied]);
+	return (
+		<div
+			className={cn(
+				"flex items-center gap-4 bg-raised p-3 shadow-raised",
+				authTile,
+			)}
+		>
+			{setup ? (
+				<img
+					src={qrSrc(setup.qr_svg)}
+					alt="QR code for your authenticator app"
+					width={112}
+					height={112}
+					className="shrink-0 rounded-item bg-[image:var(--tile-face)] p-2 shadow-app-tile"
+				/>
+			) : (
+				<Skeleton className="size-28 shrink-0 rounded-item" />
+			)}
+			<div className="flex min-w-0 flex-col gap-2 text-meta text-muted-foreground">
+				<span>Can't scan it? Enter this key instead.</span>
+				{setup ? (
+					<div className="flex items-center gap-1">
+						{/* a long key wraps by its groups rather than running out of the tile */}
+						<Badge
+							variant="secondary"
+							className="h-auto w-fit shrink whitespace-normal font-mono text-meta tabular-nums"
+						>
+							{setup.secret.replace(/(.{4})/g, "$1 ").trim()}
+						</Badge>
+						<Button
+							type="button"
+							variant="ghost"
+							size="icon-sm"
+							aria-label="Copy key"
+							onClick={() =>
+								navigator.clipboard.writeText(setup.secret).then(
+									() => setCopied(true),
+									() => {},
+								)
+							}
+						>
+							<Icon name={copied ? "check" : "copy"} size={16} />
+						</Button>
+						<span className="sr-only" aria-live="polite">
+							{copied ? "Copied to clipboard" : ""}
+						</span>
+					</div>
+				) : (
+					<Skeleton className="h-6 w-40" />
+				)}
+			</div>
+		</div>
 	);
 }
 

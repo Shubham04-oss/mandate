@@ -16,6 +16,8 @@ const api = vi.hoisted(() => ({
 	settings: vi.fn(),
 	memory: vi.fn(),
 	forget: vi.fn(),
+	restore: vi.fn(),
+	change: vi.fn(),
 	agents: vi.fn(),
 	rename: vi.fn(),
 	setAvatar: vi.fn(),
@@ -30,8 +32,8 @@ vi.mock("#/lib/api/index.ts", async (real) => {
 		...mod,
 		api: {
 			schedules: { list: api.list, update: api.update, remove: api.remove },
-			settings: { list: api.settings },
-			memory: { list: api.memory, forget: api.forget },
+			settings: { list: api.settings, change: api.change },
+			memory: { list: api.memory, forget: api.forget, restore: api.restore },
 			agents: api.agents,
 			agent: { rename: api.rename, setAvatar: api.setAvatar },
 		},
@@ -46,9 +48,8 @@ vi.mock("@tanstack/react-router", async (real) => ({
 	}),
 }));
 
-const { AgentName, AgentSection, Schedules, UNDO_MS } = await import(
-	"./agent-section.tsx"
-);
+const { AgentName, AgentSection, Schedules, UNDO_MS, retiredText } =
+	await import("./agent-section.tsx");
 
 (
 	globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -346,6 +347,122 @@ describe("forgetting a memory", () => {
 				?.textContent,
 		).toBe("Something went wrong. Try again.");
 		expect(named("Forget")).toBeDefined();
+	});
+});
+
+describe("what it learned and set aside", () => {
+	const day = 86_400_000;
+	const learned: Memory = {
+		id: "mem_l",
+		text: "Ann reviews launch posts in #launch.",
+		saved_at: "2026-11-29T09:00:00Z",
+		agent: "agt_1",
+		source: "learned",
+		state: "live",
+	};
+	const old: Memory = {
+		...learned,
+		id: "mem_r",
+		text: "Ann's 1:1 is on Mondays.",
+		state: "retired",
+		retired_at: new Date(Date.now() - 6 * day).toISOString(),
+		retired_reason: "superseded",
+	};
+	const group = (id: string) =>
+		host.querySelector(`[aria-labelledby=${id}]`) as HTMLElement | null;
+	const named = (label: string) =>
+		[...host.querySelectorAll("button")].find(
+			(b) => b.getAttribute("aria-label") === label,
+		);
+	const dialogButton = (text: string) =>
+		[
+			...document.querySelectorAll<HTMLButtonElement>(
+				"[role=alertdialog] button",
+			),
+		].find((b) => b.textContent === text);
+
+	beforeEach(async () => {
+		api.memory.mockResolvedValue({ memories: [learned, old] });
+		await act(async () => root.render(createElement(AgentSection)));
+		await settle();
+	});
+
+	it("marks a learned memory in words and keeps retired ones in their own group", () => {
+		const live = group("memory-h")?.textContent ?? "";
+		expect(live).toContain("Learned ");
+		expect(live).not.toContain("Ann's 1:1 is on Mondays.");
+		expect(group("retired-h")?.textContent).toContain(
+			"Replaced by a newer memory · 24 days left to restore",
+		);
+	});
+
+	it("restores a retired memory into the list and says so", async () => {
+		api.restore.mockResolvedValue(undefined);
+		await act(async () => named(`Restore "${old.text}"`)?.click());
+		await settle();
+		expect(api.restore).toHaveBeenCalledExactlyOnceWith("mem_r");
+		expect(group("retired-h")).toBeNull();
+		expect(group("memory-h")?.textContent).toContain(old.text);
+		expect(toast).toHaveBeenCalledWith(
+			"Restored. Your agent will use it again.",
+		);
+		expect(document.activeElement?.id).toBe("memory-h");
+	});
+
+	it("drops one the core can't restore any more and says why", async () => {
+		api.restore.mockRejectedValue(new ApiError("not_found", "", 404));
+		await act(async () => named(`Restore "${old.text}"`)?.click());
+		await settle();
+		expect(host.textContent).not.toContain(old.text);
+		expect(group("memory-h")?.querySelector("[role=alert]")?.textContent).toBe(
+			"That memory is past 30 days and can't be restored.",
+		);
+	});
+
+	it("asks before forgetting a retired memory for good", async () => {
+		api.forget.mockResolvedValue(undefined);
+		await act(async () => named(`Forget "${old.text}"`)?.click());
+		await settle();
+		await act(async () => dialogButton("Keep it")?.click());
+		await settle();
+		expect(api.forget).not.toHaveBeenCalled();
+		expect(group("retired-h")).not.toBeNull();
+
+		await act(async () => named(`Forget "${old.text}"`)?.click());
+		await settle();
+		await act(async () => dialogButton("Forget")?.click());
+		await settle();
+		expect(api.forget).toHaveBeenCalledExactlyOnceWith("mem_r");
+		expect(group("retired-h")).toBeNull();
+	});
+
+	it("turns learning off for the viewer", async () => {
+		api.change.mockResolvedValue(undefined);
+		const toggle = group("memory-h")?.querySelector<HTMLElement>(
+			"[aria-label='Learn from my chats']",
+		);
+		expect(toggle?.getAttribute("aria-checked")).toBe("true");
+		await act(async () => toggle?.click());
+		expect(api.change).toHaveBeenCalledWith("member", "memory.learning", "off");
+	});
+
+	it("counts down the days left to restore", () => {
+		const at = (daysAgo: number, reason?: Memory["retired_reason"]) =>
+			retiredText(
+				{
+					...old,
+					retired_at: new Date(
+						Date.UTC(2026, 0, 31) - daysAgo * day,
+					).toISOString(),
+					retired_reason: reason,
+				},
+				Date.UTC(2026, 0, 31),
+			);
+		expect(at(0, "merged")).toBe(
+			"Merged into another memory · 30 days left to restore",
+		);
+		expect(at(29, "retired")).toBe("No longer needed · 1 day left to restore");
+		expect(at(31)).toBe("Set aside · Last day to restore");
 	});
 });
 

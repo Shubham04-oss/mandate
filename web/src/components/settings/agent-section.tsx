@@ -353,6 +353,27 @@ type Load<T> = { rows: T[] } | { off: true } | { failed: true } | null;
 /** How long a Forget waits for Undo before the core hears of it. */
 export const UNDO_MS = 5000;
 
+/** How long the core keeps a retired memory that can be restored. */
+const RESTORE_DAYS = 30;
+
+const retiredWhy: Record<NonNullable<Memory["retired_reason"]>, string> = {
+	retired: "No longer needed",
+	superseded: "Replaced by a newer memory",
+	merged: "Merged into another memory",
+};
+
+/** "Replaced by a newer memory · 24 days left to restore", from when it was retired. */
+export function retiredText(m: Memory, now = Date.now()): string {
+	const gone = Math.floor((now - Date.parse(m.retired_at ?? "")) / 86_400_000);
+	const left = Math.max(0, RESTORE_DAYS - (Number.isNaN(gone) ? 0 : gone));
+	const why = m.retired_reason ? retiredWhy[m.retired_reason] : "Set aside";
+	const when =
+		left === 0
+			? "Last day to restore"
+			: `${left} ${left === 1 ? "day" : "days"} left to restore`;
+	return `${why} · ${when}`;
+}
+
 function Remembers() {
 	const timeFormat = usePref(clock);
 	const [load, setLoad] = useState<Load<Memory>>(null);
@@ -365,6 +386,10 @@ function Remembers() {
 		id: string;
 		timer: ReturnType<typeof setTimeout>;
 	} | null>(null);
+	const [restoring, setRestoring] = useState<string | null>(null);
+	// the retired memory to confirm stays set while the dialog closes, so its title doesn't empty mid-fade
+	const [dropping, setDropping] = useState<Memory | null>(null);
+	const [confirming, setConfirming] = useState(false);
 	useEffect(() => {
 		api.memory.list().then(
 			(r) => setLoad({ rows: r.memories }),
@@ -425,64 +450,191 @@ function Remembers() {
 		waiting.current = null;
 		setHeld(null);
 	};
+	const restore = async (m: Memory) => {
+		setRestoring(m.id);
+		setProblem(null);
+		try {
+			await api.memory.restore(m.id);
+			setLoad((l) =>
+				l && "rows" in l
+					? {
+							rows: l.rows.map((x) =>
+								x.id === m.id
+									? {
+											...x,
+											state: "live",
+											retired_at: undefined,
+											retired_reason: undefined,
+										}
+									: x,
+							),
+						}
+					: l,
+			);
+			toast("Restored. Your agent will use it again.");
+			// its row moved up into the list, so focus follows it there
+			document.getElementById("memory-h")?.focus();
+		} catch (e) {
+			if (e instanceof ApiError && e.status === 404) {
+				setLoad((l) =>
+					l && "rows" in l ? { rows: l.rows.filter((x) => x.id !== m.id) } : l,
+				);
+				setProblem("That memory is past 30 days and can't be restored.");
+				document.getElementById("memory-h")?.focus();
+			} else setProblem(errorText(e));
+		} finally {
+			setRestoring(null);
+		}
+	};
+	const rows = load && "rows" in load ? load.rows : [];
+	const live = rows.filter((m) => m.state !== "retired");
+	const retired = rows.filter((m) => m.state === "retired");
 	return (
-		<SettingsGroup id="memory-h" title="What it remembers">
-			<SettingsCard>
-				{load === null ? (
-					<Quiet>Loading…</Quiet>
-				) : "off" in load ? (
-					<Quiet>Memory isn't set up on this workspace yet.</Quiet>
-				) : "failed" in load ? (
-					<Quiet>What your agent remembers couldn't be loaded.</Quiet>
-				) : load.rows.length === 0 ? (
-					<Quiet>
-						Nothing yet. When you tell your agent to remember something, it
-						shows here.
-					</Quiet>
-				) : (
-					load.rows.map((m) => (
-						<SettingRow
-							key={m.id}
-							title={
-								<span
-									className={
-										held === m.id
-											? "font-normal text-muted-foreground line-through"
-											: "font-normal"
-									}
-								>
-									{m.text}
-								</span>
-							}
-							description={
-								// each row is its own live region, so "Forgotten" is said of this memory only
-								<output>
-									{held === m.id
-										? "Forgotten. Undo keeps it."
-										: `Saved ${formatWhen(m.saved_at, timeFormat)}`}
-								</output>
-							}
-							control={
-								// one button for Forget and Undo, so focus stays on it
-								<BusyButton
-									size="sm"
-									variant="outline"
-									data-memory={m.id}
-									busy={forgetting !== null && held !== m.id}
-									saving={forgetting === m.id ? "Forgetting…" : undefined}
-									onClick={() => (held === m.id ? undo() : forget(m))}
-									// every row's button says which memory it acts on
-									aria-label={`${forgetting === m.id ? "Forgetting" : held === m.id ? "Undo forgetting" : "Forget"} "${m.text}"`}
-								>
-									{held === m.id ? "Undo" : "Forget"}
-								</BusyButton>
-							}
-						/>
-					))
-				)}
-			</SettingsCard>
-			<InlineError>{problem}</InlineError>
-		</SettingsGroup>
+		<>
+			<SettingsGroup id="memory-h" title="What it remembers">
+				<SettingsCard>
+					<Learning />
+					{load === null ? (
+						<Quiet>Loading…</Quiet>
+					) : "off" in load ? (
+						<Quiet>Memory isn't set up on this workspace yet.</Quiet>
+					) : "failed" in load ? (
+						<Quiet>What your agent remembers couldn't be loaded.</Quiet>
+					) : live.length === 0 ? (
+						<Quiet>
+							Nothing yet. When you tell your agent to remember something, it
+							shows here.
+						</Quiet>
+					) : (
+						live.map((m) => (
+							<SettingRow
+								key={m.id}
+								title={
+									<span
+										className={
+											held === m.id
+												? "font-normal text-muted-foreground line-through"
+												: "font-normal"
+										}
+									>
+										{m.text}
+									</span>
+								}
+								description={
+									// each row is its own live region, so "Forgotten" is said of this memory only
+									<output>
+										{held === m.id
+											? "Forgotten. Undo keeps it."
+											: `${m.source === "learned" ? "Learned" : "Saved"} ${formatWhen(m.saved_at, timeFormat)}`}
+									</output>
+								}
+								control={
+									// one button for Forget and Undo, so focus stays on it
+									<BusyButton
+										size="sm"
+										variant="outline"
+										data-memory={m.id}
+										busy={forgetting !== null && held !== m.id}
+										saving={forgetting === m.id ? "Forgetting…" : undefined}
+										onClick={() => (held === m.id ? undo() : forget(m))}
+										// every row's button says which memory it acts on
+										aria-label={`${forgetting === m.id ? "Forgetting" : held === m.id ? "Undo forgetting" : "Forget"} "${m.text}"`}
+									>
+										{held === m.id ? "Undo" : "Forget"}
+									</BusyButton>
+								}
+							/>
+						))
+					)}
+				</SettingsCard>
+				<InlineError>{problem}</InlineError>
+				<AlertDialog open={confirming} onOpenChange={setConfirming}>
+					<AlertDialogContent className="w-[400px]">
+						<AlertDialogHeader>
+							<AlertDialogTitle>Forget “{dropping?.text}”?</AlertDialogTitle>
+							<AlertDialogDescription>
+								It can't be restored after this.
+							</AlertDialogDescription>
+						</AlertDialogHeader>
+						<AlertDialogFooter>
+							<AlertDialogCancel>Keep it</AlertDialogCancel>
+							<AlertDialogAction
+								variant="destructive"
+								onClick={() => {
+									setConfirming(false);
+									if (dropping) void send(dropping.id);
+								}}
+							>
+								Forget
+							</AlertDialogAction>
+						</AlertDialogFooter>
+					</AlertDialogContent>
+				</AlertDialog>
+			</SettingsGroup>
+			{retired.length > 0 ? (
+				<SettingsGroup id="retired-h" title="Set aside by your agent">
+					<SettingsCard>
+						{retired.map((m) => (
+							<SettingRow
+								key={m.id}
+								title={<span className="font-normal">{m.text}</span>}
+								description={retiredText(m)}
+								control={
+									<div className="flex flex-none gap-1.5">
+										<BusyButton
+											size="sm"
+											variant="outline"
+											busy={restoring !== null || forgetting !== null}
+											saving={restoring === m.id ? "Restoring…" : undefined}
+											onClick={() => void restore(m)}
+											aria-label={`Restore "${m.text}"`}
+										>
+											Restore
+										</BusyButton>
+										<BusyButton
+											size="sm"
+											variant="ghost"
+											data-memory={m.id}
+											busy={restoring !== null || forgetting !== null}
+											saving={forgetting === m.id ? "Forgetting…" : undefined}
+											onClick={() => {
+												setDropping(m);
+												setConfirming(true);
+											}}
+											aria-label={`Forget "${m.text}"`}
+										>
+											Forget
+										</BusyButton>
+									</div>
+								}
+							/>
+						))}
+					</SettingsCard>
+				</SettingsGroup>
+			) : null}
+		</>
+	);
+}
+
+/** Whether your agent saves what it learns about you from your chats; the org's off wins in the core. */
+function Learning() {
+	const { values, error, change } = useSettings("member");
+	return (
+		<SettingRow
+			title="Learn from my chats"
+			description="Your agent saves lasting facts about you from your chats. You can forget any of them here."
+			control={
+				<Toggle
+					aria-label="Learn from my chats"
+					checked={values?.["memory.learning"] !== "off"}
+					disabled={values === null}
+					onCheckedChange={(next) =>
+						void change("memory.learning", next ? "on" : "off")
+					}
+				/>
+			}
+			note={error ?? undefined}
+		/>
 	);
 }
 
@@ -634,6 +786,8 @@ export function Schedules({ viewer }: { viewer: string }) {
 
 function Quiet({ children }: { children: React.ReactNode }) {
 	return (
-		<li className="px-5 py-3.5 text-muted-foreground text-ui">{children}</li>
+		<li className="border-border border-t-[0.5px] px-5 py-3.5 text-muted-foreground text-ui first:border-t-0">
+			{children}
+		</li>
 	);
 }
