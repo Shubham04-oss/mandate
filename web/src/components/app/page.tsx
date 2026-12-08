@@ -30,13 +30,11 @@ export function Page({
 			>
 				<header className="flex flex-wrap items-end gap-x-6 gap-y-3">
 					<div className="min-w-0 flex-1">
-						<h1 className="m-0 text-balance font-medium text-[30px] text-foreground leading-[1.06] tracking-[-0.04em] sm:text-[36px] dark:text-white">
+						<h1 className="m-0 text-balance font-medium text-[30px] text-foreground leading-[1.06] tracking-[-0.04em] sm:text-[36px]">
 							{title}
 						</h1>
 						{line ? (
-							<p className="m-0 mt-3 text-[15px] text-muted-foreground dark:text-[#8a8a90]">
-								{line}
-							</p>
+							<p className="m-0 mt-3 text-muted-foreground text-read">{line}</p>
 						) : null}
 					</div>
 					{actions ? (
@@ -51,7 +49,7 @@ export function Page({
 
 /** Home's quiet link ("Manage", "See all"), for a page's own small actions. */
 export const quietLink =
-	"inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 font-medium text-[13px] text-faint-foreground no-underline transition-colors duration-140 hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60 dark:text-[#6e6e74] dark:hover:text-white";
+	"inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 font-label text-ui text-muted-foreground no-underline transition-[color] duration-140 ease-finish hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
 
 /**
  * Home's underlined tabs. A tab with nothing in it isn't passed in; a lone tab still reads as the
@@ -81,10 +79,10 @@ export function Tabs<T extends string>({
 					aria-controls={controls}
 					onClick={() => onPick(t.id)}
 					className={cn(
-						"mr-[22px] flex h-[30px] cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 font-medium text-[14px] outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring/60",
+						"mr-[22px] flex h-[30px] cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 font-label text-body outline-none transition-[color] duration-140 ease-finish focus-visible:ring-2 focus-visible:ring-ring/60",
 						t.id === on
-							? "text-foreground shadow-[inset_0_-1.5px_0_var(--text)] dark:text-white"
-							: "text-faint-foreground hover:text-soft-foreground dark:text-[#5c5c61] dark:hover:text-[#c7c7cc]",
+							? "text-foreground shadow-[inset_0_-1.5px_0_var(--text)]"
+							: "text-muted-foreground hover:text-soft-foreground",
 					)}
 				>
 					{t.label}

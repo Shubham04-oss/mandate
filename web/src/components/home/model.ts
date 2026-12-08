@@ -104,7 +104,9 @@ export function agentStanding(
 	return {
 		state,
 		label:
-			status === "waiting" ? "Waiting for approval" : avatarStateLabel[state],
+			status === "waiting"
+				? "Waiting for your approval"
+				: avatarStateLabel[state],
 	};
 }
 
@@ -187,7 +189,7 @@ const chatState: Record<Conversation["state"], string> = {
 export const chatLine = (c: Conversation) =>
 	[c.agent?.name, chatState[c.state]].filter(Boolean).join(" · ");
 
-/** Where the board's "Ask me later" goes: the next item after `current`, round to the first. */
+/** Where the board's "Skip for now" goes: the next item after `current`, round to the first. */
 export function laterItem(ids: string[], current: string): string | null {
 	const others = ids.filter((id) => id !== current);
 	if (!others.length) return null;
@@ -203,7 +205,7 @@ export const currentItem = (items: InboxItem[], picked: string | null) =>
 function eyebrow(type: InboxType, who: string | null | undefined): string {
 	switch (type) {
 		case "approval":
-			return who ? `${who} asks for your OK` : "Asks for your OK";
+			return who ? `${who} needs your approval` : "Needs your approval";
 		case "question":
 			return who ? `${who} asks you` : "A teammate asks you";
 		case "handoff":

@@ -12,7 +12,10 @@ import type {
 	MemberRequest,
 } from "#/lib/api/index.ts";
 
-const mocks = vi.hoisted(() => ({ start: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+	start: vi.fn(),
+	search: {} as { side?: string },
+}));
 
 vi.mock("#/components/agent/use-start-conversation.ts", () => ({
 	useStartConversation: () => mocks.start,
@@ -25,6 +28,8 @@ vi.mock("#/components/app/request-reply.tsx", () => ({
 // A link as the router would write its address, so the test reads where each one goes.
 vi.mock("@tanstack/react-router", async (real) => ({
 	...(await real<object>()),
+	useSearch: ({ select }: { select: (s: typeof mocks.search) => unknown }) =>
+		select(mocks.search),
 	Link: ({
 		to,
 		params = {},
@@ -172,6 +177,7 @@ beforeEach(() => {
 	document.body.append(host);
 	root = createRoot(host);
 	mocks.start.mockReset().mockResolvedValue(true);
+	mocks.search = {};
 });
 afterEach(() => {
 	act(() => root.unmount());
@@ -227,7 +233,7 @@ describe("Your agents", () => {
 			section("Your agents")
 				.querySelector("a[aria-label^='Chat']")
 				?.getAttribute("aria-label"),
-		).toBe("Chat with Atlas, Waiting for approval");
+		).toBe("Chat with Atlas, Waiting for your approval");
 	});
 
 	it("manages them in Settings → Your agent", () => {
@@ -261,18 +267,21 @@ describe("the ask box", () => {
 	it("asks your own agent as itself", async () => {
 		render(data());
 		expect(host.querySelector("form input")?.getAttribute("placeholder")).toBe(
-			"Ask Atlas, or @ another agent",
+			"Ask Atlas, or @ a teammate",
 		);
 		type("Chase Acme");
 		await send();
 		expect(mocks.start).toHaveBeenCalledWith("Chase Acme", undefined);
 	});
 
-	it("asks the agent the pill moved to", async () => {
+	it("asks the agent picked from the pill's menu", async () => {
 		render(data());
 		click(host.querySelector("button[aria-label^='Asking Atlas']"));
+		const items = [...document.querySelectorAll("[role=menuitemradio]")];
+		expect(items.map((i) => i.textContent)).toEqual(["Atlas", "Scout"]);
+		click(items.find((i) => i.textContent === "Scout"));
 		expect(host.querySelector("form input")?.getAttribute("placeholder")).toBe(
-			"Ask Scout, or @ another agent",
+			"Ask Scout, or @ a teammate",
 		);
 		type("Check the queue");
 		await send();
@@ -300,17 +309,24 @@ describe("Needs you", () => {
 		expect(card().querySelector("[data-reply]")).toBeNull();
 	});
 
-	it("moves on with Ask me later, and answers a question inline", () => {
+	it("moves on with Skip for now, and answers a question inline", () => {
 		render(data());
-		click(button("Ask me later", card()));
+		click(button("Skip for now", card()));
 		expect(card().dataset.item).toBe("question:req_1");
 		expect(card().textContent).toContain(question.question);
 		expect(
 			card().querySelector("[data-reply]")?.getAttribute("data-reply"),
 		).toBe("req_1");
 		// back round to the first
-		click(button("Ask me later", card()));
+		click(button("Skip for now", card()));
 		expect(card().dataset.item).toBe("approval:apv_1");
+	});
+
+	it("moves focus to the new card's title, not the page's top", async () => {
+		render(data());
+		click(button("Skip for now", card()));
+		await act(() => new Promise((done) => requestAnimationFrame(done)));
+		expect(document.activeElement).toBe(card().querySelector("h3"));
 	});
 
 	it("queues the others, and a queued one becomes the card", () => {
@@ -320,6 +336,12 @@ describe("Needs you", () => {
 		expect(queued[0].textContent).toContain(question.question);
 		click(queued[0]);
 		expect(card().dataset.item).toBe("question:req_1");
+	});
+
+	it("isn't there while the right pane shows Needs you", () => {
+		mocks.search = { side: "needs" };
+		render(data());
+		expect(section("Needs you")).toBeNull();
 	});
 
 	it("isn't there when nothing waits; the header line says so", () => {

@@ -1,6 +1,12 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useSearch } from "@tanstack/react-router";
 import { cn } from "cn";
-import { type FormEvent, useId, useRef, useState } from "react";
+import {
+	type FormEvent,
+	useId,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { AgentAvatar } from "#/components/agent/agent-avatar.tsx";
 import { useStartConversation } from "#/components/agent/use-start-conversation.ts";
 import { ChatAskReply } from "#/components/app/request-reply.tsx";
@@ -9,6 +15,13 @@ import { useMentionPicker } from "#/components/home/mention-picker.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { Button, buttonVariants } from "#/components/ui/button.tsx";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuRadioGroup,
+	DropdownMenuRadioItem,
+	DropdownMenuTrigger,
+} from "#/components/ui/dropdown-menu.tsx";
 import { isOwn } from "#/lib/agent-profile.ts";
 import type {
 	Activity,
@@ -63,10 +76,23 @@ export type DashboardData = {
 
 const focusRing =
 	"outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-offset-0";
-// the board's quiet link: "Manage", "Ask me later"
-const quietLink = `inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 font-medium text-[13px] text-faint-foreground no-underline transition-colors duration-140 hover:text-foreground dark:text-[#6e6e74] dark:hover:text-white ${focusRing}`;
+// the board's quiet link: "Manage", "Skip for now"
+const quietLink = `inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 font-label text-ui text-muted-foreground no-underline transition-[color] duration-140 ease-finish hover:text-foreground ${focusRing}`;
 const hairline = "shadow-[inset_0_0_0_0.5px_var(--hair)]";
 const rowRule = "shadow-[0_-0.5px_0_var(--hair)] first:shadow-none";
+
+// Tailwind's `sm`: below it the ask box's placeholder drops the "@ a teammate" hint to fit
+const smQuery = "(min-width: 40rem)";
+const useSm = () =>
+	useSyncExternalStore(
+		(change) => {
+			const q = window.matchMedia(smQuery);
+			q.addEventListener("change", change);
+			return () => q.removeEventListener("change", change);
+		},
+		() => window.matchMedia(smQuery).matches,
+		() => true,
+	);
 
 /**
  * Home, the personal dashboard (the "Home: personal dashboard" board): the day's line, your agents,
@@ -75,8 +101,10 @@ const rowRule = "shadow-[0_-0.5px_0_var(--hair)] first:shadow-none";
 export function Dashboard(data: DashboardData) {
 	const viewer = data.me.person.id;
 	const agents = homeAgents(data.agents, viewer, data.picked);
-	const [target, setTarget] = useState(0);
-	const to = agents.length ? agents[target % agents.length] : null;
+	const [target, setTarget] = useState<string | null>(null);
+	const to = agents.find((a) => a.id === target) ?? agents[0] ?? null;
+	// the right pane's Needs you is open beside the board: one list of what waits is enough
+	const side = useSearch({ strict: false, select: (s) => s.side });
 	const summary = summaryLine(
 		handledForMe(data.activity, viewer, data.now),
 		data.needsCount,
@@ -85,14 +113,14 @@ export function Dashboard(data: DashboardData) {
 		<div className="flex flex-1 justify-center px-4 pt-8 pb-14 sm:px-10 sm:pt-[60px] sm:pb-[72px] lg:px-16">
 			<div className="flex w-full min-w-0 max-w-[860px] flex-col gap-11">
 				<header>
-					<p className="m-0 font-medium text-[13px] text-faint-foreground dark:text-[#6e6e74]">
+					<p className="m-0 font-label text-muted-foreground text-ui">
 						{dateLine(data.now)}
 					</p>
-					<h1 className="m-0 mt-2.5 text-balance font-medium text-[34px] text-foreground leading-[1.04] tracking-[-0.045em] sm:text-[46px] dark:text-white">
+					<h1 className="m-0 mt-2.5 text-balance font-medium text-[34px] text-foreground leading-[1.04] tracking-[-0.045em] sm:text-[46px]">
 						{greeting(data.me.person.name, data.now)}
 					</h1>
 					{summary ? (
-						<p className="m-0 mt-3.5 text-[15px] text-muted-foreground dark:text-[#8a8a90]">
+						<p className="m-0 mt-3.5 text-muted-foreground text-read">
 							{summary}
 						</p>
 					) : null}
@@ -103,14 +131,9 @@ export function Dashboard(data: DashboardData) {
 					target={to?.id ?? null}
 				/>
 				{to ? (
-					<AskBar
-						agents={agents}
-						to={to}
-						viewer={viewer}
-						onCycle={() => setTarget((n) => (n + 1) % agents.length)}
-					/>
+					<AskBar agents={agents} to={to} viewer={viewer} onPick={setTarget} />
 				) : null}
-				<NeedsYou data={data} />
+				{side === "needs" ? null : <NeedsYou data={data} />}
 				<Feed data={data} />
 			</div>
 		</div>
@@ -139,7 +162,7 @@ function SectionHead({
 				{title}
 			</h2>
 			{count ? (
-				<span className="text-[13px] text-faint-foreground dark:text-[#5c5c61]">
+				<span className="text-muted-foreground text-ui tabular-nums">
 					{count}
 				</span>
 			) : null}
@@ -180,14 +203,14 @@ function YourAgents({
 				</Link>
 			</SectionHead>
 			{agents.length ? (
-				<ul className="-mx-1.5 my-0 grid list-none grid-cols-3 gap-1.5 p-0 sm:grid-cols-6">
+				<ul className="-mx-1.5 my-0 grid list-none grid-cols-[repeat(auto-fill,minmax(128px,1fr))] gap-1.5 p-0">
 					{standing.map(({ agent, state, label }) => (
 						<li key={agent.id} className="min-w-0">
 							<Link
 								{...agentChat(agent, data.chats)}
 								aria-label={`Chat with ${agent.name}, ${label}`}
 								data-on={agent.id === target ? "" : undefined}
-								className={`group relative flex min-w-0 flex-col items-center gap-0.5 rounded-[22px] px-2 pt-2 pb-3.5 text-center no-underline transition-[background-color] duration-200 g2 hover:bg-state-hover dark:hover:bg-[#ffffff05] ${focusRing}`}
+								className={`group relative flex min-w-0 flex-col items-center gap-0.5 rounded-[22px] px-2 pt-2 pb-3.5 text-center no-underline transition-[background-color] duration-140 ease-finish g2 hover:bg-state-hover ${focusRing}`}
 							>
 								{/* the ground the character stands on, brighter under the ask box's pick */}
 								<span
@@ -198,19 +221,13 @@ function YourAgents({
 									character={avatarFor(agent)}
 									state={state}
 									size={88}
-									className="mb-3.5 drop-shadow-character dark:drop-shadow-[0_10px_16px_#000000d9]"
+									className="mb-3.5 drop-shadow-[0_10px_16px_var(--character-shade)]"
 								/>
-								<b className="max-w-full truncate font-medium text-[14.5px] text-dim-foreground tracking-[-0.01em] transition-colors duration-200 group-hover:text-foreground group-data-on:text-foreground dark:text-[#a1a1a6] dark:group-data-on:text-white dark:group-hover:text-white">
+								<b className="max-w-full truncate font-label text-body text-dim-foreground transition-[color] duration-140 ease-finish group-hover:text-foreground group-data-on:text-foreground">
 									{agent.name}
 								</b>
-								<small
-									className={cn(
-										"max-w-full truncate text-[12px]",
-										state === "working"
-											? "text-muted-foreground dark:text-[#7c7c82]"
-											: "text-faint-foreground dark:text-[#4e4e53]",
-									)}
-								>
+								{/* two lines, always, so a long status never shifts the row */}
+								<small className="line-clamp-2 min-h-8 max-w-full text-balance text-meta text-muted-foreground">
 									{label}
 								</small>
 							</Link>
@@ -237,14 +254,15 @@ function AskBar({
 	agents,
 	to,
 	viewer,
-	onCycle,
+	onPick,
 }: {
 	agents: Agent[];
 	to: Agent;
 	viewer: string;
-	onCycle: () => void;
+	onPick: (agent: string) => void;
 }) {
 	const start = useStartConversation();
+	const wide = useSm();
 	const inputRef = useRef<HTMLInputElement>(null);
 	const [value, setValue] = useState("");
 	const [picks, setPicks] = useState<Pick[]>([]);
@@ -274,31 +292,51 @@ function AskBar({
 	};
 	return (
 		<form onSubmit={send} className="relative -mt-2">
-			<div className="glass flex h-[62px] items-center gap-1.5 rounded-[22px] px-2.5 g2 focus-within:shadow-[inset_0_0_0_0.5px_var(--hair-strong),0_0_0_4px_var(--state-hover),0_8px_24px_-12px_var(--glass-shade)]">
+			<div className="glass flex h-[62px] items-center gap-1.5 rounded-[22px] px-2.5 g2 focus-within:shadow-composer-focus">
 				<input
 					ref={inputRef}
 					{...mention.inputProps}
 					aria-label={`Ask ${to.name}`}
-					placeholder={`Ask ${to.name}, or @ another agent`}
+					placeholder={
+						wide ? `Ask ${to.name}, or @ a teammate` : `Ask ${to.name}`
+					}
 					value={value}
 					onChange={(e) => setValue(e.target.value)}
 					onKeyDown={(e) => {
 						if (mention.onKeyDown(e)) return;
 						if (e.key === "Escape") e.currentTarget.blur();
 					}}
-					className="min-w-0 flex-1 border-0 bg-transparent pl-2.5 text-[15px] text-foreground outline-none placeholder:text-faint-foreground dark:placeholder:text-[#5c5c61]"
+					className="min-w-0 flex-1 border-0 bg-transparent pl-2.5 text-foreground text-read outline-none placeholder:text-muted-foreground max-md:text-[16px]"
 				/>
 				{agents.length > 1 ? (
-					<button
-						type="button"
-						onClick={onCycle}
-						aria-label={`Asking ${to.name}. Switch agent`}
-						className={`flex h-[34px] flex-none cursor-pointer items-center gap-[7px] rounded-xl border-0 bg-transparent pr-2.5 pl-1.5 font-medium text-[13px] text-muted-foreground transition-colors duration-140 g2 hover:bg-state-hover hover:text-foreground dark:text-[#8a8a90] dark:hover:bg-[#ffffff0a] dark:hover:text-white ${focusRing}`}
-					>
-						<AgentAvatar character={avatarFor(to)} size={22} />
-						<span className="max-w-[120px] truncate">{to.name}</span>
-						<Icon name="chevron-down" size={13} />
-					</button>
+					<DropdownMenu>
+						<DropdownMenuTrigger
+							render={
+								<button
+									type="button"
+									aria-label={`Asking ${to.name}. Switch agent`}
+									className={`flex h-[34px] flex-none cursor-pointer items-center gap-[7px] rounded-xl border-0 bg-transparent pr-2.5 pl-1.5 font-label text-muted-foreground text-ui transition-[background-color,color] duration-140 ease-finish g2 hover:bg-state-hover hover:text-foreground aria-expanded:bg-state-hover aria-expanded:text-foreground ${focusRing}`}
+								/>
+							}
+						>
+							<AgentAvatar character={avatarFor(to)} size={22} />
+							<span className="max-w-[120px] truncate">{to.name}</span>
+							<Icon name="chevron-down" size={14} />
+						</DropdownMenuTrigger>
+						<DropdownMenuContent align="end" className="w-auto min-w-48">
+							<DropdownMenuRadioGroup
+								value={to.id}
+								onValueChange={(id) => onPick(String(id))}
+							>
+								{agents.map((a) => (
+									<DropdownMenuRadioItem key={a.id} value={a.id} closeOnClick>
+										<AgentAvatar character={avatarFor(a)} size={18} />
+										<span className="min-w-0 truncate">{a.name}</span>
+									</DropdownMenuRadioItem>
+								))}
+							</DropdownMenuRadioGroup>
+						</DropdownMenuContent>
+					</DropdownMenu>
 				) : null}
 				<Button
 					type="submit"
@@ -308,8 +346,7 @@ function AskBar({
 					disabled={!out || sending}
 					className={cn(
 						"flex-none rounded-[13px]",
-						!out &&
-							"bg-glass-on text-faint-foreground disabled:opacity-100 dark:bg-[#ffffff10] dark:text-[#5c5c61]",
+						!out && "bg-glass-on text-faint-foreground disabled:opacity-100",
 					)}
 				>
 					<Icon name="arrow-up" size={17} strokeWidth={2.2} />
@@ -346,12 +383,18 @@ function Face({ card, size }: { card: NeedCard; size: number }) {
 const bigPrimary =
 	"h-10! rounded-xl! g2 px-[18px]! text-[14px]! bg-primary text-primary-foreground font-semibold hover:bg-primary/88";
 const bigSecondary = `h-10! rounded-xl! g2 px-[18px]! text-[14px]! bg-transparent text-foreground shadow-[inset_0_0_0_0.5px_var(--hair-strong)] hover:bg-state-hover`;
-// the queue shows this many beside the card; Needs you has the rest
-const QUEUE = 3;
+// the queue shows this many beside the card, so each title has room; Needs you has the rest
+const QUEUE = 2;
 
 /** What needs the viewer: the current item large, the others queued under it. */
 function NeedsYou({ data }: { data: DashboardData }) {
 	const [picked, setPicked] = useState<string | null>(null);
+	const titleRef = useRef<HTMLHeadingElement>(null);
+	// the card is redrawn for the new item: focus follows to its title, not to the page's top
+	const pick = (id: string) => {
+		setPicked(id);
+		requestAnimationFrame(() => titleRef.current?.focus());
+	};
 	const cards = data.needs.map((item) =>
 		needCard(item, {
 			approvals: data.pending,
@@ -374,8 +417,9 @@ function NeedsYou({ data }: { data: DashboardData }) {
 		<section aria-label="Needs you">
 			<SectionHead title="Needs you" className="text-gold-text" />
 			<div
+				key={card.item.id}
 				data-item={card.item.id}
-				className="flex flex-col gap-4 rounded-[28px] px-5 py-6 g2 shadow-[inset_0_0_0_0.5px_var(--gold-hair)] sm:flex-row sm:gap-6 sm:px-[30px] sm:pt-7 sm:pb-[26px]"
+				className="flex animate-in flex-col gap-4 rounded-[28px] px-5 py-6 g2 shadow-[inset_0_0_0_0.5px_var(--gold-hair)] duration-160 ease-finish fade-in-0 sm:flex-row sm:gap-6 sm:px-[30px] sm:pt-7 sm:pb-[26px]"
 			>
 				<div className="flex w-[72px] flex-none justify-center">
 					<Face card={card} size={"person" in card.face ? 60 : 72} />
@@ -385,11 +429,15 @@ function NeedsYou({ data }: { data: DashboardData }) {
 						<StatusMark mark="needs-you" size={12} />
 						{card.eyebrow}
 					</span>
-					<h3 className="m-0 mt-1.5 text-pretty break-words font-medium text-[22px] text-foreground leading-[1.25] tracking-[-0.025em] dark:text-white">
+					<h3
+						ref={titleRef}
+						tabIndex={-1}
+						className="m-0 mt-1.5 text-pretty break-words font-medium text-[22px] text-foreground leading-[1.25] tracking-[-0.025em] outline-none"
+					>
 						{card.title}
 					</h3>
 					{card.sub ? (
-						<p className="m-0 mt-[7px] text-[14px] text-muted-foreground dark:text-[#7c7c82]">
+						<p className="m-0 mt-[7px] text-body text-muted-foreground">
 							{card.sub}
 						</p>
 					) : null}
@@ -419,10 +467,10 @@ function NeedsYou({ data }: { data: DashboardData }) {
 						{later ? (
 							<button
 								type="button"
-								onClick={() => setPicked(later)}
+								onClick={() => pick(later)}
 								className={`${quietLink} self-start pt-2.5`}
 							>
-								Ask me later
+								Skip for now
 								<Icon name="chevron-right" size={14} />
 							</button>
 						) : null}
@@ -435,15 +483,13 @@ function NeedsYou({ data }: { data: DashboardData }) {
 						<li key={c.item.id} className="min-w-0 sm:flex-1">
 							<button
 								type="button"
-								onClick={() => setPicked(c.item.id)}
-								className={`flex h-[50px] w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-2xl border-0 bg-transparent pr-3.5 pl-2.5 text-left transition-[background-color] duration-150 g2 hover:bg-state-hover ${hairline} ${focusRing}`}
+								onClick={() => pick(c.item.id)}
+								title={c.title}
+								className={`flex h-[50px] w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-2xl border-0 bg-transparent pr-3.5 pl-2.5 text-left transition-[background-color] duration-140 ease-finish g2 hover:bg-state-hover ${hairline} ${focusRing}`}
 							>
 								<Face card={c} size={26} />
-								<span className="min-w-0 flex-1 truncate text-[13px] text-soft-foreground">
+								<span className="min-w-0 flex-1 truncate text-soft-foreground text-ui">
 									{c.title}
-								</span>
-								<span className="flex-none text-[12px] text-gold-text">
-									Waiting
 								</span>
 							</button>
 						</li>
@@ -503,16 +549,16 @@ function Feed({ data }: { data: DashboardData }) {
 						aria-controls={panelId}
 						onClick={() => setTab(t.id)}
 						className={cn(
-							"mr-[22px] flex h-[30px] cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 font-medium text-[14px] transition-colors duration-150",
+							"mr-[22px] flex h-[30px] cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 font-label text-body transition-[color] duration-140 ease-finish",
 							tab === t.id
-								? "text-foreground shadow-[inset_0_-1.5px_0_var(--text)] dark:text-white"
-								: "text-faint-foreground hover:text-soft-foreground dark:text-[#5c5c61] dark:hover:text-[#c7c7cc]",
+								? "text-foreground shadow-[inset_0_-1.5px_0_var(--text)]"
+								: "text-muted-foreground hover:text-soft-foreground",
 							focusRing,
 						)}
 					>
 						{t.label}
 						{t.n ? (
-							<span className="text-[12px] text-faint-foreground dark:text-[#4e4e53]">
+							<span className="text-meta text-muted-foreground tabular-nums">
 								{t.n}
 							</span>
 						) : null}
@@ -534,7 +580,7 @@ function Feed({ data }: { data: DashboardData }) {
 									className={`flex min-h-14 items-center gap-3 ${rowRule}`}
 								>
 									<AgentAvatar character={avatarFor(w.agent)} size={28} />
-									<p className="m-0 min-w-0 flex-1 truncate text-[13.5px] text-muted-foreground dark:text-[#8a8a90]">
+									<p className="m-0 min-w-0 flex-1 truncate text-muted-foreground text-ui">
 										{w.who ? (
 											<>
 												<b className="font-medium text-foreground">
@@ -545,7 +591,7 @@ function Feed({ data }: { data: DashboardData }) {
 										{w.what}
 									</p>
 									{w.app ? (
-										<span className="hidden flex-none text-[12px] text-faint-foreground sm:inline dark:text-[#5c5c61]">
+										<span className="hidden flex-none text-meta text-muted-foreground sm:inline">
 											{w.app}
 										</span>
 									) : null}
@@ -578,7 +624,7 @@ function Feed({ data }: { data: DashboardData }) {
 									<Link
 										to="/agent/$conversationId"
 										params={{ conversationId: c.id }}
-										className={`-mx-3 flex w-[calc(100%+24px)] items-center gap-3 rounded-[14px] p-3 text-inherit no-underline g2 hover:bg-state-hover dark:hover:bg-[#ffffff06] ${focusRing}`}
+										className={`-mx-3 flex w-[calc(100%+24px)] items-center gap-3 rounded-[14px] p-3 text-inherit no-underline transition-[background-color] duration-140 ease-finish g2 hover:bg-state-hover ${focusRing}`}
 									>
 										<AgentAvatar character={avatarFor(agent)} size={30} />
 										<span className="min-w-0 flex-1">
@@ -586,7 +632,7 @@ function Feed({ data }: { data: DashboardData }) {
 												{c.title}
 											</b>
 											{line ? (
-												<small className="block text-[12.5px] text-faint-foreground dark:text-[#5c5c61]">
+												<small className="block text-meta text-muted-foreground">
 													{line}
 												</small>
 											) : null}
@@ -607,7 +653,7 @@ function Feed({ data }: { data: DashboardData }) {
 
 function Time({ children }: { children: string }) {
 	return (
-		<span className="min-w-[38px] flex-none text-right text-[12px] text-faint-foreground tabular-nums dark:text-[#4e4e53]">
+		<span className="min-w-[38px] flex-none text-right text-meta text-muted-foreground tabular-nums">
 			{children}
 		</span>
 	);

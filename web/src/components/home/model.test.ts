@@ -182,7 +182,7 @@ describe("your agents", () => {
 		// held on an approval: drawn idle, but never read as Idle
 		expect(
 			agentStanding(atlas, { ...data, chats: [chat({ state: "waiting" })] }),
-		).toEqual({ state: "idle", label: "Waiting for approval" });
+		).toEqual({ state: "idle", label: "Waiting for your approval" });
 	});
 
 	it("counts only the viewer's own agents as theirs, not a team bot", () => {
@@ -221,7 +221,7 @@ describe("needs you", () => {
 	it("opens an approval on Needs you, never deciding it here", () => {
 		const card = needCard(item({}), data);
 		expect(card.title).toBe("Submit a form on help.acme.com");
-		expect(card.eyebrow).toBe("Atlas asks for your OK");
+		expect(card.eyebrow).toBe("Atlas needs your approval");
 		expect(card.request).toBeNull();
 		expect(card.face).toEqual({ agent: atlas });
 		expect(card.open).toEqual({
@@ -276,7 +276,7 @@ describe("needs you", () => {
 		expect(currentItem([], null)).toBeNull();
 	});
 
-	it("moves Ask me later to the next item, round to the first", () => {
+	it("moves Skip for now to the next item, round to the first", () => {
 		expect(laterItem(["a", "b", "c"], "a")).toBe("b");
 		expect(laterItem(["a", "b", "c"], "c")).toBe("a");
 		expect(laterItem(["a"], "a")).toBeNull();
