@@ -218,7 +218,7 @@ describe("the Teams page", () => {
 		).toEqual(["/teams/eng", "/teams/ops"]);
 	});
 
-	it("says when there are no teams yet", async () => {
+	it("says when there are no teams yet, and offers Create team in its place", async () => {
 		await render(
 			createElement(TeamsList, {
 				teams: [],
@@ -226,19 +226,11 @@ describe("the Teams page", () => {
 				onCreated: () => {},
 			}),
 		);
-		expect(host.textContent).toContain("No teams yet.");
+		expect(host.textContent).toContain(
+			"No teams yet. An org owner or admin creates them.",
+		);
 		expect(host.querySelector("li")).toBeNull();
-	});
-
-	it("offers New team only to org owners and admins", async () => {
-		await render(
-			createElement(TeamsList, {
-				teams: [],
-				me: me("member"),
-				onCreated: () => {},
-			}),
-		);
-		expect(buttons(/^New team$/)).toHaveLength(0);
+		expect(buttons(/^(New|Create) team$/)).toHaveLength(0);
 		await act(async () => root.unmount());
 		host.remove();
 		await render(
@@ -248,11 +240,40 @@ describe("the Teams page", () => {
 				onCreated: () => {},
 			}),
 		);
-		expect(buttons(/^New team$/)).toHaveLength(1);
+		// the empty page's own button, not the corner's
+		expect(buttons(/^New team$/)).toHaveLength(0);
+		expect(buttons(/^Create team$/)).toHaveLength(1);
 	});
 
+	it("offers New team only to org owners and admins", async () => {
+		await render(
+			createElement(TeamsList, {
+				teams: [summary(team())],
+				me: me("member"),
+				onCreated: () => {},
+			}),
+		);
+		expect(buttons(/^New team$/)).toHaveLength(0);
+		await act(async () => root.unmount());
+		host.remove();
+		await render(
+			createElement(TeamsList, {
+				teams: [summary(team())],
+				me: me("admin"),
+				onCreated: () => {},
+			}),
+		);
+		expect(buttons(/^New team$/)).toHaveLength(1);
+		expect(buttons(/^Create team$/)).toHaveLength(0);
+	});
+
+	const submitButton = () =>
+		[
+			...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button"),
+		].find((b) => b.textContent === "Create team");
+
 	async function createTeam(name: string) {
-		await act(async () => buttons(/^New team$/)[0].click());
+		await act(async () => buttons(/^(New|Create) team$/)[0].click());
 		await settle();
 		const input = document.getElementById("team-name") as HTMLInputElement;
 		await act(async () => {
@@ -262,10 +283,7 @@ describe("the Teams page", () => {
 			)?.set?.call(input, name);
 			input.dispatchEvent(new Event("input", { bubbles: true }));
 		});
-		const submit = [
-			...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button"),
-		].find((b) => b.textContent === "Create team");
-		await act(async () => submit?.click());
+		await act(async () => submitButton()?.click());
 		await settle();
 	}
 
@@ -281,6 +299,37 @@ describe("the Teams page", () => {
 		expect(onCreated).toHaveBeenCalledWith(made);
 	});
 
+	it("holds Create team back until the name has more than spaces", async () => {
+		await render(
+			createElement(TeamsList, {
+				teams: [summary(team())],
+				me: me("owner"),
+				onCreated: () => {},
+			}),
+		);
+		await act(async () => buttons(/^New team$/)[0].click());
+		await settle();
+		const input = document.getElementById("team-name") as HTMLInputElement;
+		expect(input.placeholder).toBe("e.g. Engineering");
+		expect(submitButton()?.getAttribute("aria-disabled")).toBe("true");
+		const type = (value: string) =>
+			act(async () => {
+				Object.getOwnPropertyDescriptor(
+					HTMLInputElement.prototype,
+					"value",
+				)?.set?.call(input, value);
+				input.dispatchEvent(new Event("input", { bubbles: true }));
+			});
+		await type("   ");
+		expect(submitButton()?.getAttribute("aria-disabled")).toBe("true");
+		// Enter on a blank name doesn't reach the core
+		await act(async () => input.form?.requestSubmit());
+		await settle();
+		expect(mocks.create).not.toHaveBeenCalled();
+		await type("Design");
+		expect(submitButton()?.getAttribute("aria-disabled")).not.toBe("true");
+	});
+
 	it("hides New team once the core refuses it", async () => {
 		mocks.create.mockRejectedValue(
 			new ApiError("forbidden", "Forbidden.", 403),
@@ -294,8 +343,8 @@ describe("the Teams page", () => {
 			"Only org owners and admins create teams, and team admins rename their own.",
 		);
 		expect(
-			[...host.querySelectorAll("button")].filter(
-				(b) => b.textContent === "New team",
+			[...host.querySelectorAll("button")].filter((b) =>
+				/^(New|Create) team$/.test(b.textContent ?? ""),
 			),
 		).toHaveLength(0);
 		expect(onCreated).not.toHaveBeenCalled();

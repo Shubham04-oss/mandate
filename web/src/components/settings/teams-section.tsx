@@ -1042,6 +1042,7 @@ export function NameDialog({
 									value={name}
 									maxLength={64}
 									autoComplete="off"
+									placeholder="e.g. Engineering"
 									onChange={(e) => setName(e.target.value)}
 									className="h-10"
 								/>
@@ -1052,14 +1053,16 @@ export function NameDialog({
 						<Button type="button" variant="outline" onClick={onClose}>
 							Cancel
 						</Button>
-						<BusyButton
+						{/* BusyButton's look, also held back until there's a name */}
+						<Button
 							type="submit"
 							form="team-name-form"
-							busy={busy}
-							saving={saving}
+							disabled={busy || !name.trim()}
+							focusableWhenDisabled
+							className="aria-disabled:cursor-default aria-disabled:opacity-50"
 						>
-							{submit}
-						</BusyButton>
+							{busy ? saving : submit}
+						</Button>
 					</DialogFooter>
 				</DialogBody>
 			</DialogContent>

@@ -74,12 +74,10 @@ export function TeamsList({
 			line={
 				teams.length
 					? `${teams.length} ${teams.length === 1 ? "team" : "teams"} in ${me.org.name}.`
-					: mayCreate
-						? "No teams yet. A team shares its agents, bots, rooms and approvals."
-						: "No teams yet. An org owner or admin creates them."
+					: undefined
 			}
 			actions={
-				mayCreate ? (
+				mayCreate && teams.length ? (
 					<Button onClick={() => setCreating(true)}>New team</Button>
 				) : null
 			}
@@ -123,11 +121,27 @@ export function TeamsList({
 						</li>
 					))}
 				</ul>
-			) : null}
+			) : (
+				<div className="grid flex-1 place-items-center py-12 text-center">
+					<div className="flex max-w-sm flex-col items-center gap-4">
+						<p className="m-0 text-pretty text-muted-foreground text-read">
+							{mayCreate
+								? "No teams yet. A team shares its agents, bots, rooms and approvals."
+								: "No teams yet. An org owner or admin creates them."}
+						</p>
+						{mayCreate ? (
+							<Button onClick={() => setCreating(true)}>Create team</Button>
+						) : null}
+					</div>
+				</div>
+			)}
 			{creating ? (
 				<NameDialog
 					title="Create a team"
-					description="You can add people and choose its admins in Settings › Teams."
+					// keeps "Settings › Teams" on one line
+					description={
+						"You can add people and choose its admins in Settings\u00a0›\u00a0Teams."
+					}
 					submit="Create team"
 					saving="Creating…"
 					initial=""
