@@ -3,12 +3,14 @@
  * sees it. Pure, so every rule is tested without Electron or the AI app.
  */
 
-/** The AI apps a turn can run on; Codex and agy come later (ORY-307, ORY-309). */
-export type SourceKind = "claude";
+/** The AI apps a turn can run on. */
+export type SourceKind = "claude" | "codex" | "agy";
 
 /** The core's name for each source (`ModelSource` in core/src/assertion.rs). */
 export const coreSource: Record<SourceKind, string> = {
 	claude: "local_claude",
+	codex: "local_codex",
+	agy: "local_agy",
 };
 
 /** Why a source can't run a turn now. */
@@ -39,6 +41,10 @@ export interface LocalSource {
 	limitedUntil?: string;
 	checkedAt: string;
 	unavailableReason?: Unavailable;
+	/** A beta source: the page warns before its first use (beta.ts). */
+	beta?: true;
+	/** Whether the person on this Mac has accepted the beta warning. */
+	betaAcknowledged?: boolean;
 }
 
 /** What one check found, before it becomes a record. */

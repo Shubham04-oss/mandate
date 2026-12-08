@@ -43,6 +43,30 @@ A chat can run on Claude Code installed and signed in on this Mac instead of Man
   why. A turn never falls back after a tool has run, so no action runs twice.
 - Claude Code uses its own sign-in. The app never reads, copies or sends it.
 
+**Codex** (`local/codex.ts`, ORY-307) works the same way through `codex app-server` (0.136.0 or
+newer). The check reads version, account, models and the plan's limit, with no thread started. A
+turn starts an ephemeral thread in an empty temp folder with a read-only sandbox, approvals set to
+never, plugins, shell, web search and other built-in features off, the person's own MCP servers
+switched off by name, and the loopback proxy as its only MCP server. Every approval or question
+Codex asks is declined, and a tool item that is not a call to Mandate's MCP server stops the turn
+at once. Codex uses its own sign-in; the app never reads it. Re-check OpenAI's terms
+for driving a person's Codex from another app before release.
+
+**Antigravity (Beta)** (`local/agy.ts`, ORY-309) runs the person's own `agy` (1.5.5 or newer)
+over `agy acp`, the Agent Client Protocol on stdio, unmodified, on its own home and sign-in. The
+check opens one session in an empty folder to read sign-in and models, and sends no prompt. A turn
+opens a session in an empty temp folder with the loopback proxy as its only MCP server and the
+agent's instructions appended to agy's system prompt. Every permission agy asks for is declined,
+and its file and terminal requests are refused. agy has no switch for its own tools or the
+person's MCP servers, so the turn is watched instead: a tool call of a file, shell or web kind, or
+one that hasn't reached Mandate's proxy within 5 s, stops agy at once. Until the beta warning is
+accepted agy isn't even checked, since a check starts it. Before the first turn the page shows the
+beta warning (`BETA_WARNING` in `local/beta.ts`); the turn is refused until the person accepts it
+(`localSources.acknowledgeBeta("agy")`), and `localSources.setEnabled("agy", false)` switches the
+source off on this Mac. Both are kept in `local-sources.json` in the app's userData folder.
+Terms: re-check antigravity.google/docs/faq before release. Only the unmodified harness, driven
+over ACP, is used; the app never opens, reads or copies agy's OAuth token or login files.
+
 A shipped app talks to api.oryxa.in. A local web app needs `MANDATE_API_URL` as well, or local AI
 apps stay off.
 

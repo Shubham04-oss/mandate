@@ -1,7 +1,12 @@
 {
 	"$schema": "https://biomejs.dev/schemas/2.4.5/schema.json",
 	"files": {
-		"includes": ["src/**/*", "!src/third_party/orca", "static/**/*.html"]
+		"includes": [
+			"src/**/*",
+			"!src/third_party/orca",
+			"!src/third_party/t3code",
+			"static/**/*.html"
+		]
 	},
 	"formatter": { "enabled": true, "indentStyle": "tab" },
 	"assist": { "actions": { "source": { "organizeImports": "on" } } },
