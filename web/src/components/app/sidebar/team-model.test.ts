@@ -13,6 +13,7 @@ import {
 	dmRows,
 	jumpLabel,
 	roomSubtitle,
+	shownChips,
 	spaces,
 	teamBots,
 	teamRooms,
@@ -114,6 +115,18 @@ describe("the Team view's agents and bots", () => {
 		).toEqual(["agt_ada", "agt_rohan"]);
 	});
 
+	it("shows four chips and +N, but never a +1 that hides just one", () => {
+		const chips = (n: number) =>
+			agentChips(
+				Array.from({ length: n }, (_, i) => agent({ id: `agt_${i}` })),
+				ada.id,
+				[],
+			);
+		expect(shownChips(chips(5), false)).toHaveLength(5);
+		expect(shownChips(chips(6), false)).toHaveLength(4);
+		expect(shownChips(chips(6), true)).toHaveLength(6);
+	});
+
 	it("lists the team's running and paused bots, not ones turned off or another team's", () => {
 		expect(
 			teamBots([ops, paused, off, other], "team_platform").map((b) => b.id),
@@ -165,7 +178,7 @@ describe("the Team view's rooms and DMs", () => {
 		]);
 	});
 
-	it("lists the DMs alone until the team's people load", () => {
+	it("lists the DMs alone when the team's people couldn't load", () => {
 		const dm: Dm = {
 			id: "dm_rohan",
 			with: { id: "mem_rohan", name: "Rohan" },

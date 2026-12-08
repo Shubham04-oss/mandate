@@ -113,9 +113,9 @@ const standing = (agent: Agent, data: SidebarData) =>
 		chats: data.chats,
 	});
 
-/** The org's enabled apps the viewer has connected; none when apps aren't set up. */
-function useConnectedApps(settingsOpen: boolean): ToolApp[] {
-	const [apps, setApps] = useState<ToolApp[]>([]);
+/** The org's enabled apps the viewer has connected; none when apps aren't set up; null until known. */
+function useConnectedApps(settingsOpen: boolean): ToolApp[] | null {
+	const [apps, setApps] = useState<ToolApp[] | null>(null);
 	useEffect(() => {
 		if (settingsOpen) return;
 		let live = true;
@@ -207,7 +207,15 @@ function Agents({ data }: { data: SidebarData }) {
 }
 
 /** Connected apps as plain logos, and a way to connect more. */
-function Apps({ apps, onApps }: { apps: ToolApp[]; onApps: () => void }) {
+function Apps({
+	apps,
+	onApps,
+}: {
+	apps: ToolApp[] | null;
+	onApps: () => void;
+}) {
+	// the row's height, held while the apps load, so nothing below it moves when they arrive
+	if (!apps) return <div aria-hidden="true" className="h-8 flex-none" />;
 	const tile = `lift-icon grid size-8 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 text-muted-foreground ${focusRing}`;
 	return (
 		<ul className="relative m-0 flex list-none flex-wrap gap-1 px-1 py-0">
@@ -282,7 +290,10 @@ function SidebarSection({
 				/>
 			</button>
 			{open ? (
-				<ul id={id} className="m-0 list-none p-0">
+				<ul
+					id={id}
+					className="m-0 list-none fade-in-0 animate-in p-0 duration-120 ease-finish"
+				>
 					{section.items.map((item, i) => (
 						<li key={item.key}>
 							<Link
@@ -303,7 +314,7 @@ function SidebarSection({
 								) : null}
 								{/* waiting on you reads in gold, not as a dot or count (ORY-319) */}
 								<span
-									className={`min-w-0 truncate ${item.needsYou ? "text-gold-text" : ""}`}
+									className={`min-w-0 truncate ${item.needsYou ? "font-semibold text-gold-text" : ""}`}
 								>
 									{item.label}
 									{item.needsYou ? (
@@ -361,7 +372,10 @@ function RecentChats({
 				/>
 			</button>
 			{open ? (
-				<ul id={id} className="m-0 flex list-none flex-col gap-px p-0">
+				<ul
+					id={id}
+					className="m-0 flex list-none fade-in-0 animate-in flex-col gap-px p-0 duration-120 ease-finish"
+				>
 					{recent.map((c) => (
 						<li
 							key={c.id}

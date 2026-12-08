@@ -86,7 +86,13 @@ export function agentChips(
 }
 
 /** How many agent chips show before "+N". */
-export const AGENTS_SHOWN = 5;
+export const AGENTS_SHOWN = 4;
+
+/** The chips that show: all once opened, or when a "+1" would hide only one; else the first few. */
+export const shownChips = (chips: AgentChip[], all: boolean): AgentChip[] =>
+	all || chips.length <= AGENTS_SHOWN + 1
+		? chips
+		: chips.slice(0, AGENTS_SHOWN);
 
 /** The team's bots the viewer sees: running ones and paused ones (dimmed), not ones turned off. */
 export const teamBots = (agents: Agent[], teamId: string): Agent[] =>
@@ -120,7 +126,7 @@ export type DmRow = {
 
 /**
  * The Direct messages section: each of the team's people with their DM, if any, so a row with none
- * yet opens one. Before the team's people load, the DMs alone.
+ * yet opens one. When the team's people couldn't load, the DMs alone.
  * ponytail: the inbox's owner is the only per-person "needs you" signal the web has.
  */
 export function dmRows(

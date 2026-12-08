@@ -369,6 +369,26 @@ describe("the sidebar's Team view", () => {
 		expect(section("Direct messages")?.textContent).toContain("Kenji Sato");
 	});
 
+	it("lists the DMs once the team's people load, before their agents do", async () => {
+		writePref(sidebarTeam(ada.id), "team_platform");
+		let people: (t: TeamDetail) => void = () => {};
+		mocks.team.mockReturnValue(new Promise((r) => (people = r)));
+		mocks.search.mockReturnValue(new Promise(() => {}));
+		await render(data());
+		// not the DMs alone first, then a longer list that pushes rows down
+		expect(section("Direct messages")).toBeNull();
+		await act(async () => people(platform));
+		expect(section("Direct messages")?.textContent).toContain("Kenji Sato");
+	});
+
+	it("lists the DMs alone when the team's people can't load", async () => {
+		writePref(sidebarTeam(ada.id), "team_platform");
+		mocks.team.mockRejectedValue(new Error("down"));
+		await render(data());
+		expect(links(section("Direct messages"))).toEqual(["/dms/dm_rohan"]);
+		expect(section("Direct messages")?.textContent).not.toContain("Kenji");
+	});
+
 	it("offers to create or join a team to someone who has none", async () => {
 		await render(data({ me: { ...me, teams: [] }, rooms: [], dms: [] }));
 		const join = host.querySelector('a[href="/teams"]');

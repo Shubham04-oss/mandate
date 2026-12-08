@@ -23,6 +23,7 @@ import {
 } from "#/lib/api/index.ts";
 import { type PanelSearch, readPanelSearch } from "#/lib/panels.ts";
 import { handoffs } from "#/lib/pending.ts";
+import { sidebarCollapsed, usePref } from "#/lib/preferences.ts";
 import { waitsOnMe } from "#/lib/requests.ts";
 import { ifServed } from "#/lib/served.ts";
 import { readSideSearch, type SideSearch } from "#/lib/side-panel.ts";
@@ -112,25 +113,53 @@ export const Route = createFileRoute("/_app")({
 	),
 });
 
-/** The shell's outline while the loader runs, so the page isn't blank. */
+/**
+ * The shell's outline while the loader runs, so the page isn't blank: the sidebar at the width the
+ * viewer left it, and on a phone the header's room, so nothing jumps when the shell arrives.
+ */
 function AppLoading() {
+	// ponytail: the server render can't read the pref, so a cold load draws 296px until hydration;
+	// a head-script class (as motionScript does) would fix that first frame
+	const strip = usePref(sidebarCollapsed);
 	return (
 		<output
 			aria-label="Loading"
-			className="flex min-h-dvh bg-background text-foreground"
+			className="flex h-dvh overflow-hidden bg-background text-foreground"
 		>
-			<div className="surface-sidebar hidden w-[296px] shrink-0 flex-col items-center gap-6 px-3.5 pt-4 split:flex">
-				<Skeleton className="h-7 w-full" />
-				<Skeleton className="h-12 w-full rounded-full" />
-				<Skeleton className="size-[104px] rounded-full" />
-				<Skeleton className="h-5 w-24" />
-				<Skeleton className="h-5 w-full" />
-				<Skeleton className="h-5 w-4/5" />
-			</div>
-			<div className="surface-main flex flex-1 flex-col gap-4 p-6">
-				<Skeleton className="h-7 w-48" />
-				<Skeleton className="h-24 w-full max-w-2xl" />
-				<Skeleton className="h-24 w-full max-w-2xl" />
+			{strip ? (
+				<div className="surface-sidebar hidden w-[76px] flex-none flex-col items-center gap-5 px-2 pt-4 pb-3.5 split:flex">
+					<Skeleton className="size-7 rounded-full" />
+					<Skeleton className="size-8" />
+					<Skeleton className="size-12 rounded-full" />
+					<Skeleton className="mt-auto size-7 rounded-full" />
+				</div>
+			) : (
+				<div className="surface-sidebar hidden w-[296px] flex-none flex-col gap-6 px-3.5 pt-4 pb-3.5 split:flex">
+					<Skeleton className="h-7 w-28" />
+					<Skeleton className="h-12 w-full rounded-[14px]" />
+					<div className="flex items-center gap-3 px-1.5 py-1">
+						<Skeleton className="size-11 flex-none rounded-full" />
+						<div className="flex flex-1 flex-col gap-1.5">
+							<Skeleton className="h-4 w-24" />
+							<Skeleton className="h-3 w-16" />
+						</div>
+					</div>
+					<Skeleton className="h-8 w-24" />
+					<div className="flex flex-col gap-1.5">
+						<Skeleton className="h-9 w-full" />
+						<Skeleton className="h-9 w-4/5" />
+						<Skeleton className="h-9 w-3/5" />
+					</div>
+					<Skeleton className="mt-auto h-12 w-full" />
+				</div>
+			)}
+			<div className="surface-main flex min-w-0 flex-1 flex-col">
+				<div className="h-12 flex-none split:hidden" />
+				<div className="flex flex-col gap-4 p-6">
+					<Skeleton className="h-7 w-48" />
+					<Skeleton className="h-24 w-full max-w-2xl" />
+					<Skeleton className="h-24 w-full max-w-2xl" />
+				</div>
 			</div>
 		</output>
 	);

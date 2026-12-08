@@ -48,7 +48,6 @@ import { shortcutLabel } from "#/lib/shortcuts.ts";
 import { agentChat, teammateAgent } from "./model.ts";
 import type { SidebarData } from "./sidebar.tsx";
 import {
-	AGENTS_SHOWN,
 	type AgentChip,
 	agentChips,
 	botState,
@@ -58,6 +57,7 @@ import {
 	jumpLabel,
 	type MateAgent,
 	type Space,
+	shownChips,
 	spaces,
 	teamBots,
 	teamRooms,
@@ -76,7 +76,8 @@ const focusRing =
 function useTeamPeople(team: string | null, viewer: string) {
 	const [got, setGot] = useState<{
 		team: string;
-		members: TeamMember[];
+		/** null when the team couldn't load. */
+		members: TeamMember[] | null;
 		mates: MateAgent[];
 	} | null>(null);
 	useEffect(() => {
@@ -85,6 +86,8 @@ function useTeamPeople(team: string | null, viewer: string) {
 		(async () => {
 			const detail = await api.org.team.get(team).catch(() => null);
 			const members = detail?.members ?? [];
+			// the people first, so the DMs show without waiting on each teammate's agent
+			if (live) setGot({ team, members: detail ? members : null, mates: [] });
 			const mates = await Promise.all(
 				members
 					.filter((m) => m.id !== viewer)
@@ -107,7 +110,7 @@ function useTeamPeople(team: string | null, viewer: string) {
 			if (live)
 				setGot({
 					team,
-					members: detail ? members : [],
+					members: detail ? members : null,
 					mates: mates.filter((m): m is MateAgent => m !== null),
 				});
 		})();
@@ -148,9 +151,11 @@ function useTeamView(data: SidebarData) {
 		chips: agentChips(data.agents, viewer, people?.mates ?? []),
 		bots: team ? teamBots(data.agents, team.id) : [],
 		rooms: data.rooms && team ? teamRooms(data.rooms, team.id) : null,
-		dms: data.dms
-			? dmRows(data.dms, people?.members ?? null, viewer, data.needs)
-			: null,
+		// only once the people are known, so the list doesn't reshuffle as they arrive
+		dms:
+			data.dms && people
+				? dmRows(data.dms, people.members, viewer, data.needs)
+				: null,
 	};
 }
 
@@ -170,7 +175,9 @@ function useOpenDm() {
 			await navigate({ to: "/dms/$dmId", params: { dmId: dm.id } });
 		} catch (e) {
 			toast(
-				e instanceof ApiError ? e.message : "Something went wrong. Try again.",
+				e instanceof ApiError
+					? e.message
+					: `Couldn't open your chat with ${row.person.name}. Try again.`,
 			);
 		}
 	};
@@ -356,7 +363,7 @@ function Group({
 	);
 }
 
-const chipClass = `lift-icon flex w-[43px] flex-none flex-col items-center gap-1 rounded-[12px] g2 px-0 pt-1.5 pb-1 text-faint-foreground no-underline transition-[background-color,color] duration-140 ease-finish hover:bg-state-hover hover:text-foreground ${focusRing}`;
+const chipClass = `lift-icon flex w-[52px] flex-none flex-col items-center gap-1 rounded-[12px] g2 px-0 pt-1.5 pb-1 text-faint-foreground no-underline transition-[background-color,color,transform,filter] duration-160 ease-finish hover:bg-state-hover hover:text-foreground ${focusRing}`;
 
 /** One agent as a small character with its name. */
 function Chip({ chip, data }: { chip: AgentChip; data: SidebarData }) {
@@ -402,7 +409,7 @@ function Chip({ chip, data }: { chip: AgentChip; data: SidebarData }) {
 
 const ChipName = ({ live, children }: { live: boolean; children: string }) => (
 	<span
-		className={`max-w-full truncate font-medium text-[11.5px] ${live ? "text-soft-foreground" : ""}`}
+		className={`line-clamp-2 min-h-7 max-w-full break-words text-center font-medium text-[11.5px] leading-[14px] ${live ? "text-soft-foreground" : ""}`}
 	>
 		{children}
 	</span>
@@ -456,7 +463,8 @@ export function TeamSidebar({
 	const switchView = useSwitchView(data.me);
 	const openDm = useOpenDm();
 	const [allAgents, setAllAgents] = useState(false);
-	const shown = allAgents ? v.chips : v.chips.slice(0, AGENTS_SHOWN);
+	const shown = shownChips(v.chips, allAgents);
+	const more = v.chips.length - shown.length;
 	const working = v.chips.filter(
 		(c) => c.kind === "own" && ownState(c.agent, data) === "working",
 	).length;
@@ -518,18 +526,19 @@ export function TeamSidebar({
 			</button>
 			<div className="relative flex min-h-0 flex-1 flex-col gap-[18px] overflow-y-auto [scrollbar-width:none]">
 				<Group label="Agents" meta={working ? `${working} working` : undefined}>
-					<div className="flex flex-wrap gap-x-0.5 gap-y-1 px-0.5">
+					{/* five 52px chips fill the 268px row exactly, so no padding here */}
+					<div className="flex flex-wrap gap-x-0.5 gap-y-1">
 						{shown.map((c) => (
 							<Chip key={c.agent.id} chip={c} data={data} />
 						))}
-						{!allAgents && v.chips.length > AGENTS_SHOWN ? (
+						{more ? (
 							<button
 								type="button"
 								onClick={() => setAllAgents(true)}
-								aria-label={`Show ${v.chips.length - AGENTS_SHOWN} more ${v.chips.length - AGENTS_SHOWN === 1 ? "agent" : "agents"}`}
+								aria-label={`Show ${more} more agents`}
 								className={`ml-1 h-7 min-w-9 cursor-pointer self-center rounded-full border-0 bg-glass-on px-2 font-semibold text-[12px] text-muted-foreground ${focusRing}`}
 							>
-								+{v.chips.length - AGENTS_SHOWN}
+								+{more}
 							</button>
 						) : null}
 					</div>
