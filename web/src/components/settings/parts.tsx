@@ -130,7 +130,7 @@ export function Toggle({ className, ...props }: SwitchPrimitive.Root.Props) {
 		<SwitchPrimitive.Root
 			data-slot="switch"
 			className={cn(
-				"group/toggle relative inline-flex h-[22px] w-9 shrink-0 cursor-pointer items-center rounded-full border-0 p-[3px] outline-none transition-[background-color] duration-200 ease-finish after:absolute after:-inset-x-3 after:-inset-y-2 focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-foreground data-unchecked:bg-[var(--hair-field)] data-disabled:cursor-not-allowed data-disabled:opacity-50",
+				"group/toggle relative inline-flex h-[22px] w-9 shrink-0 cursor-pointer items-center rounded-full border-0 p-[3px] outline-none transition-[background-color] duration-160 ease-finish after:absolute after:-inset-x-3 after:-inset-y-2 focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-foreground data-unchecked:bg-[var(--hair-field)] data-disabled:cursor-not-allowed data-disabled:opacity-50",
 				className,
 			)}
 			{...props}

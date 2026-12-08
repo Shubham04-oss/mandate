@@ -301,7 +301,7 @@ export function AskDetail({
 						</span>
 					</div>
 					<span
-						className={`inline-flex h-[22px] flex-none items-center gap-1 rounded-full px-2 font-label text-meta tabular-nums leading-none ${pending ? "bg-gold-soft text-foreground shadow-ring-gold" : "bg-state-selected text-soft-foreground shadow-hair"}`}
+						className={`inline-flex flex-none items-center gap-1 font-label text-meta tabular-nums leading-none ${pending ? "text-gold-text" : "text-muted-foreground"}`}
 					>
 						{pending
 							? `${timeLeft(approval.expires_at)} · until ${formatTime(approval.expires_at, timeFormat)}`
