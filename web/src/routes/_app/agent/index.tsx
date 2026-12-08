@@ -1,6 +1,7 @@
 import { createFileRoute, getRouteApi } from "@tanstack/react-router";
 import { AgentAvatar } from "#/components/agent/agent-avatar.tsx";
 import { Composer } from "#/components/agent/composer.tsx";
+import { RunOnPicker } from "#/components/agent/run-on.tsx";
 import { useStartConversation } from "#/components/agent/use-start-conversation.ts";
 import { mainAgent } from "#/components/app/sidebar/model.ts";
 import { isOwn } from "#/lib/agent-profile.ts";
@@ -41,7 +42,7 @@ function NewConversation() {
 	const agent = agents.find((a) => a.id === search.with && a.enabled) ?? main;
 	const picked = agent && !isOwn(agent, me.person.id) ? agent : undefined;
 	const name = agent?.name ?? "your agent";
-	const begin = useStartConversation();
+	const begin = useStartConversation({ local: true });
 	const start = (text: string) => begin(text, picked?.id);
 	return (
 		<div className="flex min-h-0 flex-1">
@@ -74,6 +75,7 @@ function NewConversation() {
 							onSend={start}
 							initial={search.ask ? `Ask ${search.ask} ` : ""}
 							autoFocus
+							before={<RunOnPicker />}
 						/>
 					</div>
 				</div>

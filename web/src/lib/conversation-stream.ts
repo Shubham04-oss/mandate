@@ -36,6 +36,7 @@ const KINDS = [
 	"error",
 	"done",
 	"document",
+	"notice",
 ] as const;
 
 const TOOL_STATUSES = new Set<string>([
@@ -71,8 +72,17 @@ export function parseEvent(
 	switch (kind) {
 		case "message":
 			return (d.role === "user" || d.role === "assistant") && str(d.text)
-				? { id, kind, role: d.role, text: d.text }
+				? {
+						id,
+						kind,
+						role: d.role,
+						text: d.text,
+						// which of the person's own apps wrote it, for the reply's label
+						...(str(d.source) ? { source: d.source } : {}),
+					}
 				: null;
+		case "notice":
+			return str(d.text) ? { id, kind, text: d.text } : null;
 		case "tool":
 			return str(d.name) && str(d.status) && TOOL_STATUSES.has(d.status)
 				? {

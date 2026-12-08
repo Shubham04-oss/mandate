@@ -53,3 +53,50 @@ describe("the chat, as the artboard draws it", () => {
 		expect(html).not.toContain("<ol");
 	});
 });
+
+describe("replies from the person's own AI apps", () => {
+	it("label a local reply with its app, and leave Mandate's own replies as they were", () => {
+		const html = render([
+			{
+				id: "1",
+				role: "assistant",
+				parts: [
+					{
+						type: "text",
+						text: "From your Mac",
+						state: "done",
+						providerMetadata: { mandate: { source: "local_claude" } },
+					},
+				],
+			},
+			{
+				id: "2",
+				role: "assistant",
+				parts: [{ type: "text", text: "From Mandate", state: "done" }],
+			},
+		]);
+		expect(html).toContain("Claude Code");
+		expect(html).toContain("From your Mac");
+		expect(html.match(/Claude Code|Codex|Antigravity/g)).toHaveLength(1);
+	});
+
+	it("show the core's notice as one quiet line", () => {
+		const html = render([
+			{
+				id: "1",
+				role: "assistant",
+				parts: [
+					{
+						type: "data-notice",
+						data: {
+							text: "You're signed out of Claude Code, so Mandate's model answered.",
+						},
+					},
+				],
+			},
+		]);
+		expect(html).toContain(
+			"You&#x27;re signed out of Claude Code, so Mandate&#x27;s model answered.",
+		);
+	});
+});

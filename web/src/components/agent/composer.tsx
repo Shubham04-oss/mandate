@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import { glass } from "#/components/agent/glass.ts";
 import { Icon } from "#/components/icons/icon.tsx";
 import { Button } from "#/components/ui/button.tsx";
@@ -26,6 +26,7 @@ export function Composer({
 	onStop,
 	autoFocus,
 	initial = "",
+	before,
 }: {
 	label: string;
 	placeholder: string;
@@ -36,6 +37,8 @@ export function Composer({
 	autoFocus?: boolean;
 	/** Words already in the box, as when a teammate's icon starts a chat that asks them. */
 	initial?: string;
+	/** A quiet control left of Send, such as where the message runs. */
+	before?: ReactNode;
 }) {
 	const [text, setText] = useState(initial);
 	const [sending, setSending] = useState(false);
@@ -81,6 +84,7 @@ export function Composer({
 				}}
 				className="max-h-48 min-h-0 flex-1 resize-none rounded-none border-0 bg-transparent px-1 py-2 text-[15px] text-foreground leading-[1.33] shadow-none placeholder:text-muted-foreground focus-visible:shadow-none focus-visible:ring-0 max-md:text-[16px] dark:bg-transparent dark:text-[#ededed] dark:placeholder:text-[#6e6e74]"
 			/>
+			{before}
 			<Button
 				type="submit"
 				size="icon"

@@ -1,7 +1,7 @@
 import { useRouter } from "@tanstack/react-router";
 import { useEffect, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
-import { StreamedText } from "#/components/agent/agent-text.tsx";
+import { AgentText, StreamedText } from "#/components/agent/agent-text.tsx";
 import {
 	appsUsed,
 	codeOf,
@@ -14,6 +14,7 @@ import {
 	ContinueHere,
 	takeCarried,
 } from "#/components/agent/continue-here.tsx";
+import { RunOnPicker } from "#/components/agent/run-on.tsx";
 import { TeammateAsk } from "#/components/agent/teammate-ask.tsx";
 import { ToolRunLine } from "#/components/agent/tool-run.tsx";
 import { useStartConversation } from "#/components/agent/use-start-conversation.ts";
@@ -65,6 +66,13 @@ import {
 	turnGoing,
 } from "#/lib/conversation.ts";
 import { type Listening, listen } from "#/lib/conversation-stream.ts";
+import { localSources, pickedSource, sourceName } from "#/lib/local-sources.ts";
+import {
+	clearLiveTurn,
+	runningIn,
+	sendLocal,
+	useLiveTurn,
+} from "#/lib/local-turn.ts";
 import { runState } from "#/lib/run-state.ts";
 import { sourcesOf } from "#/lib/sources.ts";
 
@@ -165,6 +173,14 @@ export function ConversationView({
 		asks: currentAsks(view),
 	});
 
+	// A local app's reply as it streams in, until the core's stored reply takes its place.
+	const turn = useLiveTurn(conversation.id);
+	const answered = view.lines.at(-1)?.kind !== "you";
+	useEffect(() => {
+		if (turn && !turn.running && answered) clearLiveTurn(conversation.id);
+	}, [turn, answered, conversation.id]);
+	const streaming = turn?.text && !answered ? turn : null;
+
 	const start = useStartConversation();
 	const router = useRouter();
 	const firstAsk =
@@ -178,6 +194,21 @@ export function ConversationView({
 	const continues = continueReason(conversation.channel, state, ended);
 
 	const send = async (text: string) => {
+		const picked = pickedSource();
+		if (!picked) return sendToCore(text);
+		return sendLocal({
+			...picked,
+			message: text,
+			conversation: conversation.id,
+			onStarted: () => {
+				track("message_sent", { length: lengthBucket(text), first: false });
+				stream.current?.resume();
+			},
+			fallback: () => sendToCore(text),
+			say: (t) => toast(t),
+		});
+	};
+	const sendToCore = async (text: string) => {
 		try {
 			await api.conversations.send(conversation.id, text);
 			track("message_sent", { length: lengthBucket(text), first: false });
@@ -198,6 +229,11 @@ export function ConversationView({
 		}
 	};
 	const stop = async () => {
+		// a turn on the person's own app stops on the Mac
+		if (runningIn(conversation.id)) {
+			await localSources()?.cancel();
+			return;
+		}
 		try {
 			await api.conversations.cancel(conversation.id);
 			track("conversation_stopped");
@@ -247,6 +283,15 @@ export function ConversationView({
 							isLive={isLive}
 							approvals={approvals}
 						/>
+						{streaming ? (
+							<Message from="assistant">
+								<LocalReply
+									app={sourceName(`local_${streaming.source}`)}
+									text={streaming.text}
+									caret={streaming.running}
+								/>
+							</Message>
+						) : null}
 						{asks.map((r) => (
 							<TeammateAsk key={r.id} request={r} agents={agents} />
 						))}
@@ -299,6 +344,7 @@ export function ConversationView({
 									state === "expired"
 								}
 								onStop={stop}
+								before={<RunOnPicker />}
 							/>
 						)}
 					</div>
@@ -361,11 +407,19 @@ function MessagePart({
 	approvals: Map<string, Approval>;
 	decideHere: boolean;
 }) {
-	if (part.type === "text")
-		return from === "user" ? (
-			<MessageContent from="user">{part.text}</MessageContent>
-		) : (
-			<StreamedText text={part.text} live={live} />
+	if (part.type === "text") {
+		if (from === "user")
+			return <MessageContent from="user">{part.text}</MessageContent>;
+		const app = sourceName(
+			part.providerMetadata?.mandate?.source as string | undefined,
+		);
+		if (!app) return <StreamedText text={part.text} live={live} />;
+		// its words already streamed in from the Mac app, so they show whole
+		return <LocalReply app={app} text={part.text} />;
+	}
+	if (part.type === "data-notice")
+		return (
+			<p className="m-0 text-muted-foreground text-ui">{part.data.text}</p>
 		);
 	if (part.type === "data-error")
 		return (
@@ -405,4 +459,22 @@ function MessagePart({
 			/>
 		);
 	return null;
+}
+
+/** A reply from one of the person's own AI apps, its name in a small muted line above it. */
+function LocalReply({
+	app,
+	text,
+	caret = false,
+}: {
+	app?: string;
+	text: string;
+	caret?: boolean;
+}) {
+	return (
+		<div className="flex flex-col gap-1">
+			<span className="text-meta text-muted-foreground">{app}</span>
+			<AgentText text={text} caret={caret} />
+		</div>
+	);
 }

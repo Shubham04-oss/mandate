@@ -1,8 +1,9 @@
 import { getRouteApi } from "@tanstack/react-router";
 import { cn } from "cn";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Icon, type IconName } from "#/components/icons/icon.tsx";
 import { AgentSection } from "#/components/settings/agent-section.tsx";
+import { AiAppsSection } from "#/components/settings/ai-apps-section.tsx";
 import { AppearanceSection } from "#/components/settings/appearance-section.tsx";
 import { NotificationsSection } from "#/components/settings/notifications-section.tsx";
 import { OrganizationSection } from "#/components/settings/organization-section.tsx";
@@ -17,12 +18,14 @@ import {
 	DialogDescription,
 	DialogTitle,
 } from "#/components/ui/dialog.tsx";
+import { localSources } from "#/lib/local-sources.ts";
 
 const appRoute = getRouteApi("/_app");
 
 /** The sections that are built, each kept in the address as ?settings=<section>. */
 const pages = {
 	agent: AgentSection,
+	"ai-apps": AiAppsSection,
 	appearance: AppearanceSection,
 	notifications: NotificationsSection,
 	organization: OrganizationSection,
@@ -47,6 +50,8 @@ type Section = {
 // ponytail: Account needs the core; it shows the shape settings will take until it's built.
 export const settingsGroups = (
 	orgName: string,
+	/** Inside the Mac app, which adds the person's own AI apps on it. */
+	mac = false,
 ): { id: string; title: string; sections: Section[] }[] => [
 	{
 		id: "you",
@@ -56,6 +61,9 @@ export const settingsGroups = (
 			{ id: "agent", label: "Your agent", icon: "agent" },
 			{ id: "appearance", label: "Appearance", icon: "moon" },
 			{ id: "notifications", label: "Notifications", icon: "mail" },
+			...(mac
+				? [{ id: "ai-apps", label: "AI apps", icon: "code" } as const]
+				: []),
 		],
 	},
 	{
@@ -88,6 +96,9 @@ export function SettingsDialog({
 	onSection: (section: SettingsSection | undefined) => void;
 }) {
 	const { me } = appRoute.useLoaderData();
+	// read once mounted: the Mac app's bridge never exists on the server
+	const [mac, setMac] = useState(false);
+	useEffect(() => setMac(localSources() !== undefined), []);
 	// the last page stays while the dialog fades out, so it doesn't empty mid-animation
 	const shown = useRef(section);
 	if (section) shown.current = section;
@@ -126,7 +137,7 @@ export function SettingsDialog({
 						</DialogDescription>
 					</div>
 					<div className="flex flex-col gap-[22px] max-[720px]:flex-row max-[720px]:items-center max-[720px]:gap-1 max-[720px]:overflow-x-auto">
-						{settingsGroups(me.org.name).map((group) => (
+						{settingsGroups(me.org.name, mac).map((group) => (
 							<div
 								key={group.id}
 								className="flex flex-col gap-0.5 max-[720px]:shrink-0 max-[720px]:flex-row"
