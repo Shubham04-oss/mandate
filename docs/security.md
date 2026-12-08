@@ -259,8 +259,9 @@
 ## Browser egress
 
 - **Document navigations** (top level, redirect hops, frames) are limited per call to the allowed
-  hosts and blocked before they are sent: the read allowlist for a Read call, the requested and
-  approved host otherwise.
+  hosts and blocked before they are sent: the read allowlist for a Read call, otherwise the
+  requested and approved host and its `www.` twin (`example.com` with `www.example.com`), so a
+  site's own www redirect loads. No other host, not even the parent of a subdomain.
 - **Popups and extra targets** (new windows or tabs, out-of-process frames, workers) are closed
   after they are reported and fail the call; their first request may already have been sent.
 - **Requests made by page script** (fetch, images, beacons) are not blocked in v1. Read calls only
@@ -463,7 +464,7 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   driven only by the speaker who opened it, through the same agent, in the same conversation; any
   other caller is told it does not exist. One call drives it at a time (a per-session slot in the
   core; no database lock or connection is held while AgentCore works), and only on the hosts fixed
-  at open: the read allowlist for a read, else that one host. An action runs only if the tab is
+  at open: the read allowlist for a read, else that host and its `www.` twin. An action runs only if the tab is
   still on those hosts when the call starts. Every page load, redirect hop and frame to another host
   is blocked before it is sent, a popup fails the call, and a `navigate` action off those hosts is
   refused before the browser is touched.
