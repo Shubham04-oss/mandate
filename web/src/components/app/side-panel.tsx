@@ -92,8 +92,11 @@ export function SidePanel({ me }: { me: string }) {
 	const close = () => {
 		show(null);
 		// back to the toggle that opened it, rather than to the top of the page
+		// the visible one: a phone hides the sidebar's toggle and shows the header's
 		requestAnimationFrame(() =>
-			document.querySelector<HTMLElement>("[data-side-toggle]")?.focus(),
+			[...document.querySelectorAll<HTMLElement>("[data-side-toggle]")]
+				.find((el) => el.getClientRects().length > 0)
+				?.focus(),
 		);
 	};
 	return (
