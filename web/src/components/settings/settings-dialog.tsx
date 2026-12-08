@@ -61,7 +61,7 @@ export const settingsGroups = (
 		sections: [
 			{ id: "account", label: "Account", icon: "user" },
 			{ id: "agent", label: "Your agent", icon: "agent" },
-			{ id: "appearance", label: "Appearance", icon: "moon" },
+			{ id: "appearance", label: "Display", icon: "laptop" },
 			{ id: "notifications", label: "Notifications", icon: "mail" },
 		],
 	},
@@ -71,7 +71,7 @@ export const settingsGroups = (
 		sections: [
 			{ id: "organization", label: "Organization", icon: "building" },
 			{ id: "people", label: "People", icon: "user" },
-			{ id: "teams", label: "Teams", icon: "user" },
+			{ id: "teams", label: "Teams", icon: "users" },
 		],
 	},
 	{
@@ -79,8 +79,8 @@ export const settingsGroups = (
 		title: "Connections",
 		sections: [
 			{ id: "tools", label: "Tools", icon: "link" },
-			{ id: "slack", label: "Slack", icon: "send" },
-			{ id: "phone", label: "WhatsApp and SMS", icon: "send" },
+			{ id: "slack", label: "Slack", icon: "hash" },
+			{ id: "phone", label: "WhatsApp and SMS", icon: "chat" },
 		],
 	},
 ];

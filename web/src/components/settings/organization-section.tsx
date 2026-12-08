@@ -1,5 +1,6 @@
 import { getRouteApi } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
+import { Icon } from "#/components/icons/icon.tsx";
 import {
 	PresetPicker,
 	SettingRow,
@@ -57,7 +58,7 @@ const memoryPresets = [
 type SchedulePreset = "off" | "ask" | "run";
 const schedulePresets = [
 	["off", "Off", "Agents never run on their own."],
-	["ask", "Ask first", "A new schedule waits for an OK before it starts."],
+	["ask", "Ask first", "A new schedule waits for approval before it starts."],
 	[
 		"run",
 		"On their own",
@@ -172,9 +173,14 @@ function More({ children }: { children: ReactNode }) {
 				type="button"
 				aria-expanded={open}
 				onClick={() => setOpen(!open)}
-				className="w-fit cursor-pointer border-0 bg-transparent p-0 pl-1 font-label text-meta text-soft-foreground hover:text-foreground"
+				className="inline-flex w-fit cursor-pointer items-center gap-1 rounded-item border-0 bg-transparent p-0 pl-1 font-label text-meta text-soft-foreground outline-none transition-[color] duration-140 ease-finish hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
 			>
 				{open ? "Fewer options" : "More options"}
+				<Icon
+					name="chevron-down"
+					size={14}
+					className={`transition-transform duration-120 ease-finish ${open ? "rotate-180" : ""}`}
+				/>
 			</button>
 			{open ? children : null}
 		</>

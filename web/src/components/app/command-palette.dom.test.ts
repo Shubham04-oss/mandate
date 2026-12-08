@@ -260,6 +260,8 @@ describe("the command palette", () => {
 				label: "People and agents",
 				rows: ["Ana Shah", "Atlas", "Ops bot", "Ana's helper"],
 			},
+			// "pla" is in Display too
+			{ label: "Pages", rows: ["Display"] },
 		]);
 	});
 
@@ -320,9 +322,9 @@ describe("the command palette", () => {
 
 	it("opens a settings section from Pages", async () => {
 		await open();
-		await type("appear");
+		await type("displ");
 		await pause();
-		expect(groups()).toEqual([{ label: "Pages", rows: ["Appearance"] }]);
+		expect(groups()).toEqual([{ label: "Pages", rows: ["Display"] }]);
 		await key("Enter");
 		const [to] = mocks.navigate.mock.calls[0];
 		expect(to.to).toBe(".");

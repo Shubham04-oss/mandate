@@ -24,7 +24,7 @@ import {
 export function AppearanceSection() {
 	return (
 		<div className="flex flex-col gap-6">
-			<SettingsHeader eyebrow="On this device" title="Appearance">
+			<SettingsHeader eyebrow="On this device" title="Display">
 				How oryxa looks in this browser. Your other devices keep their own.
 			</SettingsHeader>
 			<SettingsGroup id="display-h" title="Motion and time">
