@@ -8,6 +8,7 @@ import {
 import { cn } from "cn";
 import {
 	type ReactNode,
+	type Ref,
 	useCallback,
 	useEffect,
 	useMemo,
@@ -395,14 +396,18 @@ export function Section({
 						strokeWidth={1.5}
 						aria-hidden="true"
 						className={cn(
-							"ml-auto flex-none text-muted-foreground transition-transform duration-160 ease-finish motion-reduce:transition-none",
+							"ml-auto flex-none text-muted-foreground transition-transform duration-160 ease-finish",
 							open && "rotate-90",
 						)}
 					/>
 				</button>
 				{action}
 			</div>
-			{open ? <div className="pt-1 pb-2.5 pl-7">{children}</div> : null}
+			{open ? (
+				<div className="animate-in fade-in-0 slide-in-from-top-1 pt-1 pb-2.5 pl-7 duration-120 ease-finish">
+					{children}
+				</div>
+			) : null}
 		</div>
 	);
 }
@@ -730,16 +735,19 @@ export function PillTabs<K extends string>({
 
 /** The right panel's frame, for the agent's tools and for Activity: its edge, its scroll, Escape. */
 export function PanelFrame({
+	ref,
 	label,
 	onClose,
 	children,
 }: {
+	ref?: Ref<HTMLElement>;
 	label: string;
 	onClose: () => void;
 	children: ReactNode;
 }) {
 	return (
 		<aside
+			ref={ref}
 			aria-label={label}
 			onKeyDown={(e) => {
 				if (e.key === "Escape") onClose();

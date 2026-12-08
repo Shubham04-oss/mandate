@@ -41,7 +41,7 @@ export function ToolRunLine({ run }: { run: Pick<ToolRun, "parts"> }) {
 					size={13}
 					strokeWidth={1.6}
 					className={cn(
-						"flex-none transition-transform duration-160 ease-finish motion-reduce:transition-none",
+						"flex-none transition-transform duration-160 ease-finish",
 						open && "rotate-90",
 					)}
 				/>

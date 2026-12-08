@@ -1,5 +1,5 @@
 import { getRouteApi, useNavigate, useSearch } from "@tanstack/react-router";
-import { useEffect, useReducer, useState } from "react";
+import { type ReactNode, useEffect, useReducer, useRef, useState } from "react";
 import { ICON_BUTTON } from "#/components/agent/teammates/teammate-threads.tsx";
 import {
 	PanelFrame,
@@ -10,6 +10,7 @@ import { NeedsYouList } from "#/components/app/needs-you-list.tsx";
 import { quietLink } from "#/components/app/page.tsx";
 import { RowItem } from "#/components/app/row-item.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
+import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { feedRow, foldActivity, groupByDay } from "#/lib/activity.ts";
 import { type Activity, api, type InboxItem } from "#/lib/api/index.ts";
@@ -53,10 +54,25 @@ export function useSidePanel() {
  */
 export function SidePanel({ me }: { me: string }) {
 	const { side, show } = useSidePanel();
+	const frame = useRef<HTMLElement>(null);
+	// the panel mounts as it opens: focus goes into it, to the side it shows
+	useEffect(() => {
+		frame.current
+			?.querySelector<HTMLElement>('[aria-selected="true"]')
+			?.focus();
+	}, []);
+	const close = () => {
+		show(null);
+		// back to the toggle that opened it, rather than to the top of the page
+		requestAnimationFrame(() =>
+			document.querySelector<HTMLElement>("[data-side-toggle]")?.focus(),
+		);
+	};
 	return (
 		<PanelFrame
+			ref={frame}
 			label={side === "activity" ? "Activity" : "Needs you"}
-			onClose={() => show(null)}
+			onClose={close}
 		>
 			<div className="mb-2 flex flex-none items-center gap-2">
 				<PillTabs<Side>
@@ -74,7 +90,7 @@ export function SidePanel({ me }: { me: string }) {
 				/>
 				<button
 					type="button"
-					onClick={() => show(null)}
+					onClick={close}
 					aria-label="Close the panel"
 					title="Close"
 					className={ICON_BUTTON}
@@ -82,21 +98,37 @@ export function SidePanel({ me }: { me: string }) {
 					<Icon name="close" size={16} strokeWidth={1.5} />
 				</button>
 			</div>
-			{side === "activity" ? <Feed me={me} /> : <NeedsYouPane me={me} />}
+			{/* a switch of side fades its content in; nothing moves */}
+			<div
+				key={side}
+				className="flex animate-in flex-col gap-1.5 fade-in-0 duration-120 ease-finish"
+			>
+				{side === "activity" ? <Feed me={me} /> : <NeedsYouPane me={me} />}
+			</div>
 		</PanelFrame>
 	);
 }
 
-/** Skeleton rows, while a side loads. */
-function Loading() {
+/**
+ * Skeleton rows at the loaded rows' height, so nothing jumps when they come; shown only if loading
+ * takes a moment, so a quick load doesn't flash.
+ */
+function Loading({ rows = 4 }: { rows?: number }) {
 	return (
-		<output aria-label="Loading" className="flex flex-col gap-4 px-2 pt-2">
-			{[0, 1, 2, 3, 4].map((i) => (
-				<span key={i} className="flex items-center gap-3">
-					<Skeleton className="size-[18px] rounded-full" />
+		<output
+			aria-label="Loading"
+			className="flex animate-in flex-col gap-0.5 fill-mode-backwards fade-in-0 delay-300 duration-120 ease-finish"
+		>
+			{Array.from({ length: rows }, (_, i) => (
+				<span
+					// biome-ignore lint/suspicious/noArrayIndexKey: identical placeholders
+					key={i}
+					className="flex min-h-14 items-center gap-3 px-3 py-2"
+				>
+					<Skeleton className="size-[26px] flex-none rounded-full" />
 					<span className="flex flex-1 flex-col gap-1.5">
 						<Skeleton className="h-3.5 w-3/4" />
-						<Skeleton className="h-3 w-1/3" />
+						<Skeleton className="h-3 w-1/2" />
 					</span>
 				</span>
 			))}
@@ -125,15 +157,21 @@ function Failed({ what, retry }: { what: string; retry: () => void }) {
 function NeedsYouPane({ me }: { me: string }) {
 	const { inbox } = appRoute.useLoaderData();
 	return (
-		<>
-			<InboxTab me={me} tab="you" />
-			{inbox?.fyi ? (
-				<LaterSection me={me} tab="fyi" title="Waiting on others" />
-			) : null}
-			{inbox?.done ? (
-				<LaterSection me={me} tab="done" title="Done this week" />
-			) : null}
-		</>
+		<InboxTab
+			me={me}
+			tab="you"
+			// below the list only once it's there, so they don't jump down when it loads
+			after={
+				<>
+					{inbox?.fyi ? (
+						<LaterSection me={me} tab="fyi" title="Waiting on others" />
+					) : null}
+					{inbox?.done ? (
+						<LaterSection me={me} tab="done" title="Done this week" />
+					) : null}
+				</>
+			}
+		/>
 	);
 }
 
@@ -161,7 +199,8 @@ function LaterSection({
 			open={open}
 			onToggle={() => setOpen((o) => !o)}
 		>
-			<div className="-ml-5">
+			{/* level with the list above: the section indents its content, its rows don't */}
+			<div className="-ml-7">
 				<InboxTab me={me} tab={tab} />
 			</div>
 		</Section>
@@ -173,7 +212,16 @@ function LaterSection({
  * item apply to what waits on you. It loads again whenever the app frame does (after a decision or
  * an answer), as the page did.
  */
-function InboxTab({ me, tab }: { me: string; tab: NeedsYouTab }) {
+function InboxTab({
+	me,
+	tab,
+	after,
+}: {
+	me: string;
+	tab: NeedsYouTab;
+	/** Shown below once the tab has loaded, or failed to. */
+	after?: ReactNode;
+}) {
 	const { pending, inbox } = appRoute.useLoaderData();
 	const { search } = useSidePanel();
 	const navigate = useNavigate();
@@ -201,28 +249,37 @@ function InboxTab({ me, tab }: { me: string; tab: NeedsYouTab }) {
 			live = false;
 		};
 	}, [tab, type, inbox, pending, attempt]);
-	if (failed) return <Failed what="Needs you" retry={retry} />;
-	if (!page) return <Loading />;
+	if (failed)
+		return (
+			<>
+				<Failed what="Needs you" retry={retry} />
+				{after}
+			</>
+		);
+	if (!page) return <Loading rows={Math.min(inbox?.[inboxTab[tab]] ?? 4, 6)} />;
 	return (
-		<NeedsYouList
-			items={page.items}
-			next={page.next}
-			counts={inbox}
-			approvals={pending}
-			me={me}
-			tab={tab}
-			type={type}
-			open={tab === "you" ? search.open : undefined}
-			narrow
-			onView={(v) => {
-				if (v.type !== type)
-					void navigate({
-						to: ".",
-						search: toNeedsYou({ type: v.type as NeedsYouType | undefined }),
-						replace: true,
-					});
-			}}
-		/>
+		<>
+			<NeedsYouList
+				items={page.items}
+				next={page.next}
+				counts={inbox}
+				approvals={pending}
+				me={me}
+				tab={tab}
+				type={type}
+				open={tab === "you" ? search.open : undefined}
+				narrow
+				onView={(v) => {
+					if (v.type !== type)
+						void navigate({
+							to: ".",
+							search: toNeedsYou({ type: v.type as NeedsYouType | undefined }),
+							replace: true,
+						});
+				}}
+			/>
+			{after}
+		</>
 	);
 }
 
@@ -282,7 +339,7 @@ export function Feed({ me }: { me: string }) {
 }
 
 /**
- * The sidebar's one way into the panel: Needs you when something waits (its icon gold), else
+ * The sidebar's one way into the panel: Needs you when something waits (its gold needs-you mark), else
  * Activity; lit while the panel is open, and closing it again.
  */
 export function SidePanelButton({
@@ -304,14 +361,15 @@ export function SidePanelButton({
 			}
 			aria-pressed={!!side}
 			title="Needs you and Activity"
-			className={`relative grid size-[30px] cursor-pointer place-items-center rounded-[9px] g2 border-0 bg-transparent text-muted-foreground outline-none hover:bg-state-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 aria-pressed:bg-glass-on aria-pressed:text-foreground ${className}`}
+			// the panel gives focus back here when it closes
+			data-side-toggle=""
+			className={`grid size-8 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted-foreground outline-none transition-[background-color,color] duration-140 ease-finish hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 aria-pressed:bg-selected aria-pressed:text-foreground ${className}`}
 		>
-			<Icon
-				name="clock"
-				size={17}
-				strokeWidth={1.5}
-				className={waiting ? "text-gold-text" : undefined}
-			/>
+			{waiting ? (
+				<StatusMark mark="needs-you" size={18} />
+			) : (
+				<Icon name="clock" size={18} strokeWidth={1.5} />
+			)}
 		</button>
 	);
 }

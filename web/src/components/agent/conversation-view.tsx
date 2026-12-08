@@ -236,7 +236,7 @@ export function ConversationView({
 					/>
 				</header>
 				{/* only the messages scroll; the head and the composer stay put */}
-				<ChatScroll>
+				<ChatScroll aria-busy={state === "working"}>
 					<ConversationContent className="mx-auto box-content max-w-[680px] px-4 pt-4 pb-6 sm:px-10">
 						{conversation.continued_from ? (
 							<ContinuedFrom from={conversation.continued_from} />
@@ -252,7 +252,7 @@ export function ConversationView({
 						))}
 						{state === "expired" ? (
 							<p className="m-0 text-muted-foreground text-ui">
-								No one gave the OK in time. Stop this, then ask again.
+								Nobody approved this in time. Select Stop, then ask again.
 							</p>
 						) : null}
 						{lost ? (

@@ -375,7 +375,7 @@ describe("the Needs you page", () => {
 		expect(browser.textContent).toContain("Atlas");
 		expect(question.textContent).toContain("Priya's agent");
 		const tab = host.querySelector('[role=tab][aria-selected="true"]');
-		expect(tab?.textContent).toBe("Waiting on you3");
+		expect(tab?.textContent).toBe("Needs you3");
 		// nothing but the shown approval's words is read for the list
 		expect(mocks.getRequest).not.toHaveBeenCalled();
 		expect(mocks.getBrowser).not.toHaveBeenCalled();
@@ -387,7 +387,7 @@ describe("the Needs you page", () => {
 		});
 		const badge = (id: string) =>
 			host.querySelector(`[data-tab="${id}"]`)?.textContent;
-		expect(badge("you")).toBe("Waiting on you12");
+		expect(badge("you")).toBe("Needs you12");
 		expect(badge("fyi")).toBe("Waiting on others4");
 		// what settled needs nothing
 		expect(badge("done")).toBe("Done");
@@ -586,12 +586,20 @@ describe("the Needs you page", () => {
 		});
 		expect(mocks.toast).toHaveBeenLastCalledWith("You answered Priya.");
 
+		// an answered question leaves the list, so each choice is tried on it afresh
+		const again = async () => {
+			await act(async () => root.unmount());
+			host.remove();
+			await show({ type: "questions" });
+		};
+		await again();
 		await act(async () => button("Decline", detail() ?? host)?.click());
 		expect(mocks.decline).toHaveBeenCalledWith("req_in");
 		expect(mocks.toast).toHaveBeenLastCalledWith(
 			"You declined Priya's request.",
 		);
 
+		await again();
 		await act(async () =>
 			button("Let my agent draft it", detail() ?? host)?.click(),
 		);
@@ -891,6 +899,57 @@ describe("Needs you in the side panel", () => {
 		]);
 	});
 
+	it("keeps a decided row in its slot, saying what was done, until the pointer leaves the list", async () => {
+		mocks.approve.mockResolvedValue(approval("apv_1", { state: "approved" }));
+		await show({ narrow: true });
+		const first = rows()[0].closest("li") as HTMLElement;
+		await act(async () => button("Approve", first)?.click());
+		// the buttons went, so the next row's own button has the focus
+		expect(document.activeElement).toBe(rows()[1]);
+		// the reload no longer lists it: its row holds its place, so nothing slides under the pointer
+		const rest = everything.filter(
+			(i) => i.tab === "needs_you" && i.id !== "approval:apv_1",
+		);
+		await act(async () =>
+			root.render(
+				createElement(NeedsYouList, {
+					items: rest,
+					next: null,
+					counts: count(rest),
+					approvals: approvals.slice(1),
+					me: "ada",
+					onView,
+					tab: "you",
+					narrow: true,
+				}),
+			),
+		);
+		expect(titles()).toEqual([
+			"Submit a form on help.acme.com",
+			"Your agent handed you the browser",
+			"A teammate asked you a question",
+		]);
+		expect(first.textContent).toContain("Approved. Support bot will carry on.");
+		expect(button("Approve")).toBeUndefined();
+		const leave = (pointerType: string) =>
+			act(async () => {
+				host.querySelector("ul")?.dispatchEvent(
+					new PointerEvent("pointerout", {
+						bubbles: true,
+						pointerType,
+						relatedTarget: document.body,
+					}),
+				);
+			});
+		// a finger lifting off isn't the pointer moving away
+		await leave("touch");
+		expect(first.hasAttribute("inert")).toBe(false);
+		await leave("mouse");
+		expect(first.hasAttribute("inert")).toBe(true);
+		await act(() => new Promise((r) => setTimeout(r, 200)));
+		expect(rows()).toHaveLength(2);
+	});
+
 	it("offers no quick choice on what the viewer can't decide, or what isn't an approval", async () => {
 		await show({ narrow: true });
 		const [, browser, question] = rows().map(
@@ -988,8 +1047,9 @@ describe("a question a link names (ORY-279)", () => {
 
 	it("opens one waiting on you that the first page doesn't hold, to answer it there", async () => {
 		await show({ narrow: true, type: "questions", open: "req_later" });
+		// read for its link, so its row says what was asked; the inbox's own carries no question text
 		expect(titles()).toEqual([
-			"A teammate asked you a question",
+			"Can you review the SOW?",
 			"A teammate asked you a question",
 		]);
 		expect(detail()?.getAttribute("aria-label")).toBe(

@@ -145,7 +145,7 @@ describe("the pending page", () => {
 			inbox: [request("req_in")],
 			sent: [sent],
 		});
-		const [browser, question] = rows("Waiting on you");
+		const [browser, question] = rows("Needs you");
 		expect(browser.textContent).toContain("Your agent handed you the browser");
 		expect(browser.textContent).toContain("Browser · portal.acme.com");
 		expect(browser.textContent).toContain("25 min left");
@@ -177,7 +177,7 @@ describe("the pending page", () => {
 
 	it("says when nothing waits", async () => {
 		await show({ pending: [], inbox: [], sent: [] });
-		expect(section("Waiting on you")?.textContent).toContain(
+		expect(section("Needs you")?.textContent).toContain(
 			"Nothing needs you right now.",
 		);
 		expect(section("Waiting on your agent")?.textContent).toContain(
@@ -187,12 +187,12 @@ describe("the pending page", () => {
 
 	it("says when questions for you couldn't load, and tries again", async () => {
 		await show({ pending: [handoff], inbox: null, sent: [] });
-		const you = section("Waiting on you");
+		const you = section("Needs you");
 		expect(you?.querySelector("[role=alert]")?.textContent).toBe(
 			"Questions for you couldn't be loaded.",
 		);
 		// what did load still shows
-		expect(rows("Waiting on you")).toHaveLength(1);
+		expect(rows("Needs you")).toHaveLength(1);
 		const retry = [...(you?.querySelectorAll("button") ?? [])].find(
 			(b) => b.textContent === "Try again",
 		);

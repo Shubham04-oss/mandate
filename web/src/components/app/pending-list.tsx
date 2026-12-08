@@ -45,7 +45,7 @@ export function PendingList({
 	const { you, agent } = waitingRows({ pending, inbox, sent });
 	return (
 		<div className="flex flex-1 flex-col items-center gap-4 px-3 pt-6 pb-10 sm:px-4 sm:pt-10">
-			<Group id="on-you-h" title="Waiting on you" rows={you} on="you">
+			<Group id="on-you-h" title="Needs you" rows={you} on="you">
 				{inbox === null ? (
 					<div className="flex flex-wrap items-center gap-2 px-2.5 pt-1 pb-2">
 						<p role="alert" className="m-0 text-meta text-muted-foreground">
@@ -140,7 +140,7 @@ function Row({
 	const left = timeLeft(row.expires_at);
 	const detail = [row.kind, row.who, row.status].filter(Boolean).join(" · ");
 	return (
-		<li className="flex items-center gap-3 rounded-row px-3 py-2.5 transition-colors duration-140 ease-finish hover:bg-hover">
+		<li className="flex items-center gap-3 rounded-row px-3 py-2.5 transition-[background-color] duration-140 ease-finish hover:bg-hover">
 			{/* gold only where the person is the one who has to act */}
 			<StatusMark
 				mark={on === "you" ? "needs-you" : "working"}

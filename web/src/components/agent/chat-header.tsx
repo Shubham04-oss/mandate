@@ -42,7 +42,7 @@ export function ChatHeader({
 				aria-label={`${name} tools`}
 				className={cn(
 					glass,
-					"relative ml-[26px] flex h-9 min-w-0 cursor-pointer items-center g2 gap-2 rounded-xl border-0 py-0 pr-3.5 pl-[34px] font-semibold text-[14px] text-foreground dark:text-[#ededed]",
+					"relative ml-[26px] flex h-9 min-w-0 cursor-pointer items-center g2 gap-2 rounded-xl border-0 py-0 pr-3.5 pl-[34px] font-label text-body text-foreground transition-[background-color] duration-140 ease-finish hover:bg-[var(--glass-solid)] aria-expanded:bg-[var(--glass-solid)]",
 				)}
 			>
 				<AgentAvatar
@@ -57,7 +57,7 @@ export function ChatHeader({
 					size={14}
 					// points right while the panel is shut, left once it's open
 					className={cn(
-						"shrink-0 text-muted-foreground transition-transform duration-160 ease-finish motion-reduce:transition-none dark:text-[#8a8a90]",
+						"shrink-0 text-muted-foreground transition-transform duration-160 ease-finish",
 						panel.open ? "rotate-90" : "-rotate-90",
 					)}
 				/>

@@ -64,7 +64,7 @@ describe("the approvals page", () => {
 	});
 
 	it("says so when nothing is waiting", () => {
-		expect(html([])).toContain("Nothing is waiting for an OK.");
+		expect(html([])).toContain("No approvals waiting.");
 	});
 
 	it("shows what the agent wants, who asked, and Approve / Deny", () => {

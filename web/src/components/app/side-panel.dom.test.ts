@@ -139,6 +139,25 @@ describe("the side panel", () => {
 		expect(host.textContent).toContain("Nothing yet.");
 	});
 
+	it("takes the focus as it opens, and gives it back to its toggle as it closes", async () => {
+		mocks.search = { side: "needs" };
+		const toggle = document.createElement("button");
+		toggle.setAttribute("data-side-toggle", "");
+		document.body.append(toggle);
+		await render(createElement(SidePanel, { me: ada.id }));
+		expect(document.activeElement).toBe(tab("Needs you"));
+		// Escape closes it from anywhere inside
+		await act(async () =>
+			tab("Needs you")?.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+			),
+		);
+		expect(lastSearch({ side: "needs" }).side).toBeUndefined();
+		await act(() => new Promise((r) => requestAnimationFrame(r)));
+		expect(document.activeElement).toBe(toggle);
+		toggle.remove();
+	});
+
 	it("closes, replacing the step so Back doesn't reopen it", async () => {
 		mocks.search = { side: "activity" };
 		mocks.activity.mockResolvedValue({ items: [] });
@@ -181,6 +200,20 @@ describe("Needs you in the panel", () => {
 		mocks.app.inbox = { ...mocks.app.inbox, fyi: 0, done: 0 };
 	});
 
+	it("draws a skeleton row for each waiting item, and the later sections only once the list is there", async () => {
+		mocks.search = { side: "needs" };
+		mocks.app.inbox = { ...mocks.app.inbox, fyi: 1 };
+		let answer: (v: { items: []; next: null }) => void = () => {};
+		mocks.inbox.mockReturnValue(new Promise((r) => (answer = r)));
+		await render(createElement(SidePanel, { me: ada.id }));
+		const loading = host.querySelector('output[aria-label="Loading"]');
+		expect(loading?.children).toHaveLength(2);
+		expect(host.textContent).not.toContain("Waiting on others");
+		await act(async () => answer({ items: [], next: null }));
+		expect(host.textContent).toContain("Waiting on others");
+		mocks.app.inbox = { ...mocks.app.inbox, fyi: 0 };
+	});
+
 	it("leaves a section out when it holds nothing", async () => {
 		mocks.search = { side: "needs" };
 		await render(createElement(SidePanel, { me: ada.id }));
@@ -194,6 +227,8 @@ describe("the sidebar's button for it", () => {
 		mocks.search = {};
 		await render(createElement(SidePanelButton, { waiting: true }));
 		const button = host.querySelector("button");
+		// what waits on you is its gold mark, in place of the clock
+		expect(button?.querySelector("[data-mark=needs-you]")).not.toBeNull();
 		expect(button?.getAttribute("aria-label")).toBe(
 			"Needs you and Activity, something needs you",
 		);

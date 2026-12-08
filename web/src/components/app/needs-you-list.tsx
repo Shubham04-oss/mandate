@@ -56,8 +56,7 @@ import { isOpen, nameOf, requestStatus, waitsOnMe } from "#/lib/requests.ts";
 import { toActivity } from "#/lib/side-panel.ts";
 
 const tabs: { id: NeedsYouTab; label: string }[] = [
-	// the panel's toggle already says Needs you
-	{ id: "you", label: "Waiting on you" },
+	{ id: "you", label: "Needs you" },
 	{ id: "fyi", label: "Waiting on others" },
 	{ id: "done", label: "Done" },
 ];
@@ -104,6 +103,22 @@ const Compact = createContext(false);
 
 /** When an item became what it is: settled for done, asked otherwise. */
 const atOf = (item: InboxItem) => item.resolution?.at ?? item.created_at;
+
+/** A handled row kept in its slot, as it was, with what was done, until the pointer leaves the list. */
+type Held = {
+	item: InboxItem;
+	approval: Approval | null;
+	at: number;
+	said: string;
+};
+
+/** The rows with each held one back in the slot it had, so nothing moves under the pointer. */
+function withHeld(live: InboxItem[], held: Held[]): InboxItem[] {
+	const list = [...live];
+	for (const h of [...held].sort((a, b) => a.at - b.at))
+		list.splice(Math.min(h.at, list.length), 0, h.item);
+	return list;
+}
 
 /**
  * Everything in the person's inbox, one tab at a time, in one list and detail: what needs you,
@@ -172,9 +187,13 @@ export function NeedsYouList({
 		firstPage,
 		me,
 	);
-	const seen = new Set<string>();
+	const [held, setHeld] = useState<Held[]>([]);
+	const [leaving, setLeaving] = useState(false);
+	// handled here: kept out of the list even if a reload still has it, so it can't come back
+	const handled = useRef(new Set<string>());
+	const seen = new Set<string>(handled.current);
 	// a repeat across pages (an item that moved while paging) shows once, where it first came
-	const list = [
+	const live = [
 		...(pinned.item ? [pinned.item] : []),
 		...firstPage,
 		...(extra?.items ?? []),
@@ -183,11 +202,13 @@ export function NeedsYouList({
 		seen.add(i.id);
 		return true;
 	});
+	const list = withHeld(live, held);
+	const heldAs = new Map(held.map((h) => [h.item.id, h]));
 	const next = extra ? extra.next : firstNext;
 	const badges = tabCounts(counts);
 	const shown =
-		list.find((i) => i.id === chosen) ??
-		list[Math.min(at, list.length - 1)] ??
+		live.find((i) => i.id === chosen) ??
+		live[Math.min(at, live.length - 1)] ??
 		null;
 	const showMore = async () => {
 		if (!next) return;
@@ -266,6 +287,8 @@ export function NeedsYouList({
 	const view = (next: { tab?: NeedsYouTab; type?: NeedsYouType }) => {
 		setChosen(null);
 		setAt(0);
+		setHeld([]);
+		handled.current.clear();
 		setMore(null);
 		setMoreFailed(false);
 		refocus.current = false;
@@ -276,8 +299,43 @@ export function NeedsYouList({
 			...(t === "fyi" || t === "done" ? { view: t } : {}),
 		});
 	};
+	// The row's own button for the item after a handled one, else the one before; else the tab.
+	const focusAfter = useRef<string | null>(null);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: it runs once a handled row is held
+	useEffect(() => {
+		const id = focusAfter.current;
+		if (!id) return;
+		focusAfter.current = null;
+		const rows = [
+			...(listBox.current?.querySelectorAll<HTMLElement>("li[data-item]") ??
+				[]),
+		];
+		const k = rows.findIndex((r) => r.dataset.item === id);
+		const free = (r: HTMLElement) => !r.hasAttribute("data-held");
+		const to =
+			rows.slice(k + 1).find(free) ?? rows.slice(0, k).reverse().find(free);
+		(
+			to?.querySelector<HTMLElement>("button") ??
+			// the panel's tabs, when its list has no tabs of its own
+			(
+				tabList.current ?? listBox.current?.closest("aside")
+			)?.querySelector<HTMLElement>('[aria-selected="true"]')
+		)?.focus();
+	}, [held]);
+	// held rows fold away once the pointer is off the list, where their going moves nothing it's on
+	const release = () => {
+		setLeaving(true);
+		setTimeout(() => {
+			setHeld([]);
+			setLeaving(false);
+		}, 160);
+	};
 	// Success is said where the person looks, since the item leaves the list on the reload.
-	const done = (text: string, conversation?: string | null) => {
+	const done = (
+		item: InboxItem,
+		text: string,
+		conversation?: string | null,
+	) => {
 		if (conversation)
 			toast(text, {
 				action: {
@@ -292,7 +350,19 @@ export function NeedsYouList({
 		else toast(text);
 		setSaid(text);
 		setChosen(null);
-		refocus.current = true;
+		handled.current.add(item.id);
+		setHeld((h) => [
+			...h,
+			{
+				item,
+				approval: approvalOf(item, approvals),
+				at: list.findIndex((i) => i.id === item.id),
+				said: text,
+			},
+		]);
+		// beside the list, the next item's card takes the focus; in the panel, the next row
+		if (narrow) focusAfter.current = item.id;
+		else refocus.current = true;
 	};
 
 	const shownDetail = shown ? (
@@ -303,7 +373,7 @@ export function NeedsYouList({
 			approval={approvalOf(shown, approvals)}
 			request={pinned.item?.id === shown.id ? pinned.request : null}
 			me={me}
-			onDone={done}
+			onDone={(text, conversation) => done(shown, text, conversation)}
 			onCancel={setCancelling}
 			compact={narrow}
 		/>
@@ -386,12 +456,12 @@ export function NeedsYouList({
 									aria-controls={`${tabsId}-panel`}
 									tabIndex={t.id === tab ? 0 : -1}
 									onClick={() => view({ tab: t.id })}
-									className={`mr-[22px] flex h-[30px] cursor-pointer items-center gap-1.5 whitespace-nowrap border-0 bg-transparent p-0 font-medium text-[14px] outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring/60 ${t.id === tab ? "text-foreground shadow-[inset_0_-1.5px_0_var(--text)] dark:text-white" : "text-faint-foreground hover:text-soft-foreground dark:text-[#5c5c61] dark:hover:text-[#c7c7cc]"}`}
+									className={`mr-[22px] flex h-[30px] cursor-pointer items-center gap-1.5 whitespace-nowrap border-0 bg-transparent p-0 font-medium text-[14px] outline-none transition-[color] duration-140 ease-finish focus-visible:ring-2 focus-visible:ring-ring/60 ${t.id === tab ? "text-foreground shadow-[inset_0_-1.5px_0_var(--text)]" : "text-muted-foreground hover:text-soft-foreground"}`}
 								>
 									{t.label}
 									{t.n ? (
 										<span
-											className={`text-[12px] tabular-nums ${t.id === "you" ? "text-gold-text" : "text-faint-foreground dark:text-[#4e4e53]"}`}
+											className={`text-[12px] tabular-nums ${t.id === "you" ? "text-gold-text" : "text-muted-foreground"}`}
 										>
 											{t.n}
 										</span>
@@ -428,31 +498,59 @@ export function NeedsYouList({
 								{emptyText(tab, type)}
 							</p>
 						) : (
-							<ul className="-mx-3 m-0 flex list-none flex-col gap-0.5 p-0">
-								{list.map((item, i) => (
-									<li key={item.id}>
-										<ItemRow
-											item={item}
-											approval={approvalOf(item, approvals)}
-											me={me}
-											on={narrow ? item.id === chosen : item.id === shown?.id}
-											onPick={() => {
-												// in the panel a second tap folds the row again
-												if (narrow && item.id === chosen) return back();
-												setChosen(item.id);
-												setAt(i);
-												refocus.current = false;
-												reveal();
-											}}
-											onDone={done}
+							<ul
+								// in the panel, rows keep inside its edges
+								className={`m-0 flex list-none flex-col gap-0.5 p-0 ${narrow ? "" : "-mx-3"}`}
+								onPointerLeave={(e) => {
+									// a finger "leaves" as it lifts, right where the next row would slide in
+									if (held.length && !leaving && e.pointerType !== "touch")
+										release();
+								}}
+							>
+								{list.map((item, i) => {
+									const h = heldAs.get(item.id);
+									return (
+										<li
+											key={item.id}
+											data-item={item.id}
+											data-held={h ? "" : undefined}
+											inert={h && leaving}
+											className={
+												h
+													? `grid transition-[grid-template-rows,opacity] duration-160 ease-finish ${leaving ? "grid-rows-[0fr] opacity-0" : "grid-rows-[1fr]"}`
+													: undefined
+											}
 										>
-											{/* the panel opens an item in its own row, not a view of its own */}
-											{narrow && item.id === chosen ? (
-												<Compact.Provider value>{shownDetail}</Compact.Provider>
-											) : null}
-										</ItemRow>
-									</li>
-								))}
+											<ItemRow
+												item={item}
+												approval={h ? h.approval : approvalOf(item, approvals)}
+												me={me}
+												said={h?.said}
+												on={narrow ? item.id === chosen : item.id === shown?.id}
+												onPick={() => {
+													// what was handled stays only to be seen
+													if (h) return;
+													// in the panel a second tap folds the row again
+													if (narrow && item.id === chosen) return back();
+													setChosen(item.id);
+													setAt(i);
+													refocus.current = false;
+													reveal();
+												}}
+												onDone={(text, conversation) =>
+													done(item, text, conversation)
+												}
+											>
+												{/* the panel opens an item in its own row, not a view of its own */}
+												{narrow && item.id === chosen ? (
+													<Compact.Provider value>
+														{shownDetail}
+													</Compact.Provider>
+												) : null}
+											</ItemRow>
+										</li>
+									);
+								})}
 							</ul>
 						)}
 						{next ? (
@@ -555,6 +653,7 @@ function ItemRow({
 	item,
 	approval,
 	me,
+	said,
 	on,
 	onPick,
 	onDone,
@@ -563,6 +662,8 @@ function ItemRow({
 	item: InboxItem;
 	approval: Approval | null;
 	me: string;
+	/** What was done, once handled: said where its buttons were. */
+	said?: string;
 	on: boolean;
 	onPick: () => void;
 	onDone: (outcome: string, conversation?: string | null) => void;
@@ -571,10 +672,9 @@ function ItemRow({
 }) {
 	const timeFormat = usePref(clock);
 	const line = rowLine(item, approval);
-	const detail = [line.who, line.status, formatWhen(atOf(item), timeFormat)]
-		.filter(Boolean)
-		.join(" · ");
+	const who = [line.who, line.status].filter(Boolean).join(" · ");
 	const quick =
+		!said &&
 		!on &&
 		item.tab === "needs_you" &&
 		approval?.state === "pending" &&
@@ -583,7 +683,7 @@ function ItemRow({
 			: null;
 	return (
 		<div
-			className={`rounded-[14px] g2 transition-[background-color] duration-140 ease-finish ${on ? "bg-glass-on" : "hover:bg-state-hover"}`}
+			className={`rounded-[14px] g2 transition-[background-color] duration-140 ease-finish ${on ? "bg-glass-on" : "hover:bg-state-hover"} ${said ? "min-h-0 overflow-hidden" : ""}`}
 		>
 			<button
 				type="button"
@@ -595,20 +695,31 @@ function ItemRow({
 			>
 				<RowFace item={item} />
 				<span className="flex min-w-0 flex-1 flex-col gap-0.5">
-					<span className="truncate font-medium text-[14px] text-foreground">
+					<span className="line-clamp-2 font-label text-foreground text-ui [overflow-wrap:anywhere]">
 						{line.title}
 					</span>
-					<span className="truncate text-[12.5px] text-faint-foreground tabular-nums dark:text-[#5c5c61]">
-						{detail}
+					{/* who can be cut short; when never is */}
+					<span className="flex min-w-0 text-meta text-muted-foreground tabular-nums">
+						{who ? <span className="truncate">{who}</span> : null}
+						<span className="flex-none whitespace-pre">
+							{who ? " · " : ""}
+							{formatWhen(atOf(item), timeFormat)}
+						</span>
 					</span>
 				</span>
 				{line.expires_at ? (
-					<span className="flex-none text-[12px] text-faint-foreground tabular-nums">
+					<span className="flex-none self-start pt-0.5 text-meta text-muted-foreground tabular-nums">
 						{timeLeft(line.expires_at)}
 					</span>
 				) : null}
 			</button>
-			{quick ? (
+			{said ? (
+				<div className="-mt-1 pr-3 pb-2.5 pl-[50px]">
+					<output className="flex h-6.5 items-center text-meta text-muted-foreground">
+						{said}
+					</output>
+				</div>
+			) : quick ? (
 				<div className="-mt-1 pr-3 pb-2.5 pl-[50px]">
 					<QuickDecide
 						approval={quick}
@@ -901,7 +1012,7 @@ function Shell({
 				{/* focused after something is done brings this item into the last one's place */}
 				<h3
 					tabIndex={-1}
-					className={`m-0 whitespace-pre-wrap font-medium text-foreground tracking-[-0.025em] outline-none [overflow-wrap:anywhere] dark:text-white ${compact ? "text-[15px] leading-[1.35]" : "text-[22px] leading-[1.25]"}`}
+					className={`m-0 whitespace-pre-wrap font-medium text-foreground tracking-[-0.025em] outline-none [overflow-wrap:anywhere] ${compact ? "text-[15px] leading-[1.35]" : "text-[22px] leading-[1.25]"}`}
 				>
 					{title}
 				</h3>

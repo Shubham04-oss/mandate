@@ -5,6 +5,7 @@ import { Button } from "#/components/ui/button.tsx";
 import { track, waitedMs } from "#/lib/analytics.ts";
 import { ApiError, type Approval, api } from "#/lib/api/index.ts";
 import { approvalRows } from "#/lib/approvals.ts";
+import { toolTitle } from "#/lib/conversation.ts";
 import { clock, usePref } from "#/lib/preferences.ts";
 
 // Each approval counts as shown once per page load, however often its card re-renders or remounts.
@@ -55,7 +56,9 @@ export function useDecide(
 			setBusy(false);
 			// The core's 409 says why: already decided, expired, or the agent is disabled.
 			setError(
-				e instanceof ApiError ? e.message : "Something went wrong. Try again.",
+				e instanceof ApiError
+					? e.message
+					: "Couldn't send your decision. Try again.",
 			);
 		}
 	};
@@ -71,17 +74,21 @@ export function QuickDecide({
 	onDecided?: (outcome: string, approved: boolean) => void;
 }) {
 	const { busy, error, outcome, decide } = useDecide(approval, onDecided);
+	// the buttons' height, so the row keeps its size and nothing below moves under the pointer
 	if (outcome)
 		return (
-			<output className="text-meta text-muted-foreground">{outcome}</output>
+			<output className="flex h-6.5 items-center text-meta text-muted-foreground">
+				{outcome}
+			</output>
 		);
 	return (
 		<span className="flex flex-wrap items-center gap-1.5">
 			<Button
 				size="xs"
+				variant="secondary"
 				disabled={busy}
 				onClick={() => decide(true)}
-				aria-label={`Approve: ${approval.tool}`}
+				aria-label={`Approve ${toolTitle(approval.tool)}`}
 			>
 				Approve
 			</Button>
@@ -90,7 +97,7 @@ export function QuickDecide({
 				variant="outline"
 				disabled={busy}
 				onClick={() => decide(false)}
-				aria-label={`Deny: ${approval.tool}`}
+				aria-label={`Deny ${toolTitle(approval.tool)}`}
 			>
 				Deny
 			</Button>

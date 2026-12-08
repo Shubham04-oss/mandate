@@ -235,7 +235,8 @@ export function linkedQuestion(r: MemberRequest, me: string): InboxItem {
 		tab === "needs_you"
 			? held(r)
 				? "Your agent drafted an answer for you to review"
-				: "A teammate asked you a question"
+				: // the person can read this one, so its row says what was asked
+					r.question
 			: tab === "fyi"
 				? askedMe
 					? auto

@@ -150,7 +150,7 @@ export function ApprovalList({
 					) : list.length === 0 ? (
 						<p className="m-0 px-3 py-4 text-muted-foreground text-ui">
 							{tab === "waiting"
-								? "Nothing is waiting for an OK."
+								? "No approvals waiting."
 								: tab === "decided"
 									? "Nothing has been decided yet."
 									: "You haven't asked for anything."}
@@ -315,7 +315,7 @@ export function AskDetail({
 					className={
 						compact
 							? "sr-only"
-							: "m-0 text-balance font-medium text-[22px] text-foreground leading-[1.25] tracking-[-0.025em] outline-none dark:text-white"
+							: "m-0 text-balance font-medium text-[22px] text-foreground leading-[1.25] tracking-[-0.025em] outline-none"
 					}
 				>
 					{describeApproval(approval)}

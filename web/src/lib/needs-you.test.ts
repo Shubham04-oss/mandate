@@ -368,6 +368,10 @@ describe("a question a link names, read on its own (ORY-279)", () => {
 			resolution: { how: "answered", by: { id: "kenji", name: "Kenji" } },
 		});
 		expect(settledLine(item)).toBe("Answered by Kenji");
+		// one asked of you is titled by what was asked, which the viewer can read
+		expect(linkedQuestion(request("req_in"), "ada").summary).toBe(
+			"Is the Q4 deck final?",
+		);
 		expect(linkedQuestion(sent(), "ada")).toMatchObject({
 			summary: "Your agent asked a teammate a question",
 			resolution: null,
