@@ -216,6 +216,32 @@ describe("Settings › AI apps, the list", () => {
 		expect(bridge.list).toHaveBeenCalledTimes(3);
 	});
 
+	it("keeps the switch where it went until the list is read again", async () => {
+		await show();
+		let reread: (agents: Agent[]) => void = () => {};
+		bridge.list.mockImplementationOnce(
+			() => new Promise<Agent[]>((resolve) => (reread = resolve)),
+		);
+		await press("Use Claude Code");
+		expect(controls("Claude Code")).toEqual(["switch false"]);
+		await act(async () =>
+			reread(
+				apps.map((a) => (a.id === "claude" ? { ...a, status: "off" } : a)),
+			),
+		);
+		await settle();
+		expect(controls("Claude Code")).toEqual(["switch false"]);
+	});
+
+	it("says so when the list can't be read again after a change", async () => {
+		await show();
+		bridge.list.mockRejectedValueOnce(new Error("gone"));
+		await press("Use Claude Code");
+		expect(row("Claude Code").querySelector("[role=alert]")?.textContent).toBe(
+			"Couldn't refresh this list. Check again to see where it got to.",
+		);
+	});
+
 	it("installs, signs in, updates and checks again through the bridge", async () => {
 		await show();
 		await press("Install Codex");

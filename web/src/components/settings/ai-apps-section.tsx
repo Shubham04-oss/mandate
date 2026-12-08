@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { cn } from "cn";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { BusyButton, InlineError } from "#/components/app/form.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import {
@@ -22,12 +23,6 @@ import {
 	DropdownMenuItem,
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu.tsx";
-import {
-	Empty,
-	EmptyDescription,
-	EmptyHeader,
-	EmptyMedia,
-} from "#/components/ui/empty.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import {
@@ -82,16 +77,9 @@ export function AiAppsSection() {
 				The AI coding apps on this computer, and whether each one is on.
 			</SettingsHeader>
 			{bridge === null ? (
-				<Empty className="shadow-ring">
-					<EmptyHeader>
-						<EmptyMedia variant="icon" className="text-muted-foreground">
-							<Icon name="laptop" size={18} strokeWidth={1.8} />
-						</EmptyMedia>
-						<EmptyDescription>
-							AI apps on this computer are managed in {brand.name} for Mac.
-						</EmptyDescription>
-					</EmptyHeader>
-				</Empty>
+				<Quiet>
+					AI apps on this computer are managed in {brand.name} for Mac.
+				</Quiet>
 			) : bridge ? (
 				<AiApps bridge={bridge} />
 			) : null}
@@ -106,10 +94,13 @@ function AiApps({ bridge }: { bridge: MandateAgents }) {
 	/** The engine's latest words on a step under way, by app. */
 	const [progress, setProgress] = useState<Record<string, string>>({});
 	const [adding, setAdding] = useState(false);
+	const addButton = useRef<HTMLButtonElement>(null);
 
 	const start = useCallback(async () => {
 		try {
-			setRuntime(await bridge.start());
+			const next = await bridge.start();
+			// an event may already have said it's ready; a late "starting" answer mustn't undo that
+			setRuntime((now) => (now?.state === "ready" ? now : next));
 		} catch (e) {
 			setRuntime({ state: "failed", message: bridgeError(e) });
 		}
@@ -146,19 +137,29 @@ function AiApps({ bridge }: { bridge: MandateAgents }) {
 		if (ready) void load();
 	}, [ready, load]);
 
-	// After a change: a failed re-read keeps what's shown, and the row says what went wrong.
-	const refresh = () => bridge.list().then(setAgents, () => undefined);
+	// After a change: a failed re-read keeps what's shown.
+	const refresh = () => bridge.list().then(setAgents);
 
-	// A step's own answer (a fresh check) wins over a re-read.
-	const settled = (id: string, fresh: unknown) => {
+	// A step's own answer (a fresh check) wins over a re-read. False when the list couldn't be read
+	// again, so the row can say so rather than show a state that may be old.
+	const settled = async (
+		id: string,
+		step: Step,
+		fresh: unknown,
+	): Promise<boolean> => {
 		setProgress((p) =>
 			Object.fromEntries(Object.entries(p).filter(([k]) => k !== id)),
 		);
+		// a removed row is gone: keep focus in the section
+		if (step === "remove") addButton.current?.focus();
 		if (Array.isArray(fresh)) {
 			setAgents(fresh);
-		} else {
-			void refresh();
+			return true;
 		}
+		return refresh().then(
+			() => true,
+			() => false,
+		);
 	};
 
 	const failure =
@@ -221,6 +222,7 @@ function AiApps({ bridge }: { bridge: MandateAgents }) {
 				<Quiet>No AI apps on this computer yet.</Quiet>
 			)}
 			<Button
+				ref={addButton}
 				variant="ghost"
 				size="sm"
 				className="self-start"
@@ -233,7 +235,7 @@ function AiApps({ bridge }: { bridge: MandateAgents }) {
 				<AddDialog
 					bridge={bridge}
 					onClose={() => setAdding(false)}
-					onAdded={() => void refresh()}
+					onAdded={() => void refresh().catch(() => undefined)}
 				/>
 			) : null}
 		</div>
@@ -251,7 +253,7 @@ function AppRow({
 	bridge: MandateAgents;
 	/** The engine's latest words on a step under way. */
 	note?: string;
-	onSettled: (id: string, fresh: unknown) => void;
+	onSettled: (id: string, step: Step, fresh: unknown) => Promise<boolean>;
 }) {
 	const statusId = useId();
 	const [busy, setBusy] = useState<Step | null>(null);
@@ -262,14 +264,20 @@ function AppRow({
 		setBusy(step);
 		setError(null);
 		let fresh: unknown;
+		let failed = false;
 		try {
 			fresh = await steps[step].go(bridge, agent.id);
 		} catch (e) {
+			failed = true;
 			setError(bridgeError(e));
-		} finally {
-			setBusy(null);
-			onSettled(agent.id, fresh);
 		}
+		// busy until the list is read again, so the switch doesn't flick back to the old state
+		const current = await onSettled(agent.id, step, fresh);
+		if (!current && !failed)
+			setError(
+				"Couldn't refresh this list. Check again to see where it got to.",
+			);
+		setBusy(null);
 	};
 
 	const control = agentControl(agent);
@@ -297,7 +305,13 @@ function AppRow({
 					<span className="truncate font-medium text-body">{agent.name}</span>
 					<span
 						id={statusId}
-						className={`truncate text-meta tabular-nums ${agent.status === "error" && !busy ? "text-danger-text" : "text-muted-foreground"}`}
+						aria-live="polite"
+						className={cn(
+							"truncate text-meta tabular-nums",
+							agent.status === "error" && !busy
+								? "text-danger-text"
+								: "text-muted-foreground",
+						)}
 					>
 						{line}
 					</span>
@@ -325,8 +339,8 @@ function AppRow({
 				) : null}
 				{menu.length ? (
 					<DropdownMenu>
+						{/* stays focusable while a step runs; a step started meanwhile is ignored */}
 						<DropdownMenuTrigger
-							disabled={busy !== null}
 							render={
 								<Button
 									variant="ghost"
@@ -395,6 +409,12 @@ function AddDialog({
 		};
 	}, [bridge, query]);
 
+	// a new search drops the last one's error
+	const search = (next: string) => {
+		setQuery(next);
+		setError(null);
+	};
+
 	const add = async (entry: CatalogEntry) => {
 		if (adding) return;
 		setAdding(entry.id);
@@ -433,7 +453,7 @@ function AddDialog({
 						/>
 						<Input
 							value={query}
-							onChange={(e) => setQuery(e.target.value)}
+							onChange={(e) => search(e.target.value)}
 							placeholder="Search AI apps"
 							aria-label="Search AI apps"
 							maxLength={100}
@@ -463,22 +483,29 @@ function AddDialog({
 											</span>
 										) : null}
 									</span>
-									{r.added || added.includes(r.id) ? (
-										<span className="text-meta text-muted-foreground">
-											Added
-										</span>
-									) : (
-										<BusyButton
-											variant="outline"
-											size="sm"
-											busy={adding !== null}
-											saving={adding === r.id ? "Adding…" : undefined}
-											aria-label={`Add ${r.name}`}
-											onClick={() => void add(r)}
-										>
-											Add
-										</BusyButton>
-									)}
+									{/* one button that turns into "Added", so focus never drops out of the dialog */}
+									<BusyButton
+										variant="outline"
+										size="sm"
+										busy={adding !== null || r.added || added.includes(r.id)}
+										saving={
+											adding === r.id
+												? "Adding…"
+												: r.added || added.includes(r.id)
+													? "Added"
+													: undefined
+										}
+										aria-label={`${
+											adding === r.id
+												? "Adding"
+												: r.added || added.includes(r.id)
+													? "Added"
+													: "Add"
+										} ${r.name}`}
+										onClick={() => void add(r)}
+									>
+										Add
+									</BusyButton>
 								</li>
 							))}
 						</ul>
