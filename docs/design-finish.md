@@ -9,6 +9,9 @@ The tokens live in `web/src/styles.css`. Each rule below names the class to writ
 listed here is not part of the system: if a component needs a value that this file doesn't have,
 add it here first.
 
+**Dark only (ORY-318, 2026-12-08).** The light theme, its switch and the `.light` class are gone.
+The Light columns below are kept as a record only; nothing reads them.
+
 References, measured or read on 2026-12-01: Linear's shipped CSS (text tokens 12/13/14/15 with
 titles at 590, four inks, `ease-out-quad` = our `ease-finish`, no shadows on dark, radii
 4/6/8/12/16/24), the 2024 and March 2026 Linear redesign notes (colour only where status lives,
@@ -401,7 +404,6 @@ The steps are 4 / 8 / 12 / 16 / 20 / 24 and full:
   - face: `--tile-face`, a linear-gradient from #fafaf9 to #ececef
   - shadow: `--shadow-app-tile` = `inset 0 0 0 0.5px rgb(26 20 15 / 0.10), inset 0 1px 0 rgb(255 255 255 / 0.9), 0 0 0 1px var(--edge-out), 0 1px 2px var(--press-1)`
   - glyph ink: `text-gold-ink`, not a raw hex
-- The theme preview uses tokens inside a `.light` or plain wrapper, not copied hex values.
 
 ### Empty, loading, error
 

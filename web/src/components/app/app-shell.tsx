@@ -45,12 +45,7 @@ import {
 	DropdownMenuGroup,
 	DropdownMenuItem,
 	DropdownMenuLabel,
-	DropdownMenuRadioGroup,
-	DropdownMenuRadioItem,
 	DropdownMenuSeparator,
-	DropdownMenuSub,
-	DropdownMenuSubContent,
-	DropdownMenuSubTrigger,
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu.tsx";
 import {
@@ -66,12 +61,6 @@ import { manages } from "#/lib/people.ts";
 import { sidebarCollapsed, usePref, writePref } from "#/lib/preferences.ts";
 import { shortcutLabel, useShortcut } from "#/lib/shortcuts.ts";
 import { signOut } from "#/lib/sign-out.ts";
-import {
-	chooseTheme,
-	parseChoice,
-	readChoice,
-	themeChoices,
-} from "#/lib/theme.ts";
 
 declare module "@tanstack/react-router" {
 	interface StaticDataRouteOption {
@@ -136,7 +125,6 @@ function AccountItems({ me, onSettings }: { me: Me; onSettings: () => void }) {
 				<Icon name="settings" strokeWidth={1.8} />
 				Settings
 			</DropdownMenuItem>
-			<ThemeItem />
 			<DropdownMenuSeparator />
 			{/* the one way out, so it reads apart from the rest */}
 			<DropdownMenuItem
@@ -162,37 +150,6 @@ function DirectoryItems({ me }: { me: Me }) {
 				</DropdownMenuItem>
 			) : null}
 		</DropdownMenuGroup>
-	);
-}
-
-/** Light, dark, or whatever the device is set to. Kept on this device only. */
-function ThemeItem() {
-	const [choice, setChoice] = useState(readChoice);
-	const current = themeChoices.find((c) => c.value === choice)?.label;
-	return (
-		<DropdownMenuSub>
-			<DropdownMenuSubTrigger>
-				<Icon name="moon" strokeWidth={1.8} />
-				<span className="flex-1">Theme</span>
-				<span className="text-meta text-muted-foreground">{current}</span>
-			</DropdownMenuSubTrigger>
-			<DropdownMenuSubContent>
-				<DropdownMenuRadioGroup
-					value={choice}
-					onValueChange={(value) => {
-						const next = parseChoice(value);
-						setChoice(next);
-						chooseTheme(next);
-					}}
-				>
-					{themeChoices.map((c) => (
-						<DropdownMenuRadioItem key={c.value} value={c.value} closeOnClick>
-							{c.label}
-						</DropdownMenuRadioItem>
-					))}
-				</DropdownMenuRadioGroup>
-			</DropdownMenuSubContent>
-		</DropdownMenuSub>
 	);
 }
 

@@ -5,7 +5,6 @@ import { Analytics } from "#/components/app/analytics.tsx";
 import { Toaster } from "#/components/ui/sonner.tsx";
 import { desktopShellScript } from "#/lib/desktop-shell.ts";
 import { motionScript } from "#/lib/preferences.ts";
-import { themeScript } from "#/lib/theme.ts";
 
 import appCss from "../styles.css?url";
 
@@ -37,19 +36,15 @@ export const Route = createRootRoute({
 			{ rel: "icon", href: "/favicon.ico", sizes: "48x48" },
 			{ rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
 		],
-		// Runs before the first paint, so the page never flashes the other theme.
-		scripts: [
-			{ children: themeScript },
-			{ children: motionScript },
-			{ children: desktopShellScript },
-		],
+		// Run before the first paint, so the page never flashes the wrong motion or shell.
+		scripts: [{ children: motionScript }, { children: desktopShellScript }],
 	}),
 	shellComponent: RootDocument,
 });
 
 function RootDocument({ children }: { children: React.ReactNode }) {
 	return (
-		// The theme class is set by the script above before React starts.
+		// The scripts above set classes on <html> before React starts.
 		<html lang="en" suppressHydrationWarning>
 			<head>
 				<HeadContent />

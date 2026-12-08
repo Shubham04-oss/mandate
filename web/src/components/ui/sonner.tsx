@@ -4,7 +4,7 @@ import { cn } from "cn";
 import { Toaster as Sonner, type ToasterProps } from "sonner";
 import { Icon } from "#/components/icons/icon.tsx";
 
-// Colours come from the theme variables, so the toasts follow `.light` without a theme prop.
+// Colours come from the theme variables, so the toasts need no theme prop.
 const Toaster = ({ ...props }: ToasterProps) => {
 	return (
 		<Sonner

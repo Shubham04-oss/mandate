@@ -3,8 +3,8 @@
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/plus-jakarta-sans";
 
-/* Dark is the default; `.light` on <html> switches theme (set from the device's setting, see __root). */
-@custom-variant dark (&:not(.light *));
+/* Dark only (ORY-318): `dark:` utilities always apply. */
+@custom-variant dark (&);
 /* Inside the Mac app (desktop/, src/lib/desktop-shell.ts). */
 @custom-variant mac-app (&:where([data-shell="mac"] *));
 
@@ -49,8 +49,6 @@
 	--sidebar-bg: linear-gradient(180deg, #1c1c1f 0%, #0e0e10 30%, #050506 62%, #000 100%);
 	--sidebar-glow: radial-gradient(50% 50% at 50% 50%, #ffffff12 0%, #ffffff06 40%, #ffffff00 72%);
 	--sidebar-edge: #ffffff14;
-	/* the main area is black; in dark it carries the artboards' faint starfield at the top */
-	--main-bg: #000;
 	--glass-bg: #1c1c1fb8;
 	--glass-solid: #1a1a1d;
 	--glass-edge: #ffffff12;
@@ -158,115 +156,8 @@
 	--lift-overlay: rgb(0 0 0 / 0.4);
 }
 
-/* The website's own palette: page, card, ink, line, subtle, and warm shadows. */
-.light {
-	color-scheme: light;
-
-	--base: #f5f5f4;
-	--canvas: #fafaf9;
-	--raised: #ffffff;
-	--overlay: #ffffff;
-	--hover: #f0efed;
-	--selected: #ebe9e7;
-	--active: #e7e5e4;
-
-	--border-quiet: #e7e5e4;
-	--border-strong: #d6d3d1;
-	--field: #dcd9d6;
-
-	--text: #111111;
-	--text-soft: #57534e;
-	--text-dim: #635e59;
-	--text-muted: #6f6a66;
-	--text-faint: #8a847f;
-
-	--sidebar-bg: linear-gradient(180deg, #ffffff 0%, #f7f7f6 30%, #f2f1f0 100%);
-	--sidebar-glow: none;
-	--sidebar-edge: rgb(26 20 15 / 0.08);
-	--main-bg: linear-gradient(180deg, #fafaf9 0%, #f7f7f6 100%);
-	--glass-bg: rgb(255 255 255 / 0.72);
-	--glass-solid: #ffffff;
-	--glass-edge: rgb(26 20 15 / 0.08);
-	--glass-shade: rgb(26 20 15 / 0.12);
-	--glass-on: rgb(26 20 15 / 0.06);
-	--hairline: rgb(26 20 15 / 0.14);
-	--branch: rgb(26 20 15 / 0.14);
-
-	--state-hover: rgb(26 20 15 / 0.04);
-	--state-selected: rgb(26 20 15 / 0.06);
-	--state-active: rgb(26 20 15 / 0.09);
-
-	--thumb: #ffffff;
-
-	--shade-66: #1a140f14;
-	--shade-99: #1a140f2e;
-
-	--canvas-edge: var(--border-quiet);
-
-	--shade-card-1: #1a140f0a;
-	--shade-card-2: #1a140f0d;
-	--shade-card-3: #1a140f17;
-
-	--sea-solid: #3d6aa8;
-	--sea-hover: #345c93;
-	--sea-ink: #fafaf9;
-	--sea-text: #2f4c6e;
-	--sea-soft: #e8eef9;
-	--sea-hair: rgb(47 76 110 / 0.22);
-
-	--gold-solid: #d98e62;
-	--gold-hover: #c97c50;
-	--gold-ink: #111111;
-	--gold-text: #a85a2c;
-	--gold-soft: #fbe6da;
-	--gold-hair: rgb(168 90 44 / 0.28);
-
-	--ok-solid: #237a52;
-	--ok-hover: #1d6a47;
-	--ok-ink: #fafaf9;
-	--ok-text: #237a52;
-	--ok-soft: #e9f7f0;
-	--ok-hair: rgb(35 122 82 / 0.24);
-
-	--danger: #c2413c;
-	--danger-solid: #c2413c;
-	--danger-hover: #a9352f;
-	--danger-ink: #fafaf9;
-	--danger-text: #b4342f;
-	--danger-soft: #fbe9e8;
-	--danger-hair: rgb(180 52 47 / 0.24);
-
-	--ok-fill: var(--ok-soft);
-	--sky-soft: var(--sea-soft);
-	--sea: #2f4c6e;
-
-	--rim: rgb(26 20 15 / 0.035);
-	--rim-ring: rgb(26 20 15 / 0.06);
-	--rim-top: rgb(26 20 15 / 0.06);
-	--glass: rgb(255 255 255 / 0.42);
-	--glass-ring: rgb(26 20 15 / 0.08);
-	--glass-top: rgb(255 255 255 / 0.9);
-
-	/* moonlight: a warm-ink hairline, no dark ring, and the faint layered shadows of soft light */
-	--hair: rgb(26 20 15 / 0.08);
-	--character-shade: rgb(26 20 15 / 0.18);
-	--hair-strong: rgb(26 20 15 / 0.16);
-	--hair-field: rgb(26 20 15 / 0.14);
-	--ring-soft: rgb(26 20 15 / 0.1);
-	--edge-out: transparent;
-	--press-1: rgb(26 20 15 / 0.08);
-	--press-2: rgb(26 20 15 / 0.06);
-	--press-3: rgb(26 20 15 / 0.04);
-	--press-4: rgb(26 20 15 / 0.02);
-	--lift-1: rgb(26 20 15 / 0.016);
-	--lift-2: rgb(26 20 15 / 0.03);
-	--lift-3: rgb(26 20 15 / 0.08);
-	--lift-overlay: rgb(26 20 15 / 0.08);
-}
-
 /* shadcn's names, pointed at the oryxa roles */
-:root,
-.light {
+:root {
 	--background: var(--base);
 	--foreground: var(--text);
 	--card: var(--raised);
@@ -550,15 +441,12 @@
 }
 
 /* The main area: black with the starfield showing faintly at the top and fading out by 360px, as
-   on the artboards; no glow. Light theme keeps its plain surface. */
+   on the artboards; no glow. */
 @utility surface-main {
-	background: var(--main-bg);
-	&:where(:not(.light, .light *)) {
-		background:
-			linear-gradient(180deg, rgb(0 0 0 / 0.75) 0, #000 360px),
-			url("./assets/scenes/starfield.webp") center top / max(100%, 1440px) auto no-repeat,
-			#000;
-	}
+	background:
+		linear-gradient(180deg, rgb(0 0 0 / 0.75) 0, #000 360px),
+		url("./assets/scenes/starfield.webp") center top / max(100%, 1440px) auto no-repeat,
+		#000;
 }
 
 /*
@@ -707,13 +595,6 @@
 	}
 }
 
-/* While the theme switches, nothing fades on its own (see chooseTheme). */
-.theme-switching *,
-.theme-switching ::before,
-.theme-switching ::after {
-	transition: none !important;
-}
-
 .reduce-motion *,
 .reduce-motion ::before,
 .reduce-motion ::after {
@@ -769,12 +650,6 @@
 	.scene-band {
 		filter: brightness(0.86) saturate(0.92);
 	}
-
-	.light .scene-dim,
-	.light .scene-soft,
-	.light .scene-band {
-		filter: none;
-	}
 }
 
 @layer components {
@@ -811,12 +686,9 @@
 	}
 }
 
-/* A highlighted token in a reply's code block: Shiki's colour for the theme in use. */
+/* A highlighted token in a reply's code block: Shiki's dark colour. */
 .code-token {
 	color: var(--d);
-}
-.light .code-token {
-	color: var(--l);
 }
 
 /*
@@ -831,10 +703,6 @@ html[data-shell="mac"] body {
 
 html[data-shell="mac"] {
 	--sidebar-tint: rgb(12 12 14 / 0.3);
-}
-
-html[data-shell="mac"].light {
-	--sidebar-tint: rgb(250 250 249 / 0.45);
 }
 
 html[data-shell="mac"] .surface-sidebar {

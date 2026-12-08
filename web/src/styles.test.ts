@@ -18,15 +18,4 @@ describe("the shell's glass (ORY-234)", () => {
 			/prefers-reduced-transparency: reduce\)[\s\S]*backdrop-filter: none[\s\S]*var\(--glass-solid\)/,
 		);
 	});
-
-	it("has its own values in both themes", () => {
-		const light = css.match(/\.light \{[\s\S]*?\n\}/)?.[0] ?? "";
-		for (const token of [
-			"--glass-bg",
-			"--sidebar-bg",
-			"--main-bg",
-			"--hairline",
-		])
-			expect(light).toContain(`${token}:`);
-	});
 });
