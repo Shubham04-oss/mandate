@@ -90,9 +90,15 @@ that the shadcn primitives land on the scale. App code writes the role names (`t
 ink-3 is 5.9:1 on `--base`, 5.6:1 on `--canvas` and 4.6:1 on `--raised` in dark mode, so it passes
 AA everywhere. Hierarchy comes from the inks first, then weight, and size last.
 
+- Faint ink (`text-faint-foreground`, `--text-faint`) is #828288 (5.50:1 on base, 4.94:1 on
+  overlay), and never sits on the lit sidebar top.
+- No `dark:` raw hex (`dark:text-[#…]`, `dark:hover:text-[#…]`, `dark:placeholder:text-[#…]`): meta,
+  times and placeholders are `text-meta text-muted-foreground tabular-nums`.
+
 ### Figures, code, wrapping
 
 - `tabular-nums` on every time, countdown, count, badge and numeric table cell.
+- Times never sit inside a `truncate`: the time is its own `flex-none` span beside the truncated text.
 - Inline code: `rounded-xs bg-hover px-1.5 py-px font-mono text-[12px] leading-none shadow-hair`
   (the second allowed arbitrary size: mono sits one step under the text around it).
 - Code blocks: `font-mono text-ui leading-5` (13/20).
@@ -203,6 +209,9 @@ popovers, hover cards, tooltips, toasts and dialogs. `--popover` points at `--ov
   header or panel bottom edge.
 - A checked choice keeps `shadow-[inset_0_0_0_1.5px_var(--text)]`.
 - Inputs keep `shadow-field` and `shadow-field-focus`; invalid uses `shadow-field-invalid`.
+- Focus: `--ring` is `--text-soft` (ring/50 is 3.56:1, ring/60 is 4.70:1). The recipe for a control
+  that draws its own focus is `outline-none focus-visible:ring-2 focus-visible:ring-ring/60`; no
+  role-coloured rings (a destructive button keeps the neutral ring).
 
 ### Depth
 
@@ -243,9 +252,35 @@ The steps are 4 / 8 / 12 / 16 / 20 / 24 and full:
 - Rows and fills: `transition-[background-color] duration-140 ease-finish`, or
   `transition-[background-color,color]` where the ink changes too.
 - Chevrons: `transition-transform duration-120 ease-finish`.
-- Overlays enter at `duration-120` (opacity, and scale from 0.97).
-- Rail width: `transition-[width] duration-160 ease-finish`; label fade `transition-opacity duration-120`.
+- Overlays enter `duration-120` from `fade-in-0 zoom-in-97`, with no slide, and
+  `origin-(--transform-origin)` when anchored. They exit at `data-closed:duration-100`.
+- The sidebar swaps instantly between Sidebar and SidebarStrip (Cmd/Ctrl B). Widths never animate.
 - Tray: `transition-[grid-template-rows,opacity,scale] duration-160 ease-finish`, `scale-[0.97]` when closed.
+- Toggles: knob `transition-[translate,background-color] duration-140 ease-finish`. Tailwind 4
+  moves it with `translate`, so naming `transform` leaves it static.
+- Press: buttons keep `active:translate-y-px`; preset and choice cards use `active:scale-[0.98]`
+  with `scale` in their transition list. Nothing disabled moves.
+- No motion on keyboard-opened surfaces (the Cmd/Ctrl K palette: `DialogContent instant`, i.e.
+  `animate-none`) or between neighbouring tooltips (`data-instant:animate-none`). Tooltip provider
+  `delay={400}`.
+- Right pane: enters `animate-in fade-in-0 slide-in-from-right-2 duration-160 ease-finish`, closes
+  instantly.
+- Content swaps inside a surface (panel tabs, the Home card, an opened section): keyed
+  `animate-in fade-in-0 duration-120 ease-finish`, and an opened section may add
+  `slide-in-from-top-1`. No exit.
+- Leaving rows: a decided row holds its slot with its outcome line until the pointer leaves the
+  list, then `transition-[grid-template-rows,opacity] duration-160 ease-finish` to
+  `grid-rows-[0fr] opacity-0`, `inert`.
+- Loading: skeletons `delay-300 fill-mode-backwards`, then `fade-in-0 duration-120`, drawn at the
+  loaded row's height.
+- Characters: idle and sleeping drawings under 48px are still (`svg.still`). Only working drawings
+  and hero sizes move.
+- Hover transforms (`lift-icon`) only inside `@media (hover: hover) and (pointer: fine)`.
+- Reduced motion: travel and scale off, opacity kept. Overlays still fade at 120ms.
+- Painted scenes fade in once decoded: `transition-opacity duration-160 ease-finish` on the picture
+  layer, never on `background-image`.
+- Floating controls that come and go with scroll position stay mounted:
+  `transition-[opacity,scale] duration-120 ease-finish`, hidden with `opacity-0 scale-[0.97] inert`.
 
 ## 6. Components
 
@@ -336,8 +371,8 @@ The steps are 4 / 8 / 12 / 16 / 20 / 24 and full:
 
 - Form: `min-h-14 rounded-full bg-background py-[7px] pr-[7px] pl-5 shadow-card
   focus-within:shadow-composer-focus`.
-- `--shadow-composer-focus` is `inset 0 0 0 0.5px var(--border-strong), 0 0 0 1px var(--edge-out),
-  0 3px 9px var(--lift-2)`.
+- `--shadow-composer-focus` is `inset 0 0 0 1px var(--text-muted), 0 8px 24px -12px var(--glass-shade)`
+  (a 1px line at 3:1, so the focused composer reads without a ring).
 - Textarea: `text-read leading-6 py-2 max-md:text-[16px] placeholder:text-muted-foreground`.
 - Send: `size-[42px] rounded-full`, icon 18, `transition-[background-color,opacity] duration-120 ease-finish`.
 
@@ -416,6 +451,17 @@ The steps are 4 / 8 / 12 / 16 / 20 / 24 and full:
 - Inline empty line: `m-0 px-3 py-4 text-ui text-muted-foreground`.
 - Page error title ("This didn't load"): `text-title`.
 
+### Layout and wording rules
+
+- Panes get `min-w-0`, so a long row can't push them wider than the screen.
+- Right-pane lists have no `-mx-3`; rows stay inside the pane's padding.
+- A trailing action keeps a fixed slot, so rows with and without it line up.
+- One destination gets one control.
+- A chevron-down opens a menu.
+- Org-wide removals confirm first.
+- Initials always come from `initialOf`.
+- Words: "Needs you" names the place; "approval" names the ask.
+
 ### Primitives (ui/*)
 
 - Button sizes:
@@ -444,7 +490,7 @@ The steps are 4 / 8 / 12 / 16 / 20 / 24 and full:
 - Empty: as above.
 - Toast title: `text-ui font-label`.
 - Switch: `transition-[background-color,box-shadow] duration-140 ease-finish`; thumb
-  `bg-[var(--thumb)]` (#f2f2f2 dark, #ffffff light) with `shadow-raised`.
+  `bg-[var(--thumb)]` with `shadow-raised`, moved as in §5 Toggles.
 - Input and textarea: `text-ui max-md:text-[16px]`.
 - Card: the header and footer inherit the radius through `overflow-hidden`; description `text-ui
   text-muted-foreground`; title `text-body font-label`.
