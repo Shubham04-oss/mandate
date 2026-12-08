@@ -2,6 +2,7 @@ import { getRouteApi } from "@tanstack/react-router";
 import { cn } from "cn";
 import { type ReactNode, useRef } from "react";
 import { Icon, type IconName } from "#/components/icons/icon.tsx";
+import { AccountSection } from "#/components/settings/account-section.tsx";
 import { AgentSection } from "#/components/settings/agent-section.tsx";
 import { AppearanceSection } from "#/components/settings/appearance-section.tsx";
 import { NotificationsSection } from "#/components/settings/notifications-section.tsx";
@@ -22,6 +23,7 @@ const appRoute = getRouteApi("/_app");
 
 /** The sections that are built, each kept in the address as ?settings=<section>. */
 const pages = {
+	account: AccountSection,
 	agent: AgentSection,
 	appearance: AppearanceSection,
 	notifications: NotificationsSection,
@@ -35,16 +37,21 @@ const pages = {
 
 export type SettingsSection = keyof typeof pages;
 
+/** Pages with a scene on the left fill the whole pane instead of the centred column. */
+const fullBleed: ReadonlySet<SettingsSection> = new Set([
+	"account",
+	"notifications",
+]);
+
 export const isSettingsSection = (v: unknown): v is SettingsSection =>
 	typeof v === "string" && Object.hasOwn(pages, v);
 
 type Section = {
-	id: SettingsSection | "account";
+	id: SettingsSection;
 	label: string;
 	icon: IconName;
 };
 
-// ponytail: Account needs the core; it shows the shape settings will take until it's built.
 export const settingsGroups = (
 	orgName: string,
 ): { id: string; title: string; sections: Section[] }[] => [
@@ -135,24 +142,17 @@ export function SettingsDialog({
 									{group.title}
 								</span>
 								{group.sections.map((item) => {
-									const built = isSettingsSection(item.id);
 									const current = item.id === section;
 									return (
 										<button
 											key={item.id}
 											ref={current ? openButton : undefined}
 											type="button"
-											disabled={!built}
 											aria-current={current ? "page" : undefined}
-											title={built ? undefined : "Not built yet"}
-											onClick={() => {
-												if (isSettingsSection(item.id)) onSection(item.id);
-											}}
+											onClick={() => onSection(item.id)}
 											className={cn(
 												"tap-target relative flex h-9 shrink-0 items-center gap-3 rounded-[10px] border-0 bg-transparent px-2.5 text-left font-medium text-body text-dim-foreground outline-none transition-[background-color,color,box-shadow] duration-120 ease-finish focus-visible:ring-3 focus-visible:ring-ring/50 max-[720px]:h-8 max-[720px]:gap-2 max-[720px]:text-ui [&_svg]:text-faint-foreground",
-												built
-													? "cursor-pointer hover:bg-state-hover hover:text-foreground"
-													: "cursor-not-allowed opacity-55 max-[720px]:hidden",
+												"cursor-pointer hover:bg-state-hover hover:text-foreground",
 												current &&
 													"bg-state-selected text-foreground shadow-hair hover:bg-state-selected [&_svg]:text-foreground",
 											)}
@@ -166,9 +166,17 @@ export function SettingsDialog({
 						))}
 					</div>
 				</nav>
-				<div className="min-h-0 flex-1 overflow-y-auto px-8 pt-10 pb-14 max-[720px]:px-4 max-[720px]:pt-4">
-					<div className="mx-auto max-w-[640px]">{Page ? <Page /> : null}</div>
-				</div>
+				{shown.current && fullBleed.has(shown.current) ? (
+					<div className="min-h-0 flex-1 overflow-y-auto">
+						{Page ? <Page /> : null}
+					</div>
+				) : (
+					<div className="min-h-0 flex-1 overflow-y-auto px-8 pt-10 pb-14 max-[720px]:px-4 max-[720px]:pt-4">
+						<div className="mx-auto max-w-[640px]">
+							{Page ? <Page /> : null}
+						</div>
+					</div>
+				)}
 			</DialogContent>
 		</Dialog>
 	);

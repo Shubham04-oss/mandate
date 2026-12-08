@@ -1,35 +1,32 @@
+import { AgentAvatar } from "#/components/agent/agent-avatar.tsx";
 import {
-	SettingRow,
-	SettingsCard,
-	SettingsGroup,
+	Quiet,
 	SettingsHeader,
-	Toggle,
+	SettingsScene,
 } from "#/components/settings/parts.tsx";
 
-// ponytail: off until real alerts exist. Events stream per conversation only, so the web app can't
-// hear when something new needs the person; turning this on would promise what it can't do.
+// ponytail: nothing to switch on until real alerts exist. Events stream per conversation only, so
+// the web app can't hear when something new needs the person; a switch would promise what it can't do.
 export function NotificationsSection() {
 	return (
-		<div className="flex flex-col gap-6">
+		<SettingsScene
+			scene="nebula-ring"
+			art={
+				<AgentAvatar
+					character="night-lantern"
+					state="sleeping"
+					size={112}
+					className="drop-shadow-[0_10px_18px_#000000b3]"
+				/>
+			}
+		>
 			<SettingsHeader eyebrow="On this device" title="Notifications">
-				Notifications this browser shows. Your other devices keep their own.
+				This browser will tell you when something needs you, even with oryxa in
+				another tab.
 			</SettingsHeader>
-			<SettingsGroup id="desktop-h" title="Desktop">
-				<SettingsCard>
-					<SettingRow
-						title="Desktop notifications"
-						description="When something needs you, this browser shows a notification, even with oryxa in another tab."
-						control={
-							<Toggle
-								aria-label="Desktop notifications"
-								checked={false}
-								disabled
-							/>
-						}
-						note="Coming soon. oryxa doesn't send desktop notifications yet."
-					/>
-				</SettingsCard>
-			</SettingsGroup>
-		</div>
+			<Quiet>
+				Coming soon. Until then, Needs you on Home keeps everything.
+			</Quiet>
+		</SettingsScene>
 	);
 }

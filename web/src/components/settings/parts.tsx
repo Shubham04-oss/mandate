@@ -1,6 +1,7 @@
 import { Switch as SwitchPrimitive } from "@base-ui/react/switch";
 import { cn } from "cn";
 import type { ReactNode } from "react";
+import { type Scene, sceneUrl } from "#/components/auth/auth-layout.tsx";
 
 /** A settings page opens with a heading and one line of lead; the eyebrow says where it applies. */
 export function SettingsHeader({
@@ -20,6 +21,41 @@ export function SettingsHeader({
 				{children}
 			</p>
 		</header>
+	);
+}
+
+/**
+ * A page with little on it: a painted scene fills the left, fading into the surface, and the page's
+ * few rows sit on the right. Fills the whole pane (`fullBleed` in settings-dialog); stacks on a phone.
+ */
+export function SettingsScene({
+	scene,
+	art,
+	children,
+}: {
+	scene: Scene;
+	/** What stands on the scene, such as an agent or the person's picture. */
+	art?: ReactNode;
+	children: ReactNode;
+}) {
+	return (
+		<div className="flex min-h-full max-[720px]:flex-col">
+			<div className="relative w-[42%] flex-none max-[720px]:h-44 max-[720px]:w-full">
+				<div
+					aria-hidden
+					className="scene scene-dim absolute inset-0 [mask-image:linear-gradient(to_right,#000_35%,#0009_65%,transparent)] max-[720px]:[mask-image:linear-gradient(to_bottom,#000_45%,transparent)]"
+					style={{ backgroundImage: `url(${sceneUrl(scene, "narrow")})` }}
+				/>
+				{art ? (
+					<div className="absolute inset-0 grid place-items-center pr-[12%] max-[720px]:pr-0">
+						{art}
+					</div>
+				) : null}
+			</div>
+			<div className="flex min-w-0 flex-1 flex-col justify-center gap-6 py-14 pr-10 pl-4 max-[720px]:justify-start max-[720px]:px-4 max-[720px]:pt-0 max-[720px]:pb-10">
+				{children}
+			</div>
+		</div>
 	);
 }
 
@@ -104,6 +140,49 @@ export function Toggle({ className, ...props }: SwitchPrimitive.Root.Props) {
 		>
 			<SwitchPrimitive.Thumb className="pointer-events-none block size-4 rounded-full bg-[var(--thumb)] transition-[transform,background-color] duration-200 ease-finish data-checked:translate-x-3.5 data-checked:bg-canvas" />
 		</SwitchPrimitive.Root>
+	);
+}
+
+/**
+ * Two or three presets in place of many switches: each a card with its name and one line on what
+ * it does. Buttons, not radios: a radio saves on each arrow key. No card is pressed while the
+ * settings under it were picked by hand (Custom).
+ */
+export function PresetPicker<V extends string>({
+	label,
+	presets,
+	value,
+	disabled,
+	onChoose,
+}: {
+	label: string;
+	presets: readonly (readonly [V, string, string])[];
+	/** The preset that matches what's saved; null when none does. */
+	value: V | null;
+	disabled?: boolean;
+	onChoose: (value: V) => void;
+}) {
+	return (
+		<fieldset
+			aria-label={label}
+			className="m-0 grid min-w-0 grid-cols-1 gap-2 border-0 p-0 sm:grid-cols-3"
+		>
+			{presets.map(([v, title, about]) => (
+				<button
+					key={v}
+					type="button"
+					aria-pressed={value === v}
+					aria-disabled={disabled || undefined}
+					onClick={() => {
+						if (!disabled && v !== value) onChoose(v);
+					}}
+					className="flex cursor-pointer flex-col items-start gap-0.5 rounded-row border-0 bg-transparent p-3 text-left shadow-ring transition-[box-shadow,background-color] duration-140 ease-finish hover:bg-state-hover aria-pressed:shadow-[inset_0_0_0_1.5px_var(--text)] aria-disabled:cursor-default aria-disabled:hover:bg-transparent"
+				>
+					<span className="font-label text-foreground text-ui">{title}</span>
+					<span className="text-meta text-muted-foreground">{about}</span>
+				</button>
+			))}
+		</fieldset>
 	);
 }
 

@@ -1,5 +1,7 @@
 import { getRouteApi } from "@tanstack/react-router";
+import { type ReactNode, useState } from "react";
 import {
+	PresetPicker,
 	SettingRow,
 	SettingsCard,
 	SettingsGroup,
@@ -34,34 +36,45 @@ const toggles: {
 		note: "Search queries are processed outside India.",
 	},
 	{
-		name: "tools.memory",
-		title: "Memory",
-		description:
-			"Agents can remember facts and preferences, and recall them later.",
-	},
-	{
-		name: "memory.spaces",
-		title: "Shared spaces remember too",
-		description:
-			"A shared Slack channel keeps its own memory, apart from each person's.",
-	},
-	{
 		name: "tools.ask_member",
 		title: "Ask a teammate",
 		description:
 			"Agents can ask other people here a question; each person can still turn this off for themselves.",
 	},
-	{
-		name: "tools.schedules",
-		title: "Schedules",
-		description: "Agents can run on their own at set times.",
-	},
 ];
 
-const creation = [
-	{ value: "ask", label: "Ask first" },
-	{ value: "run", label: "Set up straight away" },
-];
+type MemoryPreset = "off" | "personal" | "shared";
+const memoryPresets = [
+	["off", "Off", "Agents don't remember anything between chats."],
+	["personal", "Personal", "Each person's agent remembers what they tell it."],
+	[
+		"shared",
+		"Personal and shared",
+		"Shared Slack channels also keep a memory of their own.",
+	],
+] as const;
+
+type SchedulePreset = "off" | "ask" | "run";
+const schedulePresets = [
+	["off", "Off", "Agents never run on their own."],
+	["ask", "Ask first", "A new schedule waits for an OK before it starts."],
+	[
+		"run",
+		"On their own",
+		"Agents set up schedules and start them straight away.",
+	],
+] as const;
+
+/** The preset the saved settings add up to. */
+export function memoryPreset(v: Record<string, unknown>): MemoryPreset {
+	if (v["tools.memory"] === "off") return "off";
+	return v["memory.spaces"] === "off" ? "personal" : "shared";
+}
+
+export function schedulePreset(v: Record<string, unknown>): SchedulePreset {
+	if (v["tools.schedules"] === "off") return "off";
+	return v["schedules.creation"] === "run" ? "run" : "ask";
+}
 const modes = (Object.keys(runModeLabel) as RunMode[]).map((value) => ({
 	value,
 	label: runModeLabel[value],
@@ -102,25 +115,44 @@ export function OrganizationSection() {
 					))}
 				</SettingsCard>
 			</SettingsGroup>
+			<SettingsGroup id="memory-h" title="Memory">
+				<PresetPicker
+					label="Memory"
+					presets={memoryPresets}
+					value={values ? memoryPreset(values) : null}
+					disabled={locked}
+					onChoose={(p) => {
+						void change("tools.memory", p === "off" ? "off" : "on");
+						if (p !== "off")
+							void change("memory.spaces", p === "shared" ? "on" : "off");
+					}}
+				/>
+			</SettingsGroup>
 			<SettingsGroup id="schedule-rules-h" title="Scheduled runs">
-				<SettingsCard>
-					<Choice
-						title="When an agent sets up a schedule"
-						description="Ask first sends it to the agent's deciders for an OK."
-						value={String(values?.["schedules.creation"] ?? "ask")}
-						options={creation}
-						disabled={locked}
-						onChange={(v) => void change("schedules.creation", v)}
-					/>
-					<Choice
-						title="The most a scheduled run may do"
-						description="No one is there to watch a scheduled run, so this caps every schedule; a schedule can only ask for less."
-						value={String(values?.["schedules.run_mode"] ?? "writes_ask")}
-						options={modes}
-						disabled={locked}
-						onChange={(v) => void change("schedules.run_mode", v)}
-					/>
-				</SettingsCard>
+				<PresetPicker
+					label="Scheduled runs"
+					presets={schedulePresets}
+					value={values ? schedulePreset(values) : null}
+					disabled={locked}
+					onChoose={(p) => {
+						void change("tools.schedules", p === "off" ? "off" : "on");
+						if (p !== "off") void change("schedules.creation", p);
+					}}
+				/>
+				{values && schedulePreset(values) !== "off" ? (
+					<More>
+						<SettingsCard>
+							<Choice
+								title="The most a scheduled run may do"
+								description="No one watches a scheduled run, so this caps every schedule; a schedule can only ask for less."
+								value={String(values["schedules.run_mode"] ?? "writes_ask")}
+								options={modes}
+								disabled={locked}
+								onChange={(v) => void change("schedules.run_mode", v)}
+							/>
+						</SettingsCard>
+					</More>
+				) : null}
 			</SettingsGroup>
 			{error ? (
 				<p role="alert" className="m-0 text-danger-text text-ui">
@@ -128,6 +160,24 @@ export function OrganizationSection() {
 				</p>
 			) : null}
 		</div>
+	);
+}
+
+/** Finer controls folded under one quiet button, so the presets stay the first thing seen. */
+function More({ children }: { children: ReactNode }) {
+	const [open, setOpen] = useState(false);
+	return (
+		<>
+			<button
+				type="button"
+				aria-expanded={open}
+				onClick={() => setOpen(!open)}
+				className="w-fit cursor-pointer border-0 bg-transparent p-0 pl-1 font-label text-meta text-soft-foreground hover:text-foreground"
+			>
+				{open ? "Fewer options" : "More options"}
+			</button>
+			{open ? children : null}
+		</>
 	);
 }
 

@@ -59,7 +59,7 @@ import { type Agent, type Approval, api, type Me } from "#/lib/api/index.ts";
 import { chatPageTitle } from "#/lib/conversation.ts";
 import { manages } from "#/lib/people.ts";
 import { sidebarCollapsed, usePref, writePref } from "#/lib/preferences.ts";
-import { shortcutLabel, useShortcut } from "#/lib/shortcuts.ts";
+import { useShortcut } from "#/lib/shortcuts.ts";
 import { signOut } from "#/lib/sign-out.ts";
 import {
 	chooseTheme,
@@ -324,20 +324,15 @@ function HeaderMenu({
 
 /**
  * The person at the foot of the sidebar, opening their account menu: their name and org in the
- * full sidebar, their picture alone in the strip. The menu also holds the places the artboard's
- * sidebar has no row for.
+ * full sidebar, their picture alone in the strip. Places the sidebar already shows aren't repeated here.
  */
 function AccountRow({
 	me,
 	strip,
-	needsYou,
-	onSearch,
 	onSettings,
 }: {
 	me: Me;
 	strip: boolean;
-	needsYou: number;
-	onSearch: () => void;
 	onSettings: () => void;
 }) {
 	return (
@@ -383,24 +378,7 @@ function AccountRow({
 			>
 				<DropdownMenuGroup>
 					<DropdownMenuLabel>{me.person.email}</DropdownMenuLabel>
-					{places(needsYou).map((p) => (
-						<MenuLink
-							key={p.to}
-							label={p.label}
-							icon={p.icon}
-							count={p.count}
-							link={<Link to={p.to} activeOptions={{ exact: p.exact }} />}
-						/>
-					))}
-					<DropdownMenuItem onClick={onSearch}>
-						<Icon name="search" strokeWidth={1.8} />
-						<span className="flex-1">Search</span>
-						<span className="text-meta text-muted-foreground">
-							{shortcutLabel("k")}
-						</span>
-					</DropdownMenuItem>
 				</DropdownMenuGroup>
-				<DropdownMenuSeparator />
 				<DirectoryItems me={me} />
 				<DropdownMenuSeparator />
 				<AccountItems me={me} onSettings={onSettings} />
@@ -505,13 +483,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 	};
 	const jump = () => palette.onOpenChange(true);
 	const account = (
-		<AccountRow
-			me={me}
-			strip={strip}
-			needsYou={needsYou}
-			onSearch={() => palette.onOpenChange(true)}
-			onSettings={() => setSettings(true)}
-		/>
+		<AccountRow me={me} strip={strip} onSettings={() => setSettings(true)} />
 	);
 
 	return (
