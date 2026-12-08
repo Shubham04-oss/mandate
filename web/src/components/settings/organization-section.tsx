@@ -28,6 +28,8 @@ const toggles: {
 	title: string;
 	description: string;
 	note?: string;
+	/** The core's default, when it's off rather than on. */
+	fallback?: "off";
 }[] = [
 	{
 		name: "tools.web_search",
@@ -47,6 +49,13 @@ const toggles: {
 		title: "Learn from chats",
 		description:
 			"Agents save lasting facts about people from their chats; each person can still turn this off for themselves.",
+	},
+	{
+		name: "tools.agent_threads",
+		title: "Ask another agent",
+		description:
+			"Agents can ask each other: a teammate's agent or a team bot. A reply that uses anything private waits for its owner to send it.",
+		fallback: "off",
 	},
 ];
 
@@ -72,6 +81,12 @@ const schedulePresets = [
 	],
 ] as const;
 
+/** Whether a tool's switch shows on: its saved value, else the core's default. */
+export const toolOn = (
+	values: Record<string, unknown> | null,
+	t: { name: string; fallback?: "off" },
+) => (values?.[t.name] ?? t.fallback) !== "off";
+
 /** The preset the saved settings add up to. */
 export function memoryPreset(v: Record<string, unknown>): MemoryPreset {
 	if (v["tools.memory"] === "off") return "off";
@@ -92,7 +107,7 @@ export function OrganizationSection() {
 	const { me } = appRoute.useLoaderData();
 	const { values, error, change } = useSettings("org");
 	const locked = values === null || !me.is_admin;
-	const on = (name: string) => values?.[name] !== "off";
+	const on = (t: (typeof toggles)[number]) => toolOn(values, t);
 	return (
 		<div className="flex flex-col gap-6">
 			<SettingsHeader eyebrow={me.org.name} title="Organization">
@@ -111,7 +126,7 @@ export function OrganizationSection() {
 							control={
 								<Toggle
 									aria-label={t.title}
-									checked={on(t.name)}
+									checked={on(t)}
 									disabled={locked}
 									onCheckedChange={(next) =>
 										void change(t.name, next ? "on" : "off")

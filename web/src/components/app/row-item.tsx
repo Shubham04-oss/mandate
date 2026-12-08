@@ -23,6 +23,8 @@ export type Row = {
 	conversationId?: string;
 	/** Otherwise an approval it's about: the row opens Approvals. */
 	approvalId?: string;
+	/** Or two agents talking: the row opens their thread. */
+	threadId?: string;
 };
 
 // Each row kind as a run state, so a row's mark says the same word as the chat and Home.
@@ -55,6 +57,8 @@ export function RowItem({ row }: { row: Row }) {
 			to="/agent/$conversationId"
 			params={{ conversationId: row.conversationId }}
 		/>
+	) : row.threadId ? (
+		<Link to="/agent-threads/$threadId" params={{ threadId: row.threadId }} />
 	) : row.approvalId ? (
 		<Link
 			to="."

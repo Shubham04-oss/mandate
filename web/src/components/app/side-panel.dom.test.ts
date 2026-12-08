@@ -7,6 +7,8 @@ import type { Activity } from "#/lib/api/index.ts";
 const mocks = vi.hoisted(() => ({
 	activity: vi.fn(),
 	inbox: vi.fn(),
+	threads: vi.fn(),
+	byId: vi.fn(),
 	navigate: vi.fn(),
 	search: {} as Record<string, unknown>,
 	app: {
@@ -23,6 +25,8 @@ vi.mock("#/lib/api/index.ts", async (real) => {
 			...mod.api,
 			activity: mocks.activity,
 			inbox: { ...mod.api.inbox, list: mocks.inbox },
+			agentThreads: { ...mod.api.agentThreads, list: mocks.threads },
+			directory: { ...mod.api.directory, byId: mocks.byId },
 		},
 	};
 });
@@ -64,8 +68,17 @@ let host: HTMLElement;
 let root: Root;
 
 beforeEach(() => {
-	for (const m of [mocks.activity, mocks.inbox, mocks.navigate]) m.mockReset();
+	for (const m of [
+		mocks.activity,
+		mocks.inbox,
+		mocks.threads,
+		mocks.byId,
+		mocks.navigate,
+	])
+		m.mockReset();
 	mocks.inbox.mockResolvedValue({ items: [], next: null });
+	mocks.threads.mockResolvedValue({ items: [] });
+	mocks.byId.mockResolvedValue({ status: "none" });
 	host = document.createElement("div");
 	document.body.append(host);
 	root = createRoot(host);
@@ -136,6 +149,53 @@ describe("the side panel", () => {
 			(b) => b.textContent === "Try again",
 		);
 		await act(async () => retry?.click());
+		expect(host.textContent).toContain("Nothing yet.");
+	});
+
+	it("lists the agents' conversations above the days, each opening its thread", async () => {
+		mocks.search = { side: "activity" };
+		mocks.activity.mockResolvedValue({ items: [] });
+		mocks.threads.mockResolvedValue({
+			items: [
+				{
+					id: "ath_1",
+					state: "closed",
+					side: "asker",
+					asker: { agent: "agt_ada", member: ada.id },
+					target: { agent: "agt_ops", team: null },
+					hop: 1,
+					root: { id: ada.id, name: "Ada" },
+					may_review: false,
+					created_at: new Date().toISOString(),
+					expires_at: new Date().toISOString(),
+				},
+			],
+		});
+		mocks.byId.mockImplementation(async (kind: string, id: string) =>
+			kind === "agent"
+				? {
+						status: "resolved",
+						pick: { kind, id, name: id === "agt_ada" ? "Atlas" : "Ops bot" },
+					}
+				: { status: "none" },
+		);
+		await render(createElement(SidePanel, { me: ada.id }));
+		const section = host.querySelector("button[aria-expanded]");
+		expect(section?.textContent).toBe("Agent conversations");
+		expect(section?.getAttribute("aria-expanded")).toBe("true");
+		const link = host.querySelector("a");
+		expect(link?.getAttribute("href")).toBe("/agent-threads/$threadId");
+		expect(link?.textContent).toContain("Atlas asked Ops bot");
+		expect(link?.textContent).toContain("Ended");
+		expect(host.textContent).not.toContain("Nothing yet.");
+	});
+
+	it("leaves the conversations out when they don't load, and still shows Activity", async () => {
+		mocks.search = { side: "activity" };
+		mocks.activity.mockResolvedValue({ items: [] });
+		mocks.threads.mockRejectedValue(new Error("down"));
+		await render(createElement(SidePanel, { me: ada.id }));
+		expect(host.querySelector("[role=alert]")).toBeNull();
 		expect(host.textContent).toContain("Nothing yet.");
 	});
 

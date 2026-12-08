@@ -6,6 +6,11 @@ import {
 	PillTabs,
 	Section,
 } from "#/components/agent/tools-panel.tsx";
+import {
+	type ThreadNames,
+	threadNames,
+	threadRow,
+} from "#/components/app/agent-thread-page.tsx";
 import { NeedsYouList } from "#/components/app/needs-you-list.tsx";
 import { quietLink } from "#/components/app/page.tsx";
 import { RowItem } from "#/components/app/row-item.tsx";
@@ -13,7 +18,12 @@ import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import { feedRow, foldActivity, groupByDay } from "#/lib/activity.ts";
-import { type Activity, api, type InboxItem } from "#/lib/api/index.ts";
+import {
+	type Activity,
+	type AgentThread,
+	api,
+	type InboxItem,
+} from "#/lib/api/index.ts";
 import {
 	inboxTab,
 	inboxType,
@@ -283,9 +293,23 @@ function InboxTab({
 	);
 }
 
-/** Activity: skeleton rows while it loads, then a section a day, the latest open. */
+/** The agents' conversations with each other, with their names; none where they don't load. */
+async function loadThreads(): Promise<{
+	items: AgentThread[];
+	names: ThreadNames;
+} | null> {
+	const { items } = await api.agentThreads.list();
+	return items.length ? { items, names: await threadNames(items) } : null;
+}
+
+/**
+ * Activity: skeleton rows while it loads, then the agents' conversations with each other, then a
+ * section a day, the latest open.
+ */
 export function Feed({ me }: { me: string }) {
 	const [items, setItems] = useState<Activity[] | null>(null);
+	const [threads, setThreads] =
+		useState<Awaited<ReturnType<typeof loadThreads>>>(null);
 	const [failed, setFailed] = useState(false);
 	const [attempt, retry] = useReducer((n: number) => n + 1, 0);
 	const [shut, setShut] = useState<Record<string, boolean>>({});
@@ -294,8 +318,16 @@ export function Feed({ me }: { me: string }) {
 	useEffect(() => {
 		let live = true;
 		setFailed(false);
-		api.activity().then(
-			(r) => live && setItems(r.items),
+		Promise.all([
+			api.activity(),
+			// the conversations are an extra: a failure, or the switch being off, leaves them out
+			loadThreads().catch(() => null),
+		]).then(
+			([r, t]) => {
+				if (!live) return;
+				setItems(r.items);
+				setThreads(t);
+			},
 			() => live && setFailed(true),
 		);
 		return () => {
@@ -305,14 +337,31 @@ export function Feed({ me }: { me: string }) {
 	if (failed) return <Failed what="Activity" retry={retry} />;
 	if (!items) return <Loading />;
 	const days = groupByDay(foldActivity(items));
-	if (!days.length)
+	if (!days.length && !threads)
 		return (
 			<p className="m-0 px-2 py-1.5 text-[13px] text-muted-foreground">
 				Nothing yet. What your agents do shows up here.
 			</p>
 		);
+	const threadsOpen = !(shut.threads ?? false);
 	return (
 		<>
+			{threads ? (
+				<Section
+					title="Agent conversations"
+					icon={<Icon name="chat" size={16} strokeWidth={1.5} />}
+					open={threadsOpen}
+					onToggle={() => setShut((s) => ({ ...s, threads: threadsOpen }))}
+				>
+					<ul className="-ml-5 m-0 flex list-none flex-col gap-0.5 p-0">
+						{threads.items.map((t) => (
+							<li key={t.id}>
+								<RowItem row={threadRow(t, threads.names, timeFormat)} />
+							</li>
+						))}
+					</ul>
+				</Section>
+			) : null}
 			{days.map((day, i) => {
 				// the latest day opens; older ones wait to be asked for
 				const open = !(shut[day.key] ?? i > 0);

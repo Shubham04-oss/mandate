@@ -30,6 +30,7 @@ import { Route as MfaSetupRouteImport } from './routes/mfa_.setup'
 import { Route as PreviewPopupsRouteImport } from './routes/preview.popups'
 import { Route as SignInCodeRouteImport } from './routes/sign-in_.code'
 import { Route as SignInRequiredRouteImport } from './routes/sign-in_.required'
+import { Route as AppAgentThreadsThreadIdRouteImport } from './routes/_app/agent-threads/$threadId'
 import { Route as AppAgentIndexRouteImport } from './routes/_app/agent/index'
 import { Route as AppAgentConversationIdRouteImport } from './routes/_app/agent/$conversationId'
 import { Route as AppAgentChatsRouteImport } from './routes/_app/agent/chats'
@@ -148,6 +149,11 @@ const SignInRequiredRoute = SignInRequiredRouteImport.update({
   path: '/sign-in/required',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AppAgentThreadsThreadIdRoute = AppAgentThreadsThreadIdRouteImport.update({
+  id: '/agent-threads/$threadId',
+  path: '/agent-threads/$threadId',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppAgentIndexRoute = AppAgentIndexRouteImport.update({
   id: '/agent/',
   path: '/agent/',
@@ -235,6 +241,7 @@ export interface FileRoutesByFullPath {
   '/preview/popups': typeof PreviewPopupsRoute
   '/sign-in/code': typeof SignInCodeRoute
   '/sign-in/required': typeof SignInRequiredRoute
+  '/agent-threads/$threadId': typeof AppAgentThreadsThreadIdRoute
   '/agent/$conversationId': typeof AppAgentConversationIdRoute
   '/agent/chats': typeof AppAgentChatsRoute
   '/agents/$agentId': typeof AppAgentsAgentIdRoute
@@ -270,6 +277,7 @@ export interface FileRoutesByTo {
   '/sign-in/code': typeof SignInCodeRoute
   '/sign-in/required': typeof SignInRequiredRoute
   '/': typeof AppIndexRoute
+  '/agent-threads/$threadId': typeof AppAgentThreadsThreadIdRoute
   '/agent/$conversationId': typeof AppAgentConversationIdRoute
   '/agent/chats': typeof AppAgentChatsRoute
   '/agents/$agentId': typeof AppAgentsAgentIdRoute
@@ -307,6 +315,7 @@ export interface FileRoutesById {
   '/sign-in_/code': typeof SignInCodeRoute
   '/sign-in_/required': typeof SignInRequiredRoute
   '/_app/': typeof AppIndexRoute
+  '/_app/agent-threads/$threadId': typeof AppAgentThreadsThreadIdRoute
   '/_app/agent/$conversationId': typeof AppAgentConversationIdRoute
   '/_app/agent/chats': typeof AppAgentChatsRoute
   '/_app/agents/$agentId': typeof AppAgentsAgentIdRoute
@@ -344,6 +353,7 @@ export interface FileRouteTypes {
     | '/preview/popups'
     | '/sign-in/code'
     | '/sign-in/required'
+    | '/agent-threads/$threadId'
     | '/agent/$conversationId'
     | '/agent/chats'
     | '/agents/$agentId'
@@ -379,6 +389,7 @@ export interface FileRouteTypes {
     | '/sign-in/code'
     | '/sign-in/required'
     | '/'
+    | '/agent-threads/$threadId'
     | '/agent/$conversationId'
     | '/agent/chats'
     | '/agents/$agentId'
@@ -415,6 +426,7 @@ export interface FileRouteTypes {
     | '/sign-in_/code'
     | '/sign-in_/required'
     | '/_app/'
+    | '/_app/agent-threads/$threadId'
     | '/_app/agent/$conversationId'
     | '/_app/agent/chats'
     | '/_app/agents/$agentId'
@@ -599,6 +611,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SignInRequiredRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_app/agent-threads/$threadId': {
+      id: '/_app/agent-threads/$threadId'
+      path: '/agent-threads/$threadId'
+      fullPath: '/agent-threads/$threadId'
+      preLoaderRoute: typeof AppAgentThreadsThreadIdRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/agent/': {
       id: '/_app/agent/'
       path: '/agent'
@@ -698,6 +717,7 @@ interface AppRouteChildren {
   AppApprovalsRoute: typeof AppApprovalsRoute
   AppNeedsYouRoute: typeof AppNeedsYouRoute
   AppIndexRoute: typeof AppIndexRoute
+  AppAgentThreadsThreadIdRoute: typeof AppAgentThreadsThreadIdRoute
   AppAgentConversationIdRoute: typeof AppAgentConversationIdRoute
   AppAgentChatsRoute: typeof AppAgentChatsRoute
   AppAgentsAgentIdRoute: typeof AppAgentsAgentIdRoute
@@ -718,6 +738,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppApprovalsRoute: AppApprovalsRoute,
   AppNeedsYouRoute: AppNeedsYouRoute,
   AppIndexRoute: AppIndexRoute,
+  AppAgentThreadsThreadIdRoute: AppAgentThreadsThreadIdRoute,
   AppAgentConversationIdRoute: AppAgentConversationIdRoute,
   AppAgentChatsRoute: AppAgentChatsRoute,
   AppAgentsAgentIdRoute: AppAgentsAgentIdRoute,
