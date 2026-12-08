@@ -11,7 +11,6 @@ import {
 	botState,
 	currentTeam,
 	dmRows,
-	jumpLabel,
 	roomSubtitle,
 	shownChips,
 	spaces,
@@ -193,12 +192,5 @@ describe("the Team view's rooms and DMs", () => {
 	it("says who is in a room", () => {
 		expect(roomSubtitle(6, 4)).toBe("6 people · their agents · 4 bots");
 		expect(roomSubtitle(1, 1)).toBe("1 person · their agents · 1 bot");
-	});
-});
-
-describe("jumpLabel", () => {
-	it("offers rooms only once the core serves them", () => {
-		expect(jumpLabel(null)).toBe("Jump to a person or agent");
-		expect(jumpLabel([])).toBe("Jump to a room, person or agent");
 	});
 });

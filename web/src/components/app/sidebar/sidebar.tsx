@@ -7,6 +7,7 @@ import {
 	useChatActions,
 } from "#/components/agent/chat-list.tsx";
 import { TitleField } from "#/components/agent/title-field.tsx";
+import { SEARCH_LABEL } from "#/components/app/command-palette.tsx";
 import { SidePanelButton } from "#/components/app/side-panel.tsx";
 import { OrbitMark } from "#/components/brand/logo.tsx";
 import { agentStanding, recentChats } from "#/components/home/model.ts";
@@ -28,8 +29,10 @@ import {
 	type ToolApp,
 } from "#/lib/api/index.ts";
 import { avatarFor } from "#/lib/avatars.ts";
-import { chatName } from "#/lib/conversation.ts";
+import { chatName, titleTags } from "#/lib/conversation.ts";
 import {
+	clock,
+	formatTime,
 	sidebarGroupOpen,
 	sidebarMainAgent,
 	sidebarView,
@@ -47,7 +50,7 @@ import {
 	teamNeedsYou,
 } from "./model.ts";
 import { TeamSidebar, TeamStrip } from "./team-view.tsx";
-import { useSwitchView, ViewSwitch } from "./view-switch.tsx";
+import { CollapseButton, useSwitchView, ViewSwitch } from "./view-switch.tsx";
 
 /** A section's glyph, from the app's icon set at the design's 1.5px stroke. */
 const sectionIcon = {
@@ -96,7 +99,7 @@ type Actions = {
 	settingsOpen: boolean;
 	/** The account row and its menu, from the shell. */
 	account: ReactNode;
-	/** Opens the command palette (⌘K), from the Team view's Jump. */
+	/** Opens the command palette (⌘K). */
 	onJump: () => void;
 	/** Folds the sidebar to the strip (⌘B). */
 	onCollapse: () => void;
@@ -206,7 +209,7 @@ function Agents({ data }: { data: SidebarData }) {
 	);
 }
 
-/** Connected apps as plain logos, and a way to connect more. */
+/** Connected apps as plain logos, each opening Settings → tools on itself, and a way to connect more. */
 function Apps({
 	apps,
 	onApps,
@@ -221,24 +224,35 @@ function Apps({
 		<ul className="relative m-0 flex list-none flex-wrap gap-1 px-1 py-0">
 			{apps.map((a) => (
 				<li key={a.slug}>
-					<button
-						type="button"
-						onClick={onApps}
-						aria-label={`${a.name}, connected`}
-						title={a.name}
-						className={tile}
-					>
-						{a.logo ? (
-							<img src={a.logo} alt="" className="size-5 object-contain" />
-						) : (
-							<span
-								aria-hidden="true"
-								className="grid size-6 place-items-center rounded-full bg-glass-on font-semibold text-foreground text-meta"
-							>
-								{a.name[0]}
-							</span>
-						)}
-					</button>
+					<Tooltip>
+						<TooltipTrigger
+							render={
+								<Link
+									to="."
+									search={(prev) => ({
+										...prev,
+										settings: "tools",
+										app: a.slug,
+									})}
+									aria-label={`${a.name}, connected`}
+									className={tile}
+								/>
+							}
+						>
+							{a.logo ? (
+								<img src={a.logo} alt="" className="size-5 object-contain" />
+							) : (
+								<span
+									aria-hidden="true"
+									className="grid size-6 place-items-center rounded-full bg-glass-on font-semibold text-foreground text-meta"
+								>
+									{a.name[0]}
+								</span>
+							)}
+						</TooltipTrigger>
+						{/* the shelf lists connected apps only (connectedApps) */}
+						<TooltipContent side="bottom">{a.name} · Connected</TooltipContent>
+					</Tooltip>
 				</li>
 			))}
 			<li>
@@ -335,7 +349,7 @@ const RECENT = 8;
 
 /**
  * Your recent chats, newest first, each renamed, pinned or archived from its ⋯ menu as on the chats
- * page; All chats has the rest, search and the archived ones. None yet: the section isn't there.
+ * page; Your chats has the rest, search and the archived ones. None yet: the section isn't there.
  */
 function RecentChats({
 	chats,
@@ -348,7 +362,9 @@ function RecentChats({
 	const pref = sidebarGroupOpen("recent", viewer);
 	const open = usePref(pref);
 	const actions = useChatActions();
+	const timeFormat = usePref(clock);
 	const recent = recentChats(chats, RECENT);
+	const tags = titleTags(recent, (iso) => formatTime(iso, timeFormat));
 	if (!recent.length) return null;
 	return (
 		<div>
@@ -402,6 +418,11 @@ function RecentChats({
 												: c.title,
 										)}
 									</span>
+									{tags.has(c.id) ? (
+										<span className="flex-none text-[12.5px] text-faint-foreground">
+											{tags.get(c.id)}
+										</span>
+									) : null}
 									{c.pinned ? (
 										<Icon
 											name="pin"
@@ -430,7 +451,7 @@ function RecentChats({
 							to="/agent/chats"
 							className={`flex h-[30px] items-center gap-1 rounded-[10px] pl-9 text-[12.5px] text-faint-foreground no-underline hover:text-foreground ${focusRing}`}
 						>
-							All chats
+							Your chats
 							<Icon name="chevron-right" size={13} />
 						</Link>
 					</li>
@@ -444,7 +465,9 @@ function RecentChats({
 	);
 }
 
-/** The full sidebar (296px): logo, the view switch, agents, apps, sections, account. */
+const quickRow = `flex h-9 flex-none cursor-pointer items-center gap-2.5 rounded-[10px] g2 border-0 bg-transparent px-2 text-left text-[13.5px] text-muted-foreground no-underline transition-[background-color,color] duration-140 ease-finish hover:bg-state-hover hover:text-foreground ${focusRing}`;
+
+/** The full sidebar (296px): logo, the view switch, new chat and search, agents, apps, sections, account. */
 export function Sidebar({
 	data,
 	onApps,
@@ -506,6 +529,7 @@ export function Sidebar({
 					</span>
 				</Link>
 				<SidePanelButton waiting={data.needsYou > 0} className="ml-auto" />
+				<CollapseButton onCollapse={onCollapse} />
 			</div>
 			<ViewSwitch
 				me={data.me}
@@ -514,6 +538,20 @@ export function Sidebar({
 				controls={sectionsId}
 				teamDot={teamNeedsYou(data.needs)}
 			/>
+			{/* a new chat and search, one click from any page, as the Team view's Jump */}
+			<div className="-mt-3 relative flex flex-col gap-0.5">
+				<Link to="/agent" className={quickRow}>
+					<Icon name="pencil" size={16} strokeWidth={1.5} />
+					New chat
+				</Link>
+				<button type="button" onClick={onJump} className={quickRow}>
+					<Icon name="search" size={16} strokeWidth={1.5} />
+					<span className="min-w-0 flex-1 truncate">{SEARCH_LABEL}</span>
+					<kbd className="font-sans text-[11.5px] text-faint-foreground">
+						{shortcutLabel("k")}
+					</kbd>
+				</button>
+			</div>
 			<Agents data={data} />
 			<span aria-hidden="true" className="hairline-fade -my-2 relative mx-5" />
 			<Apps apps={apps} onApps={onApps} />
@@ -611,6 +649,38 @@ export function SidebarStrip({
 					</span>
 				</TooltipContent>
 			</Tooltip>
+			<div className="-mt-3 flex flex-col items-center gap-1">
+				<Tooltip>
+					<TooltipTrigger
+						render={
+							<Link to="/agent" aria-label="New chat" className={square} />
+						}
+					>
+						<Icon name="pencil" size={18} strokeWidth={1.5} />
+					</TooltipTrigger>
+					<TooltipContent side="right">New chat</TooltipContent>
+				</Tooltip>
+				<Tooltip>
+					<TooltipTrigger
+						render={
+							<button
+								type="button"
+								onClick={onJump}
+								aria-label={SEARCH_LABEL}
+								className={square}
+							/>
+						}
+					>
+						<Icon name="search" size={18} strokeWidth={1.5} />
+					</TooltipTrigger>
+					<TooltipContent side="right">
+						{SEARCH_LABEL}
+						<span className="ml-2 text-muted-foreground">
+							{shortcutLabel("k")}
+						</span>
+					</TooltipContent>
+				</Tooltip>
+			</div>
 			{main && now ? (
 				<div className="flex flex-col items-center gap-1.5">
 					<Link

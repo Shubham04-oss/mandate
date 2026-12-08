@@ -390,10 +390,10 @@ describe("the sidebar's Team view", () => {
 		expect(section("Direct messages")?.textContent).not.toContain("Kenji");
 	});
 
-	it("offers to create or join a team to someone who has none", async () => {
+	it("links to Teams for someone who has none", async () => {
 		await render(data({ me: { ...me, teams: [] }, rooms: [], dms: [] }));
 		const join = host.querySelector('a[href="/teams"]');
-		expect(join?.textContent).toBe("Create or join a team");
+		expect(join?.textContent).toBe("Teams");
 		expect(host.querySelector('button[aria-label^="Team:"]')).toBeNull();
 		expect(section("Agents")?.textContent).toContain("Atlas");
 	});

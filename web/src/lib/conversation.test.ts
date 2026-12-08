@@ -30,6 +30,7 @@ import {
 	shownState,
 	stepLabel,
 	thinkingLabel,
+	titleTags,
 	toolTitle,
 	turnGoing,
 	turnStart,
@@ -589,5 +590,50 @@ describe("chatName", () => {
 		expect(chatName("Acme invoice")).toBe("Acme invoice");
 		expect(chatName("  ")).toBe("Untitled chat");
 		expect(chatName("")).toBe("Untitled chat");
+	});
+});
+
+describe("titleTags", () => {
+	const chat = (
+		id: string,
+		title: string,
+		agent: string | null,
+		at: string,
+	) => ({
+		id,
+		title,
+		agent: agent ? { id: agent, name: agent } : null,
+		updated_at: at,
+	});
+	const when = (iso: string) => iso.slice(11, 16);
+
+	it("tags only the chats that share a name, by agent when theirs differ", () => {
+		const tags = titleTags(
+			[
+				chat("a", "Invoice", "Atlas", "2026-12-01T09:00:00Z"),
+				chat("b", "invoice ", "Sales bot", "2026-12-01T10:00:00Z"),
+				chat("c", "Trip", "Atlas", "2026-12-01T11:00:00Z"),
+			],
+			when,
+		);
+		expect(Object.fromEntries(tags)).toEqual({ a: "Atlas", b: "Sales bot" });
+	});
+
+	it("tags by time when the same agent, or none, shares the name; blank titles share one", () => {
+		const tags = titleTags(
+			[
+				chat("a", "Invoice", "Atlas", "2026-12-01T09:00:00Z"),
+				chat("b", "Invoice", "Atlas", "2026-12-01T10:30:00Z"),
+				chat("c", "", null, "2026-12-01T11:00:00Z"),
+				chat("d", " ", null, "2026-12-01T12:15:00Z"),
+			],
+			when,
+		);
+		expect(Object.fromEntries(tags)).toEqual({
+			a: "09:00",
+			b: "10:30",
+			c: "11:00",
+			d: "12:15",
+		});
 	});
 });

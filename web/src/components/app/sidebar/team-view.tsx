@@ -10,6 +10,7 @@ import {
 	AgentAvatar,
 	agentAvatarState,
 } from "#/components/agent/agent-avatar.tsx";
+import { SEARCH_LABEL } from "#/components/app/command-palette.tsx";
 import { SidePanelButton } from "#/components/app/side-panel.tsx";
 import { sceneUrl } from "#/components/auth/auth-layout.tsx";
 import { PersonAvatar } from "#/components/auth/parts.tsx";
@@ -54,7 +55,6 @@ import {
 	currentTeam,
 	type DmRow,
 	dmRows,
-	jumpLabel,
 	type MateAgent,
 	type Space,
 	shownChips,
@@ -63,7 +63,7 @@ import {
 	teamRooms,
 	teamScene,
 } from "./team-model.ts";
-import { useSwitchView, ViewSwitch } from "./view-switch.tsx";
+import { CollapseButton, useSwitchView, ViewSwitch } from "./view-switch.tsx";
 
 const focusRing =
 	"outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-offset-0";
@@ -269,7 +269,7 @@ function TeamPicker({
 }) {
 	const teams = all.filter((s) => s.id !== "personal");
 	const elsewhere = teams.some((t) => t.needsYou && t.id !== current?.id);
-	// no team yet: the one thing to do here is make or join one
+	// no team yet: the way to the teams page (the core has no join flow)
 	if (!teams.length)
 		return (
 			<Link
@@ -280,9 +280,9 @@ function TeamPicker({
 					aria-hidden="true"
 					className="grid size-[26px] flex-none place-items-center rounded-[7px] g2 bg-glass-on text-muted-foreground"
 				>
-					<Icon name="plus" size={15} strokeWidth={1.8} />
+					<Icon name="users" size={15} strokeWidth={1.8} />
 				</span>
-				Create or join a team
+				Teams
 			</Link>
 		);
 	return (
@@ -492,15 +492,7 @@ export function TeamSidebar({
 					</span>
 				</Link>
 				<SidePanelButton waiting={data.needsYou > 0} className="ml-auto" />
-				<button
-					type="button"
-					onClick={onCollapse}
-					aria-label="Collapse the sidebar"
-					title={`Collapse the sidebar ${shortcutLabel("b")}`}
-					className={`grid size-[30px] cursor-pointer place-items-center rounded-[9px] g2 border-0 bg-transparent text-muted-foreground hover:bg-state-hover hover:text-foreground ${focusRing}`}
-				>
-					<Icon name="sidebar" size={18} strokeWidth={1.5} />
-				</button>
+				<CollapseButton onCollapse={onCollapse} />
 			</div>
 			<ViewSwitch
 				me={data.me}
@@ -519,7 +511,7 @@ export function TeamSidebar({
 				className={`relative -mt-1 flex h-9 flex-none cursor-pointer items-center gap-2.5 rounded-[10px] g2 border-0 bg-transparent px-2 text-left text-[13.5px] text-muted-foreground transition-[background-color,color] duration-140 ease-finish hover:bg-state-hover hover:text-foreground ${focusRing}`}
 			>
 				<Icon name="search" size={16} strokeWidth={1.5} />
-				<span className="min-w-0 flex-1 truncate">{jumpLabel(v.rooms)}</span>
+				<span className="min-w-0 flex-1 truncate">{SEARCH_LABEL}</span>
 				<kbd className="font-sans text-[11.5px] text-faint-foreground">
 					{shortcutLabel("k")}
 				</kbd>
@@ -701,8 +693,8 @@ export function TeamStrip({
 			<button
 				type="button"
 				onClick={onJump}
-				aria-label={jumpLabel(v.rooms)}
-				title={`Jump to ${shortcutLabel("k")}`}
+				aria-label={SEARCH_LABEL}
+				title={`${SEARCH_LABEL} ${shortcutLabel("k")}`}
 				className={`relative ${square}`}
 			>
 				<Icon name="search" size={18} strokeWidth={1.5} />

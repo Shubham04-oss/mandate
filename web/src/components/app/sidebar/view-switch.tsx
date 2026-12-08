@@ -9,6 +9,7 @@ import {
 	sidebarView,
 	writePref,
 } from "#/lib/preferences.ts";
+import { shortcutLabel } from "#/lib/shortcuts.ts";
 import { currentTeam } from "./team-model.ts";
 
 const focusRing =
@@ -81,5 +82,20 @@ export function ViewSwitch({
 				</span>
 			</button>
 		</div>
+	);
+}
+
+/** Folds the sidebar to the strip (⌘B), at the top of either view. */
+export function CollapseButton({ onCollapse }: { onCollapse: () => void }) {
+	return (
+		<button
+			type="button"
+			onClick={onCollapse}
+			aria-label="Collapse the sidebar"
+			title={`Collapse the sidebar ${shortcutLabel("b")}`}
+			className={`grid size-[30px] cursor-pointer place-items-center rounded-[9px] g2 border-0 bg-transparent text-muted-foreground transition-[background-color,color] duration-140 ease-finish hover:bg-state-hover hover:text-foreground ${focusRing}`}
+		>
+			<Icon name="sidebar" size={18} strokeWidth={1.5} />
+		</button>
 	);
 }

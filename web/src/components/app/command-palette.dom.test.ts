@@ -220,6 +220,24 @@ describe("the command palette", () => {
 		expect(mocks.track).toHaveBeenCalledWith("search_opened");
 	});
 
+	it("tells chats of one name apart by when they last moved, and keeps Pinned", async () => {
+		mocks.chats.mockResolvedValue({
+			items: [
+				chat({ id: "a", title: "Invoice", pinned: true }),
+				chat({ id: "b", title: "Invoice", updated_at: "2026-12-01T15:30:00Z" }),
+				travel,
+			],
+			next: null,
+		});
+		await open();
+		const hints = options()
+			.slice(0, 3)
+			.map((o) => o.textContent);
+		expect(hints[0]).toMatch(/^Invoice.+ · Pinned$/);
+		expect(hints[1]).toMatch(/^Invoice.*\d/);
+		expect(hints[2]).toBe("Travel plans");
+	});
+
 	it("finds a chat by a word of its title, and Enter opens it", async () => {
 		await open();
 		await type("i");

@@ -28,13 +28,13 @@ import {
 	type ConversationChange,
 } from "#/lib/api/index.ts";
 import {
-	botName,
 	chatChangeError,
 	chatGroups,
 	chatName,
 	chatSections,
+	titleTags,
 } from "#/lib/conversation.ts";
-import { clock, formatWhen, usePref } from "#/lib/preferences.ts";
+import { clock, formatTime, formatWhen, usePref } from "#/lib/preferences.ts";
 
 /**
  * Your chats: the pinned ones on top, then the rest by Today, Yesterday and Earlier, newest first.
@@ -47,8 +47,8 @@ export function ChatList({
 	query,
 }: {
 	conversations: Conversation[];
-	/** The agents you may use, to tell your own from a team's bot, which each row names. */
-	agents?: Pick<Agent, "id" | "kind">[];
+	/** The agents you may use: your own names a row whose chat doesn't say its agent. */
+	agents?: Pick<Agent, "id" | "kind" | "name">[];
 	/** The archived chats, which have Unarchive in place of the menu. */
 	archived?: boolean;
 	/** What they were searched for, if anything, to say when nothing matched. */
@@ -69,6 +69,8 @@ export function ChatList({
 	const sections = archived
 		? chatGroups(conversations)
 		: chatSections(conversations);
+	const own = agents.find((a) => a.kind === "personal")?.name;
+	const tags = titleTags(conversations, (iso) => formatTime(iso, timeFormat));
 	if (sections.length === 0)
 		return (
 			<p className="m-0 px-3 pt-4 text-muted-foreground text-ui">
@@ -91,7 +93,12 @@ export function ChatList({
 							const title = chatName(
 								saving?.id === c.id ? saving.title : c.title,
 							);
-							const bot = botName(c, agents);
+							// every row names its agent, your own included
+							const agent = c.agent?.name ?? own;
+							const when = formatWhen(c.updated_at, timeFormat);
+							// a shared title's tag, unless the agent or time on the row already tells them apart
+							const tag = tags.get(c.id);
+							const extra = tag !== agent && tag !== when ? tag : undefined;
 							return (
 								<li
 									key={c.id}
@@ -109,17 +116,25 @@ export function ChatList({
 										<Link
 											to="/agent/$conversationId"
 											params={{ conversationId: c.id }}
+											title={title}
 											className="flex h-full min-w-0 flex-1 items-center gap-3 rounded-row pl-3 text-foreground text-ui no-underline"
 										>
-											<span className="flex-1 truncate">{title}</span>
-											{bot ? (
-												<span className="max-w-[35%] truncate text-meta text-muted-foreground">
-													{bot}
+											<span className="flex min-w-0 flex-1 items-baseline gap-2">
+												<span className="min-w-0 truncate">{title}</span>
+												{extra ? (
+													<span className="flex-none text-meta text-muted-foreground tabular-nums">
+														{extra}
+													</span>
+												) : null}
+											</span>
+											{agent ? (
+												<span className="max-w-[35%] flex-none truncate text-meta text-muted-foreground">
+													{agent}
 												</span>
 											) : null}
 											<StateMark state={c.state} />
-											<span className="text-meta text-muted-foreground tabular-nums">
-												{formatWhen(c.updated_at, timeFormat)}
+											<span className="flex-none text-meta text-muted-foreground tabular-nums">
+												{when}
 											</span>
 										</Link>
 									)}

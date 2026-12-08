@@ -28,7 +28,12 @@ import { waitsOnMe } from "#/lib/requests.ts";
 import { ifServed } from "#/lib/served.ts";
 import { readSideSearch, type SideSearch } from "#/lib/side-panel.ts";
 
-type AppSearch = { settings?: SettingsSection } & SideSearch & PanelSearch;
+type AppSearch = {
+	settings?: SettingsSection;
+	/** The app Settings → tools opens on, by slug, from a sidebar app icon. */
+	app?: string;
+} & SideSearch &
+	PanelSearch;
 
 export const Route = createFileRoute("/_app")({
 	// The session cookie belongs to the API host, so only the browser can load this data.
@@ -37,6 +42,9 @@ export const Route = createFileRoute("/_app")({
 	validateSearch: (search: Record<string, unknown>): AppSearch => ({
 		...(isSettingsSection(search.settings)
 			? { settings: search.settings }
+			: {}),
+		...(typeof search.app === "string" && search.app
+			? { app: search.app.slice(0, 64) }
 			: {}),
 		...readSideSearch(search),
 		...readPanelSearch(search),

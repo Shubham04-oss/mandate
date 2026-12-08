@@ -37,8 +37,9 @@ import type {
 	Today,
 } from "#/lib/api/index.ts";
 import { avatarFor } from "#/lib/avatars.ts";
+import { titleTags } from "#/lib/conversation.ts";
 import { outgoing, type Pick } from "#/lib/mention.ts";
-import { clock, formatWhen, usePref } from "#/lib/preferences.ts";
+import { clock, formatTime, formatWhen, usePref } from "#/lib/preferences.ts";
 import {
 	agentStanding,
 	awayRows,
@@ -533,6 +534,7 @@ function Feed({ data }: { data: DashboardData }) {
 			})
 		: null;
 	const chats = recentChats(data.chats);
+	const tags = titleTags(chats, (iso) => formatTime(iso, timeFormat));
 	// a tab with nothing in it (or that didn't load) isn't there, nor the feed with neither
 	const tabs: { id: Tab; label: string }[] = [
 		// shown when it failed too, for its Try again; it stays once its last item is settled
@@ -547,34 +549,42 @@ function Feed({ data }: { data: DashboardData }) {
 	const panelId = useId();
 	const tab = tabs.some((t) => t.id === picked) ? picked : tabs[0]?.id;
 	if (!tab) return null;
+	// one tab is no choice: its name heads the section instead
+	const single = tabs.length === 1 ? tabs[0].label : null;
 	return (
-		<section aria-label="Feed">
-			<div role="tablist" className="mb-[18px] flex items-center">
-				{tabs.map((t) => (
-					<button
-						key={t.id}
-						type="button"
-						role="tab"
-						id={`${panelId}-${t.id}`}
-						aria-selected={tab === t.id}
-						aria-controls={panelId}
-						onClick={() => setTab(t.id)}
-						className={cn(
-							"mr-[22px] flex h-[30px] cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 font-label text-body transition-[color] duration-140 ease-finish",
-							tab === t.id
-								? "text-foreground shadow-[inset_0_-1.5px_0_var(--text)]"
-								: "text-muted-foreground hover:text-soft-foreground",
-							focusRing,
-						)}
-					>
-						{t.label}
-					</button>
-				))}
-			</div>
+		<section aria-label={single ?? "Feed"}>
+			{single ? (
+				<SectionHead title={single} />
+			) : (
+				<div role="tablist" className="mb-[18px] flex items-center">
+					{tabs.map((t) => (
+						<button
+							key={t.id}
+							type="button"
+							role="tab"
+							id={`${panelId}-${t.id}`}
+							aria-selected={tab === t.id}
+							aria-controls={panelId}
+							onClick={() => setTab(t.id)}
+							className={cn(
+								"mr-[22px] flex h-[30px] cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 font-label text-body transition-[color] duration-140 ease-finish",
+								tab === t.id
+									? "text-foreground shadow-[inset_0_-1.5px_0_var(--text)]"
+									: "text-muted-foreground hover:text-soft-foreground",
+								focusRing,
+							)}
+						>
+							{t.label}
+						</button>
+					))}
+				</div>
+			)}
 			<div
 				id={panelId}
-				role="tabpanel"
-				aria-labelledby={`${panelId}-${tab}`}
+				// a tab's panel only while there are tabs
+				{...(single
+					? {}
+					: { role: "tabpanel", "aria-labelledby": `${panelId}-${tab}` })}
 				className={`rounded-[24px] px-4 py-1 g2 sm:px-6 ${hairline}`}
 			>
 				{tab === "inbox" ? (
@@ -627,6 +637,11 @@ function Feed({ data }: { data: DashboardData }) {
 								data.agents.find((a) => a.id === c.agent?.id) ??
 								(c.agent ? { id: c.agent.id } : { id: c.id });
 							const line = chatLine(c);
+							const when = formatWhen(c.updated_at, timeFormat, data.now);
+							// a shared title's tag, unless the agent or time on the row already tells them apart
+							const tag = tags.get(c.id);
+							const extra =
+								tag !== c.agent?.name && tag !== when ? tag : undefined;
 							return (
 								<li key={c.id}>
 									<Link
@@ -636,8 +651,13 @@ function Feed({ data }: { data: DashboardData }) {
 									>
 										<AgentAvatar character={avatarFor(agent)} size={30} />
 										<span className="min-w-0 flex-1">
-											<b className="block truncate font-medium text-[14px] text-foreground">
-												{c.title}
+											<b className="flex min-w-0 items-baseline gap-2 font-medium text-[14px] text-foreground">
+												<span className="truncate">{c.title}</span>
+												{extra ? (
+													<span className="flex-none font-normal text-meta text-muted-foreground tabular-nums">
+														{extra}
+													</span>
+												) : null}
 											</b>
 											{line ? (
 												<small className="block text-meta text-muted-foreground">
@@ -645,9 +665,7 @@ function Feed({ data }: { data: DashboardData }) {
 												</small>
 											) : null}
 										</span>
-										<Time>
-											{formatWhen(c.updated_at, timeFormat, data.now)}
-										</Time>
+										<Time>{when}</Time>
 									</Link>
 								</li>
 							);

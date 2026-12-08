@@ -105,10 +105,6 @@ export const teamBots = (agents: Agent[], teamId: string): Agent[] =>
 export const botState = (bot: Agent): "Paused" | "Idle" =>
 	!bot.enabled && bot.paused ? "Paused" : "Idle";
 
-/** What Jump offers: rooms only once the core serves them (ORY-236). */
-export const jumpLabel = (rooms: Room[] | null): string =>
-	rooms ? "Jump to a room, person or agent" : "Jump to a person or agent";
-
 /** The team's rooms by name; none when the core doesn't serve rooms yet. */
 export const teamRooms = (rooms: Room[], teamId: string): Room[] =>
 	rooms

@@ -391,6 +391,35 @@ export function readChatsSearch(search: Record<string, unknown>): ChatsSearch {
 /** A chat's name in a list: its title, or a plain one so a blank title never leaves a nameless link. */
 export const chatName = (title: string) => title.trim() || "Untitled chat";
 
+/**
+ * A quiet tag for each chat whose name another in the list shares, so the two read apart: the
+ * agent's name when theirs differ, else when it last moved (`when`). Chats with a name of their
+ * own get none.
+ */
+export function titleTags(
+	chats: Pick<Conversation, "id" | "title" | "agent" | "updated_at">[],
+	when: (iso: string) => string,
+): Map<string, string> {
+	const byName = new Map<string, typeof chats>();
+	for (const c of chats) {
+		const name = chatName(c.title).toLowerCase();
+		byName.set(name, [...(byName.get(name) ?? []), c]);
+	}
+	const tags = new Map<string, string>();
+	for (const same of byName.values()) {
+		if (same.length < 2) continue;
+		const agents = new Set(same.map((c) => c.agent?.name));
+		for (const c of same)
+			tags.set(
+				c.id,
+				agents.size === same.length && c.agent
+					? c.agent.name
+					: when(c.updated_at),
+			);
+	}
+	return tags;
+}
+
 /** The title a rename saves: trimmed, or null to leave it as it was (empty or unchanged). */
 export function renamedTitle(draft: string, current: string): string | null {
 	const title = draft.trim();

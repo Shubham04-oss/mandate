@@ -1,6 +1,8 @@
 import { createFileRoute, getRouteApi } from "@tanstack/react-router";
+import { useEffect, useRef, useState } from "react";
 import { AgentAvatar } from "#/components/agent/agent-avatar.tsx";
 import { Composer } from "#/components/agent/composer.tsx";
+import { StarterPrompts } from "#/components/agent/starter-prompts.tsx";
 import { useStartConversation } from "#/components/agent/use-start-conversation.ts";
 import { mainAgent } from "#/components/app/sidebar/model.ts";
 import { isOwn } from "#/lib/agent-profile.ts";
@@ -43,6 +45,24 @@ function NewConversation() {
 	const name = agent?.name ?? "your agent";
 	const begin = useStartConversation();
 	const start = (text: string) => begin(text, picked?.id);
+	// a new pick or teammate starts a fresh box, leaving any starter behind
+	const fresh = `${search.with ?? ""}:${search.ask ?? ""}`;
+	// a starter's words, numbered so picking the same one again starts its box afresh
+	// ponytail: a pick replaces whatever was typed; lift the composer's text to keep it
+	const [picks, setStarter] = useState<{
+		text: string;
+		n: number;
+		fresh: string;
+	} | null>(null);
+	const starter = picks?.fresh === fresh ? picks : null;
+	const box = useRef<HTMLDivElement>(null);
+	// the box comes back with the words in it: the caret goes after them, ready to finish
+	useEffect(() => {
+		const field = starter && box.current?.querySelector("textarea");
+		if (!field) return;
+		field.focus();
+		field.setSelectionRange(field.value.length, field.value.length);
+	}, [starter]);
 	return (
 		<div className="flex min-h-0 flex-1">
 			<section
@@ -63,16 +83,22 @@ function NewConversation() {
 					<p className="m-0 mt-1.5 max-w-[420px] text-pretty text-muted-foreground text-ui">
 						{agent?.description || "What should we work on?"}
 					</p>
+					<StarterPrompts
+						onPick={(text) =>
+							setStarter((s) => ({ text, n: (s?.n ?? 0) + 1, fresh }))
+						}
+					/>
 				</div>
 				<div className="relative flex-none px-4 pt-2 pb-6 sm:px-10">
-					<div className="mx-auto max-w-[680px]">
+					<div ref={box} className="mx-auto max-w-[680px]">
 						<Composer
-							// a new pick or teammate starts a fresh box
-							key={`${search.with ?? ""}:${search.ask ?? ""}`}
+							key={`${fresh}:${starter?.n ?? 0}`}
 							label={`Message ${name}`}
 							placeholder={`Message ${name}`}
 							onSend={start}
-							initial={search.ask ? `Ask ${search.ask} ` : ""}
+							initial={
+								starter?.text ?? (search.ask ? `Ask ${search.ask} ` : "")
+							}
 							autoFocus
 						/>
 					</div>

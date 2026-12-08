@@ -182,22 +182,54 @@ describe("archived chats", () => {
 	});
 });
 
-describe("chats with a team's bot", () => {
+describe("the agent on each row", () => {
 	const agents = [
-		{ id: "agt_ada", kind: "personal" as const },
-		{ id: "agt_ops", kind: "team" as const },
+		{ id: "agt_ada", kind: "personal" as const, name: "Atlas" },
+		{ id: "agt_ops", kind: "team" as const, name: "Ops bot" },
 	];
 
-	it("names the bot on its row, and nothing on a chat with your own agent", async () => {
+	it("names every row's agent, your own included, and yours when the chat doesn't say", async () => {
 		await show({
 			conversations: [
 				{ ...refund, agent: { id: "agt_ops", name: "Ops bot" } },
 				{ ...launch, pinned: false, agent: { id: "agt_ada", name: "Atlas" } },
+				chat("c-old", "Old one"),
 			],
 			agents,
 		});
-		const [ops, yours] = [...host.querySelectorAll("li a")];
-		expect(ops.textContent).toContain("Ops bot");
-		expect(yours.textContent).not.toContain("Atlas");
+		const rows = [...host.querySelectorAll("li a")].map((a) => a.textContent);
+		expect(rows.find((r) => r?.includes("Refund"))).toContain("Ops bot");
+		expect(rows.find((r) => r?.includes("Launch"))).toContain("Atlas");
+		expect(rows.find((r) => r?.includes("Old one"))).toContain("Atlas");
+	});
+
+	it("names them in Archived too", async () => {
+		await show({
+			conversations: [
+				{ ...refund, archived: true, agent: { id: "agt_ada", name: "Atlas" } },
+			],
+			agents,
+			archived: true,
+		});
+		expect(host.querySelector("li a")?.textContent).toContain("Atlas");
+	});
+
+	it("tells two chats of one name and agent apart by time, only them", async () => {
+		const at = (h: number) => new Date(2020, 0, 2, h, 5).toISOString();
+		await show({
+			conversations: [
+				{ ...chat("c-1", "Invoice"), updated_at: at(9) },
+				{ ...chat("c-2", "Invoice"), updated_at: at(15) },
+				{ ...chat("c-3", "Trip"), updated_at: at(10) },
+			],
+			agents,
+		});
+		// newest first; rows from another day show the date, so a time can only be the tag
+		const [second, trip, first] = [...host.querySelectorAll("li a")].map(
+			(a) => a.textContent,
+		);
+		expect(second).toMatch(/3:05|15:05/);
+		expect(trip).not.toContain(":");
+		expect(first).toMatch(/9:05/);
 	});
 });

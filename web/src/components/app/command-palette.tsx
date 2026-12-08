@@ -28,10 +28,15 @@ import {
 	type DirectoryNode,
 	type Team,
 } from "#/lib/api/index.ts";
+import { titleTags } from "#/lib/conversation.ts";
 import { nodeHint, nodeName } from "#/lib/directory.ts";
 import { kindLabel } from "#/lib/grants.ts";
 import { roleLabel } from "#/lib/people.ts";
+import { clock, formatTime, usePref } from "#/lib/preferences.ts";
 import { useShortcut } from "#/lib/shortcuts.ts";
+
+/** What the palette searches, said the same on its box and on every button that opens it. */
+export const SEARCH_LABEL = "Search chats, teams, people and agents";
 
 /** The directory's longest mention (core/src/directory `Mention`). */
 const MAX_QUERY = 64;
@@ -104,11 +109,12 @@ const settingsPages = (org: string): Result[] =>
 const matches = (text: string | undefined, q: string) =>
 	text?.toLowerCase().includes(q.toLowerCase()) ?? false;
 
-const chatResult = (c: Conversation): Result => ({
+/** `tag` tells it from another chat of the same name (titleTags). */
+const chatResult = (c: Conversation, tag?: string): Result => ({
 	key: `chat:${c.id}`,
 	type: "chat",
 	label: c.title,
-	hint: c.pinned ? "Pinned" : undefined,
+	hint: [tag, c.pinned && "Pinned"].filter(Boolean).join(" · ") || undefined,
 	icon: "chat",
 	go: { to: "/agent/$conversationId", params: { conversationId: c.id } },
 });
@@ -151,12 +157,15 @@ function resultGroups(
 	teams: Team[],
 	viewer: string,
 	org: string,
+	when: (iso: string) => string,
 ): Group[] {
+	const chats = found.chats.slice(0, CHATS);
+	const tags = titleTags(chats, when);
 	const groups: Group[] = [
 		{
 			id: "chats",
 			label: q ? "Chats" : "Recent chats",
-			items: found.chats.slice(0, CHATS).map(chatResult),
+			items: chats.map((c) => chatResult(c, tags.get(c.id))),
 		},
 		{
 			id: "teams",
@@ -218,6 +227,7 @@ export function CommandPalette({
 	const [card, setCard] = useState<DirectoryNode | null>(null);
 	const box = useRef<HTMLInputElement>(null);
 	const back = useRef<HTMLButtonElement>(null);
+	const timeFormat = usePref(clock);
 	const q = query.trim();
 
 	// Each opening starts empty, before it paints, so the last search never flashes up.
@@ -288,6 +298,7 @@ export function CommandPalette({
 		teams,
 		viewer.person.id,
 		viewer.org.name,
+		(iso) => formatTime(iso, timeFormat),
 	);
 	const items = groups.flatMap((g) => g.items);
 	const current = items.length ? Math.min(active, items.length - 1) : -1;
@@ -356,7 +367,7 @@ export function CommandPalette({
 								<InputGroupInput
 									ref={box}
 									role="combobox"
-									aria-label="Search chats, teams, people and agents"
+									aria-label={SEARCH_LABEL}
 									aria-autocomplete="list"
 									aria-expanded={items.length > 0}
 									aria-controls={`${id}-list`}
@@ -366,7 +377,7 @@ export function CommandPalette({
 									autoComplete="off"
 									spellCheck={false}
 									maxLength={MAX_QUERY}
-									placeholder="Search chats, teams, people and agents"
+									placeholder={SEARCH_LABEL}
 									value={query}
 									onChange={(e) => {
 										setQuery(e.target.value);
@@ -379,7 +390,8 @@ export function CommandPalette({
 								</InputGroupAddon>
 							</InputGroup>
 						</div>
-						<div className="max-h-[min(420px,60dvh)] overflow-y-auto px-2 pb-2">
+						{/* the scroll padding keeps the last option clear of the edge when the keys reach it */}
+						<div className="max-h-[min(420px,60dvh)] scroll-py-2 overflow-y-auto px-2 pb-2">
 							<div
 								id={`${id}-list`}
 								role="listbox"

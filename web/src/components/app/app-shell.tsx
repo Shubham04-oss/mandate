@@ -14,14 +14,14 @@ import {
 	CommandPalette,
 	useCommandPalette,
 } from "#/components/app/command-palette.tsx";
-import {
-	HeaderActions,
-	NeedsYouAction,
-} from "#/components/app/header-actions.tsx";
 import { HeaderBar } from "#/components/app/header-bar.tsx";
 import { HeaderSlot } from "#/components/app/header-slot.tsx";
 import { useLiveRefresh } from "#/components/app/live-refresh.ts";
-import { SidePanel, useSidePanel } from "#/components/app/side-panel.tsx";
+import {
+	SidePanel,
+	SidePanelButton,
+	useSidePanel,
+} from "#/components/app/side-panel.tsx";
 import {
 	type Place,
 	places,
@@ -55,7 +55,7 @@ import {
 	TooltipTrigger,
 } from "#/components/ui/tooltip.tsx";
 import { signedOut } from "#/lib/analytics.ts";
-import { type Agent, type Approval, api, type Me } from "#/lib/api/index.ts";
+import { type Agent, api, type Me } from "#/lib/api/index.ts";
 import { chatPageTitle } from "#/lib/conversation.ts";
 import { manages } from "#/lib/people.ts";
 import { sidebarCollapsed, usePref, writePref } from "#/lib/preferences.ts";
@@ -72,9 +72,6 @@ declare module "@tanstack/react-router" {
 }
 
 const appRoute = getRouteApi("/_app");
-
-/** Requests the person can decide now. Their own requests are listed too but aren't theirs to decide. */
-const decidable = (pending: Approval[]) => pending.filter((a) => a.can_decide);
 
 /** The page's title in the header; in a chat, the chat's own title and switcher take its place. */
 function PageTitle({
@@ -368,20 +365,9 @@ function AccountRow({
  * then the page under its header, then on a chat the agent's panel (340px, or the rest when wide).
  */
 export function AppShell({ children }: { children: ReactNode }) {
-	const {
-		me,
-		pending,
-		inbox,
-		asking,
-		handoffs,
-		agents,
-		chats,
-		needs,
-		rooms,
-		dms,
-	} = appRoute.useLoaderData();
+	const { me, pending, inbox, agents, chats, needs, rooms, dms } =
+		appRoute.useLoaderData();
 	useLiveRefresh();
-	const waiting = decidable(pending);
 	const needsYou = inbox?.needs_you ?? 0;
 	// a chat with a team bot is headed by the bot's name, not Your agent
 	const chat = useMatches({
@@ -405,11 +391,12 @@ export function AppShell({ children }: { children: ReactNode }) {
 	// Back closes it.
 	const settings = useSearch({ strict: false, select: (s) => s.settings });
 	const navigate = useNavigate();
-	// Moving between sections replaces the entry, so Back still closes Settings in one step.
+	// Moving between sections replaces the entry, so Back still closes Settings in one step. The
+	// app an icon opened Settings on belongs to that visit only.
 	const showSettings = (section: SettingsSection | undefined) =>
 		navigate({
 			to: ".",
-			search: (prev) => ({ ...prev, settings: section }),
+			search: (prev) => ({ ...prev, settings: section, app: undefined }),
 			replace: settings !== undefined && section !== undefined,
 		});
 	const setSettings = (open: boolean) =>
@@ -503,14 +490,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 						}
 						actions={
 							<>
-								{/* the sidebar carries Needs you from the split up; phones keep the tray here */}
-								<HeaderActions>
-									<NeedsYouAction
-										waiting={waiting}
-										requests={asking}
-										handoffs={handoffs}
-									/>
-								</HeaderActions>
+								{/* the sidebar's way into Needs you and Activity, here while a phone has no sidebar */}
+								<SidePanelButton waiting={needsYou > 0} />
 								<PersonAvatar person={me.person} className="size-7" />
 							</>
 						}

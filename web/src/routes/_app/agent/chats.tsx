@@ -40,6 +40,9 @@ function Chats() {
 	const { q, archived } = Route.useSearch();
 	const navigate = Route.useNavigate();
 	const [search, setSearch] = useState(q ?? "");
+	const loading = Route.useMatch({ select: (m) => !!m.isFetching });
+	// from the first key until the list for it is in: the pause, then the load
+	const searching = (search.trim() || undefined) !== q || loading;
 	// Typing searches after a short pause, so each key doesn't reload the list.
 	useEffect(() => {
 		const next = search.trim() || undefined;
@@ -93,14 +96,18 @@ function Chats() {
 				</span>
 			}
 		>
-			<section aria-label={archived ? "Archived chats" : "Your chats"}>
+			<section
+				aria-label={archived ? "Archived chats" : "Your chats"}
+				aria-busy={searching}
+			>
 				{/* searching only helps once there's something to search */}
 				{conversations.length || q ? (
 					<div className="relative mb-4">
+						{/* the glass turns into a spinner while the search runs, so the box doesn't move */}
 						<Icon
-							name="search"
+							name={searching ? "spinner" : "search"}
 							size={14}
-							className="-translate-y-1/2 pointer-events-none absolute top-1/2 left-3.5 text-muted-foreground"
+							className={`-translate-y-1/2 pointer-events-none absolute top-1/2 left-3.5 text-muted-foreground ${searching ? "animate-spin motion-reduce:animate-none" : ""}`}
 						/>
 						<Input
 							type="search"

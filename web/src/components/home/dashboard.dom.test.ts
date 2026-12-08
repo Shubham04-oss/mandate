@@ -403,17 +403,17 @@ describe("the feed", () => {
 		expect(link?.textContent).toContain("Atlas · Working");
 	});
 
-	it("shows only the tabs with something in them", () => {
+	it("heads a lone tab's section with its name, no tab row", () => {
 		render(data({ activity: [] }));
-		const tabs = [...section("Feed").querySelectorAll("[role=tab]")];
-		expect(tabs.map((t) => t.textContent)).toEqual(["Chats"]);
-		expect(section("Feed").querySelector("[role=tabpanel] a")).not.toBeNull();
+		const feed = section("Chats");
+		expect(feed.querySelector("[role=tablist]")).toBeNull();
+		expect(feed.querySelector("h2")?.textContent).toBe("Chats");
+		expect(feed.querySelector("a")?.getAttribute("href")).toBe("/agent/cnv_1");
 	});
 
 	it("leaves activity that didn't load out, like an empty tab", () => {
 		render(data({ activity: null }));
-		const tabs = [...section("Feed").querySelectorAll("[role=tab]")];
-		expect(tabs.map((t) => t.textContent)).toEqual(["Chats"]);
+		expect(section("Chats").querySelector("[role=tab]")).toBeNull();
 	});
 
 	it("opens on the inbox when your apps brought something in", () => {
