@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { AgentAvatar } from "#/components/agent/agent-avatar.tsx";
 import {
 	Quiet,
@@ -25,7 +26,16 @@ export function NotificationsSection() {
 				another tab.
 			</SettingsHeader>
 			<Quiet>
-				Coming soon. Until then, Needs you on Home keeps everything.
+				Coming soon. Until then, everything waiting on you is in{" "}
+				{/* leaves Settings for Home, with Needs you open beside it */}
+				<Link
+					to="/"
+					search={{ side: "needs" }}
+					className="text-soft-foreground underline underline-offset-3 hover:text-foreground"
+				>
+					Needs you
+				</Link>{" "}
+				on Home.
 			</Quiet>
 		</SettingsScene>
 	);

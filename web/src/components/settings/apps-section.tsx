@@ -225,6 +225,13 @@ export function AppsSection({
 			.finally(() => void load(search.trim()));
 	}, []);
 
+	// ?settings=tools&app=<slug> opens that app's panel, which scrolls itself into view.
+	// ponytail: only an app in the grid opens (curated or on); one found only by search doesn't.
+	useEffect(() => {
+		const slug = new URLSearchParams(window.location.search).get("app");
+		if (slug) setChosen(slug);
+	}, []);
+
 	const refresh = () => load(search.trim());
 
 	if (error instanceof ApiError && error.code === "unavailable" && !page) {
@@ -430,9 +437,21 @@ function AppPanel({
 		return (
 			<section ref={box} className="rim rounded-card p-5" aria-busy={!error}>
 				{error ? (
-					<p role="alert" className="m-0 text-soft-foreground text-ui">
-						{error}
-					</p>
+					<div className="flex flex-wrap items-center gap-3">
+						<StatusMark mark="error" size={18} />
+						<p role="alert" className="m-0 flex-1 text-soft-foreground text-ui">
+							{error}
+						</p>
+						<Button
+							variant="outline"
+							onClick={() => {
+								setError(null);
+								void load();
+							}}
+						>
+							Try again
+						</Button>
+					</div>
 				) : (
 					<Skeleton className="h-24 rounded-row" />
 				)}
@@ -472,8 +491,8 @@ function AppPanel({
 
 			{slug === "slack" ? (
 				<p className="m-0 border-border border-t-[0.5px] px-5 py-3 text-meta text-muted-foreground">
-					This lets agents read and post in Slack. To talk to your agent there,
-					open{" "}
+					This lets agents read and post in Slack as the connected account. To
+					talk to your agent in Slack, add {brand.name} to your workspace in{" "}
 					<Link
 						to="."
 						search={(prev) => ({ ...prev, settings: "slack" as const })}
@@ -482,6 +501,15 @@ function AppPanel({
 						Slack settings
 					</Link>
 					.
+				</p>
+			) : null}
+
+			{/* a member sees why there's nothing to do here, rather than an empty panel */}
+			{!admin && !mode ? (
+				<p className={`m-0 ${divider} text-muted-foreground text-ui`}>
+					{app.connectable
+						? `${app.name} is off. Ask an admin to turn it on.`
+						: `This app can't be connected through ${brand.name} yet.`}
 				</p>
 			) : null}
 

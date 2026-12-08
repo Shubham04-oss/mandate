@@ -519,6 +519,18 @@ describe("naming your agent", () => {
 		);
 	});
 
+	it("keeps Save off until the name differs from the saved one", async () => {
+		const button = () =>
+			host.querySelector<HTMLButtonElement>("form button[type=submit]");
+		expect(button()?.getAttribute("aria-disabled")).toBe("true");
+		await save();
+		expect(api.rename).not.toHaveBeenCalled();
+		await type("Juno");
+		expect(button()?.getAttribute("aria-disabled")).not.toBe("true");
+		await type("Atlas ");
+		expect(button()?.getAttribute("aria-disabled")).toBe("true");
+	});
+
 	it("says what's wrong when the core refuses the name", async () => {
 		api.rename.mockRejectedValue(
 			new ApiError("invalid_input", "Please check what you entered.", 400),
@@ -543,6 +555,14 @@ describe("naming your agent", () => {
 		await settle();
 		expect(field()).toBeNull();
 		expect(host.textContent).toContain("Your agent couldn't be loaded.");
+		api.agents.mockResolvedValue({ items: [atlas] });
+		await act(async () =>
+			[...host.querySelectorAll("button")]
+				.find((b) => b.textContent === "Try again")
+				?.click(),
+		);
+		await settle();
+		expect(field()?.value).toBe("Atlas");
 	});
 
 	it("opens filled in from the app's loaded agents, without asking again", async () => {

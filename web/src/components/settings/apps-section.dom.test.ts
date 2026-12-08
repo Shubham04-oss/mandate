@@ -171,6 +171,39 @@ describe("the apps catalogue", () => {
 		await act(async () => tile?.click());
 		expect(item?.nextElementSibling?.querySelector("h4")).toBeNull();
 	});
+
+	it("opens the app the address names (?app=gmail)", async () => {
+		window.history.replaceState(null, "", "/?settings=tools&app=gmail");
+		try {
+			await render();
+		} finally {
+			window.history.replaceState(null, "", "/");
+		}
+		expect(tools.app).toHaveBeenCalledWith("gmail");
+		expect(tileNamed("Gmail")?.getAttribute("aria-pressed")).toBe("true");
+		expect(
+			tileNamed("Gmail")?.closest("li")?.nextElementSibling?.querySelector("h4")
+				?.textContent,
+		).toBe("gmail");
+	});
+
+	it("says why an app's details didn't load, and tries again", async () => {
+		tools.app.mockRejectedValueOnce(new Error("offline"));
+		await render();
+		await act(async () => tileNamed("Gmail")?.click());
+		await wait(50);
+		expect(host.querySelector("[role=alert]")).not.toBeNull();
+		const retry = [...host.querySelectorAll("button")].find(
+			(b) => b.textContent === "Try again",
+		);
+		await act(async () => retry?.click());
+		await wait(50);
+		expect(tools.app).toHaveBeenCalledTimes(2);
+		expect(host.querySelector("[role=alert]")).toBeNull();
+		expect(host.textContent).toContain(
+			"gmail is off. Ask an admin to turn it on.",
+		);
+	});
 });
 
 describe("an app's access presets", () => {

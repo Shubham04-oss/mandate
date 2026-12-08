@@ -3,6 +3,7 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "#/lib/api/index.ts";
+import { resetServed } from "#/lib/served.ts";
 
 const api = vi.hoisted(() => ({
 	list: vi.fn(),
@@ -40,6 +41,7 @@ let root: Root;
 
 beforeEach(() => {
 	for (const f of Object.values(api)) f.mockReset();
+	resetServed();
 	api.agents.mockResolvedValue({ items: [] });
 	host = document.createElement("div");
 	document.body.append(host);
@@ -60,23 +62,39 @@ const shown = async () => {
 };
 
 const NOT_SET_UP = "Slack isn't set up for oryxa yet.";
-const FAILED = "Slack couldn't be loaded. Try again in a moment.";
+const FAILED = "Slack couldn't be loaded.";
 
 describe("Settings › Slack when the channel list doesn't load", () => {
 	it("says Slack isn't set up when the core has no channel routes (404)", async () => {
 		api.list.mockRejectedValue(new ApiError("not_found", "Not found.", 404));
 		const text = await shown();
 		expect(text).toContain(NOT_SET_UP);
+		expect(text).toContain("you can add oryxa to your Slack workspace here");
 		expect(text).not.toContain(FAILED);
+		// opening it again doesn't ask the core again
+		await act(async () => root.unmount());
+		root = createRoot(host);
+		expect(await shown()).toContain(NOT_SET_UP);
+		expect(api.list).toHaveBeenCalledTimes(1);
 	});
 
-	it("keeps the error for a request that got no answer", async () => {
-		api.list.mockRejectedValue(
+	it("keeps the error for a request that got no answer, with a retry", async () => {
+		api.list.mockRejectedValueOnce(
 			new ApiError("unreachable", "Can't reach oryxa right now.", 0),
 		);
+		api.list.mockResolvedValueOnce({ channels: [] });
 		const text = await shown();
 		expect(text).toContain(FAILED);
 		expect(text).not.toContain(NOT_SET_UP);
+		await act(async () =>
+			[...host.querySelectorAll("button")]
+				.find((b) => b.textContent === "Try again")
+				?.click(),
+		);
+		await act(async () => {
+			await new Promise((r) => setTimeout(r, 20));
+		});
+		expect(host.textContent).toContain("Add oryxa to Slack");
 	});
 
 	it("keeps the error for a server failure (5xx)", async () => {

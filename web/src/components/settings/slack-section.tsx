@@ -18,6 +18,7 @@ import {
 	AlertDialogHeader,
 	AlertDialogTitle,
 } from "#/components/ui/alert-dialog.tsx";
+import { Button } from "#/components/ui/button.tsx";
 import {
 	Select,
 	SelectContent,
@@ -25,12 +26,15 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "#/components/ui/select.tsx";
-import { type Agent, ApiError, api, type Channel } from "#/lib/api/index.ts";
+import { type Agent, api, type Channel } from "#/lib/api/index.ts";
 import { brand } from "#/lib/brand.ts";
 import { errorText } from "#/lib/errors.ts";
+import { ifServed, isUnserved } from "#/lib/served.ts";
 import { agentError, takeSlackOutcome } from "#/lib/slack.ts";
 
 const appRoute = getRouteApi("/_app");
+
+const CHANNELS = "/v1/channels";
 
 /** "Each person's own agent", the value a cleared choice stands for. */
 const OWN = "own";
@@ -50,25 +54,21 @@ export function SlackSection() {
 	// removing the app is org-wide, so it asks first
 	const [removing, setRemoving] = useState<string | null>(null);
 
-	const refresh = useCallback(
-		() =>
-			api.channels.list().then(
-				(r) =>
-					setSlack(
-						r.channels.find((c) => c.kind === "slack") ?? {
-							kind: "slack",
-							enabled: false,
-							linked: false,
-						},
-					),
-				// the core mounts the channel routes only where a Slack app is configured
-				(e) =>
-					setSlack(
-						e instanceof ApiError && e.status === 404 ? "off" : "failed",
-					),
-			),
-		[],
-	);
+	const refresh = useCallback(async () => {
+		// the core mounts the channel routes only where a Slack app is configured; a 404 is asked once
+		const r = await ifServed(CHANNELS, api.channels.list);
+		setSlack(
+			r
+				? (r.channels.find((c) => c.kind === "slack") ?? {
+						kind: "slack",
+						enabled: false,
+						linked: false,
+					})
+				: isUnserved(CHANNELS)
+					? "off"
+					: "failed",
+		);
+	}, []);
 	useEffect(() => {
 		void refresh();
 		if (me.is_admin)
@@ -117,9 +117,26 @@ export function SlackSection() {
 			{slack === null ? (
 				<Quiet>Loading…</Quiet>
 			) : slack === "off" ? (
-				<Quiet>Slack isn't set up for {brand.name} yet.</Quiet>
+				<Quiet>
+					Slack isn't set up for {brand.name} yet.{" "}
+					{me.is_admin
+						? `Once it is, you can add ${brand.name} to your Slack workspace here.`
+						: "Once it is, an org admin adds it to your Slack workspace, then you can link your account here."}
+				</Quiet>
 			) : slack === "failed" ? (
-				<Quiet>Slack couldn't be loaded. Try again in a moment.</Quiet>
+				<div className="flex flex-wrap items-center gap-3">
+					<Quiet>Slack couldn't be loaded.</Quiet>
+					<Button
+						size="sm"
+						variant="outline"
+						onClick={() => {
+							setSlack(null);
+							void refresh();
+						}}
+					>
+						Try again
+					</Button>
+				</div>
 			) : (
 				<>
 					<SettingsGroup id="slack-workspace-h" title="Your workspace">

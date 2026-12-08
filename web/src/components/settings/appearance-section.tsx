@@ -68,7 +68,7 @@ function ClockRow() {
 	return (
 		<SettingRow
 			title="Time format"
-			description="For times across oryxa, such as in Recent."
+			description="For times across oryxa, such as in Recent chats."
 			control={
 				<Select
 					value={value}

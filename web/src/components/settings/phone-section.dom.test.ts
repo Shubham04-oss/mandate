@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type Channel } from "#/lib/api/index.ts";
+import { resetServed } from "#/lib/served.ts";
 
 const api = vi.hoisted(() => ({
 	list: vi.fn(),
@@ -47,6 +48,7 @@ const channels = (over: Partial<Record<string, Partial<Channel>>> = {}) => ({
 
 beforeEach(() => {
 	for (const f of Object.values(api)) f.mockReset();
+	resetServed();
 	who.admin = false;
 	sessionStorage.clear();
 	localStorage.clear();

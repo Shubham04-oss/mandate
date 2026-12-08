@@ -25,9 +25,11 @@ import {
 	phoneEnding,
 	phoneProblem,
 } from "#/lib/phone.ts";
+import { ifServed, isUnserved } from "#/lib/served.ts";
 
 const appRoute = getRouteApi("/_app");
 
+const CHANNELS = "/v1/channels";
 const kinds: PhoneKind[] = ["whatsapp", "sms"];
 const names: Record<PhoneKind, string> = { whatsapp: "WhatsApp", sms: "SMS" };
 
@@ -42,16 +44,11 @@ export function PhoneSection() {
 	const [busy, setBusy] = useState(false);
 	const [problem, setProblem] = useState<string | null>(null);
 
-	const refresh = useCallback(
-		() =>
-			api.channels.list().then(
-				(r) => setList(r.channels),
-				// the core mounts the channel routes only where channels are configured
-				(e) =>
-					setList(e instanceof ApiError && e.status === 404 ? "off" : "failed"),
-			),
-		[],
-	);
+	const refresh = useCallback(async () => {
+		// the core mounts the channel routes only where channels are configured; a 404 is asked once
+		const r = await ifServed(CHANNELS, api.channels.list);
+		setList(r ? r.channels : isUnserved(CHANNELS) ? "off" : "failed");
+	}, []);
 	useEffect(() => {
 		void refresh();
 	}, [refresh]);
@@ -89,7 +86,12 @@ export function PhoneSection() {
 			{list === null ? (
 				<Quiet>Loading…</Quiet>
 			) : list === "off" ? (
-				<Quiet>WhatsApp and SMS aren't set up for {brand.name} yet.</Quiet>
+				<Quiet>
+					WhatsApp and SMS aren't set up for {brand.name} yet.{" "}
+					{me.is_admin
+						? "Once they are, you can turn them on for everyone here."
+						: "Once they are, an org admin turns them on, then you can link your number here."}
+				</Quiet>
 			) : list === "failed" ? (
 				<div className="flex flex-wrap items-center gap-3">
 					<Quiet>WhatsApp and SMS couldn't be loaded.</Quiet>

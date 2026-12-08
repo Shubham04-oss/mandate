@@ -1,5 +1,5 @@
 import { getRouteApi } from "@tanstack/react-router";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Icon } from "#/components/icons/icon.tsx";
 import {
 	PresetPicker,
@@ -18,6 +18,7 @@ import {
 	SelectValue,
 } from "#/components/ui/select.tsx";
 import type { RunMode } from "#/lib/api/index.ts";
+import { scrollBehavior } from "#/lib/preferences.ts";
 import { runModeLabel } from "#/lib/schedules.ts";
 
 const appRoute = getRouteApi("/_app");
@@ -188,6 +189,15 @@ export function OrganizationSection() {
 /** Finer controls folded under one quiet button, so the presets stay the first thing seen. */
 function More({ children }: { children: ReactNode }) {
 	const [open, setOpen] = useState(false);
+	const box = useRef<HTMLDivElement>(null);
+	// what opens may be past the pane's foot: bring it in, clear of the bottom edge
+	useEffect(() => {
+		if (open)
+			box.current?.scrollIntoView({
+				block: "nearest",
+				behavior: scrollBehavior(),
+			});
+	}, [open]);
 	return (
 		<>
 			<button
@@ -203,7 +213,11 @@ function More({ children }: { children: ReactNode }) {
 					className={`transition-transform duration-120 ease-finish ${open ? "rotate-180" : ""}`}
 				/>
 			</button>
-			{open ? children : null}
+			{open ? (
+				<div ref={box} className="scroll-mb-14">
+					{children}
+				</div>
+			) : null}
 		</>
 	);
 }

@@ -83,9 +83,12 @@ export function AgentName({
 	const [error, setError] = useState<string | null>(null);
 	const [saved, setSaved] = useState("");
 	const [busy, setBusy] = useState(false);
+	// bumped by Try again, to ask for the agents once more
+	const [tries, setTries] = useState(0);
 	useEffect(() => {
 		// asked only when the app's load didn't bring it, so a typed name isn't overwritten
 		if (seeded) return;
+		void tries;
 		api.agents().then(
 			(r) => {
 				const own = ownAgent(r.items, viewer) ?? null;
@@ -94,10 +97,12 @@ export function AgentName({
 			},
 			() => setAgent(null),
 		);
-	}, [viewer, seeded]);
+	}, [viewer, seeded, tries]);
+	// Save waits for a change, so it never sends the name already saved
+	const unchanged = name.trim() === agent?.name;
 	const save = async (e: FormEvent) => {
 		e.preventDefault();
-		if (!agent || busy) return;
+		if (!agent || busy || unchanged) return;
 		setSaved("");
 		setBusy(true);
 		setError(null);
@@ -118,7 +123,19 @@ export function AgentName({
 				{agent === undefined ? (
 					<Quiet>Loading…</Quiet>
 				) : agent === null ? (
-					<Quiet>Your agent couldn't be loaded.</Quiet>
+					<li className="flex flex-wrap items-center gap-3 px-5 py-3.5">
+						<Quiet>Your agent couldn't be loaded.</Quiet>
+						<Button
+							size="sm"
+							variant="outline"
+							onClick={() => {
+								setAgent(undefined);
+								setTries((n) => n + 1);
+							}}
+						>
+							Try again
+						</Button>
+					</li>
 				) : (
 					<li className="px-5 py-3.5">
 						<form onSubmit={save} className="flex flex-col gap-2">
@@ -141,14 +158,15 @@ export function AgentName({
 											}}
 											className="h-10"
 										/>
-										<BusyButton
+										<Button
 											type="submit"
-											busy={busy}
-											saving="Saving…"
-											className="h-10"
+											disabled={busy || unchanged}
+											// stays focusable, so focus isn't lost when a save makes it unchanged again
+											focusableWhenDisabled
+											className="h-10 aria-disabled:cursor-default aria-disabled:opacity-50"
 										>
-											Save
-										</BusyButton>
+											{busy ? "Saving…" : "Save"}
+										</Button>
 									</div>
 								)}
 							</FormField>
