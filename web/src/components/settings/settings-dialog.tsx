@@ -5,6 +5,7 @@ import { Icon, type IconName } from "#/components/icons/icon.tsx";
 import { AccountSection } from "#/components/settings/account-section.tsx";
 import { AgentSection } from "#/components/settings/agent-section.tsx";
 import { AppearanceSection } from "#/components/settings/appearance-section.tsx";
+import { AuditSection } from "#/components/settings/audit-section.tsx";
 import { NotificationsSection } from "#/components/settings/notifications-section.tsx";
 import { OrganizationSection } from "#/components/settings/organization-section.tsx";
 import { PeopleSection } from "#/components/settings/people-section.tsx";
@@ -26,6 +27,7 @@ const pages = {
 	account: AccountSection,
 	agent: AgentSection,
 	appearance: AppearanceSection,
+	audit: AuditSection,
 	notifications: NotificationsSection,
 	organization: OrganizationSection,
 	people: PeopleSection,
@@ -72,6 +74,7 @@ export const settingsGroups = (
 			{ id: "organization", label: "Organization", icon: "building" },
 			{ id: "people", label: "People", icon: "user" },
 			{ id: "teams", label: "Teams", icon: "users" },
+			{ id: "audit", label: "Audit log", icon: "list" },
 		],
 	},
 	{
