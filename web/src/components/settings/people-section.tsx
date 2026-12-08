@@ -205,7 +205,7 @@ export function People({
 				{error ? (
 					<Failed error={error} onRetry={loadMembers} />
 				) : !members ? (
-					<Skeleton className="h-48 rounded-card" aria-busy="true" />
+					<Loading />
 				) : (
 					<>
 						<ul className="rim m-0 flex list-none flex-col rounded-card p-0">
@@ -239,7 +239,8 @@ export function People({
 				)}
 			</section>
 
-			{invitesHidden ? null : (
+			{/* after the members, so the invites never sit where the members are about to land */}
+			{invitesHidden || (!members && !error) ? null : (
 				<section aria-labelledby="invites-h" className="flex flex-col gap-2.5">
 					<h3 id="invites-h" tabIndex={-1} className={groupHeading}>
 						Pending invites
@@ -301,6 +302,29 @@ export function People({
 	);
 }
 
+/** Six rows at a loaded row's height, so the list doesn't jump when it arrives. */
+function Loading() {
+	return (
+		<ul
+			aria-busy="true"
+			className="rim m-0 flex list-none flex-col rounded-card p-0"
+		>
+			{[0, 1, 2, 3, 4, 5].map((i) => (
+				<li
+					key={i}
+					className="flex h-[60px] items-center gap-3 border-border border-t-[0.5px] px-5 first:border-t-0"
+				>
+					<Skeleton className="size-8 rounded-full" />
+					<div className="flex flex-col gap-1.5">
+						<Skeleton className="h-3.5 w-32" />
+						<Skeleton className="h-3 w-48" />
+					</div>
+				</li>
+			))}
+		</ul>
+	);
+}
+
 function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
 	return (
 		<div className="rim flex flex-wrap items-center gap-3 rounded-card px-5 py-4">
@@ -317,6 +341,9 @@ function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
 
 const row =
 	"flex flex-wrap items-center gap-x-3 gap-y-2 border-border border-t-[0.5px] px-5 py-3 outline-none first:border-t-0 focus-visible:ring-3 focus-visible:ring-ring/50";
+
+/** The trailing Remove or Revoke, the same width on every row. */
+const actionSlot = "flex w-[76px] flex-none justify-end";
 
 function Initial({ name }: { name: string }) {
 	return (
@@ -444,15 +471,20 @@ function MemberRow({
 						{roleLabel[member.role]}
 					</span>
 				)}
-				{removable(viewer, member) ? (
-					<Button
-						variant="ghost"
-						size="sm"
-						aria-label={`Remove ${member.name}`}
-						onClick={onRemove}
-					>
-						Remove
-					</Button>
+				{/* a fixed slot, so the role menus line up whether or not a row can be removed */}
+				{manages(viewer) ? (
+					<span className={actionSlot}>
+						{removable(viewer, member) ? (
+							<Button
+								variant="ghost"
+								size="sm"
+								aria-label={`Remove ${member.name}`}
+								onClick={onRemove}
+							>
+								Remove
+							</Button>
+						) : null}
+					</span>
 				) : null}
 			</span>
 			{lowering ? (
@@ -561,15 +593,17 @@ function InviteRow({
 					>
 						Resend
 					</Button>
-					<Button
-						variant="ghost"
-						size="sm"
-						disabled={busy !== null}
-						aria-label={`Revoke the invitation to ${invite.email}`}
-						onClick={() => act("revoke")}
-					>
-						Revoke
-					</Button>
+					<span className={actionSlot}>
+						<Button
+							variant="ghost"
+							size="sm"
+							disabled={busy !== null}
+							aria-label={`Revoke the invitation to ${invite.email}`}
+							onClick={() => act("revoke")}
+						>
+							Revoke
+						</Button>
+					</span>
 				</span>
 			) : null}
 			{error ? (

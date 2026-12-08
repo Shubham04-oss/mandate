@@ -151,6 +151,18 @@ describe("controls per role", () => {
 		);
 	});
 
+	it("holds the invites back until the members have loaded", async () => {
+		let arrive: (v: unknown) => void = () => {};
+		api.members.mockReturnValue(new Promise((r) => (arrive = r)));
+		await render("owner");
+		expect(host.querySelector("[aria-busy=true]")?.children).toHaveLength(6);
+		expect(host.textContent).not.toContain("Pending invites");
+		await act(async () =>
+			arrive({ items: [member("ann", "owner")], next: null }),
+		);
+		expect(host.textContent).toContain("Pending invites");
+	});
+
 	it("hides pending invites when the core says the viewer is no longer an admin", async () => {
 		const { ApiError } = await import("#/lib/api/index.ts");
 		api.list.mockRejectedValue(new ApiError("forbidden", "No", 403));

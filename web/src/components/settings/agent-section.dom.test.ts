@@ -2,7 +2,12 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type Memory, type Schedule } from "#/lib/api/index.ts";
+import {
+	type Agent,
+	ApiError,
+	type Memory,
+	type Schedule,
+} from "#/lib/api/index.ts";
 
 const api = vi.hoisted(() => ({
 	list: vi.fn(),
@@ -420,6 +425,20 @@ describe("naming your agent", () => {
 		expect(field()).toBeNull();
 		expect(host.textContent).toContain("Your agent couldn't be loaded.");
 	});
+
+	it("opens filled in from the app's loaded agents, without asking again", async () => {
+		api.agents.mockClear();
+		await act(async () => root.unmount());
+		root = createRoot(host);
+		await act(async () =>
+			root.render(
+				createElement(AgentName, { viewer: "ann", seed: [atlas as Agent] }),
+			),
+		);
+		expect(field()?.value).toBe("Atlas");
+		expect(host.textContent).not.toContain("Loading");
+		expect(api.agents).not.toHaveBeenCalled();
+	});
 });
 
 describe("picking your agent's character", () => {
@@ -431,29 +450,21 @@ describe("picking your agent's character", () => {
 		enabled: true,
 		avatar: "rocket",
 	};
-	const radios = () => [
-		...host.querySelectorAll<HTMLElement>(
-			"[aria-labelledby=character-h] [role=radio]",
-		),
-	];
+	// the character rows share the name's card: the picker row holds the radios, the other the Change button
+	const radios = () => [...host.querySelectorAll<HTMLElement>("[role=radio]")];
 	const radio = (name: string) =>
 		radios().find((r) => r.getAttribute("aria-label") === name);
 	const save = () =>
 		act(async () => {
-			host
-				.querySelector<HTMLFormElement>("[aria-labelledby=character-h] form")
-				?.requestSubmit();
+			picker()?.querySelector("form")?.requestSubmit();
 		});
 	const said = () =>
-		host.querySelector("[aria-labelledby=character-h] output")?.textContent;
-	const picker = () =>
-		host.querySelector("[aria-labelledby=character-h] form")?.closest("li");
+		button("Change")?.closest("li")?.querySelector("output")?.textContent;
+	const picker = () => host.querySelector("#agent-character")?.closest("li");
 	const button = (name: string) =>
-		[
-			...host.querySelectorAll<HTMLButtonElement>(
-				"[aria-labelledby=character-h] button",
-			),
-		].find((b) => b.textContent === name);
+		[...host.querySelectorAll<HTMLButtonElement>("button")].find(
+			(b) => b.textContent === name,
+		);
 	const openPicker = () => act(async () => button("Change")?.click());
 
 	beforeEach(async () => {
@@ -468,7 +479,7 @@ describe("picking your agent's character", () => {
 
 	it("offers all 30 as one radio group, with the current one checked", () => {
 		expect(
-			host.querySelector("[aria-labelledby=character-h] [role=radiogroup]"),
+			host.querySelector("[aria-labelledby=name-h] [role=radiogroup]"),
 		).not.toBeNull();
 		expect(radios()).toHaveLength(30);
 		// each is named once: no title repeating its label as a description
@@ -515,10 +526,7 @@ describe("picking your agent's character", () => {
 		await act(async () => radio("Moon Fox")?.click());
 		await save();
 		await settle();
-		expect(
-			host.querySelector("[aria-labelledby=character-h] [role=alert]")
-				?.textContent,
-		).toBe(
+		expect(picker()?.querySelector("[role=alert]")?.textContent).toBe(
 			"Only its owner, or an org owner or admin, can change this agent's character.",
 		);
 		expect(said()).toBe("");

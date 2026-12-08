@@ -48,7 +48,7 @@ const appRoute = getRouteApi("/_app");
 
 /** Your agent's own settings: who may ask you through it, what it remembers, and what it runs. */
 export function AgentSection() {
-	const { me } = appRoute.useLoaderData();
+	const { me, agents } = appRoute.useLoaderData();
 	return (
 		<div className="flex flex-col gap-6">
 			<SettingsHeader eyebrow="You" title="Your agent">
@@ -57,7 +57,7 @@ export function AgentSection() {
 					? "As an admin, you also see and can change everyone's schedules in the org."
 					: "Changes here are yours alone."}
 			</SettingsHeader>
-			<AgentName viewer={me.person.id} />
+			<AgentName viewer={me.person.id} seed={agents} />
 			<AskMe />
 			<Remembers />
 			<Schedules viewer={me.person.id} />
@@ -67,16 +67,25 @@ export function AgentSection() {
 
 /**
  * Your agent's name, "Atlas" until you give it one, and the character it's drawn as; the core
- * decides who may change either.
+ * decides who may change either. `seed` is the app's loaded agents, so the page opens filled in.
  */
-export function AgentName({ viewer }: { viewer: string }) {
+export function AgentName({
+	viewer,
+	seed = [],
+}: {
+	viewer: string;
+	seed?: Agent[];
+}) {
+	const [seeded] = useState(() => ownAgent(seed, viewer));
 	// undefined while loading, null when there's no agent of yours to name
-	const [agent, setAgent] = useState<Agent | null | undefined>(undefined);
-	const [name, setName] = useState("");
+	const [agent, setAgent] = useState<Agent | null | undefined>(seeded);
+	const [name, setName] = useState(seeded?.name ?? "");
 	const [error, setError] = useState<string | null>(null);
 	const [saved, setSaved] = useState("");
 	const [busy, setBusy] = useState(false);
 	useEffect(() => {
+		// asked only when the app's load didn't bring it, so a typed name isn't overwritten
+		if (seeded) return;
 		api.agents().then(
 			(r) => {
 				const own = ownAgent(r.items, viewer) ?? null;
@@ -85,7 +94,7 @@ export function AgentName({ viewer }: { viewer: string }) {
 			},
 			() => setAgent(null),
 		);
-	}, [viewer]);
+	}, [viewer, seeded]);
 	const save = async (e: FormEvent) => {
 		e.preventDefault();
 		if (!agent || busy) return;
@@ -104,56 +113,54 @@ export function AgentName({ viewer }: { viewer: string }) {
 		}
 	};
 	return (
-		<>
-			<SettingsGroup id="name-h" title="Name">
-				<SettingsCard>
-					{agent === undefined ? (
-						<Quiet>Loading…</Quiet>
-					) : agent === null ? (
-						<Quiet>Your agent couldn't be loaded.</Quiet>
-					) : (
-						<li className="px-5 py-3.5">
-							<form onSubmit={save} className="flex flex-col gap-2">
-								<FormField
-									id="agent-name"
-									label="Name"
-									hint="What you and your teammates call your agent."
-									error={error}
-								>
-									{(control) => (
-										<div className="flex gap-2">
-											<Input
-												{...control}
-												value={name}
-												maxLength={MAX_AGENT_NAME}
-												autoComplete="off"
-												onChange={(e) => {
-													setName(e.target.value);
-													setSaved("");
-												}}
-												className="h-10"
-											/>
-											<BusyButton
-												type="submit"
-												busy={busy}
-												saving="Saving…"
-												className="h-10"
-											>
-												Save
-											</BusyButton>
-										</div>
-									)}
-								</FormField>
-								<output className="text-meta text-muted-foreground">
-									{saved}
-								</output>
-							</form>
-						</li>
-					)}
-				</SettingsCard>
-			</SettingsGroup>
-			{agent ? <AgentCharacter agent={agent} onSaved={setAgent} /> : null}
-		</>
+		<SettingsGroup id="name-h" title="Name and look">
+			<SettingsCard>
+				{agent === undefined ? (
+					<Quiet>Loading…</Quiet>
+				) : agent === null ? (
+					<Quiet>Your agent couldn't be loaded.</Quiet>
+				) : (
+					<li className="px-5 py-3.5">
+						<form onSubmit={save} className="flex flex-col gap-2">
+							<FormField
+								id="agent-name"
+								label="Name"
+								hint="What you and your teammates call your agent."
+								error={error}
+							>
+								{(control) => (
+									<div className="flex gap-2">
+										<Input
+											{...control}
+											value={name}
+											maxLength={MAX_AGENT_NAME}
+											autoComplete="off"
+											onChange={(e) => {
+												setName(e.target.value);
+												setSaved("");
+											}}
+											className="h-10"
+										/>
+										<BusyButton
+											type="submit"
+											busy={busy}
+											saving="Saving…"
+											className="h-10"
+										>
+											Save
+										</BusyButton>
+									</div>
+								)}
+							</FormField>
+							<output className="text-meta text-muted-foreground">
+								{saved}
+							</output>
+						</form>
+					</li>
+				)}
+				{agent ? <AgentCharacter agent={agent} onSaved={setAgent} /> : null}
+			</SettingsCard>
+		</SettingsGroup>
 	);
 }
 
@@ -169,7 +176,7 @@ function avatarError(e: unknown): string {
 	return errorText(e);
 }
 
-/** The character your agent is drawn as: one of 30, a default until you pick. */
+/** The character your agent is drawn as, one of 30: two rows of the name's card. */
 export function AgentCharacter({
 	agent,
 	onSaved,
@@ -213,95 +220,104 @@ export function AgentCharacter({
 		}
 	};
 	return (
-		<SettingsGroup id="character-h" title="Character">
-			<SettingsCard>
-				{/* hidden, not removed, while the picker is open, so its live region keeps announcing */}
-				<li className={open ? "hidden" : "flex items-center gap-3 px-5 py-3"}>
-					<AgentAvatar
-						character={avatarFor(agent)}
-						size={40}
-						className="flex-none"
-					/>
-					<span className="flex min-w-0 flex-1 flex-col">
-						<span className="text-foreground">
-							{avatarName(avatarFor(agent))}
-						</span>
-						<output className="text-meta text-muted-foreground empty:hidden">
-							{saved}
-						</output>
+		<>
+			{/* hidden, not removed, while the picker is open, so its live region keeps announcing */}
+			<li
+				className={
+					open
+						? "hidden"
+						: "flex items-center gap-3 border-border border-t-[0.5px] px-5 py-3"
+				}
+			>
+				<AgentAvatar
+					character={avatarFor(agent)}
+					size={40}
+					className="flex-none"
+				/>
+				<span className="flex min-w-0 flex-1 flex-col">
+					<span className="text-foreground">
+						{avatarName(avatarFor(agent))}
 					</span>
-					<Button
-						ref={change}
-						size="sm"
-						variant="outline"
-						onClick={() => {
-							setSaved("");
-							setOpen(true);
-						}}
+					<output className="text-meta text-muted-foreground empty:hidden">
+						{saved}
+					</output>
+				</span>
+				<Button
+					ref={change}
+					size="sm"
+					variant="outline"
+					onClick={() => {
+						setSaved("");
+						setOpen(true);
+					}}
+				>
+					Change
+				</Button>
+			</li>
+			<li
+				ref={picker}
+				className={
+					open ? "border-border border-t-[0.5px] px-5 py-3.5" : "hidden"
+				}
+			>
+				<form onSubmit={save} className="flex flex-col gap-3">
+					<FormField
+						id="agent-character"
+						label="How your agent looks"
+						hint="It floats when idle, gets busy while it works and sleeps while paused."
+						error={error}
+						group
 					>
-						Change
-					</Button>
-				</li>
-				<li ref={picker} className={open ? "px-5 py-3.5" : "hidden"}>
-					<form onSubmit={save} className="flex flex-col gap-3">
-						<FormField
-							id="agent-character"
-							label="How your agent looks"
-							hint="It floats when idle, gets busy while it works and sleeps while paused."
-							error={error}
-							group
-						>
-							{(control) => (
-								<RadioGroup
-									{...control}
-									value={pick}
-									onValueChange={(value) => {
-										const next = AVATARS.find((a) => a === value);
-										if (!next) return;
-										setPick(next);
-										setSaved("");
-									}}
-									className="grid grid-cols-[repeat(auto-fill,minmax(52px,1fr))] gap-1.5"
-								>
-									{AVATARS.map((id) => (
-										<Radio.Root
-											key={id}
-											value={id}
-											// named once: a title equal to the label is read again as its description
-											aria-label={avatarName(id)}
-											className="grid aspect-square place-items-center rounded-card outline-none transition-[box-shadow,background-color] duration-140 ease-finish g2 hover:bg-state-hover focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-glass-on data-checked:shadow-[inset_0_0_0_0.5px_var(--hair-strong)]"
-										>
-											<AgentAvatar character={id} size={40} />
-										</Radio.Root>
-									))}
-								</RadioGroup>
-							)}
-						</FormField>
-						<div className="flex items-center gap-3">
-							<BusyButton
-								type="submit"
-								busy={busy}
-								saving="Saving…"
-								className="h-10"
-							>
-								Save
-							</BusyButton>
-							<Button
-								variant="ghost"
-								className="h-10"
-								onClick={() => {
-									setPick(avatarFor(agent));
-									setError(null);
-									setOpen(false);
+						{(control) => (
+							<RadioGroup
+								{...control}
+								value={pick}
+								onValueChange={(value) => {
+									const next = AVATARS.find((a) => a === value);
+									if (!next) return;
+									setPick(next);
+									setSaved("");
 								}}
+								className="grid grid-cols-[repeat(auto-fill,minmax(52px,1fr))] gap-1.5"
 							>
-								Cancel
-							</Button>
-						</div>
-					</form>
-				</li>
-			</SettingsCard>
-		</SettingsGroup>
+								{AVATARS.map((id) => (
+									<Radio.Root
+										key={id}
+										value={id}
+										// named once: a title equal to the label is read again as its description
+										aria-label={avatarName(id)}
+										className="grid aspect-square place-items-center rounded-card outline-none transition-[box-shadow,background-color] duration-140 ease-finish g2 hover:bg-state-hover focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-glass-on data-checked:shadow-[inset_0_0_0_0.5px_var(--hair-strong)]"
+									>
+										<AgentAvatar character={id} size={40} />
+									</Radio.Root>
+								))}
+							</RadioGroup>
+						)}
+					</FormField>
+					<div className="flex items-center gap-3">
+						<BusyButton
+							type="submit"
+							busy={busy}
+							saving="Saving…"
+							className="h-10"
+						>
+							Save
+						</BusyButton>
+						<Button
+							variant="ghost"
+							className="h-10"
+							onClick={() => {
+								setPick(avatarFor(agent));
+								setError(null);
+								setOpen(false);
+							}}
+						>
+							Cancel
+						</Button>
+					</div>
+				</form>
+			</li>
+		</>
 	);
 }
 
