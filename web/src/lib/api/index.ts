@@ -431,7 +431,15 @@ export type ToolStatus =
 
 /** One event of a conversation's stream; `id` is its place in the log, counting from 1. */
 export type ConversationEvent = { id: number } & (
-	| { kind: "message"; role: "user" | "assistant"; text: string }
+	| {
+			kind: "message";
+			role: "user" | "assistant";
+			text: string;
+			/** Who wrote a reply: `local_claude`, `local_codex`, `local_agy`; none for Mandate's model. */
+			source?: string;
+	  }
+	/** A line from the core that nobody typed, as when a local turn fell back. */
+	| { kind: "notice"; text: string }
 	| {
 			kind: "tool";
 			name: string;

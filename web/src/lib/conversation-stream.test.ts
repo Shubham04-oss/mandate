@@ -433,6 +433,41 @@ describe("parseEvent", () => {
 			expect(parseEvent("document", 9, JSON.stringify(bad))).toBeNull();
 	});
 
+	it("keeps the app that wrote a reply, and reads the core's notices", () => {
+		expect(
+			parseEvent(
+				"message",
+				3,
+				JSON.stringify({
+					role: "assistant",
+					text: "Hi",
+					source: "local_codex",
+				}),
+			),
+		).toEqual({
+			id: 3,
+			kind: "message",
+			role: "assistant",
+			text: "Hi",
+			source: "local_codex",
+		});
+		expect(
+			parseEvent(
+				"notice",
+				4,
+				JSON.stringify({
+					text: "Codex didn't answer in time, so Mandate's model answered.",
+					kind: "fell_back",
+				}),
+			),
+		).toEqual({
+			id: 4,
+			kind: "notice",
+			text: "Codex didn't answer in time, so Mandate's model answered.",
+		});
+		expect(parseEvent("notice", 5, "{}")).toBeNull();
+	});
+
 	it("reads each kind the core sends", () => {
 		expect(parseEvent("done", 4, "{}")).toEqual({ id: 4, kind: "done" });
 		expect(

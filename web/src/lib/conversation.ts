@@ -17,8 +17,9 @@ import { toolWords } from "#/lib/tool-words.ts";
 
 /** What the conversation reads like: your words, your agent's words, and anything that went wrong. */
 export type Line =
-	| { key: string; kind: "you" | "agent"; text: string }
-	| { key: string; kind: "error"; text: string };
+	| { key: string; kind: "you"; text: string }
+	| { key: string; kind: "agent"; text: string; source?: string }
+	| { key: string; kind: "error" | "notice"; text: string };
 
 /** One thing your agent did, for the panel beside the conversation. */
 export type Step = {
@@ -66,7 +67,9 @@ export function applyEvent(view: View, e: ConversationEvent): View {
 				...view,
 				lines: [
 					...view.lines,
-					{ key, kind: e.role === "user" ? "you" : "agent", text: e.text },
+					e.role === "user"
+						? { key, kind: "you", text: e.text }
+						: { key, kind: "agent", text: e.text, source: e.source },
 				],
 				state: e.role === "user" ? "working" : view.state,
 			};
@@ -130,6 +133,11 @@ export function applyEvent(view: View, e: ConversationEvent): View {
 			};
 		case "done":
 			return { ...view, state: "idle" };
+		case "notice":
+			return {
+				...view,
+				lines: [...view.lines, { key, kind: "notice", text: e.text }],
+			};
 		case "document":
 			return {
 				...view,

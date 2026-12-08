@@ -14,6 +14,8 @@ export type ChatData = {
 	withheld: Record<string, never>;
 	/** A page the agent read, as a card that opens it beside the chat. */
 	document: DocumentRef;
+	/** A line from the core that nobody typed. */
+	notice: { text: string };
 };
 
 /** A chat message in the AI SDK's shape, which the chat's components render. */
@@ -107,9 +109,23 @@ export function toMessages(
 				? toolPart(item.step, now)
 				: item.line.kind === "error"
 					? { type: "data-error", data: { text: item.line.text } }
-					: item.line.text === WITHHELD
-						? { type: "data-withheld", data: {} }
-						: { type: "text", text: item.line.text, state: "done" };
+					: item.line.kind === "notice"
+						? { type: "data-notice", data: { text: item.line.text } }
+						: item.line.text === WITHHELD
+							? { type: "data-withheld", data: {} }
+							: {
+									type: "text",
+									text: item.line.text,
+									state: "done",
+									// the person's own app that wrote it, for its label
+									...("source" in item.line && item.line.source
+										? {
+												providerMetadata: {
+													mandate: { source: item.line.source },
+												},
+											}
+										: {}),
+								};
 		const last = out.at(-1);
 		if (last?.role === "assistant") last.parts.push(part);
 		else

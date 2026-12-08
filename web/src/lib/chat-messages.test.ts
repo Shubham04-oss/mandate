@@ -84,6 +84,43 @@ describe("the core's log as AI SDK messages", () => {
 		]);
 	});
 
+	it("keeps which of the person's own apps wrote a reply, and shows the core's notices", () => {
+		const view = fold([
+			{ kind: "message", role: "user", text: "Hi" },
+			{
+				kind: "message",
+				role: "assistant",
+				text: "Hello",
+				source: "local_claude",
+			},
+			{ kind: "done" },
+			{ kind: "message", role: "user", text: "And now?" },
+			{
+				kind: "notice",
+				text: "You're signed out of Claude Code, so Mandate's model answered.",
+			},
+			{ kind: "message", role: "assistant", text: "Still here" },
+		]);
+		const out = toMessages(view, NOW);
+		expect(out[1]?.parts).toEqual([
+			{
+				type: "text",
+				text: "Hello",
+				state: "done",
+				providerMetadata: { mandate: { source: "local_claude" } },
+			},
+		]);
+		expect(out[3]?.parts).toEqual([
+			{
+				type: "data-notice",
+				data: {
+					text: "You're signed out of Claude Code, so Mandate's model answered.",
+				},
+			},
+			{ type: "text", text: "Still here", state: "done" },
+		]);
+	});
+
 	it("keeps every approval by id for the card that decides it", () => {
 		const view = fold([
 			{ kind: "tool", name: "web.submit_form", status: "requested" },
