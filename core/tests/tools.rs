@@ -75,7 +75,7 @@ async fn read_page_rejects_non_https_and_caps_text() {
         .await
         .unwrap();
     assert_eq!(out["text"].as_str().unwrap().chars().count(), 100_000);
-    assert_eq!(out["title"], "example.com");
+    assert_eq!(out["title"], "example.com,www.example.com");
     assert_eq!(out["live_view_url"], "https://live");
 }
 
@@ -109,7 +109,7 @@ async fn submit_form_rejects_non_string_fields() {
         )
         .await
         .unwrap();
-    assert_eq!(out["title"], "example.com");
+    assert_eq!(out["title"], "example.com,www.example.com");
 }
 
 #[test]
@@ -146,13 +146,16 @@ async fn tools_pass_the_hosts_each_call_may_reach() {
         .call(&who(), json!({ "url": "https://a.test/x" }))
         .await;
     assert_eq!(title(out.unwrap()), "a.test,b.test");
-    // External: only the approved host, so no redirect can leave it.
+    // External: only the approved host and its www twin, so no redirect can leave the site.
     let out = read
         .call(&who(), json!({ "url": "https://c.test/x" }))
         .await;
-    assert_eq!(title(out.unwrap()), "c.test");
+    assert_eq!(title(out.unwrap()), "c.test,www.c.test");
     let args = json!({ "url": "https://a.test:8443/f", "fields": { "q": "x" } });
-    assert_eq!(title(submit.call(&who(), args).await.unwrap()), "a.test");
+    assert_eq!(
+        title(submit.call(&who(), args).await.unwrap()),
+        "a.test,www.a.test"
+    );
 }
 
 #[tokio::test]
