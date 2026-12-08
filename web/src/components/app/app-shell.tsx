@@ -53,13 +53,18 @@ import {
 	DropdownMenuSubTrigger,
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu.tsx";
-import { TooltipProvider } from "#/components/ui/tooltip.tsx";
+import {
+	Tooltip,
+	TooltipContent,
+	TooltipProvider,
+	TooltipTrigger,
+} from "#/components/ui/tooltip.tsx";
 import { signedOut } from "#/lib/analytics.ts";
 import { type Agent, type Approval, api, type Me } from "#/lib/api/index.ts";
 import { chatPageTitle } from "#/lib/conversation.ts";
 import { manages } from "#/lib/people.ts";
 import { sidebarCollapsed, usePref, writePref } from "#/lib/preferences.ts";
-import { useShortcut } from "#/lib/shortcuts.ts";
+import { shortcutLabel, useShortcut } from "#/lib/shortcuts.ts";
 import { signOut } from "#/lib/sign-out.ts";
 import {
 	chooseTheme,
@@ -323,8 +328,8 @@ function HeaderMenu({
 }
 
 /**
- * The person at the foot of the sidebar, opening their account menu: their name and org in the
- * full sidebar, their picture alone in the strip. Places the sidebar already shows aren't repeated here.
+ * The person at the foot of the sidebar: their picture and name, Settings, and a quieter way to sign
+ * out, all one click. In the strip they stack, Settings on top. Teams for admins live in Settings.
  */
 function AccountRow({
 	me,
@@ -335,55 +340,69 @@ function AccountRow({
 	strip: boolean;
 	onSettings: () => void;
 }) {
-	return (
-		<DropdownMenu>
-			<DropdownMenuTrigger
+	const signOut = useSignOut();
+	const button = `grid flex-none cursor-pointer place-items-center rounded-[10px] border-0 bg-transparent p-0 outline-none transition-[background-color,color] duration-140 ease-finish focus-visible:ring-2 focus-visible:ring-ring/60`;
+	const side = strip ? "right" : "top";
+	const settings = (
+		<Tooltip>
+			<TooltipTrigger
 				render={
 					<button
 						type="button"
-						aria-label={`${me.person.name}, account`}
-						className={
-							strip
-								? "grid size-9 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 outline-none hover:bg-state-hover focus-visible:ring-2 focus-visible:ring-ring/60"
-								: "flex h-12 w-full cursor-pointer items-center gap-2.5 rounded-[14px] border-0 bg-transparent px-2 text-left outline-none transition-[background-color] duration-140 ease-finish hover:bg-state-hover focus-visible:ring-2 focus-visible:ring-ring/60"
-						}
+						onClick={onSettings}
+						aria-label="Settings"
+						className={`${button} size-8 text-muted-foreground hover:bg-state-hover hover:text-foreground`}
 					/>
 				}
 			>
-				<PersonAvatar person={me.person} className="size-7 flex-none" />
-				{strip ? null : (
-					<>
-						<span className="flex min-w-0 flex-1 flex-col leading-tight">
-							<span className="truncate font-medium text-body text-foreground">
-								{me.person.name}
-							</span>
-							<span className="truncate text-meta text-muted-foreground">
-								{me.org.name}
-							</span>
-						</span>
-						<Icon
-							name="chevron-right"
-							size={14}
-							strokeWidth={1.5}
-							className="flex-none text-faint-foreground"
-						/>
-					</>
-				)}
-			</DropdownMenuTrigger>
-			<DropdownMenuContent
-				side={strip ? "right" : "top"}
-				align={strip ? "end" : "start"}
-				sideOffset={8}
-				className="w-60"
+				<Icon name="settings" size={18} strokeWidth={1.6} />
+			</TooltipTrigger>
+			<TooltipContent side={side}>
+				Settings
+				<span className="ml-2 text-muted-foreground">{shortcutLabel(",")}</span>
+			</TooltipContent>
+		</Tooltip>
+	);
+	// smaller and fainter than Settings: the way out shouldn't sit level with the way in
+	const leave = (
+		<Tooltip>
+			<TooltipTrigger
+				render={
+					<button
+						type="button"
+						onClick={signOut}
+						aria-label={`Sign out ${me.person.name}`}
+						className={`${button} size-7 text-faint-foreground hover:bg-state-hover hover:text-destructive`}
+					/>
+				}
 			>
-				<DropdownMenuGroup>
-					<DropdownMenuLabel>{me.person.email}</DropdownMenuLabel>
-				</DropdownMenuGroup>
-				<DirectoryItems me={me} />
-				<DropdownMenuSeparator />
-				<AccountItems me={me} onSettings={onSettings} />
-			</DropdownMenuContent>
-		</DropdownMenu>
+				<Icon name="sign-out" size={15} strokeWidth={1.6} />
+			</TooltipTrigger>
+			<TooltipContent side={side}>Sign out</TooltipContent>
+		</Tooltip>
+	);
+	if (strip)
+		return (
+			<div className="flex flex-col items-center gap-2">
+				{settings}
+				<PersonAvatar person={me.person} className="size-7" />
+				{leave}
+			</div>
+		);
+	return (
+		<div className="flex h-12 items-center gap-2.5 pr-1 pl-2">
+			<PersonAvatar person={me.person} className="size-7 flex-none" />
+			<span className="flex min-w-0 flex-1 flex-col leading-tight">
+				<span className="truncate font-medium text-body text-foreground">
+					{me.person.name}
+				</span>
+				<span className="truncate text-meta text-muted-foreground">
+					{me.org.name}
+				</span>
+			</span>
+			{settings}
+			{leave}
+		</div>
 	);
 }
 
@@ -437,7 +456,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 			replace: settings !== undefined && section !== undefined,
 		});
 	const setSettings = (open: boolean) =>
-		showSettings(open ? "appearance" : undefined);
+		showSettings(open ? "account" : undefined);
 	useShortcut(",", () => setSettings(true));
 	// the agent's panel sits beside a chat, or a new chat, only
 	const onChat = useMatches({

@@ -25,8 +25,8 @@ export function SettingsHeader({
 }
 
 /**
- * A page with little on it: a painted scene fills the left, fading into the surface, and the page's
- * few rows sit on the right. Fills the whole pane (`fullBleed` in settings-dialog); stacks on a phone.
+ * A page with little on it: a painted scene runs as a banner across the top, fading into the surface,
+ * and the art stands on its lower edge above the page's rows. Fills the pane (`fullBleed` in settings-dialog).
  */
 export function SettingsScene({
 	scene,
@@ -39,21 +39,18 @@ export function SettingsScene({
 	children: ReactNode;
 }) {
 	return (
-		<div className="flex min-h-full max-[720px]:flex-col">
-			<div className="relative w-[42%] flex-none max-[720px]:h-44 max-[720px]:w-full">
-				<div
-					aria-hidden
-					className="scene scene-dim absolute inset-0 [mask-image:linear-gradient(to_right,#000_35%,#0009_65%,transparent)] max-[720px]:[mask-image:linear-gradient(to_bottom,#000_45%,transparent)]"
-					style={{ backgroundImage: `url(${sceneUrl(scene, "narrow")})` }}
-				/>
-				{art ? (
-					<div className="absolute inset-0 grid place-items-center pr-[12%] max-[720px]:pr-0">
-						{art}
-					</div>
-				) : null}
-			</div>
-			<div className="flex min-w-0 flex-1 flex-col justify-center gap-6 py-14 pr-10 pl-4 max-[720px]:justify-start max-[720px]:px-4 max-[720px]:pt-0 max-[720px]:pb-10">
-				{children}
+		<div className="flex min-h-full flex-col">
+			<div
+				aria-hidden
+				className="scene scene-dim h-52 flex-none [mask-image:linear-gradient(to_bottom,#000_40%,transparent)] max-[720px]:h-36"
+				style={{ backgroundImage: `url(${sceneUrl(scene, "wide")})` }}
+			/>
+			{/* same column as the other sections, pulled up so the art overlaps the banner's fade */}
+			<div className="relative -mt-16 px-8 pb-14 max-[720px]:-mt-12 max-[720px]:px-4 max-[720px]:pb-10">
+				<div className="mx-auto flex max-w-[640px] flex-col gap-6">
+					{art ? <div className="flex">{art}</div> : null}
+					{children}
+				</div>
 			</div>
 		</div>
 	);

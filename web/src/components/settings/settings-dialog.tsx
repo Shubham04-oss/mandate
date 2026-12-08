@@ -37,7 +37,7 @@ const pages = {
 
 export type SettingsSection = keyof typeof pages;
 
-/** Pages with a scene on the left fill the whole pane instead of the centred column. */
+/** Pages with a scene banner fill the whole pane; the banner runs edge to edge above the centred column. */
 const fullBleed: ReadonlySet<SettingsSection> = new Set([
 	"account",
 	"notifications",
