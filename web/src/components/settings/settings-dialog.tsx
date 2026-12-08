@@ -3,6 +3,7 @@ import { cn } from "cn";
 import { type ReactNode, useRef } from "react";
 import { Icon, type IconName } from "#/components/icons/icon.tsx";
 import { AgentSection } from "#/components/settings/agent-section.tsx";
+import { AiAppsSection } from "#/components/settings/ai-apps-section.tsx";
 import { AppearanceSection } from "#/components/settings/appearance-section.tsx";
 import { NotificationsSection } from "#/components/settings/notifications-section.tsx";
 import { OrganizationSection } from "#/components/settings/organization-section.tsx";
@@ -23,6 +24,7 @@ const appRoute = getRouteApi("/_app");
 /** The sections that are built, each kept in the address as ?settings=<section>. */
 const pages = {
 	agent: AgentSection,
+	"ai-apps": AiAppsSection,
 	appearance: AppearanceSection,
 	notifications: NotificationsSection,
 	organization: OrganizationSection,
@@ -56,6 +58,8 @@ export const settingsGroups = (
 			{ id: "agent", label: "Your agent", icon: "agent" },
 			{ id: "appearance", label: "Appearance", icon: "moon" },
 			{ id: "notifications", label: "Notifications", icon: "mail" },
+			// per computer, like Appearance: the Mac app manages the apps on its own machine
+			{ id: "ai-apps", label: "AI apps", icon: "laptop" },
 		],
 	},
 	{
