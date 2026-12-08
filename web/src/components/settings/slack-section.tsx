@@ -1,4 +1,4 @@
-import { getRouteApi } from "@tanstack/react-router";
+import { getRouteApi, Link } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import { BusyButton, InlineError } from "#/components/app/form.tsx";
 import {
@@ -8,6 +8,16 @@ import {
 	SettingsGroup,
 	SettingsHeader,
 } from "#/components/settings/parts.tsx";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "#/components/ui/alert-dialog.tsx";
 import {
 	Select,
 	SelectContent,
@@ -37,6 +47,8 @@ export function SlackSection() {
 	const [busy, setBusy] = useState(false);
 	const [problem, setProblem] = useState<string | null>(null);
 	const [outcome] = useState(takeSlackOutcome);
+	// removing the app is org-wide, so it asks first
+	const [removing, setRemoving] = useState<string | null>(null);
 
 	const refresh = useCallback(
 		() =>
@@ -129,10 +141,9 @@ export function SlackSection() {
 											size="sm"
 											variant="ghost"
 											busy={busy}
-											onClick={() => {
-												const id = slack.installation?.id;
-												if (id) void run(() => api.channels.remove(id));
-											}}
+											onClick={() =>
+												setRemoving(slack.installation?.id ?? null)
+											}
 										>
 											Remove
 										</BusyButton>
@@ -208,6 +219,47 @@ export function SlackSection() {
 				</>
 			)}
 			<InlineError>{problem}</InlineError>
+			<p className="m-0 text-meta text-muted-foreground">
+				This is for talking to your agent. To let agents read and post in Slack
+				for you, turn on Slack in{" "}
+				<Link
+					to="."
+					search={(prev) => ({ ...prev, settings: "tools" as const })}
+					className="text-soft-foreground underline underline-offset-3 hover:text-foreground"
+				>
+					Tools
+				</Link>
+				.
+			</p>
+			<AlertDialog
+				open={removing !== null}
+				onOpenChange={(open) => {
+					if (!open) setRemoving(null);
+				}}
+			>
+				<AlertDialogContent className="w-[400px]">
+					<AlertDialogHeader>
+						<AlertDialogTitle>Remove {brand.name} from Slack?</AlertDialogTitle>
+						<AlertDialogDescription>
+							No one in your workspace can talk to their agent in Slack until an
+							admin adds it again.
+						</AlertDialogDescription>
+					</AlertDialogHeader>
+					<AlertDialogFooter>
+						<AlertDialogCancel>Keep it</AlertDialogCancel>
+						<AlertDialogAction
+							variant="destructive"
+							onClick={() => {
+								const id = removing;
+								setRemoving(null);
+								if (id) void run(() => api.channels.remove(id));
+							}}
+						>
+							Remove from Slack
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
 		</div>
 	);
 }

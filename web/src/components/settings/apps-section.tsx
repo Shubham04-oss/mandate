@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import {
 	type CSSProperties,
 	type ReactNode,
@@ -9,6 +10,7 @@ import {
 import { BusyButton, InlineError } from "#/components/app/form.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
+import { PresetPicker } from "#/components/settings/parts.tsx";
 import { TriggersSection } from "#/components/settings/triggers-section.tsx";
 import {
 	AlertDialog,
@@ -22,7 +24,6 @@ import {
 } from "#/components/ui/alert-dialog.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { Input } from "#/components/ui/input.tsx";
-import { RadioGroup, RadioGroupItem } from "#/components/ui/radio-group.tsx";
 import { Skeleton } from "#/components/ui/skeleton.tsx";
 import {
 	ApiError,
@@ -51,10 +52,18 @@ const FOLD = 6;
 const CONFIRM_TRIES = 5;
 const CONFIRM_WAIT_MS = 1500;
 
-const modeLabel: Record<ToolAppMode, string> = {
-	member: "each member connects",
-	org: "shared account",
-};
+type Availability = "off" | ToolAppMode;
+
+/** How people connect an app: Off disables it, the others turn it on that way. */
+const availability: readonly (readonly [Availability, string, string])[] = [
+	["off", "Off", "No agent can use it."],
+	["member", "Each member", "Everyone connects their own account."],
+	[
+		"org",
+		"One shared account",
+		"An admin connects it, and every agent needs a grant.",
+	],
+];
 
 /**
  * A Composio app's logo as an app icon: a squircle tile (corners at 22.4% of its size, as iOS
@@ -309,13 +318,13 @@ export function AppsSection({
 												{app.name}
 											</span>
 											{app.about ? (
-												<span className="line-clamp-1 text-meta text-muted-foreground">
+												<span className="line-clamp-2 text-meta text-muted-foreground">
 													{app.about}
 												</span>
 											) : null}
 										</span>
 									</span>
-									<span className="flex items-end justify-between gap-2">
+									<span className="flex items-center justify-between gap-2">
 										<StateChips state={app.state} />
 										<span className="flex-none text-meta text-muted-foreground tabular-nums">
 											{actionsLabel(app.actions)}
@@ -447,16 +456,9 @@ function AppPanel({
 			<div className="flex flex-wrap items-center gap-3 p-4">
 				<AppLogo slug={app.slug} name={app.name} />
 				<div className="flex min-w-[200px] flex-1 flex-col gap-0.5">
-					<span className="flex flex-wrap items-center gap-2">
-						<h4 id={headingId} className="m-0 font-label text-body">
-							{app.name}
-						</h4>
-						{mode ? (
-							<Chip tone="on">On · {modeLabel[mode]}</Chip>
-						) : (
-							<Chip tone="off">Off</Chip>
-						)}
-					</span>
+					<h4 id={headingId} className="m-0 font-label text-body">
+						{app.name}
+					</h4>
 					<span className="flex items-center gap-1 text-meta text-muted-foreground">
 						<Icon name="lock" size={14} />
 						Credentials held by Composio, a third party
@@ -467,81 +469,55 @@ function AppPanel({
 				</span>
 			</div>
 
+			{slug === "slack" ? (
+				<p className="m-0 border-border border-t-[0.5px] px-5 py-3 text-meta text-muted-foreground">
+					This lets agents read and post in Slack. To talk to your agent there,
+					open{" "}
+					<Link
+						to="."
+						search={(prev) => ({ ...prev, settings: "slack" as const })}
+						className="text-soft-foreground underline underline-offset-3 hover:text-foreground"
+					>
+						Slack settings
+					</Link>
+					.
+				</p>
+			) : null}
+
 			<InlineError className="border-border border-t-[0.5px] px-5 py-3">
 				{error}
 			</InlineError>
 
 			{admin ? (
 				<div className={divider}>
-					<div className="flex flex-wrap items-start justify-between gap-2">
-						<div className="flex flex-col gap-0.5">
-							<b className="font-label text-foreground text-ui">Availability</b>
-							<span className="text-meta text-muted-foreground">
-								{mode
-									? "Switching removes the connections made the other way."
-									: app.connectable
-										? "Off. Choose how people connect, then turn it on."
-										: `This app can't be connected through ${brand.name} yet.`}
-							</span>
-						</div>
-						{mode ? (
-							<BusyButton
-								variant="outline"
-								size="sm"
-								className="text-danger-text"
-								busy={busy}
-								onClick={() => setConfirm("off")}
-							>
-								Turn off
-							</BusyButton>
-						) : null}
+					<div className="flex flex-col gap-0.5">
+						<b className="font-label text-foreground text-ui">
+							How people connect
+						</b>
+						<span className="text-meta text-muted-foreground">
+							{mode
+								? "Switching removes the connections made the other way."
+								: app.connectable
+									? "Choose how people connect to turn it on."
+									: `This app can't be connected through ${brand.name} yet.`}
+						</span>
 					</div>
-					{app.connectable ? (
-						<RadioGroup
-							aria-label="How people connect"
-							value={mode ?? ""}
-							onValueChange={(v) => {
-								const next = String(v) as ToolAppMode;
-								if (!mode) void act(() => api.tools.enable(slug, next));
-								else if (next !== mode) setConfirm(next);
-							}}
-							className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2"
-						>
-							{(
-								[
-									[
-										"member",
-										"Each member connects their own account",
-										"Each member's own agent uses their account. Others need a grant.",
-									],
-									[
-										"org",
-										"One shared account for the org",
-										"An admin connects one account. Every agent needs a grant.",
-									],
-								] as const
-							).map(([value, title, about]) => (
-								// biome-ignore lint/a11y/noLabelWithoutControl: the radio inside is the control
-								<label
-									key={value}
-									className="flex cursor-pointer items-start gap-2.5 rounded-row p-3 shadow-ring transition-[box-shadow] duration-140 ease-finish has-data-checked:shadow-ring-on"
-								>
-									<RadioGroupItem
-										value={value}
-										disabled={busy}
-										className="mt-0.5"
-									/>
-									<span className="flex flex-col gap-0.5">
-										<span className="font-label text-foreground text-ui">
-											{title}
-										</span>
-										<span className="text-meta text-muted-foreground">
-											{about}
-										</span>
-									</span>
-								</label>
-							))}
-						</RadioGroup>
+					{/* an app that's on keeps its presets, so it can still be turned off */}
+					{app.connectable || mode ? (
+						<div className="mt-3">
+							<PresetPicker
+								label="How people connect"
+								presets={availability}
+								value={mode ?? "off"}
+								disabled={busy}
+								onChoose={(next) => {
+									// turning on asks nothing; off and switching confirm, as they remove connections
+									if (!mode && next !== "off")
+										void act(() => api.tools.enable(slug, next));
+									else setConfirm(next);
+								}}
+							/>
+						</div>
 					) : null}
 				</div>
 			) : null}
@@ -564,10 +540,8 @@ function AppPanel({
 							<span className="text-meta text-muted-foreground">
 								{connection
 									? mode === "org"
-										? `Agents with a grant use this account.${unasked ? ` ${unasked}` : ""}`
-										: unasked
-											? `Your own agent can use it. ${unasked}`
-											: "Your own agent can use it, asking each time."
+										? "Agents with a grant use this account."
+										: "Your own agent can use it."
 									: mayConnect
 										? `You'll sign in to ${app.name} on a Composio page.`
 										: "An admin connects the shared account."}

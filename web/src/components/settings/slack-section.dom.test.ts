@@ -1,16 +1,23 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "#/lib/api/index.ts";
 
-const api = vi.hoisted(() => ({ list: vi.fn(), agents: vi.fn() }));
+const api = vi.hoisted(() => ({
+	list: vi.fn(),
+	remove: vi.fn(),
+	agents: vi.fn(),
+}));
 
 vi.mock("#/lib/api/index.ts", async (real) => {
 	const mod = await real<typeof import("#/lib/api/index.ts")>();
 	return {
 		...mod,
-		api: { channels: { list: api.list }, agents: api.agents },
+		api: {
+			channels: { list: api.list, remove: api.remove },
+			agents: api.agents,
+		},
 	};
 });
 vi.mock("@tanstack/react-router", async (real) => ({
@@ -18,6 +25,8 @@ vi.mock("@tanstack/react-router", async (real) => ({
 	getRouteApi: () => ({
 		useLoaderData: () => ({ me: { person: { id: "ann" }, is_admin: true } }),
 	}),
+	Link: ({ children }: { children: ReactNode }) =>
+		createElement("a", null, children),
 }));
 
 const { SlackSection } = await import("./slack-section.tsx");
@@ -77,5 +86,32 @@ describe("Settings › Slack when the channel list doesn't load", () => {
 		const text = await shown();
 		expect(text).toContain(FAILED);
 		expect(text).not.toContain(NOT_SET_UP);
+	});
+});
+
+describe("Settings › Slack, removing the app", () => {
+	const button = (name: string) =>
+		[...document.querySelectorAll("button")].find(
+			(b) => b.textContent === name,
+		);
+
+	it("asks before removing it from the workspace", async () => {
+		api.list.mockResolvedValue({
+			channels: [
+				{
+					kind: "slack",
+					enabled: true,
+					linked: false,
+					installation: { id: "inst_1", agent: null },
+				},
+			],
+		});
+		api.remove.mockResolvedValue(undefined);
+		await shown();
+		await act(async () => button("Remove")?.click());
+		expect(api.remove).not.toHaveBeenCalled();
+		expect(document.body.textContent).toContain("Remove oryxa from Slack?");
+		await act(async () => button("Remove from Slack")?.click());
+		expect(api.remove).toHaveBeenCalledExactlyOnceWith("inst_1");
 	});
 });

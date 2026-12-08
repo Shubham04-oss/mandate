@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolApp, ToolAppDetail } from "#/lib/api/index.ts";
@@ -10,12 +10,20 @@ const tools = vi.hoisted(() => ({
 	app: vi.fn(),
 	setAccess: vi.fn(),
 	setAllowed: vi.fn(),
+	enable: vi.fn(),
+	disable: vi.fn(),
 }));
 
 vi.mock("#/lib/api/index.ts", async (real) => {
 	const mod = await real<typeof import("#/lib/api/index.ts")>();
 	return { ...mod, api: { tools } };
 });
+
+vi.mock("@tanstack/react-router", async (real) => ({
+	...(await real<object>()),
+	Link: ({ children }: { children: ReactNode }) =>
+		createElement("a", null, children),
+}));
 
 const { AppsSection } = await import("./apps-section.tsx");
 
@@ -49,6 +57,8 @@ beforeEach(() => {
 	tools.app.mockReset();
 	tools.setAccess.mockReset();
 	tools.setAllowed.mockReset();
+	tools.enable.mockReset();
+	tools.disable.mockReset();
 	tools.apps.mockImplementation(async (search?: string) => ({
 		enabled: [],
 		items: search
@@ -282,5 +292,65 @@ describe("an app's access presets", () => {
 		).toBeNull();
 		expect(host.textContent).toContain("Reading runs on its own.");
 		expect(host.textContent).not.toContain("Customize single actions");
+	});
+});
+
+describe("how people connect an app", () => {
+	const detail = (mode: ToolAppDetail["mode"]) =>
+		tools.app.mockImplementation(
+			async (slug: string): Promise<ToolAppDetail> => ({
+				app: {
+					slug,
+					name: "Gmail",
+					logo: null,
+					description: null,
+					actions: 0,
+					connectable: true,
+				},
+				mode,
+				access: "ask",
+				actions: [],
+				allowed: [],
+				connection: null,
+				org_connection: null,
+			}),
+		);
+	const preset = (title: string) =>
+		[
+			...host.querySelectorAll<HTMLButtonElement>(
+				"[aria-label='How people connect'] button",
+			),
+		].find((b) => b.querySelector("span")?.textContent === title);
+	const open = async () => {
+		await render(true);
+		await act(async () => tileNamed("Gmail")?.click());
+		await wait(50);
+	};
+
+	it("turns an app that is off on at once, with Off pressed until then", async () => {
+		detail(null);
+		tools.enable.mockResolvedValue(undefined);
+		await open();
+		expect(preset("Off")?.getAttribute("aria-pressed")).toBe("true");
+		await act(async () => preset("Each member")?.click());
+		await wait(50);
+		expect(tools.enable).toHaveBeenCalledWith("gmail", "member");
+		expect(document.body.textContent).not.toContain("Switch to");
+	});
+
+	it("asks before turning an app off", async () => {
+		detail("member");
+		tools.disable.mockResolvedValue(undefined);
+		await open();
+		expect(host.textContent).not.toContain("Turn off");
+		await act(async () => preset("Off")?.click());
+		expect(tools.disable).not.toHaveBeenCalled();
+		expect(document.body.textContent).toContain("Turn Gmail off?");
+		const confirm = [...document.body.querySelectorAll("button")].find(
+			(b) => b.textContent === "Turn off",
+		);
+		await act(async () => confirm?.click());
+		await wait(50);
+		expect(tools.disable).toHaveBeenCalledWith("gmail");
 	});
 });
