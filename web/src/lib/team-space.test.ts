@@ -137,6 +137,7 @@ describe("teammates and their agents", () => {
 		name: "Engineering",
 		source: "manual" as const,
 		approvals: "any_member" as const,
+		bots_answer_org: false,
 		is_admin: false,
 		can_manage: false,
 		members: [

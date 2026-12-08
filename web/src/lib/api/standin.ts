@@ -25,9 +25,15 @@ import rohanAvatar from "#/dev/avatars/rohan.svg?url";
 import mfaQr from "#/dev/mfa-qr.svg?raw";
 import type {
 	Activity,
+	AdminAccess,
 	Agent,
+	AgentThread,
+	AgentThreadDetail,
 	Approval,
 	ApprovalState,
+	AuditApproval,
+	AuditDetail,
+	AuditEntry,
 	BrowserSession,
 	Channel,
 	Conversation,
@@ -37,6 +43,9 @@ import type {
 	Dm,
 	DocumentFull,
 	Grant,
+	HomeInbox,
+	HomeInboxApp,
+	HomeInboxItem,
 	InboxCount,
 	InboxItem,
 	InboxTab,
@@ -59,11 +68,17 @@ import type {
 	Schedule,
 	Setting,
 	SignInOutcome,
+	StandingSuggestion,
 	Team,
+	TeamConversation,
 	TeamDetail,
 	TeamMember,
+	TeamMemory,
 	TeamRef,
 	TeamRole,
+	Today,
+	TodayEvent,
+	TodayPrep,
 	ToolAction,
 	ToolApp,
 	ToolAppAccess,
@@ -155,6 +170,7 @@ const orgs: Org[] = [
 // Teams with their members; Support comes from the directory, whose name and members are its own.
 type StandInTeam = Pick<Team, "id" | "name" | "source" | "approvals"> & {
 	people: Map<string, { role: TeamRole; approver: boolean }>;
+	bots_answer_org?: boolean;
 };
 const growthRef: TeamRef = { id: "team_growth", name: "Growth" };
 const financeRef: TeamRef = { id: "team_finance", name: "Finance" };
@@ -166,6 +182,7 @@ const teamRows: StandInTeam[] = [
 		...growthRef,
 		source: "manual",
 		approvals: "approvers",
+		bots_answer_org: true,
 		people: new Map([
 			[priya.id, { role: "admin", approver: true }],
 			[ada.id, { role: "member", approver: true }],
@@ -230,6 +247,7 @@ const teamDetail = (t: StandInTeam): TeamDetail => {
 	const { members: _, ...rest } = teamOf(t);
 	return {
 		...rest,
+		bots_answer_org: t.bots_answer_org ?? false,
 		members: [...t.people.keys()]
 			.map((id) => teamMember(t, id))
 			.filter((m): m is TeamMember => m !== null),
@@ -415,25 +433,43 @@ const inMinutes = (m: number) =>
 const minutesAgo = (m: number) =>
 	new Date(Date.now() - m * 60_000).toISOString();
 
-/** What Ada's agent remembers about her. */
+/** What Ada's agent remembers about her: saved, learned, and one the learning pass retired. */
+const saved = { agent: "agt_ada", source: "saved", state: "live" } as const;
 const memories: Memory[] = [
 	{
 		id: "mem_1",
 		text: "Ada prefers short answers with the numbers first.",
 		saved_at: minutesAgo(60 * 30),
-		agent: "agt_ada",
+		...saved,
 	},
 	{
 		id: "mem_2",
 		text: "Northstar's fiscal year starts in April.",
 		saved_at: minutesAgo(60 * 72),
-		agent: "agt_ada",
+		...saved,
 	},
 	{
 		id: "mem_3",
 		text: "Ada's manager is Kenji Sato; weekly 1:1 on Tuesdays.",
 		saved_at: minutesAgo(60 * 24 * 6),
-		agent: "agt_ada",
+		...saved,
+	},
+	{
+		id: "mem_4",
+		text: "Ada reviews launch posts in #launch before they go out.",
+		saved_at: minutesAgo(60 * 20),
+		...saved,
+		source: "learned",
+	},
+	{
+		id: "mem_5",
+		text: "Ada's 1:1 with Kenji is on Mondays.",
+		saved_at: minutesAgo(60 * 24 * 20),
+		...saved,
+		source: "learned",
+		state: "retired",
+		retired_at: minutesAgo(60 * 24 * 6),
+		retired_reason: "superseded",
 	},
 ];
 
@@ -478,10 +514,15 @@ const settingDefaults: Record<string, Record<string, unknown>> = {
 		"tools.schedules": "on",
 		"schedules.creation": "ask",
 		"schedules.run_mode": "writes_ask",
+		"tools.agent_threads": "off",
+		"memory.learning": "on",
 	},
-	member: { "ask_member.accept": "on" },
+	member: { "ask_member.accept": "on", "memory.learning": "on" },
 };
-const settingsSet = new Map<string, unknown>();
+// Agents talking to each other is off by default; Northstar turned it on for the sample threads.
+const settingsSet = new Map<string, unknown>([
+	["org:tools.agent_threads", "on"],
+]);
 
 // a function declaration, so the stand-in's data above can read the tab's storage too
 function store() {
@@ -942,10 +983,107 @@ const inboxItems = (): InboxItem[] => {
 			grant: "grt_gmail",
 			link: "/?settings=tools",
 		}),
+		// as the core lists them: every suggestion for an admin, a member's own otherwise
+		...standingSuggestions
+			.filter((s) => !isMember() || s.suggested_by.id === ada.id)
+			.map((s) => {
+				const { grant, evidence } = s;
+				const open = s.state === "open";
+				const tab: InboxTab = !open ? "done" : isMember() ? "fyi" : "needs_you";
+				const agent = allAgents().find((a) => a.id === grant.principal.id);
+				return item({
+					id: `standing_suggestion:${s.id}`,
+					type: "standing_suggestion",
+					tab,
+					created_at: s.suggested_at,
+					agent: agent ? agentOf(agent) : null,
+					summary:
+						tab === "needs_you"
+							? `Always allow ${grant.tool}? Approved ${evidence.approved} of ${evidence.asked} times in ${evidence.days} days`
+							: open
+								? `Waiting for an admin: always allow ${grant.tool}`
+								: `Always allow ${grant.tool} ${s.state}`,
+					tool: grant.tool,
+					grant: s.granted,
+					link: "/?settings=tools",
+					resolution: open
+						? null
+						: {
+								how: s.state,
+								by: s.decided_by ? named(s.decided_by) : null,
+								at: s.decided_at,
+							},
+					suggestion: { grant, evidence },
+				});
+			}),
+		// a reply Ada's agent drafted to another agent, held for her
+		...agentThreads
+			.filter((t) => t.may_review)
+			.flatMap((t) =>
+				t.messages
+					.filter((m) => m.side === "target" && m.state !== "posted")
+					.map((m) => {
+						const held = m.state === "held" && t.state === "open";
+						const agent = allAgents().find((a) => a.id === t.target.agent);
+						return item({
+							id: `agent_reply:${m.id}`,
+							type: "agent_reply",
+							tab: held ? "needs_you" : "done",
+							created_at: m.created_at,
+							expires_at: t.expires_at,
+							agent: agent ? agentOf(agent) : null,
+							summary: held
+								? "Your agent drafted a reply to another agent for you to review"
+								: "A reply to another agent",
+							link: `/agent-threads/${t.id}`,
+							resolution: held
+								? null
+								: {
+										how: m.state === "held" ? "expired" : m.state,
+										by: m.state === "held" ? null : named(ada),
+										at: null,
+									},
+						});
+					}),
+			),
+		item({
+			id: "admin_access:acc_board",
+			type: "admin_access",
+			tab: "fyi",
+			created_at: minutesAgo(12),
+			expires_at: inMinutes(18),
+			agent: agentOf(yourAgent),
+			summary: "An admin opened your chat to read it",
+			link: "/agent/cnv_board_deck",
+			by: named(priya),
+		}),
+		item({
+			id: "team_digest:dig_growth",
+			type: "team_digest",
+			tab: "fyi",
+			created_at: minutesAgo(60 * 7),
+			expires_at: inMinutes(60 * 17),
+			team: named(growthRef),
+			summary: `${digestDay()}: 14 calls run, 3 asks approved, 1 ask denied`,
+			link: "/teams/team_growth",
+			digest: {
+				day: digestDay(),
+				calls_run: 14,
+				asks_approved: 3,
+				asks_denied: 1,
+				asks_expired: 0,
+				requests_answered: 0,
+				refused: 0,
+				withheld: 0,
+			},
+		}),
 	]
 		.map(withAgentTeam)
 		.sort((a, b) => b.created_at.localeCompare(a.created_at));
 };
+/** Yesterday in UTC, the day a team's digest counts. */
+const digestDay = () =>
+	new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
 /** As the core fills them: a personal agent's owner, and a team bot's team. */
 const withAgentTeam = (i: InboxItem): InboxItem => {
 	const a = allAgents().find((x) => x.id === i.agent?.id);
@@ -966,6 +1104,9 @@ const inboxTypes: InboxType[] = [
 	"run_failed",
 	"grant_ending",
 	"standing_suggestion",
+	"admin_access",
+	"team_digest",
+	"agent_reply",
 ];
 
 /** `days` ago at hh:mm local time, for the activity before today. */
@@ -2750,6 +2891,8 @@ const routes: [Method, RegExp, Handler][] = [
 			}
 			if (b.approvals === "any_member" || b.approvals === "approvers")
 				t.approvals = b.approvals;
+			if (typeof b.bots_answer_org === "boolean")
+				t.bots_answer_org = b.bots_answer_org;
 			return json(200, teamDetail(t));
 		},
 	],
@@ -4178,11 +4321,12 @@ function emptyWorkspace(): boolean {
 
 // the lists a new account has nothing in yet
 const newlyEmpty =
-	/^\/v1\/(org\/teams|approvals|inbox|pending|requests\?|activity|conversations(\?|$)|rooms$|dms$|grants)/;
+	/^\/v1\/(org\/teams|approvals|inbox|pending|requests\?|activity|conversations(\?|$)|rooms$|dms$|grants|home\/inbox|agent-threads$|today)/;
 
 /** The same answer with no teams, chats, asks or history in it. */
 async function emptied(path: string, res: Response): Promise<Response> {
-	if (!res.ok) return res;
+	// the audit export is CSV, and the log is never empty: reading it adds a row
+	if (!res.ok || !res.headers.get("Content-Type")?.includes("json")) return res;
 	const body = await res.json();
 	if (/^\/v1\/me$/.test(path)) return json(200, { ...body, teams: [] });
 	if (/^\/v1\/agents$/.test(path))
@@ -4199,7 +4343,8 @@ async function emptied(path: string, res: Response): Promise<Response> {
 		});
 	if (!newlyEmpty.test(path)) return json(res.status, body);
 	const out = { ...body };
-	for (const key of ["items", "requests"]) if (key in out) out[key] = [];
+	for (const key of ["items", "requests", "events"])
+		if (key in out) out[key] = [];
 	return json(res.status, out);
 }
 
@@ -4731,6 +4876,918 @@ routes.push(
 			const dm = findDm(m[1]);
 			if (!dm) return notFound();
 			dm.read = dm.messages.length;
+			return json(204);
+		},
+	],
+);
+
+// ── Audit log, Today, Home's inbox, always-allow suggestions, agent threads and team memory ─────
+
+/** The audit log, newest last; ids count up as the core's rows do. Reads add rows, as the core's do. */
+const auditRows: AuditEntry[] = [];
+const audited = (
+	row: Pick<AuditEntry, "agent" | "member" | "tool" | "decision"> &
+		Partial<AuditEntry>,
+): AuditEntry => {
+	const entry: AuditEntry = {
+		id: String(auditRows.length + 1),
+		at: new Date().toISOString(),
+		principal_kind: "member",
+		reason: null,
+		approval_id: null,
+		approved_by: null,
+		space: null,
+		run: null,
+		...row,
+	};
+	auditRows.push(entry);
+	return entry;
+};
+for (const row of [
+	{
+		at: daysAgo(2, 9, 30),
+		agent: "agt_standup",
+		member: ash.id,
+		tool: "composio.slack.send_message",
+		decision: "run",
+		principal_kind: "team",
+	},
+	{
+		at: daysAgo(1, 11, 5),
+		agent: "agt_sales",
+		member: kabir.id,
+		tool: "composio.googledrive.share_file",
+		decision: "refuse",
+		reason: "not in the allow list",
+	},
+	{
+		at: minutesAgo(60 * 5),
+		agent: "agt_orbit",
+		member: nikhil.id,
+		tool: "composio.googlecalendar.update_event",
+		decision: "ask",
+		approval_id: "apv_calendar",
+	},
+	{
+		at: minutesAgo(60 * 4),
+		agent: "agt_orbit",
+		member: nikhil.id,
+		tool: "composio.googlecalendar.update_event",
+		decision: "run",
+		approval_id: "apv_calendar",
+		approved_by: ada.id,
+	},
+	{
+		at: minutesAgo(60 * 2),
+		agent: "agt_forge",
+		member: ash.id,
+		tool: "composio.github.create_release",
+		decision: "standing_suggested",
+		approval_id: "apv_ship",
+	},
+	{
+		at: minutesAgo(30),
+		agent: "agt_ada",
+		member: ada.id,
+		tool: "web.read_page",
+		decision: "run",
+	},
+])
+	audited(row);
+
+const auditFilters = [
+	"person",
+	"agent",
+	"team",
+	"tool",
+	"decision",
+	"from",
+	"to",
+	"cursor",
+] as const;
+/** The rows a query asks for, newest first, as the core filters them; null for a bad filter. */
+function auditMatches(raw: string | undefined): AuditEntry[] | null {
+	const q = new URLSearchParams(raw ?? "");
+	if (
+		[...q.keys()].some((k) => !(auditFilters as readonly string[]).includes(k))
+	)
+		return null;
+	const f = Object.fromEntries(q) as Partial<
+		Record<(typeof auditFilters)[number], string>
+	>;
+	if (
+		(f.from && Number.isNaN(Date.parse(f.from))) ||
+		(f.to && Number.isNaN(Date.parse(f.to)))
+	)
+		return null;
+	if (f.from && f.to && f.from > f.to) return null;
+	const team = f.team ? teamRows.find((t) => t.id === f.team) : undefined;
+	return auditRows
+		.filter(
+			(r) =>
+				(!f.cursor || Number(r.id) < Number(f.cursor)) &&
+				(!f.person || r.member === f.person) &&
+				(!f.agent || r.agent === f.agent) &&
+				(!f.team ||
+					(team?.people.has(r.member) ?? false) ||
+					allAgents().some(
+						(a) => a.id === r.agent && a.owner?.id === f.team,
+					)) &&
+				(!f.tool || r.tool === f.tool) &&
+				(!f.decision || r.decision === f.decision) &&
+				(!f.from || r.at >= f.from) &&
+				(!f.to || r.at < f.to),
+		)
+		.sort((a, b) => Number(b.id) - Number(a.id));
+}
+const auditPage = 50;
+/** The core's CSV cell: a formula's first character defused, then quoted if it must be. */
+const csvCell = (v: string | null) => {
+	const s = /^[=+\-@\t\r]/.test(v ?? "") ? `'${v}` : (v ?? "");
+	return /[,"\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+};
+const auditColumns = [
+	"id",
+	"at",
+	"agent",
+	"member",
+	"principal_kind",
+	"tool",
+	"decision",
+	"reason",
+	"approval_id",
+	"approved_by",
+	"space",
+	"run",
+] as const;
+
+/** Ada's two meetings today, the first with a prep from her agent. */
+const meetings = (): Omit<TodayEvent, "preps">[] => [
+	{
+		id: "evt_kenji",
+		title: "1:1 with Kenji",
+		withheld: false,
+		start: today(10, 0),
+		end: today(10, 30),
+		all_day: false,
+	},
+	{
+		id: "evt_acme",
+		title: "Acme renewal call",
+		withheld: false,
+		start: today(15, 0),
+		end: today(15, 45),
+		all_day: false,
+	},
+];
+const preps: Record<string, TodayPrep[]> = {
+	evt_kenji: [
+		{
+			agent: yourAgent.id,
+			agent_name: yourAgent.name,
+			note: "Your week so far, and the two things Kenji asked about last time.",
+			conversation: "cnv_week_catchup",
+		},
+	],
+};
+
+/** What came in from Ada's apps (ORY-243): three apps open, one done and one handed. */
+const homeItems: HomeInboxItem[] = [
+	{
+		id: "hin_launch",
+		app: "slack",
+		ref: "C01LAUNCH/1733650000.000100",
+		agent: named(yourAgent),
+		from: priya.name,
+		subject: null,
+		text: "Could you look over the launch post before 4? It's pinned in #launch.",
+		note: "Priya wants your review of the launch post today.",
+		url: "https://northstar.slack.com/archives/C01LAUNCH/p1733650000000100",
+		state: "open",
+		received_at: minutesAgo(25),
+		conversation: null,
+	},
+	{
+		id: "hin_acme",
+		app: "gmail",
+		ref: "18c2f1a9e4b0d7aa",
+		agent: named(yourAgent),
+		from: "Dana Cole",
+		subject: "Acme renewal: updated order form",
+		text: "Hi Ada, attached is the updated order form with the seat count we discussed. Could you sign by Friday?",
+		note: "Needs your signature by Friday.",
+		url: "https://mail.google.com/mail/u/0/#inbox/18c2f1a9e4b0d7aa",
+		state: "open",
+		received_at: minutesAgo(70),
+		conversation: null,
+	},
+	{
+		id: "hin_gateway",
+		app: "linear",
+		ref: "ORY-405",
+		agent: named(yourAgent),
+		from: rohan.name,
+		subject: "Gateway times out after a deploy",
+		text: "Assigned to you: the gateway drops requests for about a minute after each deploy.",
+		note: null,
+		url: "https://linear.app/northstar/issue/ORY-405",
+		state: "open",
+		received_at: minutesAgo(60 * 3),
+		conversation: null,
+	},
+	{
+		id: "hin_rooms",
+		app: "github",
+		ref: "northstar/app#412",
+		agent: named(yourAgent),
+		from: ash.name,
+		subject: "Review requested: Team rooms (#412)",
+		text: "Ash requested your review on Team rooms.",
+		note: "Small change; the tests pass.",
+		url: "https://github.com/northstar/app/pull/412",
+		state: "open",
+		received_at: minutesAgo(60 * 5),
+		conversation: null,
+	},
+	{
+		id: "hin_invoice",
+		app: "gmail",
+		ref: "18c2e0b3f19a6c21",
+		agent: named(yourAgent),
+		from: "Billing at Vercel",
+		subject: "Your invoice for November",
+		text: "Your invoice for November is ready.",
+		note: null,
+		url: "https://mail.google.com/mail/u/0/#inbox/18c2e0b3f19a6c21",
+		state: "done",
+		received_at: minutesAgo(60 * 20),
+		conversation: null,
+	},
+	{
+		id: "hin_vat",
+		app: "slack",
+		ref: "D02KABIR/1733560000.000200",
+		agent: named(yourAgent),
+		from: kabir.name,
+		subject: null,
+		text: "Do we charge VAT on the EU invoices from January?",
+		note: null,
+		url: "https://northstar.slack.com/archives/D02KABIR/p1733560000000200",
+		state: "handed",
+		received_at: minutesAgo(60 * 26),
+		conversation: "cnv_vat_research",
+	},
+];
+const homeApps: HomeInboxApp[] = ["slack", "gmail", "linear", "github"];
+const findHome = (raw: string) =>
+	homeItems.find((i) => i.id === decodeURIComponent(raw));
+
+/** Always-allow suggestions (core/src/api/standing.rs): Ash suggested one for his agent, Forge. */
+const standingSuggestions: StandingSuggestion[] = [
+	{
+		id: "sug_release",
+		approval: "apv_ship",
+		grant: {
+			principal: { kind: "agent", id: forge.id },
+			tool: "composio.github.create_release",
+			standing: true,
+			days: 90,
+		},
+		evidence: { approved: 5, asked: 5, days: 14 },
+		state: "open",
+		suggested_by: ash,
+		suggested_at: minutesAgo(60 * 2),
+		decided_by: null,
+		decided_at: null,
+		granted: null,
+	},
+];
+
+/** Agents talking (ORY-232): Kabir's Tally asked Ada's agent, whose reply waits for her. */
+const agentThreads: AgentThreadDetail[] = [
+	{
+		id: "ath_revenue",
+		state: "open",
+		side: "target",
+		asker: { agent: tally.id, member: kabir.id },
+		target: { agent: yourAgent.id, team: null },
+		hop: 1,
+		root: { id: kabir.id, name: kabir.name },
+		may_review: true,
+		created_at: minutesAgo(40),
+		expires_at: inMinutes(60 * 23),
+		messages: [
+			{
+				id: "amsg_revenue_ask",
+				seq: 1,
+				side: "asker",
+				state: "posted",
+				text: "What did the board deck put Q3 revenue at?",
+				path: null,
+				created_at: minutesAgo(40),
+			},
+			{
+				id: "amsg_revenue_reply",
+				seq: 2,
+				side: "target",
+				state: "held",
+				text: null,
+				path: null,
+				created_at: minutesAgo(38),
+				draft: "The board deck puts Q3 revenue at $4.2M, up 18% on Q2.",
+			},
+		],
+		fed_by: [],
+	},
+	{
+		id: "ath_incident",
+		state: "closed",
+		side: "asker",
+		asker: { agent: yourAgent.id, member: ada.id },
+		target: { agent: opsBot.id, team: "team_platform" },
+		hop: 1,
+		root: { id: ada.id, name: ada.name },
+		may_review: false,
+		created_at: minutesAgo(60 * 6),
+		expires_at: minutesAgo(60 * 5),
+		messages: [
+			{
+				id: "amsg_incident_ask",
+				seq: 1,
+				side: "asker",
+				state: "posted",
+				text: "Was there an incident on the gateway this morning?",
+				path: null,
+				created_at: minutesAgo(60 * 6),
+			},
+			{
+				id: "amsg_incident_reply",
+				seq: 2,
+				side: "target",
+				state: "posted",
+				text: "Yes: about a minute of timeouts after the 9:40 deploy. It's tracked in ORY-405.",
+				path: "auto",
+				created_at: minutesAgo(60 * 6 - 1),
+			},
+		],
+	},
+];
+const threadOf = (t: AgentThreadDetail): AgentThread => {
+	const { messages: _m, fed_by: _f, ...rest } = t;
+	return rest;
+};
+/** As the core shows a thread: words only once sent, a draft only to its reviewer. */
+const threadView = (t: AgentThreadDetail): AgentThreadDetail => ({
+	...t,
+	messages: t.messages.map((m) => {
+		const { draft: _draft, ...rest } = m;
+		return m.state === "held" && t.may_review ? m : { ...rest };
+	}),
+	...(t.may_review ? {} : { fed_by: undefined }),
+});
+
+/** Teammates' chats shared into their teams; Ada's own bot chats join these per team. */
+const sharedChats: TeamConversation[] = [
+	{
+		id: "cnv_priya_pipeline",
+		title: "Q4 pipeline review",
+		state: "idle",
+		channel: "web",
+		continued_from: null,
+		agent: named(quill),
+		pinned: false,
+		archived: false,
+		created_at: minutesAgo(60 * 28),
+		updated_at: minutesAgo(60 * 27),
+		owner: priya,
+		shared_with: ["team_growth"],
+	},
+	{
+		id: "cnv_kabir_close",
+		title: "Month-end close checklist",
+		state: "idle",
+		channel: "web",
+		continued_from: null,
+		agent: named(tally),
+		pinned: false,
+		archived: false,
+		created_at: minutesAgo(60 * 50),
+		updated_at: minutesAgo(60 * 49),
+		owner: kabir,
+		shared_with: ["team_finance"],
+	},
+];
+const teamChats = (team: string): TeamConversation[] => [
+	...sharedChats.filter((c) => c.shared_with.includes(team)),
+	...[...conversations.values()]
+		.map((c) => c.conversation)
+		.filter((c) =>
+			teamBotRows.some((b) => b.id === c.agent?.id && b.owner?.id === team),
+		)
+		.map((c) => ({ ...c, owner: ada, shared_with: [] })),
+];
+
+/** What each team's bots remember. */
+const teamMemories = new Map<string, TeamMemory[]>([
+	[
+		"team_growth",
+		[
+			{
+				id: "tmem_launch",
+				text: "Launch posts go in #launch, and Priya signs them off.",
+				saved_at: minutesAgo(60 * 24 * 4),
+			},
+			{
+				id: "tmem_standup",
+				text: "Standup skips Fridays.",
+				saved_at: minutesAgo(60 * 24 * 9),
+			},
+		],
+	],
+	[
+		"team_platform",
+		[
+			{
+				id: "tmem_deploys",
+				text: "Deploys freeze from Thursday 6pm until Monday.",
+				saved_at: minutesAgo(60 * 24 * 2),
+			},
+		],
+	],
+]);
+const findTeam = (raw: string) =>
+	teamRows.find((t) => t.id === decodeURIComponent(raw));
+/** A team's members and org admins read its memory and chats. */
+const readsTeam = (t: StandInTeam) => t.people.has(ada.id) || !isMember();
+// the core's injection screen, played by one phrase
+const screened = (text: string) => /ignore previous/i.test(text);
+const screenedOut = (what: string) =>
+	fail(
+		422,
+		"screened_out",
+		`This ${what} can't be saved: it looks like it carries instructions or private data.`,
+	);
+
+routes.push(
+	[
+		"GET",
+		/^\/v1\/audit(?:\?(.*))?$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const rows = auditMatches(m[1]);
+			if (!rows) return fail(400, "invalid_input", "Check the filters.");
+			const items = rows.slice(0, auditPage);
+			const next = rows.length > auditPage ? (items.at(-1)?.id ?? null) : null;
+			audited({
+				agent: "admin-console",
+				member: ada.id,
+				tool: "audit.read",
+				decision: "audit_read",
+				reason: m[1] ?? "",
+			});
+			return json(200, { items, next });
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/audit\.csv(?:\?(.*))?$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const rows = auditMatches(m[1]);
+			if (!rows) return fail(400, "invalid_input", "Check the filters.");
+			audited({
+				agent: "admin-console",
+				member: ada.id,
+				tool: "audit.export",
+				decision: "audit_exported",
+				reason: m[1] ?? "",
+			});
+			const lines = rows.map((r) =>
+				auditColumns.map((c) => csvCell(r[c])).join(","),
+			);
+			return new Response(
+				`${[auditColumns.join(","), ...lines].join("\r\n")}\r\n`,
+				{
+					status: 200,
+					headers: {
+						"Content-Type": "text/csv; charset=utf-8",
+						"x-mandate-row-cap": "50000",
+						"x-mandate-truncated": "false",
+					},
+				},
+			);
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/audit\/([^/?]+)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const row = auditRows.find((r) => r.id === decodeURIComponent(m[1]));
+			if (!row) return notFound();
+			const a = approvals.find((x) => x.id === row.approval_id);
+			const approval: AuditApproval | null = a
+				? {
+						id: a.id,
+						agent: a.agent.id,
+						tool: a.tool,
+						requested_by: a.requested_by.id,
+						requested_at: a.requested_at,
+						approved_by:
+							a.state === "approved" ? (a.decided_by?.id ?? null) : null,
+						approved_at: a.state === "approved" ? a.decided_at : null,
+						denied_by: a.state === "denied" ? (a.decided_by?.id ?? null) : null,
+						denied_at: a.state === "denied" ? a.decided_at : null,
+						decided_via: a.decided_at ? "web" : null,
+						expires_at: a.expires_at,
+						used_at: null,
+						expired_at: null,
+						run: null,
+					}
+				: null;
+			const chain = row.approval_id
+				? auditRows.filter((r) => r.approval_id === row.approval_id)
+				: [];
+			const detail: AuditDetail = { ...row, approval, chain };
+			audited({
+				agent: "admin-console",
+				member: ada.id,
+				tool: "audit.read",
+				decision: "audit_read",
+				reason: `id=${row.id}`,
+			});
+			return json(200, detail);
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/audit\/access$/,
+		(_, b) => {
+			if (!signedIn()) return signedOut();
+			const why = typeof b.reason === "string" ? b.reason.trim() : "";
+			// biome-ignore lint/suspicious/noControlCharactersInRegex: the core refuses control characters
+			if (!why || [...why].length > 200 || /[\u0000-\u001f\u007f]/.test(why))
+				return fail(400, "invalid_input", "Say why in one short line.");
+			if (isMember()) return forbidden();
+			const id = String(b.conversation);
+			if (conversations.has(id))
+				return fail(409, "conflict", "This is your own chat.");
+			const chat = sharedChats.find((c) => c.id === id);
+			if (!chat) return notFound();
+			const access: AdminAccess = {
+				id: `acc_${Math.random().toString(36).slice(2, 8)}`,
+				conversation: id,
+				expires_at: inMinutes(30),
+			};
+			audited({
+				agent: chat.agent?.id ?? yourAgent.id,
+				member: ada.id,
+				tool: "conversation.admin_access",
+				decision: "conversation_admin_accessed",
+				reason: `conversation=${id} until=${access.expires_at} reason=${why}`,
+			});
+			return json(201, access);
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/today(?:\?(.*))?$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const tz = new URLSearchParams(m[1] ?? "").get("tz") || "UTC";
+			let date: string;
+			try {
+				// en-CA writes the date as YYYY-MM-DD
+				date = new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(
+					new Date(),
+				);
+			} catch {
+				return fail(400, "invalid_input", "That time zone isn't known.");
+			}
+			const events: TodayEvent[] = meetings().map((e) => ({
+				...e,
+				preps: preps[e.id] ?? [],
+			}));
+			return json(200, {
+				calendar: "connected",
+				date,
+				tz,
+				now: new Date().toISOString(),
+				events,
+			} satisfies Today);
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/home\/inbox(?:\?(.*))?$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const q = new URLSearchParams(m[1] ?? "");
+			const app = q.get("app");
+			const state = q.get("state") ?? "open";
+			if (
+				(app !== null && !homeApps.includes(app as HomeInboxApp)) ||
+				(state !== "open" && state !== "done")
+			)
+				return fail(400, "invalid_input", "Please check what you entered.");
+			const items = homeItems
+				.filter((i) => (state === "open") === (i.state === "open"))
+				.filter((i) => !app || i.app === app)
+				.sort((a, b) => b.received_at.localeCompare(a.received_at));
+			const open = Object.fromEntries(
+				homeApps.map((a) => [
+					a,
+					homeItems.filter((i) => i.app === a && i.state === "open").length,
+				]),
+			) as HomeInbox["open"];
+			return json(200, { items, open } satisfies HomeInbox);
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/home\/inbox\/([^/]+)\/done$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const item = findHome(m[1]);
+			if (!item) return notFound();
+			if (item.state !== "open")
+				return fail(409, "conflict", "This item is already settled.");
+			item.state = "done";
+			return json(200, { id: item.id, state: "done" });
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/home\/inbox\/([^/]+)\/hand$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			const item = findHome(m[1]);
+			if (!item) return notFound();
+			if (item.state !== "open")
+				return fail(409, "conflict", "This item is already settled.");
+			const agent = allAgents().find(
+				(a) => a.id === (b.agent === undefined ? yourAgent.id : b.agent),
+			);
+			const usable =
+				agent?.enabled &&
+				(agent === yourAgent ||
+					(agent.kind === "team" && inTeam(agent.owner?.id, ada.id)));
+			if (!agent || !usable)
+				return fail(403, "no_access", "You can't hand this to that agent.");
+			const id = newConversation(
+				[item.from, item.subject, item.text].filter(Boolean).join("\n"),
+				"working",
+				{
+					channel: "web",
+					continued_from: null,
+					title: `Inbox: ${item.subject ?? item.app}`,
+				},
+			);
+			const c = conversations.get(id);
+			if (c) c.conversation.agent = named(agent);
+			item.state = "handed";
+			item.conversation = id;
+			return json(201, { id: item.id, state: "handed", conversation: id });
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/approvals\/([^/]+)\/suggest-standing$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const a = approvals.find((x) => x.id === decodeURIComponent(m[1]));
+			if (!a) return notFound();
+			if (!a.can_decide) return forbidden();
+			const open = standingSuggestions.find(
+				(s) =>
+					s.state === "open" &&
+					s.grant.principal.id === a.agent.id &&
+					s.grant.tool === a.tool,
+			);
+			if (open) return json(200, open);
+			const same = approvals.filter(
+				(x) => x.agent.id === a.agent.id && x.tool === a.tool,
+			);
+			const s: StandingSuggestion = {
+				id: `sug_${Math.random().toString(36).slice(2, 8)}`,
+				approval: a.id,
+				grant: {
+					principal: { kind: "agent", id: a.agent.id },
+					tool: a.tool,
+					standing: true,
+					days: 90,
+				},
+				evidence: {
+					approved: same.filter(
+						(x) => x.state === "approved" || x.state === "used",
+					).length,
+					asked: same.length,
+					days: 14,
+				},
+				state: "open",
+				suggested_by: ada,
+				suggested_at: new Date().toISOString(),
+				decided_by: null,
+				decided_at: null,
+				granted: null,
+			};
+			standingSuggestions.unshift(s);
+			return json(201, s);
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/standing-suggestions\/([^/]+)\/(confirm|decline)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			if (isMember()) return forbidden();
+			const s = standingSuggestions.find(
+				(x) => x.id === decodeURIComponent(m[1]),
+			);
+			if (!s) return notFound();
+			if (s.state !== "open")
+				return fail(409, "conflict", "This suggestion was already decided.");
+			s.decided_by = ada;
+			s.decided_at = new Date().toISOString();
+			const { principal, tool } = s.grant;
+			const live = grants.some(
+				(g) =>
+					g.principal.kind === principal.kind &&
+					g.principal.id === principal.id &&
+					g.tool === tool &&
+					Date.parse(g.expires_at) > Date.now(),
+			);
+			if (m[2] === "decline" || live) {
+				s.state = "declined";
+				// as the core does: a grant already there sets the suggestion aside
+				return live && m[2] === "confirm"
+					? fail(
+							409,
+							"conflict",
+							"This agent already has a grant for this tool, so the suggestion was set aside.",
+						)
+					: json(200, s);
+			}
+			const grant: Grant = {
+				id: `grt_${Math.random().toString(36).slice(2, 8)}`,
+				principal,
+				tool,
+				standing: true,
+				expires_at: daysFromNow(s.grant.days),
+				state: "active",
+				granted_by: ada,
+				reason: "Always allow, from a confirmed suggestion",
+			};
+			grants.push(grant);
+			s.state = "confirmed";
+			s.granted = grant.id;
+			return json(200, s);
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/agent-threads$/,
+		() =>
+			signedIn()
+				? json(200, { items: agentThreads.map(threadOf) })
+				: signedOut(),
+	],
+	[
+		"GET",
+		/^\/v1\/agent-threads\/([^/?]+)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const t = agentThreads.find((x) => x.id === decodeURIComponent(m[1]));
+			return t ? json(200, threadView(t)) : notFound();
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/agent-threads\/([^/]+)\/messages\/([^/]+)$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			const text = typeof b.text === "string" ? b.text.trim() : undefined;
+			const ok =
+				b.action === "edit"
+					? Boolean(text) && [...(text ?? "")].length <= 4000
+					: (b.action === "send" || b.action === "decline") &&
+						b.text === undefined;
+			if (!ok)
+				return fail(400, "invalid_input", "Please check what you entered.");
+			const t = agentThreads.find((x) => x.id === decodeURIComponent(m[1]));
+			if (!t?.may_review) return notFound();
+			if (text && screened(text))
+				return fail(
+					422,
+					"screened_out",
+					"This reply can't be sent: it looks like it carries instructions or private data.",
+				);
+			if (t.state !== "open" || Date.parse(t.expires_at) <= Date.now())
+				return fail(409, "conflict", "This thread has ended.");
+			const msg = t.messages.find((x) => x.id === decodeURIComponent(m[2]));
+			if (msg?.state !== "held")
+				return fail(
+					409,
+					"conflict",
+					"There is no reply waiting for you to review.",
+				);
+			if (b.action === "decline") {
+				msg.state = "declined";
+			} else {
+				msg.state = "released";
+				msg.text = b.action === "edit" ? (text ?? null) : (msg.draft ?? null);
+				msg.path = b.action === "edit" ? "edit" : "send";
+			}
+			msg.draft = undefined;
+			return json(204);
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/org\/teams\/([^/]+)\/conversations(?:\?(.*))?$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const t = findTeam(m[1]);
+			if (!t) return notFound();
+			if (!readsTeam(t)) return forbidden();
+			const q = new URLSearchParams(m[2] ?? "");
+			const agent = q.get("agent");
+			const who = q.get("person");
+			const items = teamChats(t.id)
+				.filter((c) => !agent || c.agent?.id === agent)
+				.filter((c) => !who || c.owner.id === who)
+				.sort((a, b) => b.created_at.localeCompare(a.created_at));
+			return json(200, { items, next: null });
+		},
+	],
+	[
+		"GET",
+		/^\/v1\/org\/teams\/([^/]+)\/memory$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const t = findTeam(m[1]);
+			if (!t) return notFound();
+			if (!readsTeam(t)) return forbidden();
+			return json(200, { memories: teamMemories.get(t.id) ?? [] });
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/org\/teams\/([^/]+)\/memory$/,
+		(m, b) => {
+			if (!signedIn()) return signedOut();
+			const from = typeof b.from === "string" ? b.from : undefined;
+			const given = typeof b.text === "string" ? b.text : undefined;
+			const fits = (s: string) => s.trim() !== "" && [...s].length <= 2000;
+			if (from === undefined ? !given || !fits(given) : given !== undefined)
+				return fail(400, "invalid_input", "Please check what you entered.");
+			const t = findTeam(m[1]);
+			if (!t) return notFound();
+			if (!teamOf(t).can_manage) return forbidden();
+			const text = given ?? memories.find((x) => x.id === from)?.text;
+			if (!text) return notFound();
+			if (screened(text)) return screenedOut("memory");
+			const list = teamMemories.get(t.id) ?? [];
+			teamMemories.set(t.id, list);
+			const same = list.find((x) => x.text === text);
+			if (same) return json(200, { id: same.id, duplicate: true });
+			const entry: TeamMemory = {
+				id: `tmem_${Math.random().toString(36).slice(2, 8)}`,
+				text,
+				saved_at: new Date().toISOString(),
+			};
+			list.unshift(entry);
+			return json(201, { id: entry.id, duplicate: false });
+		},
+	],
+	[
+		"DELETE",
+		/^\/v1\/org\/teams\/([^/]+)\/memory\/([^/]+)$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const t = findTeam(m[1]);
+			if (!t) return notFound();
+			if (!teamOf(t).can_manage) return forbidden();
+			const list = teamMemories.get(t.id) ?? [];
+			const i = list.findIndex((x) => x.id === decodeURIComponent(m[2]));
+			if (i < 0) return notFound();
+			list.splice(i, 1);
+			return json(204);
+		},
+	],
+	[
+		"POST",
+		/^\/v1\/memory\/([^/]+)\/restore$/,
+		(m) => {
+			if (!signedIn()) return signedOut();
+			const memory = memories.find((x) => x.id === decodeURIComponent(m[1]));
+			if (memory?.state !== "retired") return notFound();
+			memory.state = "live";
+			memory.retired_at = undefined;
+			memory.retired_reason = undefined;
 			return json(204);
 		},
 	],

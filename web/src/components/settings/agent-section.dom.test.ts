@@ -217,6 +217,8 @@ describe("forgetting a memory", () => {
 		text: "I take tea, not coffee.",
 		saved_at: "2026-11-29T09:00:00Z",
 		agent: "agt_1",
+		source: "saved",
+		state: "live",
 	};
 	const named = (text: string) =>
 		[...host.querySelectorAll("button")].find((b) => b.textContent === text);

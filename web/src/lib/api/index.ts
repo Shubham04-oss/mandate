@@ -42,7 +42,19 @@ export type Team = {
 export type TeamRole = "member" | "admin";
 export type TeamMember = Person & { role: TeamRole; approver: boolean };
 /** One team with its members (core/src/api/teams.rs `detail_view`). */
-export type TeamDetail = Omit<Team, "members"> & { members: TeamMember[] };
+export type TeamDetail = Omit<Team, "members"> & {
+	members: TeamMember[];
+	/** Its bots answer agents of members outside the team (ORY-232). */
+	bots_answer_org: boolean;
+};
+/** A chat shared into a team or with one of its bots (core/src/api/teams.rs `conversations`). */
+export type TeamConversation = Conversation & {
+	owner: Person;
+	/** The ids of the teams it is shared into. */
+	shared_with: string[];
+};
+/** One thing a team's bots remember (core/src/api/team_memory.rs). */
+export type TeamMemory = { id: string; text: string; saved_at: string };
 /** An org role, as WorkOS holds it (core/src/events `Role`). */
 export type Role = "owner" | "admin" | "member";
 export type Me = {
@@ -154,12 +166,20 @@ export type Activity = {
 };
 export type Page<T> = { items: T[]; next: string | null };
 
-/** Something your agent remembers about you (core/src/api/memory.rs). */
+/**
+ * Something your agent remembers about you (core/src/api/memory.rs): one you or it saved, or one
+ * the learning pass wrote. A retired one is hidden from recall and can be restored for 30 days.
+ */
 export type Memory = {
 	id: string;
 	text: string;
 	saved_at: string;
 	agent: string;
+	source: "saved" | "learned";
+	state: "live" | "retired";
+	/** Set only when retired. */
+	retired_at?: string;
+	retired_reason?: "retired" | "superseded" | "merged";
 };
 
 /** How far a scheduled run may go without asking: lowest to highest. */
@@ -283,7 +303,11 @@ export type PendingItem = {
 	host?: string | null;
 };
 
-/** What an inbox item is (core/src/api/inbox.rs `Kind`); `standing_suggestion` is reserved. */
+/**
+ * What an inbox item is (core/src/api/inbox.rs `Kind`). `admin_access`: an admin opened one of
+ * your chats (fyi while open); `team_digest`: a team's day in counts (fyi for a day);
+ * `agent_reply`: your agent's held reply to another agent (needs you while held).
+ */
 export type InboxType =
 	| "approval"
 	| "question"
@@ -291,7 +315,10 @@ export type InboxType =
 	| "run_blocked"
 	| "run_failed"
 	| "grant_ending"
-	| "standing_suggestion";
+	| "standing_suggestion"
+	| "admin_access"
+	| "team_digest"
+	| "agent_reply";
 export type InboxTab = "needs_you" | "fyi" | "done";
 /**
  * One thing in the person's inbox (core/src/api/inbox.rs `view`). It carries ids, tool names and a
@@ -318,6 +345,47 @@ export type InboxItem = {
 		by: { id: string; name: string } | null;
 		at: string | null;
 	} | null;
+	/** `standing_suggestion` only: the grant it would make and why. */
+	suggestion?: StandingSuggestionDetail;
+	/** `admin_access` only: the admin who opened the chat. */
+	by?: { id: string; name: string };
+	/** `team_digest` only: the day's counts. */
+	digest?: TeamDigest;
+};
+/** A team's day as its digest counts it (core/src/team_digest.rs `json`); `day` is a UTC date. */
+export type TeamDigest = {
+	day: string;
+	calls_run: number;
+	asks_approved: number;
+	asks_denied: number;
+	asks_expired: number;
+	requests_answered: number;
+	refused: number;
+	withheld: number;
+};
+/** The always-allow grant a suggestion would make, and the asks behind it (core/src/api/standing.rs `detail`). */
+export type StandingSuggestionDetail = {
+	grant: {
+		principal: GrantPrincipal;
+		tool: string;
+		standing: true;
+		days: number;
+	};
+	/** Approved `approved` of `asked` times in the last `days` days. */
+	evidence: { approved: number; asked: number; days: number };
+};
+/** A suggestion to always allow a tool (core/src/api/standing.rs `view_one`); admins decide it. */
+export type StandingSuggestion = StandingSuggestionDetail & {
+	id: string;
+	/** The approval it was suggested from. */
+	approval: string;
+	state: "open" | "confirmed" | "declined";
+	suggested_by: Person;
+	suggested_at: string;
+	decided_by: Person | null;
+	decided_at: string | null;
+	/** The grant a confirm made. */
+	granted: string | null;
 };
 /** The inbox's badges, over exactly what `/v1/inbox` lists. */
 export type InboxCount = Record<InboxTab, number> & {
@@ -577,6 +645,166 @@ export type ToolTrigger = {
 	shared: boolean;
 	created_by: string;
 };
+/** One audit row (core/src/api/audit.rs `json`): ids as the core recorded them, never names. */
+export type AuditEntry = {
+	id: string;
+	at: string;
+	agent: string;
+	member: string;
+	principal_kind: string;
+	tool: string;
+	/** `run`, `ask`, `refuse`, or what a person did (`audit_read`, `standing_confirmed`, ...). */
+	decision: string;
+	reason: string | null;
+	approval_id: string | null;
+	approved_by: string | null;
+	space: string | null;
+	run: string | null;
+};
+/** The approval an audit row names, as stored (core/src/api/audit.rs `approval`). */
+export type AuditApproval = {
+	id: string;
+	agent: string;
+	tool: string;
+	requested_by: string;
+	requested_at: string;
+	approved_by: string | null;
+	approved_at: string | null;
+	denied_by: string | null;
+	denied_at: string | null;
+	decided_via: string | null;
+	expires_at: string;
+	used_at: string | null;
+	expired_at: string | null;
+	run: string | null;
+};
+/** One row with its approval and every row of that approval, oldest first. */
+export type AuditDetail = AuditEntry & {
+	approval: AuditApproval | null;
+	chain: AuditEntry[];
+};
+/** What the audit log can be narrowed to; `from` and `to` are RFC 3339, `to` excluded. */
+export type AuditFilter = {
+	person?: string;
+	agent?: string;
+	team?: string;
+	tool?: string;
+	decision?: string;
+	from?: string;
+	to?: string;
+};
+/** The export: at most `cap` rows, `truncated` when there were more. */
+export type AuditCsv = { csv: string; truncated: boolean; cap: number | null };
+/** An admin's 30-minute window to read someone's chat (core/src/api/admin_access.rs). */
+export type AdminAccess = {
+	id: string;
+	conversation: string;
+	expires_at: string;
+};
+
+/** How Today read the calendar (core/src/today.rs `Calendar`); the strip shows only when `connected`. */
+export type TodayCalendar =
+	| "connected"
+	| "not_connected"
+	| "needs_access"
+	| "unavailable";
+/** What an agent prepared for a meeting, in a chat of its own. */
+export type TodayPrep = {
+	agent: string;
+	agent_name: string;
+	note: string;
+	conversation: string;
+};
+/** One meeting today; `title` is null when the guard withheld it. */
+export type TodayEvent = {
+	id: string;
+	title: string | null;
+	withheld: boolean;
+	start: string;
+	end: string;
+	all_day: boolean;
+	preps: TodayPrep[];
+};
+/** The person's day (core/src/api/today.rs): `date` and `tz` are the day shown. */
+export type Today = {
+	calendar: TodayCalendar;
+	date: string;
+	tz: string;
+	now: string;
+	events: TodayEvent[];
+};
+
+/** The apps Home's inbox reads (core/src/home_inbox.rs `InboxApp`). */
+export type HomeInboxApp = "slack" | "gmail" | "linear" | "github";
+/** Something from an app that waits on the person (core/src/api/home_inbox.rs `list`). */
+export type HomeInboxItem = {
+	id: string;
+	app: HomeInboxApp;
+	/** The app's own id for it. */
+	ref: string;
+	/** The agent that brought it in. */
+	agent: { id: string; name: string };
+	from: string | null;
+	subject: string | null;
+	text: string;
+	/** What the agent noted about it. */
+	note: string | null;
+	/** Where it opens in its app. */
+	url: string | null;
+	state: "open" | "done" | "handed";
+	received_at: string;
+	/** The chat it was handed to. */
+	conversation: string | null;
+};
+/** `open` is how many are open per app, whatever the filter. */
+export type HomeInbox = {
+	items: HomeInboxItem[];
+	open: Record<HomeInboxApp, number>;
+};
+
+/** Where agents talking to each other stand (core/src/pending/threads.rs). */
+export type AgentThreadState = "open" | "closed" | "expired" | "cancelled";
+/**
+ * Two agents talking (core/src/api/agent_threads.rs `view`): `side` is the viewer's, and
+ * `may_review` says whether they review its held replies.
+ */
+export type AgentThread = {
+	id: string;
+	state: AgentThreadState;
+	side: "asker" | "target";
+	asker: { agent: string; member: string };
+	target: { agent: string; team: string | null };
+	/** How many agents deep it was asked. */
+	hop: number;
+	/** The person whose ask started the chain. */
+	root: { id: string; name: string | null };
+	may_review: boolean;
+	created_at: string;
+	expires_at: string;
+};
+/** How a reply went out: on its own, the held draft as is, or edited. */
+export type AgentMessagePath = "auto" | "send" | "edit";
+/** One message; `text` is shown once posted or released, `draft` only to its reviewer while held. */
+export type AgentMessage = {
+	id: string;
+	seq: number;
+	side: "asker" | "target";
+	state: "posted" | "held" | "released" | "declined" | "dropped";
+	text: string | null;
+	path: AgentMessagePath | null;
+	created_at: string;
+	draft?: string | null;
+};
+export type AgentThreadDetail = AgentThread & {
+	messages: AgentMessage[];
+	/** For a reviewer: the threads its agent asked others to answer this one. */
+	fed_by?: { thread: string; owner: string }[];
+};
+/** What the reviewer does with a held reply. */
+export type AgentReplyAction =
+	| { action: "send" | "decline" }
+	| { action: "edit"; text: string };
+
 /** `inviter` is null when no one is named on the invitation (core/src/api/auth.rs). */
 export type Invitation = { org: Org; inviter: Person | null; email: string };
 export type MfaSetup = { qr_svg: string; secret: string; challenge: string };
@@ -634,6 +862,8 @@ export type ErrorCode =
 	// built yet (core/src/api/conversations.rs).
 	| "other_channel"
 	| "handoff_unavailable"
+	// Text the guard refused to store or send (team memory, an agent's reply).
+	| "screened_out"
 	// Not a contract code: the request never reached the core.
 	| "unreachable";
 
@@ -661,6 +891,7 @@ const contractCodes = new Set<string>([
 	"phone_locked",
 	"other_channel",
 	"handoff_unavailable",
+	"screened_out",
 ]);
 
 export class ApiError extends Error {
@@ -806,9 +1037,10 @@ async function call<T>(
 	method: Method,
 	path: string,
 	body?: unknown,
+	read: (res: Response) => Promise<T> = readResponse,
 ): Promise<T> {
 	try {
-		return await send<T>(method, path, body);
+		return await send<T>(method, path, body, read);
 	} catch (e) {
 		if (isLostSession(e, path)) goToSignIn();
 		throw e;
@@ -819,12 +1051,13 @@ async function send<T>(
 	method: Method,
 	path: string,
 	body?: unknown,
+	read: (res: Response) => Promise<T> = readResponse,
 ): Promise<T> {
 	if (!apiBaseUrl) {
 		// Loaded on demand inside the DEV branch, so a production bundle never carries the stand-ins.
 		if (import.meta.env.DEV) {
 			const { standIn } = await import("#/lib/api/standin.ts");
-			return readResponse<T>(await standIn(method, path, body));
+			return read(await standIn(method, path, body));
 		}
 		// Never reached in a production build: the build fails without the URL.
 		throw new ApiError(
@@ -843,7 +1076,18 @@ async function send<T>(
 			0,
 		);
 	}
-	return readResponse<T>(res);
+	return read(res);
+}
+
+/** Reads the audit export as text, with whether the core cut it at its cap; errors as any call. */
+export async function readCsv(res: Response): Promise<AuditCsv> {
+	if (!res.ok) return readResponse<AuditCsv>(res);
+	const cap = Number(res.headers.get("x-mandate-row-cap"));
+	return {
+		csv: await res.text(),
+		truncated: res.headers.get("x-mandate-truncated") === "true",
+		cap: Number.isFinite(cap) && cap > 0 ? cap : null,
+	};
 }
 
 function query(params: Record<string, string | undefined>): string {
@@ -946,7 +1190,11 @@ export const api = {
 				call<TeamDetail>("POST", "/v1/org/teams", { name }),
 			update: (
 				id: string,
-				change: { name?: string; approvals?: TeamApprovals },
+				change: {
+					name?: string;
+					approvals?: TeamApprovals;
+					bots_answer_org?: boolean;
+				},
 			) =>
 				call<TeamDetail>(
 					"PATCH",
@@ -979,6 +1227,41 @@ export const api = {
 					"DELETE",
 					`/v1/org/teams/${encodeURIComponent(id)}/members/${encodeURIComponent(member)}`,
 				),
+			/** Chats shared into it and chats with its bots, newest first; 403 unless a member or org admin. */
+			conversations: (
+				id: string,
+				q: { cursor?: string; agent?: string; person?: string } = {},
+			) =>
+				call<Page<TeamConversation>>(
+					"GET",
+					`/v1/org/teams/${encodeURIComponent(id)}/conversations${query(q)}`,
+				),
+			/**
+			 * What its bots remember: its members and org admins read it (403 otherwise); its admins
+			 * and org admins add and forget.
+			 */
+			memory: {
+				list: (id: string) =>
+					call<{ memories: TeamMemory[] }>(
+						"GET",
+						`/v1/org/teams/${encodeURIComponent(id)}/memory`,
+					),
+				/**
+				 * New text, or a copy of one of your own memories (`from`). `duplicate` when it was
+				 * there already; 409 `conflict` when full; 422 `screened_out`; 429 past the change limit.
+				 */
+				add: (id: string, entry: { text: string } | { from: string }) =>
+					call<{ id: string; duplicate: boolean }>(
+						"POST",
+						`/v1/org/teams/${encodeURIComponent(id)}/memory`,
+						entry,
+					),
+				forget: (id: string, entry: string) =>
+					call<void>(
+						"DELETE",
+						`/v1/org/teams/${encodeURIComponent(id)}/memory/${encodeURIComponent(entry)}`,
+					),
+			},
 			/**
 			 * The team's bots (ORY-193): its members and org admins read them (403 for anyone else);
 			 * its admins and org admins change them.
@@ -1035,6 +1318,31 @@ export const api = {
 			call<Approval>("POST", `/v1/approvals/${encodeURIComponent(id)}/approve`),
 		deny: (id: string) =>
 			call<Approval>("POST", `/v1/approvals/${encodeURIComponent(id)}/deny`),
+		/**
+		 * Suggests always allowing this approval's tool for its agent, for an admin to decide; the
+		 * open suggestion when there is one already. 403 unless you may decide the approval.
+		 */
+		suggestStanding: (id: string) =>
+			call<StandingSuggestion>(
+				"POST",
+				`/v1/approvals/${encodeURIComponent(id)}/suggest-standing`,
+			),
+	},
+	/**
+	 * Org admins decide suggestions (403 otherwise). 409 `conflict` once decided, or when the grant
+	 * can no longer be made (the suggestion is then declined).
+	 */
+	standing: {
+		confirm: (id: string) =>
+			call<StandingSuggestion>(
+				"POST",
+				`/v1/standing-suggestions/${encodeURIComponent(id)}/confirm`,
+			),
+		decline: (id: string) =>
+			call<StandingSuggestion>(
+				"POST",
+				`/v1/standing-suggestions/${encodeURIComponent(id)}/decline`,
+			),
 	},
 	/** What your agent remembers about you; 404 when memory isn't set up on the core. */
 	memory: {
@@ -1045,6 +1353,9 @@ export const api = {
 			),
 		forget: (id: string) =>
 			call<void>("DELETE", `/v1/memory/${encodeURIComponent(id)}`),
+		/** Brings back a retired memory; 404 once it is gone or past 30 days. */
+		restore: (id: string) =>
+			call<void>("POST", `/v1/memory/${encodeURIComponent(id)}/restore`),
 	},
 	/** Schedules you made, or of agents you decide for; admins see all. */
 	schedules: {
@@ -1186,9 +1497,82 @@ export const api = {
 	/** What the person's agent is waiting on: its questions to teammates and browser handoffs. */
 	/** Everything that needs the person, one tab at a time, newest first (ORY-184). */
 	inbox: {
-		list: (q: { tab?: InboxTab; type?: InboxType; cursor?: string } = {}) =>
-			call<Page<InboxItem>>("GET", `/v1/inbox${query(q)}`),
-		count: () => call<InboxCount>("GET", "/v1/inbox/count"),
+		list: (
+			q: {
+				tab?: InboxTab;
+				type?: InboxType;
+				team?: string;
+				cursor?: string;
+			} = {},
+		) => call<Page<InboxItem>>("GET", `/v1/inbox${query(q)}`),
+		count: (team?: string) =>
+			call<InboxCount>("GET", `/v1/inbox/count${query({ team })}`),
+	},
+	/** What came in from the person's apps for them (ORY-243), newest first. */
+	homeInbox: {
+		/** `done` lists the settled ones (done or handed). */
+		list: (q: { app?: HomeInboxApp; state?: "open" | "done" } = {}) =>
+			call<HomeInbox>("GET", `/v1/home/inbox${query(q)}`),
+		/** 409 `conflict` once settled; 429 past 60 changes a minute. */
+		done: (id: string) =>
+			call<{ id: string; state: "done" }>(
+				"POST",
+				`/v1/home/inbox/${encodeURIComponent(id)}/done`,
+			),
+		/**
+		 * Hands it to your own agent, or `agent`, in a new chat. 403 `no_access` for an agent you
+		 * may not use; 503 `unavailable` when agents are down; 409 `conflict` once settled.
+		 */
+		hand: (id: string, agent?: string) =>
+			call<{ id: string; state: "handed"; conversation: string }>(
+				"POST",
+				`/v1/home/inbox/${encodeURIComponent(id)}/hand`,
+				agent ? { agent } : {},
+			),
+	},
+	/** The person's meetings today from their own calendar, in `tz` (an IANA zone; UTC without). */
+	today: (tz?: string) => call<Today>("GET", `/v1/today${query({ tz })}`),
+	/** Agents talking to each other (ORY-232): the threads the viewer may see. */
+	agentThreads: {
+		list: () => call<{ items: AgentThread[] }>("GET", "/v1/agent-threads"),
+		/** 404 `not_found` for one you may not see. */
+		get: (id: string) =>
+			call<AgentThreadDetail>(
+				"GET",
+				`/v1/agent-threads/${encodeURIComponent(id)}`,
+			),
+		/**
+		 * Sends, edits or declines a held reply. 409 `conflict` when the thread ended or nothing
+		 * waits; 422 `screened_out` for an edit the guard refuses.
+		 */
+		review: (id: string, message: string, action: AgentReplyAction) =>
+			call<void>(
+				"POST",
+				`/v1/agent-threads/${encodeURIComponent(id)}/messages/${encodeURIComponent(message)}`,
+				action,
+			),
+	},
+	/** Org admins only (403 otherwise); every read is itself audited. */
+	audit: {
+		list: (filter: AuditFilter & { cursor?: string } = {}) =>
+			call<Page<AuditEntry>>("GET", `/v1/audit${query(filter)}`),
+		/** 404 `not_found` for a row that isn't there. */
+		get: (id: string) =>
+			call<AuditDetail>("GET", `/v1/audit/${encodeURIComponent(id)}`),
+		/** The filtered log as CSV, at most 50,000 rows. */
+		csv: (filter: AuditFilter = {}) =>
+			call<AuditCsv>(
+				"GET",
+				`/v1/audit.csv${query(filter)}`,
+				undefined,
+				readCsv,
+			),
+		/**
+		 * Opens someone's chat to read for 30 minutes, telling them why (1 to 200 characters). 409
+		 * `conflict` for your own chat; 403 for an owner's chat unless you're an owner.
+		 */
+		access: (conversation: string, reason: string) =>
+			call<AdminAccess>("POST", "/v1/audit/access", { conversation, reason }),
 	},
 	pending: {
 		list: () => call<{ items: PendingItem[] }>("GET", "/v1/pending"),

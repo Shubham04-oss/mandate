@@ -95,6 +95,7 @@ const platform: TeamDetail = {
 	name: "Platform",
 	source: "manual",
 	approvals: "any_member",
+	bots_answer_org: false,
 	is_admin: false,
 	can_manage: false,
 	members: [

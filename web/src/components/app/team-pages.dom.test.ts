@@ -115,6 +115,7 @@ const team = (over: Partial<TeamDetail> = {}): TeamDetail => ({
 	name: "Engineering",
 	source: "manual",
 	approvals: "any_member",
+	bots_answer_org: false,
 	is_admin: false,
 	can_manage: false,
 	members: [person("ann", "admin", true), person("bob")],

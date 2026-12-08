@@ -25,6 +25,8 @@ const plain: Record<ErrorCode, string | ((e: ApiError) => string) | null> = {
 	internal: fallback,
 	conflict: null,
 	unavailable: null,
+	// the core says what the guard refused
+	screened_out: null,
 	// sign-in's own pages word these (lib/sign-in-flow.ts)
 	invalid_credentials: null,
 	code_invalid: null,
