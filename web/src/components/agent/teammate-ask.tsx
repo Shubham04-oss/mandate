@@ -47,10 +47,10 @@ export function TeammateAsk({
 				/>
 			</span>
 			<div className="flex min-w-0 flex-col gap-2">
-				<span className="flex items-center gap-2 font-semibold text-[13px] text-foreground dark:text-[#ededed]">
+				<span className="flex items-center gap-2 font-semibold text-[13px] text-foreground">
 					{name}
 				</span>
-				<p className="m-0 whitespace-pre-wrap text-foreground [overflow-wrap:anywhere] dark:text-[#ededed]">
+				<p className="m-0 whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
 					{r.question}
 				</p>
 				{outcome ? (
@@ -59,7 +59,7 @@ export function TeammateAsk({
 					<ChatAskReply
 						request={r}
 						onDone={setOutcome}
-						primary="bg-glass-on text-foreground hover:bg-state-active dark:text-[#ededed]"
+						primary="bg-glass-on text-foreground hover:bg-state-active"
 						secondary={hairline}
 					/>
 				)}

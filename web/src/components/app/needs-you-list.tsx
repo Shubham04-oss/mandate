@@ -379,15 +379,13 @@ export function NeedsYouList({
 		/>
 	) : null;
 
-	// a tab with nothing in it isn't there, unless it's the one open; Done counts nothing waiting
-	const shownTabs = tabs
-		.filter(
-			(t) =>
-				t.id === tab ||
-				counts === null ||
-				(t.id === "done" ? counts.done > 0 : badges[t.id] > 0),
-		)
-		.map((t) => ({ ...t, n: t.id === "done" ? 0 : badges[t.id] }));
+	// a tab with nothing in it isn't there, unless it's the one open; Done holds nothing waiting; tabs show no counts (ORY-319)
+	const shownTabs = tabs.filter(
+		(t) =>
+			t.id === tab ||
+			counts === null ||
+			(t.id === "done" ? counts.done > 0 : badges[t.id] > 0),
+	);
 
 	return (
 		<div className="flex min-w-0 flex-col gap-4">
@@ -459,13 +457,6 @@ export function NeedsYouList({
 									className={`mr-[22px] flex h-[30px] cursor-pointer items-center gap-1.5 whitespace-nowrap border-0 bg-transparent p-0 font-medium text-[14px] outline-none transition-[color] duration-140 ease-finish focus-visible:ring-2 focus-visible:ring-ring/60 ${t.id === tab ? "text-foreground shadow-[inset_0_-1.5px_0_var(--text)]" : "text-muted-foreground hover:text-soft-foreground"}`}
 								>
 									{t.label}
-									{t.n ? (
-										<span
-											className={`text-[12px] tabular-nums ${t.id === "you" ? "text-gold-text" : "text-muted-foreground"}`}
-										>
-											{t.n}
-										</span>
-									) : null}
 								</button>
 							))}
 						</div>

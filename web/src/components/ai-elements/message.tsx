@@ -36,7 +36,7 @@ export function MessageContent({
 			className={cn(
 				from === "user"
 					? // a faint bubble on the dark page (ORY-234), the app's selected fill in light
-						"max-w-[78%] whitespace-pre-wrap wrap-anywhere rounded-[18px] bg-selected px-3.5 py-2.5 text-[15px] leading-[1.6] shadow-hair dark:bg-[#ffffff0f] dark:text-[#ededed] dark:shadow-[inset_0_0_0_0.5px_#ffffff14]"
+						"max-w-[78%] whitespace-pre-wrap wrap-anywhere rounded-[18px] bg-selected px-3.5 py-2.5 text-[15px] leading-[1.6] shadow-hair dark:bg-[#ffffff0f] text-foreground dark:shadow-[inset_0_0_0_0.5px_#ffffff14]"
 					: "flex w-full min-w-0 flex-col gap-3 wrap-anywhere",
 				className,
 			)}
@@ -173,7 +173,7 @@ export function MessageResponse({
 	return (
 		<Streamdown
 			className={cn(
-				"flex flex-col gap-2.5 text-[15px] leading-[1.6] [overflow-wrap:anywhere] [text-wrap:pretty] dark:text-[#c9c9cd]",
+				"flex flex-col gap-2.5 text-[15px] leading-[1.6] [overflow-wrap:anywhere] [text-wrap:pretty] text-soft-foreground",
 				caret && "agent-caret",
 			)}
 			mode={caret ? "streaming" : "static"}

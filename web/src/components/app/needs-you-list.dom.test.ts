@@ -361,7 +361,7 @@ const button = (text: string, within: ParentNode = host) =>
 const detail = () => host.querySelector("article");
 
 describe("the Needs you page", () => {
-	it("lists the inbox's Needs you tab in its order, with the inbox's count", async () => {
+	it("lists the inbox's Needs you tab in its order", async () => {
 		await show();
 		// the inbox carries no question text: the row says what it is, the detail loads the words
 		expect(titles()).toEqual([
@@ -375,21 +375,20 @@ describe("the Needs you page", () => {
 		expect(browser.textContent).toContain("Atlas");
 		expect(question.textContent).toContain("Priya's agent");
 		const tab = host.querySelector('[role=tab][aria-selected="true"]');
-		expect(tab?.textContent).toBe("Needs you3");
+		expect(tab?.textContent).toBe("Needs you");
 		// nothing but the shown approval's words is read for the list
 		expect(mocks.getRequest).not.toHaveBeenCalled();
 		expect(mocks.getBrowser).not.toHaveBeenCalled();
 	});
 
-	it("takes the badges from the inbox's count, not from the page it shows", async () => {
+	it("shows no counts on its tabs, however many wait (ORY-319)", async () => {
 		await show({
 			counts: { needs_you: 12, fyi: 4, done: 30 } as InboxCount,
 		});
 		const badge = (id: string) =>
 			host.querySelector(`[data-tab="${id}"]`)?.textContent;
-		expect(badge("you")).toBe("Needs you12");
-		expect(badge("fyi")).toBe("Waiting on others4");
-		// what settled needs nothing
+		expect(badge("you")).toBe("Needs you");
+		expect(badge("fyi")).toBe("Waiting on others");
 		expect(badge("done")).toBe("Done");
 	});
 

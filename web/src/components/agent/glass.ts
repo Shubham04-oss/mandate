@@ -6,4 +6,4 @@ export const glass = "glass";
 
 /** A quiet secondary button's hairline, beside a glass one. */
 export const hairline =
-	"bg-transparent shadow-hair dark:shadow-[inset_0_0_0_0.5px_#ffffff26] text-soft-foreground dark:text-[#a8a8ad]";
+	"bg-transparent shadow-hair dark:shadow-[inset_0_0_0_0.5px_#ffffff26] text-soft-foreground";
