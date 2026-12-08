@@ -381,8 +381,14 @@ export function Locked({ children }: { children: ReactNode }) {
 	);
 }
 
-/** What failed to load, with a way to try again. */
-function LoadFailed({ error }: { error: unknown }) {
+/** What failed to load, with a way to try again: the tab's own reload, or the page's. */
+export function LoadFailed({
+	error,
+	onRetry,
+}: {
+	error: unknown;
+	onRetry?: () => void;
+}) {
 	const router = useRouter();
 	return (
 		<div className="flex flex-wrap items-center gap-3">
@@ -390,7 +396,11 @@ function LoadFailed({ error }: { error: unknown }) {
 			<p role="alert" className="m-0 flex-1 text-dim-foreground text-ui">
 				{errorText(error)}
 			</p>
-			<Button size="sm" variant="outline" onClick={() => router.invalidate()}>
+			<Button
+				size="sm"
+				variant="outline"
+				onClick={onRetry ?? (() => router.invalidate())}
+			>
 				Try again
 			</Button>
 		</div>

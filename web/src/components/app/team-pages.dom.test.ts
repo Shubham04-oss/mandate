@@ -323,6 +323,8 @@ describe("a team's page", () => {
 			["Teammates", "."],
 			["Their agents", "."],
 			["Team bots", "."],
+			["Conversations", "."],
+			["Memory", "."],
 			["Connected", "."],
 			["Activity", "."],
 			["Ask Bob", "/agent"],
@@ -490,6 +492,8 @@ describe("a team's space", () => {
 			["Teammates", null],
 			["Their agents", null],
 			["Team bots", null],
+			["Conversations", null],
+			["Memory", null],
 			["Connected", null],
 			["Activity", null],
 		]);

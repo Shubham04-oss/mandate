@@ -211,6 +211,12 @@ describe("controls per viewer", () => {
 		expect(host.querySelector("[role=radiogroup]")).toBeNull();
 		expect(host.textContent).toContain("Anyone in the team approves.");
 		expect(host.textContent).toContain("Team admin");
+		expect(host.textContent).toContain(
+			"Only this team's members' agents can ask its bots.",
+		);
+		expect(host.textContent).toContain(
+			"Only this team's admins and org admins can change this.",
+		);
 	});
 
 	it("gives an org admin every control on a team made here", async () => {
@@ -219,6 +225,7 @@ describe("controls per viewer", () => {
 		expect(buttons(/^(Rename|Delete|Add people)$/)).toHaveLength(3);
 		expect(buttons(/^Team role for/)).toHaveLength(3);
 		expect(switches()).toEqual([
+			"Team bots answer anyone in the org",
 			"Approver: Ann",
 			"Approver: Bob",
 			"Approver: Cy",
@@ -232,7 +239,7 @@ describe("controls per viewer", () => {
 		await openTeam("eng");
 		expect(buttons(/^Delete$/)).toHaveLength(0);
 		expect(buttons(/^(Rename|Add people)$/)).toHaveLength(2);
-		expect(switches()).toHaveLength(3);
+		expect(switches()).toHaveLength(4);
 	});
 
 	it("keeps a directory team's name and members, but not its roles, read-only", async () => {
@@ -244,7 +251,7 @@ describe("controls per viewer", () => {
 		expect(buttons(/^(Rename|Delete|Add people)$/)).toHaveLength(0);
 		expect(buttons(/^Remove /)).toHaveLength(0);
 		expect(buttons(/^Team role for/)).toHaveLength(2);
-		expect(switches()).toHaveLength(2);
+		expect(switches()).toHaveLength(3);
 		expect(host.querySelector("[role=radiogroup]")).not.toBeNull();
 	});
 
@@ -255,6 +262,42 @@ describe("controls per viewer", () => {
 		await act(async () => buttons(/^All teams$/)[0].click());
 		await settle();
 		expect(document.activeElement?.id).toBe("team-eng");
+	});
+});
+
+describe("team bots answering the org", () => {
+	const answers = () =>
+		host.querySelector<HTMLElement>(
+			'[role=switch][aria-label="Team bots answer anyone in the org"]',
+		);
+
+	it("turns it on, says so, and shows the core's answer", async () => {
+		api.update.mockResolvedValue(team({ bots_answer_org: true }));
+		await render("admin");
+		await openTeam("eng");
+		expect(answers()?.getAttribute("aria-checked")).toBe("false");
+		await act(async () => answers()?.click());
+		await settle();
+		expect(api.update).toHaveBeenCalledWith("eng", { bots_answer_org: true });
+		expect(answers()?.getAttribute("aria-checked")).toBe("true");
+		expect(host.textContent).toContain(
+			"Anyone's agent in Acme can ask this team's bots.",
+		);
+		expect(host.textContent).toContain(
+			"Engineering's bots now answer anyone in Acme.",
+		);
+	});
+
+	it("says why when the core refuses", async () => {
+		api.update.mockRejectedValue(new ApiError("forbidden", "No", 403));
+		await render("admin");
+		await openTeam("eng");
+		await act(async () => answers()?.click());
+		await settle();
+		expect(host.querySelector("[role=alert]")?.textContent).toBe(
+			"Only this team's admins and org admins can change it.",
+		);
+		expect(answers()?.getAttribute("aria-checked")).toBe("false");
 	});
 });
 

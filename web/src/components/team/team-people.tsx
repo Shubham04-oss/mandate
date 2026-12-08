@@ -50,7 +50,12 @@ export function Block({
 			)}
 		>
 			<div className="mb-4 flex min-h-8 flex-wrap items-center gap-x-2.5 gap-y-2">
-				<h3 id={id} className="m-0 font-semibold text-foreground text-read">
+				{/* focusable, so focus can land here when a row it held goes */}
+				<h3
+					id={id}
+					tabIndex={-1}
+					className="m-0 font-semibold text-foreground text-read outline-none"
+				>
 					{title}
 				</h3>
 				{count !== undefined && count !== null ? (

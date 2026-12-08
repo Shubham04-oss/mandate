@@ -12,7 +12,9 @@ import {
 import { gutter, quietLink } from "#/components/team/look.ts";
 import { AppsBlock } from "#/components/team/team-apps.tsx";
 import { TeamBots } from "#/components/team/team-bots.tsx";
+import { TeamConversations } from "#/components/team/team-conversations.tsx";
 import { TeamMembers } from "#/components/team/team-members.tsx";
+import { TeamMemory } from "#/components/team/team-memory.tsx";
 import { AgentsBlock, TeamHeader } from "#/components/team/team-people.tsx";
 import {
 	TeamActivity,
@@ -200,6 +202,10 @@ export function TeamView({
 					<AgentsBlock cards={agents} />
 				) : tab === "bots" ? (
 					<TeamBots team={team} data={data} />
+				) : tab === "conversations" ? (
+					<TeamConversations team={team} viewer={me.person.id} />
+				) : tab === "memory" ? (
+					<TeamMemory team={team} />
 				) : tab === "apps" ? (
 					<AppsBlock apps={data.apps} org={me.org.name} />
 				) : tab === "activity" ? (

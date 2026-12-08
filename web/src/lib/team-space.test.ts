@@ -82,6 +82,10 @@ describe("readTeamSearch", () => {
 		expect(readTeamSearch({ tab: "bots" })).toEqual({ tab: "bots" });
 		expect(readTeamSearch({ tab: "agents" })).toEqual({ tab: "agents" });
 		expect(readTeamSearch({ tab: "apps" })).toEqual({ tab: "apps" });
+		expect(readTeamSearch({ tab: "memory" })).toEqual({ tab: "memory" });
+		expect(readTeamSearch({ tab: "conversations" })).toEqual({
+			tab: "conversations",
+		});
 		expect(readTeamSearch({ tab: "activity" })).toEqual({ tab: "activity" });
 		expect(readTeamSearch({ tab: "overview" })).toEqual({});
 		expect(readTeamSearch({ tab: "knowledge" })).toEqual({});

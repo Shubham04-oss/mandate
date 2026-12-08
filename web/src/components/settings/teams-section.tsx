@@ -13,6 +13,8 @@ import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import {
 	groupHeading,
+	SettingRow,
+	SettingsCard,
 	SettingsHeader,
 	Toggle,
 } from "#/components/settings/parts.tsx";
@@ -285,6 +287,8 @@ function TeamPage({
 	const [removing, setRemoving] = useState<TeamMember | null>(null);
 	const [rulesBusy, setRulesBusy] = useState(false);
 	const [rulesError, setRulesError] = useState<string | null>(null);
+	const [answerBusy, setAnswerBusy] = useState(false);
+	const [answerError, setAnswerError] = useState<string | null>(null);
 	const title = useRef<HTMLHeadingElement>(null);
 	const focusNext = useRef<string | null>(null);
 	const focused = useRef(false);
@@ -327,6 +331,24 @@ function TeamPage({
 			setRulesError(changeError(e));
 		} finally {
 			setRulesBusy(false);
+		}
+	};
+
+	const setAnswers = async (on: boolean) => {
+		if (!team || answerBusy) return;
+		setAnswerBusy(true);
+		setAnswerError(null);
+		try {
+			setTeam(await api.org.team.update(team.id, { bots_answer_org: on }));
+			onStatus(
+				on
+					? `${team.name}'s bots now answer anyone in ${me.org.name}.`
+					: `${team.name}'s bots now answer only its members.`,
+			);
+		} catch (e) {
+			setAnswerError(changeError(e));
+		} finally {
+			setAnswerBusy(false);
 		}
 	};
 
@@ -461,6 +483,37 @@ function TeamPage({
 					</p>
 				) : null}
 			</fieldset>
+
+			<SettingsCard>
+				<SettingRow
+					title="Team bots answer anyone in the org"
+					description={
+						team.bots_answer_org
+							? `Anyone's agent in ${me.org.name} can ask this team's bots.`
+							: "Only this team's members' agents can ask its bots."
+					}
+					control={
+						roles ? (
+							<Toggle
+								aria-label="Team bots answer anyone in the org"
+								checked={team.bots_answer_org}
+								disabled={answerBusy}
+								onCheckedChange={(on) => void setAnswers(on)}
+							/>
+						) : null
+					}
+					note={
+						roles
+							? undefined
+							: "Only this team's admins and org admins can change this."
+					}
+				/>
+			</SettingsCard>
+			{answerError ? (
+				<p role="alert" className="m-0 text-danger-text text-ui">
+					{answerError}
+				</p>
+			) : null}
 
 			<section aria-labelledby="members-h" className="flex flex-col gap-2.5">
 				<div className="flex flex-wrap items-center justify-between gap-2">

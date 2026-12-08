@@ -14,7 +14,7 @@ import { type FoundAgents, readTeamSearch } from "#/lib/team-space.ts";
 
 const appRoute = getRouteApi("/_app");
 
-// ponytail: Overview, Teammates, Their agents, Team bots, Connected and Activity (Mandates opens from Team bots); Team chat and Knowledge come later (ORY-181).
+// ponytail: Overview, Teammates, Their agents, Team bots, Conversations, Memory, Connected and Activity (Mandates opens from Team bots); Team chat and Knowledge come later (ORY-181).
 export const Route = createFileRoute("/_app/teams/$teamId")({
 	staticData: { title: "Teams" },
 	// The session cookie belongs to the API host, so only the browser can load this.
