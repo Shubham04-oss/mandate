@@ -168,7 +168,13 @@ export function AgentAvatar({
 						width={size}
 						height={size}
 						aria-hidden="true"
-						className={`block ${scopeOf(character)} ${state === "done" ? "idle" : state}`}
+						className={cn(
+							"block",
+							scopeOf(character),
+							state === "done" ? "idle" : state,
+							// small and at rest, a drawing holds still: twenty bobbing in a list is noise
+							size < 48 && state !== "working" && "still",
+						)}
 						// biome-ignore lint/security/noDangerouslySetInnerHtml: our own drawings from src/assets, not user content
 						dangerouslySetInnerHTML={{ __html: numbered(art, prefix) }}
 					/>

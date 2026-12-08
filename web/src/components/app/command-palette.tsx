@@ -334,6 +334,8 @@ export function CommandPalette({
 		<Dialog open={open} onOpenChange={onOpenChange}>
 			<DialogContent
 				showCloseButton={false}
+				// opened from the keyboard many times a day, so it appears at once
+				instant
 				initialFocus={box}
 				className="top-[12dvh] w-[560px] translate-y-0 rounded-[20px]"
 			>

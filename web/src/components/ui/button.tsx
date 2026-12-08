@@ -3,7 +3,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "cn";
 
 const buttonVariants = cva(
-	"group/button tap-target relative inline-flex shrink-0 cursor-pointer items-center justify-center rounded-xl g2 border-0 bg-clip-padding font-label whitespace-nowrap no-underline transition-[background-color,box-shadow,color] duration-140 ease-finish outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
+	"group/button tap-target relative inline-flex shrink-0 cursor-pointer items-center justify-center rounded-xl g2 border-0 bg-clip-padding font-label whitespace-nowrap no-underline transition-[background-color,box-shadow,color,filter] duration-140 ease-finish outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
 	{
 		variants: {
 			variant: {
@@ -19,8 +19,7 @@ const buttonVariants = cva(
 					"bg-raised text-foreground hover:bg-active aria-expanded:bg-active",
 				ghost:
 					"bg-transparent text-muted-foreground hover:bg-hover hover:text-foreground aria-expanded:bg-hover",
-				destructive:
-					"bg-danger-solid text-danger-ink hover:bg-danger-hover focus-visible:ring-danger-solid/40",
+				destructive: "bg-danger-solid text-danger-ink hover:bg-danger-hover",
 				success: "bg-ok-solid text-ok-ink hover:bg-ok-hover",
 				// the round close button that sits on a painted scene
 				scene:

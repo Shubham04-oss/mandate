@@ -34,21 +34,26 @@ export function ConversationContent({
 	);
 }
 
-/** Back to the newest message, shown only once you've scrolled away from it. */
+/**
+ * Back to the newest message, shown only once you've scrolled away from it. Always mounted, so it
+ * fades in and out instead of popping, and is inert while hidden.
+ */
 export function ConversationScrollButton({
 	className,
 }: {
 	className?: string;
 }) {
 	const { isAtBottom, scrollToBottom } = useStickToBottomContext();
-	if (isAtBottom) return null;
 	return (
 		<button
 			type="button"
 			aria-label="Go to the newest message"
 			onClick={() => scrollToBottom()}
+			inert={isAtBottom}
+			aria-hidden={isAtBottom || undefined}
 			className={cn(
-				"absolute bottom-3 left-1/2 grid size-8 -translate-x-1/2 cursor-pointer place-items-center rounded-full border-0 bg-raised text-soft-foreground shadow-card transition-[color] duration-120 ease-finish hover:text-foreground",
+				"absolute bottom-3 left-1/2 grid size-8 -translate-x-1/2 cursor-pointer place-items-center rounded-full border-0 bg-raised text-soft-foreground shadow-card transition-[opacity,scale,color] duration-120 ease-finish hover:text-foreground",
+				isAtBottom && "pointer-events-none scale-[0.97] opacity-0",
 				className,
 			)}
 		>

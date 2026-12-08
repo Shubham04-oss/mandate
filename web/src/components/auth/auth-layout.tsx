@@ -95,19 +95,19 @@ function useScene(set: SceneSet): Scene | null {
  */
 const fieldStyles = cn(
 	"**:data-[slot=field]:gap-2",
-	"**:data-[slot=field-label]:font-medium **:data-[slot=field-label]:text-[12.5px] **:data-[slot=field-label]:tracking-[0.01em] dark:**:data-[slot=field-label]:text-[#8a8a8f]",
+	"**:data-[slot=field-label]:font-medium **:data-[slot=field-label]:text-[12.5px] **:data-[slot=field-label]:tracking-[0.01em] **:data-[slot=field-label]:text-muted-foreground",
 	// plain inputs
 	"**:data-[slot=input]:h-[50px] **:data-[slot=input]:rounded-2xl **:data-[slot=input]:[corner-shape:squircle] **:data-[slot=input]:px-5 md:**:data-[slot=input]:text-[14.5px]",
-	"dark:**:data-[slot=input]:bg-white/[0.02] dark:**:data-[slot=input]:shadow-[inset_0_0_0_0.5px_#ffffff14] dark:**:data-[slot=input]:placeholder:text-[#5c5c61]",
+	"dark:**:data-[slot=input]:bg-white/[0.02] dark:**:data-[slot=input]:shadow-[inset_0_0_0_0.5px_#ffffff14] **:data-[slot=input]:placeholder:text-muted-foreground",
 	"dark:**:data-[slot=input]:focus-visible:bg-white/[0.04] dark:**:data-[slot=input]:focus-visible:shadow-[inset_0_0_0_0.5px_#ffffff40] dark:**:data-[slot=input]:aria-invalid:shadow-field-invalid",
 	// the password well (an input group)
-	"**:data-[slot=input-group]:h-[50px] **:data-[slot=input-group-addon]:mr-1.5 **:data-[slot=input-group]:rounded-2xl **:data-[slot=input-group]:[corner-shape:squircle] **:data-[slot=input-group-control]:pl-5 md:**:data-[slot=input-group-control]:text-[14.5px] dark:**:data-[slot=input-group-control]:placeholder:text-[#5c5c61]",
+	"**:data-[slot=input-group]:h-[50px] **:data-[slot=input-group-addon]:mr-1.5 **:data-[slot=input-group]:rounded-2xl **:data-[slot=input-group]:[corner-shape:squircle] **:data-[slot=input-group-control]:pl-5 md:**:data-[slot=input-group-control]:text-[14.5px] **:data-[slot=input-group-control]:placeholder:text-muted-foreground",
 	"dark:**:data-[slot=input-group]:bg-white/[0.02] dark:**:data-[slot=input-group]:shadow-[inset_0_0_0_0.5px_#ffffff14]",
 	"dark:**:data-[slot=input-group]:has-[[data-slot=input-group-control]:focus-visible]:bg-white/[0.04] dark:**:data-[slot=input-group]:has-[[data-slot=input-group-control]:focus-visible]:shadow-[inset_0_0_0_0.5px_#ffffff40] dark:**:data-[slot=input-group]:has-[[aria-invalid=true]]:shadow-field-invalid",
 	// one-time code wells
 	"**:data-[slot=input-otp-slot]:rounded-[18px] dark:**:data-[slot=input-otp-slot]:bg-white/[0.02] dark:**:data-[slot=input-otp-slot]:shadow-[inset_0_0_0_0.5px_#ffffff14] dark:**:data-[slot=input-otp-slot]:data-[active=true]:shadow-[inset_0_0_0_0.5px_#ffffff40]",
 	// "or with email"
-	"dark:**:data-[slot=field-separator]:text-[#5c5c61] dark:**:data-[slot=field-separator-content]:bg-black dark:**:data-[slot=field-separator-content]:text-[#5c5c61] dark:**:data-[slot=separator]:bg-white/10",
+	"**:data-[slot=field-separator]:text-muted-foreground dark:**:data-[slot=field-separator-content]:bg-black **:data-[slot=field-separator-content]:text-muted-foreground dark:**:data-[slot=separator]:bg-white/10",
 );
 
 /** The full-width actions: the one primary (white, with an arrow) and the quiet ghost beside it. */
@@ -115,7 +115,7 @@ export const authButton = {
 	primary:
 		"g2 h-[50px] rounded-2xl text-[14.5px] font-semibold dark:bg-[linear-gradient(180deg,#fff,#e4e4e7)] dark:text-black dark:hover:brightness-95",
 	ghost:
-		"g2 h-[50px] rounded-2xl text-[14.5px] font-medium dark:bg-white/[0.03] dark:text-[#ededed] dark:shadow-[inset_0_0_0_0.5px_#ffffff1c] dark:hover:bg-white/[0.06]",
+		"g2 h-[50px] rounded-2xl text-[14.5px] font-medium dark:bg-white/[0.03] text-foreground dark:shadow-[inset_0_0_0_0.5px_#ffffff1c] dark:hover:bg-white/[0.06]",
 };
 
 /** The screen's one submit button. */
@@ -167,18 +167,17 @@ type AuthLayoutProps = {
 export function AuthLayout({ scenes, children }: AuthLayoutProps) {
 	const scene = useScene(scenes);
 	const art = sceneArt[scenes];
-	// the frame holds the sky's colour until the picture is chosen, then the picture fades in
-	const picture = (size: "wide" | "narrow") => ({
-		backgroundImage: scene ? `url(${sceneUrl(scene, size)})` : undefined,
-	});
+	// the frame holds the sky's colour until the picture is chosen and decoded, then it fades in
+	const picture = (size: "wide" | "narrow") =>
+		scene ? <ScenePicture key={scene} src={sceneUrl(scene, size)} /> : null;
 	return (
 		<div className="relative flex min-h-dvh flex-col overflow-x-clip bg-background pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] text-foreground dark:bg-black split:flex-row">
 			<div
 				aria-hidden="true"
 				// the picture ends where the form column starts, so none of it shows behind the form
-				className="scene scene-sky absolute inset-y-0 right-[640px] left-0 hidden bg-[center_58%] [mask-image:linear-gradient(270deg,transparent_0%,#000_24%)] after:absolute after:inset-0 after:bg-[linear-gradient(180deg,#0000_55%,#000c_100%)] split:block"
-				style={picture("wide")}
+				className="scene-sky absolute inset-y-0 right-[640px] left-0 hidden [mask-image:linear-gradient(270deg,transparent_0%,#000_24%)] after:absolute after:inset-0 after:bg-[linear-gradient(180deg,#0000_55%,#000c_100%)] split:block"
 			>
+				{picture("wide")}
 				<Logo className="absolute top-8 left-10 z-10 text-white [text-shadow:0_1px_8px_var(--shade-66)]" />
 				<div className="absolute bottom-12 left-10 z-10">
 					<SceneCard
@@ -192,10 +191,10 @@ export function AuthLayout({ scenes, children }: AuthLayoutProps) {
 
 			<div
 				aria-hidden="true"
-				className="scene scene-band scene-sky relative h-[240px] flex-none bg-[center_58%] mask-b-from-50% split:hidden"
-				// the band is never wider than the split width, so a phone loads the smaller plate
-				style={picture("narrow")}
+				className="scene-band scene-sky relative h-[240px] flex-none mask-b-from-50% split:hidden"
 			>
+				{/* the band is never wider than the split width, so a phone loads the smaller plate */}
+				{picture("narrow")}
 				<Logo className="absolute top-[max(48px,calc(env(safe-area-inset-top)+12px))] left-[22px] text-on-scene [text-shadow:0_1px_8px_var(--shade-66)]" />
 			</div>
 
@@ -208,7 +207,7 @@ export function AuthLayout({ scenes, children }: AuthLayoutProps) {
 				>
 					{children}
 				</main>
-				<footer className="mt-8 flex gap-[18px] text-[12.5px] text-muted-foreground split:mt-0 dark:text-[#6e6e73]">
+				<footer className="mt-8 flex gap-[18px] text-[12.5px] text-muted-foreground split:mt-0">
 					<span className="flex-1">
 						© {new Date().getFullYear()} {brand.name}
 					</span>
@@ -227,6 +226,30 @@ export function AuthLayout({ scenes, children }: AuthLayoutProps) {
 				</footer>
 			</div>
 		</div>
+	);
+}
+
+/**
+ * A scene's picture, faded in once decoded so it never paints in strips. Lazy, so the layer hidden
+ * at this width (wide or narrow) is never fetched.
+ */
+export function ScenePicture({ src }: { src: string }) {
+	const [loaded, setLoaded] = useState(false);
+	return (
+		<img
+			src={src}
+			alt=""
+			loading="lazy"
+			data-loaded={loaded || undefined}
+			onLoad={(e) =>
+				e.currentTarget
+					.decode()
+					// a picture that won't decode still shows: the browser paints it as it can
+					.catch(() => {})
+					.then(() => setLoaded(true))
+			}
+			className="absolute inset-0 size-full object-cover object-[center_58%] opacity-0 transition-opacity duration-160 ease-finish data-[loaded]:opacity-100"
+		/>
 	);
 }
 
@@ -313,7 +336,7 @@ export function Title({ children }: { children: ReactNode }) {
 
 export function Lead({ children }: { children: ReactNode }) {
 	return (
-		<p className="-mt-1 mb-2.5 text-[15.5px] text-muted-foreground leading-normal dark:text-[#9a9aa0]">
+		<p className="-mt-1 mb-2.5 text-[15.5px] text-muted-foreground leading-normal">
 			{children}
 		</p>
 	);
@@ -322,7 +345,7 @@ export function Lead({ children }: { children: ReactNode }) {
 /** The quiet line under a form: "New to oryxa? Create an account". */
 export function Aside({ children }: { children: ReactNode }) {
 	return (
-		<p className="m-0 mt-1 text-center text-[13.5px] text-muted-foreground dark:text-[#8a8a8f]">
+		<p className="m-0 mt-1 text-center text-[13.5px] text-muted-foreground">
 			{children}
 		</p>
 	);
@@ -353,7 +376,7 @@ export function TextLink({
 
 const statusTones = {
 	neutral:
-		"bg-raised text-foreground shadow-tile dark:bg-white/[0.04] dark:text-[#ededed] dark:shadow-[inset_0_0_0_0.5px_#ffffff1c]",
+		"bg-raised text-foreground shadow-tile dark:bg-white/[0.04] dark:shadow-[inset_0_0_0_0.5px_#ffffff1c]",
 	ok: "bg-ok-soft text-ok-text shadow-ring-ok",
 	danger: "bg-danger-soft text-danger-text shadow-ring-danger",
 };

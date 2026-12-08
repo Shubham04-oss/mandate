@@ -130,12 +130,12 @@ export function Toggle({ className, ...props }: SwitchPrimitive.Root.Props) {
 		<SwitchPrimitive.Root
 			data-slot="switch"
 			className={cn(
-				"group/toggle relative inline-flex h-[22px] w-9 shrink-0 cursor-pointer items-center rounded-full border-0 p-[3px] outline-none transition-[background-color] duration-160 ease-finish after:absolute after:-inset-x-3 after:-inset-y-2 focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-foreground data-unchecked:bg-[var(--hair-field)] data-disabled:cursor-not-allowed data-disabled:opacity-50",
+				"group/toggle relative inline-flex h-[22px] w-9 shrink-0 cursor-pointer items-center rounded-full border-0 p-[3px] outline-none transition-[background-color] duration-140 ease-finish after:absolute after:-inset-x-3 after:-inset-y-2 focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-foreground data-unchecked:bg-[var(--hair-field)] data-disabled:cursor-not-allowed data-disabled:opacity-50",
 				className,
 			)}
 			{...props}
 		>
-			<SwitchPrimitive.Thumb className="pointer-events-none block size-4 rounded-full bg-[var(--thumb)] transition-[transform,background-color] duration-200 ease-finish data-checked:translate-x-3.5 data-checked:bg-canvas" />
+			<SwitchPrimitive.Thumb className="pointer-events-none block size-4 rounded-full bg-[var(--thumb)] transition-[translate,background-color] duration-140 ease-finish data-checked:translate-x-3.5 data-checked:bg-canvas" />
 		</SwitchPrimitive.Root>
 	);
 }
@@ -173,7 +173,7 @@ export function PresetPicker<V extends string>({
 					onClick={() => {
 						if (!disabled && v !== value) onChoose(v);
 					}}
-					className="flex cursor-pointer flex-col items-start gap-0.5 rounded-row border-0 bg-transparent p-3 text-left shadow-ring transition-[box-shadow,background-color] duration-140 ease-finish hover:bg-state-hover aria-pressed:shadow-[inset_0_0_0_1.5px_var(--text)] aria-disabled:cursor-default aria-disabled:hover:bg-transparent"
+					className="flex cursor-pointer flex-col items-start gap-0.5 rounded-row border-0 bg-transparent p-3 text-left shadow-ring outline-none transition-[box-shadow,background-color,scale] duration-140 ease-finish hover:bg-state-hover focus-visible:ring-2 focus-visible:ring-ring/60 active:scale-[0.98] aria-pressed:shadow-[inset_0_0_0_1.5px_var(--text)] aria-disabled:cursor-default aria-disabled:hover:bg-transparent aria-disabled:active:scale-100"
 				>
 					<span className="font-label text-foreground text-ui">{title}</span>
 					<span className="text-meta text-muted-foreground">{about}</span>

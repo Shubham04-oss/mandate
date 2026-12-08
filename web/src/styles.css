@@ -40,7 +40,7 @@
 	--text-soft: #c7c7cc;
 	--text-dim: #a1a1a6;
 	--text-muted: #8a8a8f;
-	--text-faint: #6e6e73;
+	--text-faint: #828288;
 
 	/*
 	 * The app shell (ORY-234): the sidebar and the main area each fall from a lit top to black;
@@ -176,7 +176,8 @@
 	/* dividers and borders: the quiet translucent hair, never a solid grey line on dark */
 	--border: var(--hair);
 	--input: var(--border-quiet);
-	--ring: var(--text-muted);
+	/* focus rings: the soft ink, so ring/50 still clears 3:1 on every surface */
+	--ring: var(--text-soft);
 }
 
 @theme inline {
@@ -333,7 +334,7 @@
 	/* floating: a hairline and one soft shadow */
 	--shadow-overlay: inset 0 0 0 0.5px var(--hair), 0 12px 32px -12px var(--lift-overlay);
 	--shadow-dialog: inset 0 0 0 0.5px var(--hair), 0 24px 48px -16px var(--lift-overlay);
-	--shadow-composer-focus: inset 0 0 0 0.5px var(--hair-strong), 0 8px 24px -12px var(--glass-shade);
+	--shadow-composer-focus: inset 0 0 0 1px var(--text-muted), 0 8px 24px -12px var(--glass-shade);
 	/* a window inside the page (a document, a browser view): flat, and a soft lift under it */
 	--shadow-float: inset 0 0 0 0.5px var(--hair), 0 16px 40px -20px var(--lift-overlay);
 	/* an agent character standing on the page: its one soft shadow */
@@ -471,19 +472,22 @@
 		transform 160ms cubic-bezier(0.25, 0.46, 0.45, 0.94),
 		filter 160ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
 
-	&:hover {
-		transform: translateY(-2px);
-		filter: brightness(1.12);
-	}
-
-	/* calm motion: it brightens without travelling */
-	@media (prefers-reduced-motion: reduce) {
+	/* only under a real pointer: a tap would leave it lifted */
+	@media (hover: hover) and (pointer: fine) {
 		&:hover {
+			transform: translateY(-2px);
+			filter: brightness(1.12);
+		}
+
+		/* calm motion: it brightens without travelling */
+		@media (prefers-reduced-motion: reduce) {
+			&:hover {
+				transform: none;
+			}
+		}
+		.reduce-motion &:hover {
 			transform: none;
 		}
-	}
-	.reduce-motion &:hover {
-		transform: none;
 	}
 }
 
@@ -604,6 +608,52 @@
 	scroll-behavior: auto !important;
 }
 
+/* Calm motion keeps the overlays' fade (it says where they came from) but drops their scale and travel. */
+@media (prefers-reduced-motion: reduce) {
+	:is(
+		[data-slot="dialog-overlay"],
+		[data-slot="dialog-content"],
+		[data-slot="alert-dialog-overlay"],
+		[data-slot="alert-dialog-content"],
+		[data-slot="dropdown-menu-content"],
+		[data-slot="select-content"],
+		[data-slot="hover-card-content"],
+		[data-slot="tooltip-content"]
+	) {
+		animation-duration: 120ms !important;
+		--tw-enter-scale: 1 !important;
+		--tw-exit-scale: 1 !important;
+		--tw-enter-translate-x: 0 !important;
+		--tw-enter-translate-y: 0 !important;
+		--tw-exit-translate-x: 0 !important;
+		--tw-exit-translate-y: 0 !important;
+	}
+}
+.reduce-motion
+	:is(
+		[data-slot="dialog-overlay"],
+		[data-slot="dialog-content"],
+		[data-slot="alert-dialog-overlay"],
+		[data-slot="alert-dialog-content"],
+		[data-slot="dropdown-menu-content"],
+		[data-slot="select-content"],
+		[data-slot="hover-card-content"],
+		[data-slot="tooltip-content"]
+	) {
+	animation-duration: 120ms !important;
+	--tw-enter-scale: 1 !important;
+	--tw-exit-scale: 1 !important;
+	--tw-enter-translate-x: 0 !important;
+	--tw-enter-translate-y: 0 !important;
+	--tw-exit-translate-x: 0 !important;
+	--tw-exit-translate-y: 0 !important;
+}
+
+/* A small character at rest is drawn still; only working drawings and hero sizes move (AgentAvatar). */
+svg.still * {
+	animation: none !important;
+}
+
 /*
  * The eyebrow: a small sentence-case label naming the section a heading belongs to. The Website
  * Language retired the orange dash before it.
@@ -656,7 +706,6 @@
 	/* an auth frame's ground while its picture is chosen and loading: the scenes' near-black sky */
 	.scene-sky {
 		background-color: #04050f;
-		transition: background-image 300ms ease-out;
 	}
 
 	/* A tab cut out of the canvas in the surround colour, hanging from its top edge. The curved

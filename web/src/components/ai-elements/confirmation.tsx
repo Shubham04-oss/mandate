@@ -20,8 +20,7 @@ export function Confirmation({
 	const timeFormat = usePref(clock);
 	if (part.state !== "approval-requested") return null;
 	return (
-		// the canvas's card, with Home's gold hairline where it waits on you
-		<div className="flex flex-col gap-3 rounded-[18px] g2 bg-raised px-4 py-3.5 shadow-[inset_0_0_0_0.5px_var(--gold-hair)]">
+		<div className="flex flex-col gap-3 rounded-section bg-raised px-4 py-3 shadow-card">
 			<div className="flex items-center gap-3">
 				<span className="grid size-9 flex-none place-items-center rounded-[12px] g2 shadow-[inset_0_0_0_0.5px_var(--hair)]">
 					<StatusMark mark="needs-you" label="Needs your OK" size={16} />
@@ -36,7 +35,7 @@ export function Confirmation({
 					</span>
 				</div>
 			</div>
-			<div className="flex flex-col gap-2.5 [&_[data-slot=button]]:h-[34px] [&_[data-slot=button]]:rounded-[14px]">
+			<div className="flex flex-col gap-2.5">
 				<Decide approval={approval} />
 			</div>
 		</div>

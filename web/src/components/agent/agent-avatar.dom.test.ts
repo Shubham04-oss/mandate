@@ -58,6 +58,21 @@ describe("AgentAvatar", () => {
 		expect(host.querySelector("[data-check]")).toBeNull();
 	});
 
+	it("holds a small drawing still unless it is working; hero sizes move", async () => {
+		await render(
+			{ character: "moon-fox", state: "idle", size: 32 },
+			{ character: "moon-fox", state: "sleeping", size: 47 },
+			{ character: "moon-fox", state: "working", size: 32 },
+			{ character: "moon-fox", state: "idle", size: 48 },
+		);
+		expect(drawings().map((svg) => svg.classList.contains("still"))).toEqual([
+			true,
+			true,
+			false,
+			false,
+		]);
+	});
+
 	it("draws done as idle with a check", async () => {
 		await render({ character: "lunar-owl", state: "done" });
 		expect(drawings()[0].classList.contains("idle")).toBe(true);

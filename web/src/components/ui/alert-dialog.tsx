@@ -28,7 +28,7 @@ function AlertDialogOverlay({
 		<AlertDialogPrimitive.Backdrop
 			data-slot="alert-dialog-overlay"
 			className={cn(
-				"fixed inset-0 isolate z-50 bg-[var(--shade-99)] duration-120 ease-finish data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+				"fixed inset-0 isolate z-50 bg-[var(--shade-99)] duration-120 ease-finish data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 data-closed:duration-100",
 				className,
 			)}
 			{...props}
@@ -50,7 +50,7 @@ function AlertDialogContent({
 				data-slot="alert-dialog-content"
 				data-size={size}
 				className={cn(
-					"group/alert-dialog-content fixed top-1/2 left-1/2 z-50 flex w-[380px] max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-[18px] rounded-[22px] g2 surface-dialog px-6 py-[22px] text-ui text-popover-foreground duration-120 ease-finish outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+					"group/alert-dialog-content fixed top-1/2 left-1/2 z-50 flex w-[380px] max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-[18px] rounded-[22px] g2 surface-dialog px-6 py-[22px] text-ui text-popover-foreground duration-120 ease-finish outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-97 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-97 data-closed:duration-100",
 					className,
 				)}
 				{...props}
@@ -79,10 +79,7 @@ function AlertDialogFooter({
 	return (
 		<div
 			data-slot="alert-dialog-footer"
-			className={cn(
-				"mt-1 flex items-center justify-end gap-2 [&_[data-slot=button]]:h-[38px] [&_[data-slot=button]]:rounded-[16px] [&_[data-slot=button]]:text-[13.5px]",
-				className,
-			)}
+			className={cn("mt-1 flex items-center justify-end gap-2", className)}
 			{...props}
 		/>
 	);
