@@ -118,6 +118,10 @@ pub(crate) fn own_host(url: &Url) -> Vec<String> {
     let Some(url::Host::Domain(host)) = url.host() else {
         return url.host_str().map(str::to_owned).into_iter().collect();
     };
+    // A trailing dot would count as a second label and twin a bare TLD (`ai.` -> `www.ai.`).
+    if host.ends_with('.') {
+        return vec![host.to_owned()];
+    }
     let twin = match host.strip_prefix("www.") {
         Some(bare) => bare.to_owned(),
         None => format!("www.{host}"),
@@ -310,5 +314,7 @@ mod tests {
         // A one-label rest would be a public suffix: no twin.
         assert_eq!(hosts("https://www.com/"), ["www.com"]);
         assert_eq!(hosts("https://8.8.8.8/"), ["8.8.8.8"]);
+        assert_eq!(hosts("https://ai./"), ["ai."]);
+        assert_eq!(hosts("https://www.com./"), ["www.com."]);
     }
 }

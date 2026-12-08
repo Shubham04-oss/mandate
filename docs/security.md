@@ -464,10 +464,10 @@ mediates every call; eve holds no AWS credentials and calls none of these.
   driven only by the speaker who opened it, through the same agent, in the same conversation; any
   other caller is told it does not exist. One call drives it at a time (a per-session slot in the
   core; no database lock or connection is held while AgentCore works), and only on the hosts fixed
-  at open: the read allowlist for a read, else that host and its `www.` twin. An action runs only if the tab is
-  still on those hosts when the call starts. Every page load, redirect hop and frame to another host
-  is blocked before it is sent, a popup fails the call, and a `navigate` action off those hosts is
-  refused before the browser is touched.
+  at open: the read allowlist for a read, else that host and its `www.` twin. An action runs only if
+  the tab is still on those hosts when the call starts. Every page load, redirect hop and frame to
+  another host is blocked before it is sent, a popup fails the call, and a `navigate` action off
+  those hosts is refused before the browser is touched.
 - **Acting asks, and the approval is for that session.** `web.session.act` is External, so a person
   approves the exact actions; the session id is in the approval's binding, so it cannot be spent on
   another session.

@@ -188,8 +188,8 @@ Lifecycle (T1, `tools/session.rs`):
 
 1. **Open** (`web.session.open`, after the gate): `StartBrowserSession` with
    `sessionTimeoutSeconds = 1800` and `clientToken` = the new `browser_sessions.id`; insert the row
-   (`state = open`, `hosts` = the URL's host, or the read allowlist for a Read open, as
-   `web.read_page` splits it today; `expires_at` = now + 30 min). Connect CDP through the presigned
+   (`state = open`, `hosts` = the URL's host and its `www.` twin, or the read allowlist for a Read
+   open, as `web.read_page` splits it today; `expires_at` = now + 30 min). Connect CDP through the presigned
    automation endpoint, install the host block and popup watch exactly as `drive` does today,
    navigate, read, disconnect. The session keeps running.
 2. **Each later call** locks the row (`for update`) so one call drives a session at a time, checks
