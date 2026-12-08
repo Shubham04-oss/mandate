@@ -90,3 +90,18 @@ System Settings → Privacy & Security → Open Anyway. Signing, notarizing and 
 Apple Developer account.
 
 Copied code and its licences: `THIRD_PARTY_NOTICES.md`.
+
+## AI apps (src/runtime/, tested)
+
+The Mac app can manage the AI coding apps on the person's Mac (Claude Code, Codex, OpenCode and
+others from a catalog): install, sign in and out, on and off, models. It does this through T3 Code's
+runtime (MIT, pinned to 0.1.14), run in the background as `serve` on 127.0.0.1 with telemetry off,
+only once Mandate's page asks and stopped when the app quits. The first start downloads it from the
+project's GitHub release into `~/Library/Application Support/Mandate/ai-apps/`, checked against the
+SHA-256 hashes in `install.ts`; Apple silicon only, since there is no Intel build.
+
+Mandate's own top frame gets `window.mandateAgents` (`types.ts`) from a session preload
+(`runtime/preload.cts`); the main process checks the sender and every argument again (`ipc.ts`).
+Chat turns never go through this runtime (a turn on Claude Code is `src/local/`'s, above). The
+main process keeps the runtime's own session token, which reaches only the runtime and nothing in
+Mandate. See `docs/security.md`, "AI apps runtime (T3 Code)".
