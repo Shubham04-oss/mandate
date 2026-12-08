@@ -1025,7 +1025,9 @@ Code's runtime (pingdotgg/t3code, MIT).
 - **The page's bridge.** `window.mandateAgents` exists only in Mandate's own top frame. The main
   process checks every call again: the sender must be the main frame of Mandate's origin, and every
   argument is checked for type, length and form. It opens only https pages in the default browser
-  (a sign-in page), and never runs a command for the page.
+  (a sign-in page). The page can ask the runtime to install an AI app or add one from the catalog,
+  which downloads and later runs that app's code, so the Mac asks first in a native dialog the page
+  can't answer; a cross-site scripting bug alone can't get code onto the Mac this way.
 - **Chat turns don't go through it.** A turn runs on eve, or on the person's own AI app through
   `desktop/src/local/` as "Local AI apps" above describes. This runtime only manages the apps: it
   never starts a turn or a shell for Mandate and never sees a turn token. Why: the core's gate is

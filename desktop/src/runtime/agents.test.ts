@@ -35,7 +35,10 @@ const config = {
 	},
 };
 
-function setup(answers: Record<string, (payload: never) => unknown> = {}) {
+function setup(
+	answers: Record<string, (payload: never) => unknown> = {},
+	yes = true,
+) {
 	let state: RuntimeState = { state: "off" };
 	const listeners = new Set<(s: RuntimeState) => void>();
 	let starts = 0;
@@ -73,11 +76,16 @@ function setup(answers: Record<string, (payload: never) => unknown> = {}) {
 	};
 	const opened: string[] = [];
 	const events: AgentsEvent[] = [];
+	const asked: string[] = [];
 	const service = new AgentsService({
 		runtime,
 		connect: () => rpc,
 		openExternal: (url) => opened.push(url),
 		emit: (e) => events.push(e),
+		confirm: async (q) => {
+			asked.push(q.message);
+			return yes;
+		},
 	});
 	const sent = (tag: string) =>
 		requests.filter(([t]) => t === tag).map(([, payload]) => payload);
@@ -88,6 +96,7 @@ function setup(answers: Record<string, (payload: never) => unknown> = {}) {
 		streams,
 		opened,
 		events,
+		asked,
 		starts: () => starts,
 	};
 }
@@ -303,6 +312,26 @@ describe("the catalog", () => {
 				},
 			},
 		]);
+	});
+
+	it("asks on the Mac before adding or installing, and does nothing on no", async () => {
+		const r = setup(
+			{
+				"server.searchAcpRegistry": () => ({
+					agents: [{ id: "goose", name: "Goose" }],
+				}),
+			},
+			false,
+		);
+		await r.service.search("goose");
+		await expect(r.service.add("goose")).rejects.toThrow("Not added.");
+		await expect(r.service.install("codex")).rejects.toThrow("Not installed.");
+		expect(r.asked).toEqual([
+			"Add Goose to this Mac?",
+			"Install Codex on this Mac?",
+		]);
+		expect(r.sent("server.prepareAcpRegistryAgent")).toEqual([]);
+		expect(r.sent("provider.install.start")).toEqual([]);
 	});
 
 	it("removes an added agent but never a built-in app", async () => {

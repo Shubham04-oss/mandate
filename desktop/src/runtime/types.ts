@@ -59,3 +59,6 @@ export interface MandateAgents {
 	remove(id: string): Promise<void>;
 	onEvent(listener: (e: AgentsEvent) => void): () => void;
 }
+
+/** An error whose message is written for the person, safe to show on the page. */
+export class PlainError extends Error {}

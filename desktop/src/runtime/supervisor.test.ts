@@ -7,7 +7,7 @@ import {
 	type SupervisorDeps,
 	serveArgs,
 } from "./supervisor.ts";
-import type { RuntimeState } from "./types.ts";
+import { PlainError, type RuntimeState } from "./types.ts";
 
 interface FakeChild {
 	signals: string[];
@@ -106,7 +106,7 @@ describe("starting the runtime", () => {
 		const s = new Supervisor({
 			...({} as SupervisorDeps),
 			ensureBinary: async () => {
-				throw new Error("AI apps need a Mac with Apple silicon.");
+				throw new PlainError("AI apps need a Mac with Apple silicon.");
 			},
 		});
 		expect(await s.start()).toEqual({
@@ -201,7 +201,7 @@ describe("the runtime's process", () => {
 			"/data/ai-apps",
 		);
 		expect(env).toMatchObject({
-			PATH: "/usr/bin",
+			PATH: "/opt/homebrew/bin:/usr/local/bin:/Users/a/.local/bin:/usr/bin",
 			HOME: "/Users/a",
 			T3CODE_HOME: "/data/ai-apps",
 			DO_NOT_TRACK: "1",

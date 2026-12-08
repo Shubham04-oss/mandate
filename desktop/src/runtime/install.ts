@@ -18,6 +18,7 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { PlainError } from "./types.ts";
 
 /** The runtime this app is built and tested against; moving to another is a code change. */
 export const runtimeVersion = "0.1.14";
@@ -157,7 +158,7 @@ async function install(dir: string, options: InstallOptions) {
 			options.onProgress,
 		);
 		if (sha256 !== options.asset.archiveSha256)
-			throw new Error(
+			throw new PlainError(
 				"The AI apps runtime didn't download correctly. Try again.",
 			);
 		const unpacked = join(staging, "runtime");
@@ -166,7 +167,7 @@ async function install(dir: string, options: InstallOptions) {
 		await rm(archive);
 		const binary = join(unpacked, "t3");
 		if ((await sha256File(binary)) !== options.asset.binarySha256)
-			throw new Error(
+			throw new PlainError(
 				"The AI apps runtime didn't unpack correctly. Try again.",
 			);
 		await chmod(binary, 0o755);
@@ -186,7 +187,7 @@ async function download(
 ): Promise<string> {
 	const response = await fetchImpl(url);
 	if (!response.ok || !response.body)
-		throw new Error(
+		throw new PlainError(
 			`Couldn't download the AI apps runtime (HTTP ${response.status}).`,
 		);
 	const total = Number(response.headers.get("content-length")) || 0;

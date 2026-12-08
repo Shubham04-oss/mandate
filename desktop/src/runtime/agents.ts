@@ -13,6 +13,7 @@ import {
 	registryDriver,
 	removeMutation,
 	shownProvider,
+	toAgent,
 	toAgents,
 	toCatalog,
 } from "./catalog.ts";
@@ -51,6 +52,8 @@ export interface AgentsDeps {
 	/** Opens a sign-in page in the default browser. */
 	openExternal(url: string): void;
 	emit(event: AgentsEvent): void;
+	/** Asks the person on the Mac before code is downloaded and run; false means they said no. */
+	confirm(question: { message: string; detail: string }): Promise<boolean>;
 }
 
 const searchLimit = 100;
@@ -109,6 +112,14 @@ export class AgentsService {
 			throw new Error(
 				"This AI app can't be installed from Mandate. Install it on its own, then check again.",
 			);
+		const name = toAgent(provider).name;
+		if (
+			!(await this.#deps.confirm({
+				message: `Install ${name} on this Mac?`,
+				detail: `Mandate will download ${name} and run its installer.`,
+			}))
+		)
+			throw new Error("Not installed.");
 		const first = await rpc.request("provider.install.start", {
 			instanceId: id,
 		});
@@ -172,6 +183,14 @@ export class AgentsService {
 
 	async add(id: string): Promise<void> {
 		const rpc = await this.#client();
+		const name = this.#names.get(id) ?? id;
+		if (
+			!(await this.#deps.confirm({
+				message: `Add ${name} to this Mac?`,
+				detail: `${name} comes from the AI app catalog, not from Mandate. Mandate will download it and run it when you use it.`,
+			}))
+		)
+			throw new Error("Not added.");
 		// downloads and checks the agent the way the registry says, before it is saved
 		await rpc.request("server.prepareAcpRegistryAgent", { agentId: id });
 		const mutation = addMutation(await this.#fetchConfig(rpc), {

@@ -5,8 +5,9 @@
  */
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
+import { delimiter, join } from "node:path";
 import { createInterface } from "node:readline";
-import type { RuntimeState } from "./types.ts";
+import { PlainError, type RuntimeState } from "./types.ts";
 
 /** A started runtime process. */
 export interface RuntimeProcess {
@@ -124,8 +125,9 @@ export class Supervisor {
 				}),
 			);
 		} catch (error) {
+			// only the messages written for people reach the page, never a file error with a path
 			return this.#fail(
-				error instanceof Error && error.message
+				error instanceof PlainError
 					? error.message
 					: "Couldn't download AI apps support. Try again.",
 			);
@@ -210,13 +212,27 @@ export function serveArgs(port: number): string[] {
 	];
 }
 
-/** The runtime's environment: the user's own (so it finds their AI apps), its home, no telemetry. */
+/**
+ * The runtime's environment: the user's own (so it finds their AI apps), its home, no telemetry.
+ * A Mac app opened from Finder gets only /usr/bin:/bin:/usr/sbin:/sbin, so the installers' usual
+ * places go first, or the runtime finds no `claude`, `codex` or `node`.
+ */
 export function runtimeEnv(
 	base: NodeJS.ProcessEnv,
 	home: string,
 ): NodeJS.ProcessEnv {
+	const user = base.HOME;
+	const path = [
+		"/opt/homebrew/bin",
+		"/usr/local/bin",
+		...(user ? [join(user, ".local", "bin")] : []),
+		...(base.PATH ?? "").split(delimiter),
+	]
+		.filter((d, i, all) => d && all.indexOf(d) === i)
+		.join(delimiter);
 	return {
 		...base,
+		PATH: path,
 		T3CODE_HOME: home,
 		T3CODE_NO_BROWSER: "true",
 		DO_NOT_TRACK: "1",

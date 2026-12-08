@@ -9,6 +9,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	app,
+	BrowserWindow,
+	dialog,
 	type IpcMainEvent,
 	type IpcMainInvokeEvent,
 	ipcMain,
@@ -36,7 +38,7 @@ import {
 	Supervisor,
 	spawnRuntime,
 } from "./supervisor.ts";
-import type { AgentsEvent } from "./types.ts";
+import { type AgentsEvent, PlainError } from "./types.ts";
 
 function senderAllowed(
 	event: IpcMainEvent | IpcMainInvokeEvent,
@@ -78,7 +80,8 @@ export function registerAgents(ses: Session, origin: string) {
 
 	const supervisor = new Supervisor({
 		ensureBinary: async (onProgress) => {
-			if (!asset) throw new Error("AI apps need a Mac with Apple silicon.");
+			if (!asset)
+				throw new PlainError("AI apps need a Mac with Apple silicon.");
 			await mkdir(home, { recursive: true });
 			return ensureRuntime({
 				home,
@@ -129,6 +132,22 @@ export function registerAgents(ses: Session, origin: string) {
 			if (isOpenable(url)) void shell.openExternal(url);
 		},
 		emit,
+		// a native question on the Mac, so a page alone can never make it download and run code
+		confirm: async ({ message, detail }) => {
+			const options = {
+				type: "question" as const,
+				buttons: ["Cancel", "Continue"],
+				defaultId: 1,
+				cancelId: 0,
+				message,
+				detail,
+			};
+			const window = BrowserWindow.getFocusedWindow();
+			const { response } = window
+				? await dialog.showMessageBox(window, options)
+				: await dialog.showMessageBox(options);
+			return response === 1;
+		},
 	});
 
 	const run = (call: Call, sender: WebContents): unknown => {
@@ -182,12 +201,14 @@ export function registerAgents(ses: Session, origin: string) {
 		},
 	);
 
-	// stop the runtime before the app ends, so it doesn't outlive it
+	// stop the runtime before the app ends, so it doesn't outlive it; a second Quit waits for the first
+	let stopping: Promise<void> | undefined;
 	let stopped = false;
 	app.on("will-quit", (event) => {
-		if (stopped || supervisor.state().state === "off") return;
+		if (stopped || (!stopping && supervisor.state().state === "off")) return;
 		event.preventDefault();
-		void supervisor.stop().finally(() => {
+		if (stopping) return;
+		stopping = supervisor.stop().finally(() => {
 			stopped = true;
 			app.quit();
 		});
