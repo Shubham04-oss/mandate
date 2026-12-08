@@ -66,14 +66,12 @@ export function MateAvatar({
 	);
 }
 
-/** The gold dot of something that waits on you. */
-export function NeedsDot({ label = "needs you" }: { label?: string }) {
+/** Something waits on you: said in a quiet gold word, never a dot (ORY-319). */
+export function NeedsYouWord() {
 	return (
-		<span
-			role="img"
-			aria-label={label}
-			className="size-1.5 flex-none rounded-full bg-gold-deep"
-		/>
+		<span className="flex-none font-normal text-gold-text text-meta">
+			Needs you
+		</span>
 	);
 }
 
@@ -132,7 +130,7 @@ export function Thread({
 										? `${mate.agent?.name ?? "Their agent"}, for ${mate.name}`
 										: mate.name}
 									{l.who === "their-agent" && mate.waiting ? (
-										<NeedsDot />
+										<NeedsYouWord />
 									) : null}
 								</span>
 							) : null}
@@ -385,7 +383,7 @@ export function TeammateThreads({
 								>
 									<MateAvatar mate={m} agents={agents} />
 									<span className="truncate">{m.name}</span>
-									{m.waiting ? <NeedsDot /> : null}
+									{m.waiting ? <NeedsYouWord /> : null}
 								</button>
 							);
 						})}

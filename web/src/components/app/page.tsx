@@ -88,11 +88,6 @@ export function Tabs<T extends string>({
 					)}
 				>
 					{t.label}
-					{t.n ? (
-						<span className="text-[12px] text-faint-foreground tabular-nums dark:text-[#4e4e53]">
-							{t.n}
-						</span>
-					) : null}
 				</button>
 			))}
 		</div>

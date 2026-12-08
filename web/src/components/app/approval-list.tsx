@@ -67,7 +67,6 @@ export function ApprovalList({
 		list.find((a) => a.id === chosen) ??
 		list[Math.min(at, list.length - 1)] ??
 		null;
-	const waitingCount = approvals.filter((a) => a.can_decide).length;
 	const tabsId = useId();
 	const tabList = useRef<HTMLDivElement>(null);
 	const detail = useRef<HTMLElement>(null);
@@ -134,11 +133,6 @@ export function ApprovalList({
 							className={`flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 px-3 font-label text-ui transition-[background-color,color,box-shadow] duration-140 ease-finish ${t.id === tab ? "bg-raised text-foreground shadow-raised" : "bg-transparent text-muted-foreground hover:text-foreground"}`}
 						>
 							{t.label}
-							{t.id === "waiting" && waitingCount ? (
-								<span className="grid h-4 min-w-4 place-items-center rounded-full bg-gold-solid px-1 text-gold-ink text-micro tabular-nums leading-none">
-									{waitingCount}
-								</span>
-							) : null}
 						</button>
 					))}
 				</div>

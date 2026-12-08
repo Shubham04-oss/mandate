@@ -34,7 +34,7 @@ import {
 } from "#/components/agent/panels.tsx";
 import {
 	ICON_BUTTON,
-	NeedsDot,
+	NeedsYouWord,
 	TeammateThreads,
 	Thread,
 } from "#/components/agent/teammates/teammate-threads.tsx";
@@ -927,7 +927,7 @@ function NormalSections({
 				icon={<Icon name="users" {...icon} />}
 				open={open.team}
 				onToggle={toggle("team")}
-				dot={needsYou ? <NeedsDot label="A teammate needs you" /> : null}
+				dot={needsYou ? <NeedsYouWord /> : null}
 				action={
 					mates.length ? (
 						<button

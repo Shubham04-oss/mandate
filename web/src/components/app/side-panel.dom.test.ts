@@ -86,11 +86,11 @@ const lastSearch = (prev: object = {}) =>
 	mocks.navigate.mock.calls.at(-1)?.[0].search(prev);
 
 describe("the side panel", () => {
-	it("toggles between Needs you, with its count, and Activity, in the address", async () => {
+	it("toggles between Needs you, without a count, and Activity, in the address", async () => {
 		mocks.search = { side: "needs" };
 		await render(createElement(SidePanel, { me: ada.id }));
 		expect(tab("Needs you")?.getAttribute("aria-selected")).toBe("true");
-		expect(tab("Needs you")?.textContent).toBe("Needs you2");
+		expect(tab("Needs you")?.textContent).toBe("Needs you");
 		expect(mocks.inbox).toHaveBeenCalledWith({ tab: "needs_you" });
 		await act(async () => tab("Activity")?.click());
 		// switching sides takes no step of its own, and leaves a link's item behind
@@ -119,8 +119,8 @@ describe("the side panel", () => {
 			(b) => [b.textContent, b.getAttribute("aria-expanded")],
 		);
 		expect(days).toEqual([
-			["Today2", "true"],
-			["Yesterday1", "false"],
+			["Today", "true"],
+			["Yesterday", "false"],
 		]);
 	});
 
@@ -171,9 +171,7 @@ describe("Needs you in the panel", () => {
 			[
 				...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]"),
 			].find((b) => b.textContent?.startsWith(title));
-		expect(section("Waiting on others")?.textContent).toBe(
-			"Waiting on others1",
-		);
+		expect(section("Waiting on others")?.textContent).toBe("Waiting on others");
 		expect(section("Done this week")?.getAttribute("aria-expanded")).toBe(
 			"false",
 		);
@@ -192,7 +190,7 @@ describe("Needs you in the panel", () => {
 });
 
 describe("the sidebar's button for it", () => {
-	it("opens Needs you when something waits, with a gold dot, else Activity", async () => {
+	it("opens Needs you when something waits, its icon gold, else Activity", async () => {
 		mocks.search = {};
 		await render(createElement(SidePanelButton, { waiting: true }));
 		const button = host.querySelector("button");

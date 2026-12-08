@@ -216,7 +216,9 @@ describe("the sidebar's Team view", () => {
 			"/rooms/general",
 			"/rooms/launch",
 		]);
-		expect(section("Rooms")?.textContent).toContain("3");
+		// unread reads as a bold name, never a count (ORY-319)
+		expect(section("Rooms")?.textContent).not.toContain("3");
+		expect(section("Rooms")?.textContent).toContain("launch, unread");
 		// Rohan has a DM; Kenji has none yet, so his row opens one
 		expect(links(section("Direct messages"))).toEqual(["/dms/dm_rohan"]);
 		expect(section("Direct messages")?.textContent).toContain("Kenji Sato");
@@ -304,12 +306,13 @@ describe("the sidebar's Team view", () => {
 			}),
 		);
 		// Finance is open, so the team button says another team needs the viewer
+		expect(host.textContent).toContain("another team needs you");
 		expect(
-			host.querySelector('[aria-label="another team needs you"]'),
-		).not.toBeNull();
+			host.querySelector('[role="img"][aria-label*="needs you"]'),
+		).toBeNull();
 	});
 
-	it("marks a DM that waits on the viewer with a dot when nothing is unread", async () => {
+	it("marks a DM that waits on the viewer in gold, without a dot, when nothing is unread", async () => {
 		writePref(sidebarTeam(ada.id), "team_platform");
 		const need = {
 			id: "approval:2",
@@ -327,11 +330,10 @@ describe("the sidebar's Team view", () => {
 			resolution: null,
 		};
 		await render(data({ needs: [need], dms: [{ ...rohanDm, unread: 0 }] }));
-		const dot = section("Direct messages")?.querySelector(
-			'[aria-label="needs you"]',
-		);
-		expect(dot).not.toBeNull();
-		expect(dot?.textContent).toBe("");
+		const row = section("Direct messages")?.querySelector("a");
+		expect(row?.textContent).toContain("Rohan Mehta, needs you");
+		expect(row?.querySelector(".text-gold-text")).not.toBeNull();
+		expect(row?.querySelector('[role="img"]')).toBeNull();
 	});
 
 	it("opens a DM with a teammate who has none yet", async () => {

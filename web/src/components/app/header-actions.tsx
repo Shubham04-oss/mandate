@@ -85,14 +85,13 @@ export function HeaderAction({
 				}}
 				className="tap-target relative grid size-8 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted-foreground transition-[background-color,color] duration-120 ease-finish hover:bg-hover hover:text-foreground aria-expanded:bg-selected aria-expanded:text-foreground"
 			>
-				<Icon name={icon} size={18} strokeWidth={1.8} />
-				<span
-					aria-hidden="true"
-					// gold is the colour of "needs you"; its ink reads at 7:1
-					className="absolute -top-0.5 -right-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-gold-solid px-1 text-gold-ink text-micro tabular-nums leading-none shadow-[0_0_0_2px_var(--base)]"
-				>
-					{count}
-				</span>
+				{/* gold is the colour of "needs you": the icon itself says it, no badge (ORY-319) */}
+				<Icon
+					name={icon}
+					size={18}
+					strokeWidth={1.8}
+					className={count ? "text-gold-text" : undefined}
+				/>
 			</button>
 			{/* grows from the icon: rows 0fr to 1fr reach the panel's own height without measuring it.
 			    Below the split the icon sits inset from the edge, so the panel spans the screen instead. */}
@@ -186,7 +185,7 @@ export function NeedsYouAction({
 		>
 			<div className="flex h-8 items-center gap-2 pb-2 font-label text-foreground text-ui">
 				<StatusMark mark="needs-you" size={14} />
-				<span className="flex-1 tabular-nums">{items.length} need you</span>
+				<span className="flex-1">Needs you</span>
 				<AvatarGroup className="-space-x-1.5 *:data-[slot=avatar]:ring-background">
 					{askers.map((person) => (
 						<PersonAvatar key={person.id} person={person} className="size-5" />

@@ -195,6 +195,11 @@ function SpaceTab({
 	onPick: () => void;
 }) {
 	const personal = space.id === "personal";
+	// another space waiting on you rings its picture in gold, no dot (ORY-319)
+	const ring =
+		space.needsYou && !on
+			? " outline outline-[1.5px] outline-gold-solid outline-offset-[1.5px]"
+			: "";
 	return (
 		<button
 			type="button"
@@ -208,12 +213,12 @@ function SpaceTab({
 			{personal ? (
 				<PersonAvatar
 					person={me.person}
-					className="size-[22px] flex-none text-micro"
+					className={`size-[22px] flex-none text-micro${ring}`}
 				/>
 			) : (
 				<span
 					aria-hidden="true"
-					className="g2 size-5 flex-none rounded-[6px] bg-center bg-cover"
+					className={`g2 size-5 flex-none rounded-[6px] bg-center bg-cover${ring}`}
 					style={{
 						backgroundImage: `url(${sceneUrl(teamScene(space.id), "narrow")})`,
 					}}
@@ -223,13 +228,6 @@ function SpaceTab({
 			{iconOnly || !on ? null : (
 				<span className="min-w-0 truncate">{space.name}</span>
 			)}
-			{space.needsYou && !on ? (
-				<span
-					role="img"
-					aria-label="needs you"
-					className="size-[7px] flex-none rounded-full bg-gold-solid"
-				/>
-			) : null}
 		</button>
 	);
 }
@@ -296,17 +294,13 @@ function TeamPicker({
 					{current?.name ?? "No team yet"}
 				</span>
 				{elsewhere ? (
-					<span
-						role="img"
-						aria-label="another team needs you"
-						className="size-[7px] flex-none rounded-full bg-gold-solid"
-					/>
+					<span className="sr-only">, another team needs you</span>
 				) : null}
 				<Icon
 					name="chevrons-up-down"
 					size={15}
 					strokeWidth={1.5}
-					className="flex-none text-faint-foreground"
+					className={`flex-none ${elsewhere ? "text-gold-text" : "text-faint-foreground"}`}
 				/>
 			</DropdownMenuTrigger>
 			<DropdownMenuContent align="start" sideOffset={6} className="w-[264px]">
@@ -315,14 +309,14 @@ function TeamPicker({
 					{teams.map((t) => (
 						<DropdownMenuItem key={t.id} onClick={() => onPick(t)}>
 							<TeamCover id={t.id} size={20} />
-							<span className="min-w-0 flex-1 truncate">{t.name}</span>
-							{t.needsYou ? (
-								<span
-									role="img"
-									aria-label="needs you"
-									className="size-1.5 flex-none rounded-full bg-gold-solid"
-								/>
-							) : null}
+							<span
+								className={`min-w-0 flex-1 truncate ${t.needsYou ? "text-gold-text" : ""}`}
+							>
+								{t.name}
+								{t.needsYou ? (
+									<span className="sr-only">, needs you</span>
+								) : null}
+							</span>
 							{t.id === current?.id ? (
 								<Icon name="check" size={14} strokeWidth={1.8} />
 							) : null}
@@ -445,29 +439,6 @@ function BotChip({ bot, data }: { bot: Agent; data: SidebarData }) {
 }
 
 const rowClass = `flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-[10px] g2 border-0 bg-transparent px-2 text-left font-medium text-[14px] text-dim-foreground no-underline transition-[background-color,color] duration-140 ease-finish hover:bg-state-hover hover:text-foreground data-[status=active]:bg-state-selected data-[status=active]:text-foreground data-[status=active]:shadow-hair ${focusRing}`;
-
-/** An unread count; gold when it waits on the viewer. */
-function Badge({ n, gold }: { n: number; gold: boolean }) {
-	if (!n && !gold) return null;
-	// nothing unread but it waits on the viewer: a dot, not an empty pill
-	if (!n)
-		return (
-			<span
-				role="img"
-				aria-label="needs you"
-				className="mr-1.5 ml-auto size-2 flex-none rounded-full bg-gold-solid"
-			/>
-		);
-	return (
-		<span
-			role="img"
-			aria-label={gold ? `${n} unread, needs you` : `${n} unread`}
-			className={`ml-auto grid h-[18px] min-w-[18px] flex-none place-items-center rounded-full px-[5px] font-semibold text-[11px] tabular-nums ${gold ? "bg-gold-solid text-gold-ink" : "bg-glass-on text-foreground"}`}
-		>
-			{n || ""}
-		</span>
-	);
-}
 
 /** The full Team view: spaces, Jump, Agents, Team bots, Rooms, Direct messages, the account. */
 export function TeamSidebar({
@@ -593,7 +564,9 @@ export function TeamSidebar({
 											<Icon name="hash" size={16} strokeWidth={1.5} />
 										</span>
 										<span className="min-w-0 flex-1 truncate">{r.name}</span>
-										<Badge n={r.unread} gold={false} />
+										{r.unread ? (
+											<span className="sr-only">, unread</span>
+										) : null}
 									</Link>
 								</li>
 							))}
@@ -610,10 +583,17 @@ export function TeamSidebar({
 											person={{ ...d.person, email: null }}
 											className="size-6 flex-none text-[10.5px]"
 										/>
-										<span className="min-w-0 flex-1 truncate">
+										{/* bold when unread, gold when it waits on you: no count or dot (ORY-319) */}
+										<span
+											className={`min-w-0 flex-1 truncate ${d.needsYou ? "text-gold-text" : ""}`}
+										>
 											{d.person.name}
+											{d.needsYou ? (
+												<span className="sr-only">, needs you</span>
+											) : d.unread ? (
+												<span className="sr-only">, unread</span>
+											) : null}
 										</span>
-										<Badge n={d.unread} gold={d.needsYou} />
 									</>
 								);
 								const strong =
@@ -651,15 +631,6 @@ export function TeamSidebar({
 }
 
 const railItem = `relative grid size-[46px] flex-none cursor-pointer place-items-center rounded-[14px] g2 border-0 bg-transparent p-0 text-muted-foreground no-underline hover:bg-state-hover data-[status=active]:bg-state-selected data-[status=active]:shadow-hair ${focusRing}`;
-
-/** A dot in a rail item's corner: white for unread, gold when it waits on the viewer. */
-const RailDot = ({ on, gold }: { on: boolean; gold: boolean }) =>
-	on || gold ? (
-		<span
-			aria-hidden="true"
-			className={`absolute top-[7px] right-[7px] size-[7px] rounded-full shadow-[0_0_0_2px_var(--background)] ${gold ? "bg-gold-solid" : "bg-foreground"}`}
-		/>
-	) : null;
 
 /** A rail icon with its name in a tooltip. */
 function RailTip({ label, children }: { label: string; children: ReactNode }) {
@@ -774,10 +745,11 @@ export function TeamStrip({
 							aria-label={r.unread ? `#${r.name}, unread` : `#${r.name}`}
 							className={`group ${railItem}`}
 						>
-							<span className="grid size-[30px] place-items-center rounded-[9px] g2 bg-state-hover font-semibold text-[12px] text-soft-foreground shadow-hair group-data-[status=active]:text-foreground">
+							<span
+								className={`grid size-[30px] place-items-center rounded-[9px] g2 bg-state-hover font-semibold text-[12px] shadow-hair group-data-[status=active]:text-foreground ${r.unread ? "text-foreground" : "text-faint-foreground"}`}
+							>
 								{r.name[0]?.toUpperCase()}
 							</span>
-							<RailDot on={r.unread > 0} gold={false} />
 						</Link>
 					</RailTip>
 				))}
@@ -786,9 +758,8 @@ export function TeamStrip({
 						<>
 							<PersonAvatar
 								person={{ ...d.person, email: null }}
-								className="size-[30px] text-[12px]"
+								className={`size-[30px] text-[12px]${d.needsYou ? " outline outline-[1.5px] outline-gold-solid outline-offset-[1.5px]" : ""}`}
 							/>
-							<RailDot on={d.unread > 0} gold={d.needsYou} />
 						</>
 					);
 					const label = d.needsYou

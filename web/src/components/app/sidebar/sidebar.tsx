@@ -273,13 +273,7 @@ function SidebarSection({
 					<SectionGlyph icon={section.icon} />
 				</span>
 				{section.label}
-				{n ? (
-					<span className="ml-auto text-faint-foreground text-meta tabular-nums">
-						{n}
-					</span>
-				) : (
-					<span className="ml-auto" />
-				)}
+				<span className="ml-auto" />
 				<Icon
 					name="chevron-right"
 					size={14}
@@ -307,19 +301,15 @@ function SidebarSection({
 										className="-left-3 absolute top-3 bottom-0 border-branch border-l"
 									/>
 								) : null}
-								<span className="min-w-0 truncate">{item.label}</span>
-								{item.needsYou ? (
-									<span className="ml-auto flex flex-none items-center gap-1.5 text-meta text-muted-foreground tabular-nums">
-										{item.badge ? (
-											<span aria-hidden="true">{item.badge}</span>
-										) : null}
-										<span
-											role="img"
-											aria-label="needs you"
-											className="size-1.5 rounded-full bg-gold-solid"
-										/>
-									</span>
-								) : null}
+								{/* waiting on you reads in gold, not as a dot or count (ORY-319) */}
+								<span
+									className={`min-w-0 truncate ${item.needsYou ? "text-gold-text" : ""}`}
+								>
+									{item.label}
+									{item.needsYou ? (
+										<span className="sr-only">, needs you</span>
+									) : null}
+								</span>
 							</Link>
 						</li>
 					))}

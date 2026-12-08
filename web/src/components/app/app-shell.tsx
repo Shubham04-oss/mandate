@@ -172,12 +172,12 @@ function MenuLink({
 			className="data-[status=active]:bg-state-selected data-[status=active]:text-foreground"
 		>
 			<Icon name={icon} strokeWidth={1.8} />
-			<span className="min-w-0 flex-1 truncate">{label}</span>
-			{count ? (
-				<span className="ml-auto inline-grid h-[18px] min-w-[18px] place-items-center rounded-full bg-gold-soft px-[5px] font-label text-foreground text-meta tabular-nums leading-none shadow-ring-gold">
-					{count}
-				</span>
-			) : null}
+			<span
+				className={`min-w-0 flex-1 truncate ${count ? "text-gold-text" : ""}`}
+			>
+				{label}
+				{count ? <span className="sr-only">, needs you</span> : null}
+			</span>
 		</DropdownMenuItem>
 	);
 }

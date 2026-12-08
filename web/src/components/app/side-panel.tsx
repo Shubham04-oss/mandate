@@ -53,8 +53,6 @@ export function useSidePanel() {
  */
 export function SidePanel({ me }: { me: string }) {
 	const { side, show } = useSidePanel();
-	const { inbox } = appRoute.useLoaderData();
-	const waiting = inbox?.needs_you ?? 0;
 	return (
 		<PanelFrame
 			label={side === "activity" ? "Activity" : "Needs you"}
@@ -67,11 +65,6 @@ export function SidePanel({ me }: { me: string }) {
 						{
 							key: "needs",
 							label: "Needs you",
-							count: waiting ? (
-								<span className="text-[12px] text-gold-text tabular-nums">
-									{waiting}
-								</span>
-							) : null,
 						},
 						{ key: "activity", label: "Activity" },
 					]}
@@ -135,20 +128,10 @@ function NeedsYouPane({ me }: { me: string }) {
 		<>
 			<InboxTab me={me} tab="you" />
 			{inbox?.fyi ? (
-				<LaterSection
-					me={me}
-					tab="fyi"
-					title="Waiting on others"
-					count={inbox.fyi}
-				/>
+				<LaterSection me={me} tab="fyi" title="Waiting on others" />
 			) : null}
 			{inbox?.done ? (
-				<LaterSection
-					me={me}
-					tab="done"
-					title="Done this week"
-					count={inbox.done}
-				/>
+				<LaterSection me={me} tab="done" title="Done this week" />
 			) : null}
 		</>
 	);
@@ -159,12 +142,10 @@ function LaterSection({
 	me,
 	tab,
 	title,
-	count,
 }: {
 	me: string;
 	tab: NeedsYouTab;
 	title: string;
-	count: number;
 }) {
 	const [open, setOpen] = useState(false);
 	return (
@@ -179,11 +160,6 @@ function LaterSection({
 			}
 			open={open}
 			onToggle={() => setOpen((o) => !o)}
-			dot={
-				<span className="text-[12px] text-faint-foreground tabular-nums">
-					{count}
-				</span>
-			}
 		>
 			<div className="-ml-5">
 				<InboxTab me={me} tab={tab} />
@@ -290,11 +266,6 @@ export function Feed({ me }: { me: string }) {
 						icon={<Icon name="activity" size={16} strokeWidth={1.5} />}
 						open={open}
 						onToggle={() => setShut((s) => ({ ...s, [day.key]: open }))}
-						dot={
-							<span className="text-[12px] text-faint-foreground tabular-nums">
-								{day.entries.length}
-							</span>
-						}
 					>
 						<ul className="-ml-5 m-0 flex list-none flex-col gap-0.5 p-0">
 							{day.entries.map((e) => (
@@ -311,7 +282,7 @@ export function Feed({ me }: { me: string }) {
 }
 
 /**
- * The sidebar's one way into the panel: Needs you when something waits (with a gold dot), else
+ * The sidebar's one way into the panel: Needs you when something waits (its icon gold), else
  * Activity; lit while the panel is open, and closing it again.
  */
 export function SidePanelButton({
@@ -335,13 +306,12 @@ export function SidePanelButton({
 			title="Needs you and Activity"
 			className={`relative grid size-[30px] cursor-pointer place-items-center rounded-[9px] g2 border-0 bg-transparent text-muted-foreground outline-none hover:bg-state-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 aria-pressed:bg-glass-on aria-pressed:text-foreground ${className}`}
 		>
-			<Icon name="clock" size={17} strokeWidth={1.5} />
-			{waiting ? (
-				<span
-					aria-hidden="true"
-					className="absolute top-[5px] right-[5px] size-[7px] rounded-full bg-gold-solid shadow-[0_0_0_2px_var(--background)]"
-				/>
-			) : null}
+			<Icon
+				name="clock"
+				size={17}
+				strokeWidth={1.5}
+				className={waiting ? "text-gold-text" : undefined}
+			/>
 		</button>
 	);
 }

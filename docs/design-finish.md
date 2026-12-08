@@ -258,8 +258,13 @@ The steps are 4 / 8 / 12 / 16 / 20 / 24 and full:
   - done `bg-ok-soft text-ok-text shadow-ring-ok`
   - danger `bg-danger-soft text-danger-text shadow-ring-danger`
   - small size: `h-[18px] px-1.5`
-- **Count badge, inline** (expanded sidebar, menus): `ml-auto inline-grid h-[18px] min-w-[18px] place-items-center rounded-full bg-gold-soft px-[5px] text-meta font-label leading-none tabular-nums text-foreground shadow-ring-gold`.
-- **Count badge, on an icon or tab** (collapsed rail, header bell, segmented tab): `grid h-4 min-w-4 place-items-center rounded-full bg-gold-solid px-1 text-micro leading-none tabular-nums text-gold-ink`. On an icon, add `absolute -top-0.5 -right-0.5 shadow-[0_0_0_2px_var(--base)]`.
+- **Needs you, no badge (ORY-319, 2026-12-08).** No dots, pills or counts mark attention: not on
+  icons, tabs, menu rows, section headings or the sidebar. What waits on the person turns its own
+  label or icon `text-gold-text`, with a `sr-only` ", needs you" for screen readers. A picture
+  with no label (a space, a DM in the rail) gets `outline outline-[1.5px] outline-gold-solid
+  outline-offset-[1.5px]`. A heading may carry the word `NeedsYouWord` ("Needs you", `text-meta
+  text-gold-text`). Unread is a bold name, nothing more. Status pills on rows stay: they state a
+  status, they don't call for attention.
 - **Initial tile** (org, workspace, header menu): `grid size-6 place-items-center rounded-[6px] bg-selected text-meta font-label text-foreground shadow-ring`.
 - **Monogram** (sources, timeline): `grid size-4 place-items-center rounded-full bg-selected text-micro text-soft-foreground shadow-hair` (in a stack: `size-5`, ring `shadow-[0_0_0_1.5px_var(--canvas)]`).
 - **Inline error**: `m-0 text-ui text-danger-text`.
@@ -277,7 +282,7 @@ The steps are 4 / 8 / 12 / 16 / 20 / 24 and full:
 - Groups are separated by space, with one divider above the footer group (`mx-3 my-2 h-px bg-border`).
 - Org and account rows are `h-8 rounded-item`, using the initial tile or `PersonAvatar` at `size-6`.
 - Shortcut hint: `text-meta text-muted-foreground tabular-nums`.
-- Needs-you count: the inline count badge when expanded, the on-icon badge when collapsed.
+- Needs you: the row label in gold (see "Needs you, no badge"); no count.
 
 ### Right sidebar (Tools)
 
@@ -325,7 +330,7 @@ The steps are 4 / 8 / 12 / 16 / 20 / 24 and full:
 - Items: row title and meta recipes, with `formatTime` and `timeLeft` in `tabular-nums`.
 - Rows are divided by `border-t border-border`.
 - Footer links: `text-meta`, chevrons 14.
-- Bell: icon 18 with the on-icon count badge.
+- Bell: icon 18, gold while something waits; no badge.
 
 ### Composer
 
@@ -387,7 +392,7 @@ The steps are 4 / 8 / 12 / 16 / 20 / 24 and full:
 - Single-line row (chat list): `h-9 rounded-row px-3 gap-3 text-ui`.
 - Group header: `text-meta font-label text-muted-foreground`.
 - Status pill: the Pill.
-- Tabs: the segmented control, with the on-icon count badge.
+- Tabs: the segmented control, with no count.
 - Detail pane: title `text-title`, section headings `text-meta font-label text-muted-foreground`,
   body `text-body`.
 

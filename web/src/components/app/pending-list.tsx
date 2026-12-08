@@ -113,11 +113,6 @@ function Group({
 				<h2 id={id} className="eyebrow">
 					{title}
 				</h2>
-				{rows.length ? (
-					<span className="font-semibold text-meta text-muted-foreground tabular-nums">
-						{rows.length}
-					</span>
-				) : null}
 			</div>
 			{children}
 			{rows.length ? (

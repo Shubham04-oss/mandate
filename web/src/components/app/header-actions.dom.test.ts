@@ -140,7 +140,11 @@ describe("the needs-you tray", () => {
 		await open([priya, dev], [bo, cy, ed]);
 		const trigger = host.querySelector("button[aria-expanded]");
 		expect(trigger?.getAttribute("aria-label")).toBe("5 need you");
-		expect(trigger?.textContent).toBe("5");
+		// no count on the icon (ORY-319): it turns gold instead
+		expect(trigger?.textContent).toBe("");
+		expect(trigger?.querySelector("svg")?.getAttribute("class")).toContain(
+			"text-gold-text",
+		);
 		expect(rows()).toHaveLength(PANEL_ASKS);
 		const [first, second, third, fourth] = rows();
 		expect(first.textContent).toContain("Support bot · asked by Priya");

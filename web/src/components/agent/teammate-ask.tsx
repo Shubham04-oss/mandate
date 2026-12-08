@@ -49,13 +49,6 @@ export function TeammateAsk({
 			<div className="flex min-w-0 flex-col gap-2">
 				<span className="flex items-center gap-2 font-semibold text-[13px] text-foreground dark:text-[#ededed]">
 					{name}
-					{outcome ? null : (
-						<span
-							role="img"
-							aria-label="needs you"
-							className="size-1.5 rounded-full bg-gold-deep"
-						/>
-					)}
 				</span>
 				<p className="m-0 whitespace-pre-wrap text-foreground [overflow-wrap:anywhere] dark:text-[#ededed]">
 					{r.question}

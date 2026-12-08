@@ -95,9 +95,9 @@ const button = (text: string) =>
 	[...host.querySelectorAll("button")].find((b) => b.textContent === text);
 
 describe("a teammate's question in the chat", () => {
-	it("names them, marks that it needs you, and asks the question", () => {
+	it("names them and asks the question, with no dot beside the name (ORY-319)", () => {
 		expect(host.textContent).toContain("Kabir");
-		expect(host.querySelector('[aria-label="needs you"]')).not.toBeNull();
+		expect(host.querySelector('[aria-label="needs you"]')).toBeNull();
 		expect(host.textContent).toContain(
 			"Should the follow-up mention the late fee?",
 		);

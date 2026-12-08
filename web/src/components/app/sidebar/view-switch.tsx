@@ -75,14 +75,10 @@ export function ViewSwitch({
 				className={`${tab} ${focusRing}`}
 			>
 				<Icon name="users" size={20} strokeWidth={1.5} className="flex-none" />
-				Team
-				{teamDot ? (
-					<span
-						role="img"
-						aria-label="needs you"
-						className="size-[7px] flex-none rounded-full bg-gold-solid"
-					/>
-				) : null}
+				<span className={teamDot ? "text-gold-text" : undefined}>
+					Team
+					{teamDot ? <span className="sr-only">, needs you</span> : null}
+				</span>
 			</button>
 		</div>
 	);
