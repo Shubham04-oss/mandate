@@ -390,8 +390,8 @@ export function CommandPalette({
 								</InputGroupAddon>
 							</InputGroup>
 						</div>
-						{/* the scroll padding keeps the last option clear of the edge when the keys reach it */}
-						<div className="max-h-[min(420px,60dvh)] scroll-py-2 overflow-y-auto px-2 pb-2">
+						{/* the fade says there is more below; the bottom padding keeps the last row clear of it */}
+						<div className="max-h-[min(420px,60dvh)] scroll-pt-2 scroll-pb-6 overflow-y-auto px-2 pb-6 [mask-image:linear-gradient(to_bottom,#000_calc(100%-24px),transparent)]">
 							<div
 								id={`${id}-list`}
 								role="listbox"
