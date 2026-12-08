@@ -433,3 +433,38 @@ export async function runTurn(
 			}),
 	);
 }
+
+/**
+ * Signs agy out through ACP's `logout`, when this agy offers it. agy's sign-in stays in the
+ * Antigravity app, which owns its Google login.
+ */
+export async function signOut(
+	path: string,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+	const failed = {
+		ok: false as const,
+		message: "Sign out from the Antigravity app.",
+	};
+	return withTempDir(async (cwd) => {
+		const rpc = spawnAgy(path, cwd, {
+			notification: () => undefined,
+			exit: () => undefined,
+		});
+		try {
+			const init = (await rpc.request(
+				AGENT_METHODS.initialize,
+				INITIALIZE,
+				CHECK_MS,
+			)) as InitializeResponse & {
+				agentCapabilities?: { auth?: { logout?: unknown } };
+			};
+			if (!init.agentCapabilities?.auth?.logout) return failed;
+			await rpc.request("logout", {}, CHECK_MS);
+			return { ok: true as const };
+		} catch {
+			return failed;
+		} finally {
+			rpc.close();
+		}
+	});
+}

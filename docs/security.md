@@ -981,6 +981,13 @@ answer their turn in place of eve. It is another brain with no authority, like e
   its main process (never the page) may hold one local turn token for minutes. It never reads,
   stores or sends the AI app's own login: the AI app runs with its own sign-in, with Mandate's
   `/mcp` as its only tool server and its built-in shell, file and web tools off.
+- **Sign-in and sign-out from Mandate.** The page can ask the Mac app to sign an AI app in or out
+  on this Mac. The Mac app runs the app's own command (`claude auth login` / `logout`, Codex's
+  `account/login/start` / `account/logout`, agy's ACP `logout`), so the login stays where the app
+  keeps it and Mandate never sees it. Sign-in opens the person's browser only on a plain https
+  page of the app's own domain (`claude.ai`, `claude.com`, `anthropic.com`; `openai.com`,
+  `chatgpt.com`); any other link is dropped. The page sees only ok or a plain message. The
+  account email and plan the app reports are shown to the person on their own Mac only.
 - **Telemetry** carries the source, outcome, model id and token counts only, never text.
 
 ## What a compromise of each part can do

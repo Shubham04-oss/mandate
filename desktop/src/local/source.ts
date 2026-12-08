@@ -21,6 +21,13 @@ export type Unavailable =
 	| "limit"
 	| "check_failed";
 
+/** Who the AI app is signed in as, as the app itself reports it; never a token or a key. */
+export interface Account {
+	email?: string;
+	/** The plan in the app's own words ("max", "plus"), when it says. */
+	plan?: string;
+}
+
 export interface Model {
 	id: string;
 	label: string;
@@ -34,6 +41,7 @@ export interface LocalSource {
 	installed: boolean;
 	version?: string;
 	auth: "signed_in" | "signed_out" | "unknown";
+	account?: Account;
 	models: Model[];
 	/** The last good model list, kept because this check could not read one. */
 	modelsRetained: boolean;
@@ -53,6 +61,7 @@ export interface Check {
 	version?: string;
 	minimumVersion: string;
 	auth: LocalSource["auth"];
+	account?: Account;
 	models?: Model[];
 	limitedUntil?: string;
 }
@@ -71,6 +80,17 @@ export function compareVersions(a: string, b: string): number {
 		if (d !== 0) return d;
 	}
 	return 0;
+}
+
+/** An account with only the fields that hold something, or none at all. */
+export function account(
+	email: string | null | undefined,
+	plan: string | null | undefined,
+): Account | undefined {
+	const e = email?.trim();
+	const p = plan?.trim();
+	if (!e && !p) return undefined;
+	return { ...(e ? { email: e } : {}), ...(p ? { plan: p } : {}) };
 }
 
 /** Folds a check into the source's record, keeping the previous models when none were read. */
@@ -114,6 +134,9 @@ export function record(
 		installed: check.installed,
 		...(check.version ? { version: check.version } : {}),
 		auth: check.auth,
+		...(check.auth === "signed_in" && check.account
+			? { account: check.account }
+			: {}),
 		models,
 		modelsRetained: !fresh && models.length > 0,
 		...(limited ? { limitedUntil: limited } : {}),

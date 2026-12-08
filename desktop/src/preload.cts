@@ -25,6 +25,14 @@ if (origin && window.location.origin === origin && window.top === window) {
 			/** Switches a beta source on or off on this Mac; off, it is never started. */
 			setEnabled: (source: unknown, on: unknown) =>
 				ipcRenderer.invoke("local-sources:set-enabled", source, on),
+			/** Opens the AI app's sign-in in the browser (`"claude"`, `"codex"`); resolves when done. */
+			signIn: (source: unknown) =>
+				ipcRenderer.invoke("local-sources:sign-in", source),
+			/** Stops a sign-in that is waiting on the browser. */
+			cancelSignIn: () => ipcRenderer.invoke("local-sources:cancel-sign-in"),
+			/** Signs the AI app out on this Mac, as its own sign-out does. */
+			signOut: (source: unknown) =>
+				ipcRenderer.invoke("local-sources:sign-out", source),
 			/** Stops the running turn. */
 			cancel: () => ipcRenderer.invoke("local-sources:cancel"),
 			/** `started`, `text` and `ended` events of the running turn; returns an unsubscribe. */
