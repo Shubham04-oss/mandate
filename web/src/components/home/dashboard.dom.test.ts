@@ -357,7 +357,7 @@ describe("the feed", () => {
 		const feed = section("Feed");
 		expect(
 			feed.querySelector("[role=tab][aria-selected=true]")?.textContent,
-		).toBe("While you were away1");
+		).toBe("While you were away");
 		expect(feed.querySelector("[role=tabpanel]")?.textContent).toContain(
 			"Atlas read a page",
 		);

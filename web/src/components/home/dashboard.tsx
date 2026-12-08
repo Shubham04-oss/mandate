@@ -527,11 +527,11 @@ function Feed({ data }: { data: DashboardData }) {
 		: null;
 	const chats = recentChats(data.chats);
 	// a tab with nothing in it (or that didn't load) isn't there, nor the feed with neither
-	const tabs: { id: Tab; label: string; n: number }[] = [
+	const tabs: { id: Tab; label: string }[] = [
 		...(away?.length
-			? [{ id: "away" as const, label: "While you were away", n: away.length }]
+			? [{ id: "away" as const, label: "While you were away" }]
 			: []),
-		...(chats.length ? [{ id: "chats" as const, label: "Chats", n: 0 }] : []),
+		...(chats.length ? [{ id: "chats" as const, label: "Chats" }] : []),
 	];
 	const panelId = useId();
 	const tab = tabs.some((t) => t.id === picked) ? picked : tabs[0]?.id;
@@ -557,11 +557,6 @@ function Feed({ data }: { data: DashboardData }) {
 						)}
 					>
 						{t.label}
-						{t.n ? (
-							<span className="text-meta text-muted-foreground tabular-nums">
-								{t.n}
-							</span>
-						) : null}
 					</button>
 				))}
 			</div>
