@@ -71,15 +71,16 @@ export function BrowserPage({
 		return () => clearInterval(t);
 	}, [ended, refresh]);
 
-	const act = async (change: (id: string) => Promise<void>) => {
+	const act = async (
+		change: (id: string) => Promise<void>,
+		fallback: string,
+	) => {
 		setBusy(true);
 		setRefused(null);
 		try {
 			await change(id);
 		} catch (e) {
-			setRefused(
-				e instanceof ApiError ? e.message : "Something went wrong. Try again.",
-			);
+			setRefused(e instanceof ApiError ? e.message : fallback);
 		} finally {
 			setBusy(false);
 			refresh();
@@ -127,11 +128,27 @@ export function BrowserPage({
 					</span>
 				</div>
 				{session.state === "open" ? (
-					<Button disabled={busy} onClick={() => act(api.browser.takeover)}>
+					<Button
+						disabled={busy}
+						onClick={() =>
+							act(
+								api.browser.takeover,
+								"Couldn't take over the browser. Try again.",
+							)
+						}
+					>
 						Take over
 					</Button>
 				) : session.state === "human" ? (
-					<Button disabled={busy} onClick={() => act(api.browser.release)}>
+					<Button
+						disabled={busy}
+						onClick={() =>
+							act(
+								api.browser.release,
+								`Couldn't give the browser back to ${agent}. Try again.`,
+							)
+						}
+					>
 						Give back to {agent}
 					</Button>
 				) : null}

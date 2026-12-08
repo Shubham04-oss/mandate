@@ -126,7 +126,9 @@ export function ThreadPage({
 			return true;
 		} catch (e) {
 			toast(
-				e instanceof ApiError ? e.message : "Something went wrong. Try again.",
+				e instanceof ApiError
+					? e.message
+					: "Couldn't send your message. Try again.",
 			);
 			return false;
 		}

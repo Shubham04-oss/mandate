@@ -22,7 +22,9 @@ export function useStartConversation() {
 			return true;
 		} catch (e) {
 			toast(
-				e instanceof ApiError ? e.message : "Something went wrong. Try again.",
+				e instanceof ApiError
+					? e.message
+					: "Couldn't send your message. Try again.",
 			);
 			// A start that failed can still leave a failed conversation in the list.
 			void router.invalidate();

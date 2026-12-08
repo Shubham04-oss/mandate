@@ -33,8 +33,10 @@ import { askAbout, panelStarters, withoutAbout } from "#/lib/rooms.ts";
 const iconButton =
 	"grid size-[30px] flex-none cursor-pointer place-items-center rounded-[9px] g2 border-0 bg-transparent text-muted-foreground no-underline outline-none hover:bg-state-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60";
 
-const failure = (e: unknown) =>
-	toast(e instanceof ApiError ? e.message : "Something went wrong. Try again.");
+// the core's reason when it gave one, else what failed
+const failure = (e: unknown, fallback: string) =>
+	toast(e instanceof ApiError ? e.message : fallback);
+const notSent = "Couldn't send your message. Try again.";
 
 /**
  * Atlas beside a room or a DM (ORY-238): a chat with the viewer's agent about it, kept per thread so
@@ -90,7 +92,7 @@ export function AtlasPanel({
 			writePref(pref, c.id);
 			return true;
 		} catch (e) {
-			failure(e);
+			failure(e, notSent);
 			return false;
 		}
 	};
@@ -231,7 +233,7 @@ function SideChat({
 			stream.current?.resume();
 			return true;
 		} catch (e) {
-			failure(e);
+			failure(e, notSent);
 			return false;
 		}
 	};
@@ -240,7 +242,7 @@ function SideChat({
 			await api.conversations.cancel(conversation.id);
 			stream.current?.resume();
 		} catch (e) {
-			failure(e);
+			failure(e, "Couldn't stop it. Try again.");
 		}
 	};
 

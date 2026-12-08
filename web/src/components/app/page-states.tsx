@@ -6,6 +6,7 @@ import {
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { Button } from "#/components/ui/button.tsx";
 import { ApiError } from "#/lib/api/index.ts";
+import { brand } from "#/lib/brand.ts";
 
 /** A page's data on its way. */
 export function PageLoading() {
@@ -39,9 +40,11 @@ export function PageError({ error }: Pick<ErrorComponentProps, "error">) {
 /** An address with no page behind it: a mistyped or old link, with a way home. */
 export function PageNotFound() {
 	return (
-		<div className="grid min-h-dvh flex-1 place-items-center bg-background p-6 text-center">
+		<main className="grid min-h-dvh flex-1 place-items-center bg-background p-6 text-center">
+			{/* React 19 hoists this into <head>: no route matched, so no route's head() names the tab */}
+			<title>{`Page not found · ${brand.name}`}</title>
 			<div className="flex max-w-sm flex-col items-center gap-2">
-				<h2 className="m-0 text-title">There's no page here</h2>
+				<h1 className="m-0 text-title">There's no page here</h1>
 				<p className="m-0 text-muted-foreground text-ui">
 					The link may be old or mistyped.
 				</p>
@@ -52,6 +55,6 @@ export function PageNotFound() {
 					Go home
 				</Link>
 			</div>
-		</div>
+		</main>
 	);
 }

@@ -16,7 +16,11 @@ export function useAction(onDone?: (outcome: string) => void) {
 	const router = useRouter();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const run = async (act: () => Promise<string>) => {
+	// `failed` names the action when the core gives no reason
+	const run = async (
+		act: () => Promise<string>,
+		failed = "Something went wrong. Try again.",
+	) => {
 		setBusy(true);
 		setError(null);
 		try {
@@ -26,9 +30,7 @@ export function useAction(onDone?: (outcome: string) => void) {
 			void router.invalidate();
 		} catch (e) {
 			// the core says why: settled already, or the answer looked like instructions
-			setError(
-				e instanceof ApiError ? e.message : "Something went wrong. Try again.",
-			);
+			setError(e instanceof ApiError ? e.message : failed);
 			// settled elsewhere (another tab, expiry): reload so stale buttons go away
 			if (e instanceof ApiError && e.status === 409) void router.invalidate();
 		} finally {
@@ -56,6 +58,64 @@ export function RequestReply({
 	return <QuickReply request={r} onDone={onDone} />;
 }
 
+const notAnswered = "Couldn't send your answer. Try again.";
+const linkClass =
+	"cursor-pointer border-0 bg-transparent p-0 text-soft-foreground underline-offset-2 transition-[color] duration-120 ease-finish hover:text-foreground hover:underline disabled:cursor-default";
+
+/** Hand a teammate's question to your agent, or say no: the tray's quiet links, the chat's buttons. */
+function RequestActions({
+	request: r,
+	busy,
+	run,
+	className,
+	dotted = false,
+}: {
+	request: MemberRequest;
+	busy: boolean;
+	run: ReturnType<typeof useAction>["run"];
+	className: string;
+	/** A `·` between the two, as the tray's line of links writes them. */
+	dotted?: boolean;
+}) {
+	const navigate = useNavigate();
+	const asker = nameOf(r.from);
+	return (
+		<>
+			<button
+				type="button"
+				disabled={busy}
+				onClick={() =>
+					run(async () => {
+						const { conversation } = await api.requests.delegate(r.id);
+						await navigate({
+							to: "/agent/$conversationId",
+							params: { conversationId: conversation },
+						});
+						return "Your agent is drafting an answer.";
+					}, "Couldn't hand this to your agent. Try again.")
+				}
+				className={className}
+			>
+				Let my agent draft it
+			</button>
+			{dotted ? <span aria-hidden="true">·</span> : null}
+			<button
+				type="button"
+				disabled={busy}
+				onClick={() =>
+					run(async () => {
+						await api.requests.decline(r.id);
+						return `You declined ${asker}'s request.`;
+					}, `Couldn't decline ${asker}'s request. Try again.`)
+				}
+				className={className}
+			>
+				Decline
+			</button>
+		</>
+	);
+}
+
 function QuickReply({
 	request: r,
 	onDone,
@@ -63,7 +123,6 @@ function QuickReply({
 	request: MemberRequest;
 	onDone?: (outcome: string) => void;
 }) {
-	const navigate = useNavigate();
 	const asker = nameOf(r.from);
 	const [text, setText] = useState("");
 	const { busy, error, run } = useAction(onDone);
@@ -77,7 +136,7 @@ function QuickReply({
 				audience: "asker",
 			});
 			return `You answered ${asker}.`;
-		});
+		}, notAnswered);
 	return (
 		<div className="flex flex-col gap-2">
 			<form
@@ -103,37 +162,13 @@ function QuickReply({
 				</Button>
 			</form>
 			<div className="flex flex-wrap items-center gap-x-1.5 text-meta text-muted-foreground">
-				<button
-					type="button"
-					disabled={busy}
-					onClick={() =>
-						run(async () => {
-							const { conversation } = await api.requests.delegate(r.id);
-							await navigate({
-								to: "/agent/$conversationId",
-								params: { conversationId: conversation },
-							});
-							return "Your agent is drafting an answer.";
-						})
-					}
-					className="cursor-pointer border-0 bg-transparent p-0 text-soft-foreground underline-offset-2 transition-[color] duration-120 ease-finish hover:text-foreground hover:underline disabled:cursor-default"
-				>
-					Let my agent draft it
-				</button>
-				<span aria-hidden="true">·</span>
-				<button
-					type="button"
-					disabled={busy}
-					onClick={() =>
-						run(async () => {
-							await api.requests.decline(r.id);
-							return `You declined ${asker}'s request.`;
-						})
-					}
-					className="cursor-pointer border-0 bg-transparent p-0 text-soft-foreground underline-offset-2 transition-[color] duration-120 ease-finish hover:text-foreground hover:underline disabled:cursor-default"
-				>
-					Decline
-				</button>
+				<RequestActions
+					request={r}
+					busy={busy}
+					run={run}
+					className={linkClass}
+					dotted
+				/>
 				<span aria-hidden="true">·</span>
 				<span>Only {asker} sees it</span>
 			</div>
@@ -180,8 +215,6 @@ export function DraftReview({
 		setMode(next);
 		setText(next === "edit" ? draft : "");
 	};
-	const linkClass =
-		"cursor-pointer border-0 bg-transparent p-0 text-soft-foreground underline-offset-2 transition-[color] duration-120 ease-finish hover:text-foreground hover:underline disabled:cursor-default";
 	return (
 		<div className="flex flex-col gap-3">
 			<section className="flex flex-col gap-1.5">
@@ -219,7 +252,7 @@ export function DraftReview({
 							run(async () => {
 								await api.requests.answer(r.id, { action: "send" });
 								return sent;
-							})
+							}, "Couldn't send the draft. Try again.")
 						}
 					>
 						Send as is
@@ -248,7 +281,7 @@ export function DraftReview({
 							run(async () => {
 								await api.requests.answer(r.id, { action: "decline" });
 								return `You declined ${asker}'s request.`;
-							})
+							}, `Couldn't decline ${asker}'s request. Try again.`)
 						}
 					>
 						Decline
@@ -268,7 +301,7 @@ export function DraftReview({
 									: { action: "self", text: trimmed, audience },
 							);
 							return sent;
-						});
+						}, notAnswered);
 					}}
 				>
 					<label
@@ -330,7 +363,6 @@ export function ChatAskReply({
 	primary: string;
 	secondary: string;
 }) {
-	const navigate = useNavigate();
 	const asker = nameOf(r.from);
 	const [writing, setWriting] = useState(false);
 	const [text, setText] = useState("");
@@ -355,7 +387,7 @@ export function ChatAskReply({
 								audience: "asker",
 							});
 							return `You answered ${asker}.`;
-						});
+						}, notAnswered);
 					}}
 				>
 					<label htmlFor={fieldId} className="sr-only">
@@ -401,23 +433,12 @@ export function ChatAskReply({
 					>
 						Reply
 					</button>
-					<button
-						type="button"
-						disabled={busy}
-						onClick={() =>
-							run(async () => {
-								const { conversation } = await api.requests.delegate(r.id);
-								await navigate({
-									to: "/agent/$conversationId",
-									params: { conversationId: conversation },
-								});
-								return "Your agent is drafting an answer.";
-							})
-						}
+					<RequestActions
+						request={r}
+						busy={busy}
+						run={run}
 						className={`${button} ${secondary}`}
-					>
-						Let my agent draft it
-					</button>
+					/>
 				</div>
 			)}
 			{error ? (

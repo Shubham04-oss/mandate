@@ -138,9 +138,9 @@ describe("a teammate's question in the chat", () => {
 		});
 	});
 
-	it("offers the artboard's two answers and no third", () => {
+	it("offers the tray's three answers: reply, hand it over, or decline", () => {
 		expect(button("Reply")).toBeTruthy();
 		expect(button("Let my agent draft it")).toBeTruthy();
-		expect(button("Decline")).toBeFalsy();
+		expect(button("Decline")).toBeTruthy();
 	});
 });

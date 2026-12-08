@@ -254,3 +254,33 @@ describe("a draft held for the asked member", () => {
 		expect(host.textContent).not.toContain("composio.gmail.search");
 	});
 });
+
+describe("the chat's ask reply", () => {
+	const renderChat = async () => {
+		const { ChatAskReply } = await import("./request-reply.tsx");
+		host = document.createElement("div");
+		document.body.append(host);
+		root = createRoot(host);
+		await act(async () => {
+			root.render(
+				createElement(ChatAskReply, { request, primary: "", secondary: "" }),
+			);
+		});
+	};
+
+	it("declines right here, as the tray does", async () => {
+		api.decline.mockResolvedValue(undefined);
+		await renderChat();
+		await act(async () => button("Decline")?.click());
+		expect(api.decline).toHaveBeenCalledExactlyOnceWith("req_1");
+	});
+
+	it("names the action that failed when the core gave no reason", async () => {
+		api.decline.mockRejectedValue(new TypeError("Failed to fetch"));
+		await renderChat();
+		await act(async () => button("Decline")?.click());
+		expect(host.querySelector("[role=alert]")?.textContent).toBe(
+			"Couldn't decline Bo's request. Try again.",
+		);
+	});
+});

@@ -19,7 +19,10 @@ it("says an address has no page and offers the way home", async () => {
 	const host = document.createElement("div");
 	const root = createRoot(host);
 	await act(async () => root.render(createElement(PageNotFound)));
-	expect(host.textContent).toContain("There's no page here");
+	expect(host.querySelector("main h1")?.textContent).toBe(
+		"There's no page here",
+	);
+	expect(document.title).toBe("Page not found · oryxa");
 	expect(host.querySelector("a")?.getAttribute("href")).toBe("/");
 	await act(async () => root.unmount());
 });
