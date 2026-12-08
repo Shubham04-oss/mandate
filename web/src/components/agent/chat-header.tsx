@@ -8,11 +8,16 @@ import { glass } from "#/components/agent/glass.ts";
 import { TitleField } from "#/components/agent/title-field.tsx";
 import { useAgentPanel } from "#/components/agent/tools-panel.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
+import {
+	Tooltip,
+	TooltipContent,
+	TooltipTrigger,
+} from "#/components/ui/tooltip.tsx";
 import type { AvatarId } from "#/lib/avatars.ts";
 import type { RunStatus } from "#/lib/run-state.ts";
 
 /**
- * The chat's head: a glass pill with the agent's character resting on its left end and its name
+ * The chat's head: a glass pill with the agent's character inside its left end and its name
  * (the character shows how it stands), opening the agent's panel; then the chat's own name, renamed
  * in place.
  */
@@ -35,33 +40,40 @@ export function ChatHeader({
 	const panel = useAgentPanel();
 	return (
 		<div className="flex min-w-0 max-w-full items-center gap-3">
-			<button
-				type="button"
-				onClick={panel.toggle}
-				aria-expanded={panel.open}
-				aria-label={`${name} tools`}
-				className={cn(
-					glass,
-					"relative ml-[26px] flex h-9 min-w-0 cursor-pointer items-center g2 gap-2 rounded-xl border-0 py-0 pr-3.5 pl-[34px] font-label text-body text-foreground transition-[background-color] duration-140 ease-finish hover:bg-[var(--glass-solid)] aria-expanded:bg-[var(--glass-solid)]",
-				)}
-			>
-				<AgentAvatar
-					character={character}
-					state={status ? agentAvatarState(status.state) : "idle"}
-					size={60}
-					className="-left-8 -mt-8 pointer-events-none absolute top-1/2 drop-shadow-character"
-				/>
-				<span className="truncate">{name}</span>
-				<Icon
-					name="chevron-down"
-					size={14}
-					// points right while the panel is shut, left once it's open
-					className={cn(
-						"shrink-0 text-muted-foreground transition-transform duration-160 ease-finish",
-						panel.open ? "rotate-90" : "-rotate-90",
-					)}
-				/>
-			</button>
+			<Tooltip>
+				<TooltipTrigger
+					render={
+						<button
+							type="button"
+							onClick={panel.toggle}
+							aria-expanded={panel.open}
+							aria-label={`${name} tools`}
+							className={cn(
+								glass,
+								"flex h-9 min-w-0 cursor-pointer items-center g2 gap-2 rounded-xl border-0 py-0 pr-2.5 pl-1 font-label text-body text-foreground outline-none transition-[background-color] duration-140 ease-finish hover:bg-[var(--glass-solid)] focus-visible:ring-2 focus-visible:ring-ring/60 aria-expanded:bg-[var(--glass-solid)]",
+							)}
+						/>
+					}
+				>
+					<AgentAvatar
+						character={character}
+						state={status ? agentAvatarState(status.state) : "idle"}
+						size={28}
+						className="pointer-events-none"
+					/>
+					<span className="truncate">{name}</span>
+					{/* the side-panel mark, mirrored: the panel opens on the right */}
+					<Icon
+						name="sidebar"
+						size={16}
+						strokeWidth={1.5}
+						className="-scale-x-100 shrink-0 text-muted-foreground"
+					/>
+				</TooltipTrigger>
+				<TooltipContent side="bottom">
+					{panel.open ? "Hide tools and steps" : "Show tools and steps"}
+				</TooltipContent>
+			</Tooltip>
 			{title && onRename ? (
 				<ChatTitle title={title} onRename={onRename} />
 			) : null}

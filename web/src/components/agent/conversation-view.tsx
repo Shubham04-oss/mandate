@@ -24,6 +24,7 @@ import {
 	ConversationScrollButton,
 } from "#/components/ai-elements/conversation.tsx";
 import { Message, MessageContent } from "#/components/ai-elements/message.tsx";
+import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { AskCard } from "#/components/rooms/agent-cards.tsx";
 import {
@@ -324,7 +325,11 @@ export function ChatMessages({
 	decideHere?: boolean;
 }) {
 	return messages.map((m) => (
-		<Message key={m.id} from={m.role === "user" ? "user" : "assistant"}>
+		<Message
+			key={m.id}
+			from={m.role === "user" ? "user" : "assistant"}
+			className="group/reply"
+		>
 			{groupParts(m.parts).map((g) => {
 				// what the agent did between its words: one quiet line, opening in place
 				if ("type" in g) return <ToolRunLine key={`${m.id}:${g.at}`} run={g} />;
@@ -340,8 +345,44 @@ export function ChatMessages({
 					/>
 				);
 			})}
+			{m.role === "assistant" && replyText(m).trim() ? (
+				<CopyReply text={replyText(m).trim()} />
+			) : null}
 		</Message>
 	));
+}
+
+/**
+ * Copy under an agent message: quiet until the message is hovered or holds focus, always there on
+ * touch. ponytail: no time beside it, since the core's events carry none; add one once they do.
+ */
+export function CopyReply({ text }: { text: string }) {
+	const [copied, setCopied] = useState(false);
+	useEffect(() => {
+		if (!copied) return;
+		const t = setTimeout(() => setCopied(false), 1500);
+		return () => clearTimeout(t);
+	}, [copied]);
+	const copy = () =>
+		navigator.clipboard.writeText(text).then(
+			() => setCopied(true),
+			() => toast("Couldn't copy. Try again."),
+		);
+	return (
+		<div className="-mt-2 flex opacity-0 transition-[opacity] duration-140 ease-finish group-focus-within/reply:opacity-100 group-hover/reply:opacity-100 pointer-coarse:opacity-100">
+			<button
+				type="button"
+				onClick={copy}
+				aria-label={copied ? "Copied" : "Copy reply"}
+				className="-ml-2 flex h-7 cursor-pointer items-center gap-1.5 rounded-item border-0 bg-transparent px-2 text-meta text-muted-foreground outline-none transition-[background-color,color] duration-140 ease-finish hover:bg-state-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
+			>
+				<Icon name={copied ? "check" : "copy"} size={14} />
+				{copied ? "Copied" : "Copy"}
+			</button>
+			{/* said aloud too, since the button's words change under focus */}
+			<output className="sr-only">{copied ? "Copied to clipboard" : ""}</output>
+		</div>
+	);
 }
 
 /** One part of a message: words, something your agent did, an ask for your OK, or a failure. */

@@ -52,4 +52,17 @@ describe("the chat, as the artboard draws it", () => {
 		expect(html.match(/aria-expanded="false"/g)).toHaveLength(1);
 		expect(html).not.toContain("<ol");
 	});
+
+	it("offers Copy under the agent's words, never under yours or a bare run", () => {
+		const html = render([
+			{ id: "1", role: "user", parts: [{ type: "text", text: "Hi" }] },
+			{ id: "2", role: "assistant", parts: [doneStep("a")] },
+			{
+				id: "3",
+				role: "assistant",
+				parts: [{ type: "text", text: "Done.", state: "done" }],
+			},
+		]);
+		expect(html.match(/aria-label="Copy reply"/g)).toHaveLength(1);
+	});
 });

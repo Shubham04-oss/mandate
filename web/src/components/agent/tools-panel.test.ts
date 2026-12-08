@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Agent, Approval, Conversation } from "#/lib/api/index.ts";
-import {
-	agentState,
-	panelAgentId,
-	sourceRows,
-	wideTabs,
-} from "./tools-panel.tsx";
+import type { Agent } from "#/lib/api/index.ts";
+import { panelAgentId, sourceRows, wideTabs } from "./tools-panel.tsx";
 
 describe("the wide panel's tabs", () => {
 	it("has a tab only for what the chat has", () => {
@@ -86,11 +81,32 @@ describe("the panel's sources", () => {
 				view: { kind: "browser", id: "s1" },
 			},
 			{
+				// untitled: its address, which already names the site
 				key: "w:https://news.example/a",
-				title: "news.example",
-				where: "news.example",
+				title: "news.example/a",
+				where: null,
 				href: "https://news.example/a",
 			},
+		]);
+	});
+
+	it("never names the site twice", () => {
+		const rows = sourceRows(
+			[{ id: "d1", title: "", url: "https://oryxa.in/" }],
+			[
+				{ url: "https://www.news.example/", host: "news.example", title: null },
+				{
+					url: "https://acme.example/",
+					host: "acme.example",
+					title: "acme.example",
+				},
+			],
+			[],
+		);
+		expect(rows.map((r) => [r.title, r.where])).toEqual([
+			["oryxa.in", null],
+			["news.example", null],
+			["acme.example", null],
 		]);
 	});
 });
@@ -132,42 +148,5 @@ describe("whose About the panel shows", () => {
 	});
 	it("is none when the viewer has no agent and none is picked", () => {
 		expect(panelAgentId(null, undefined, [ops], "ann")).toBeNull();
-	});
-});
-
-describe("how the panel's agent stands", () => {
-	const data = {
-		viewer: "ann",
-		pending: [] as Approval[],
-		chats: [] as Conversation[],
-	};
-	const step = (status: "running" | "completed") =>
-		({ key: status, tool: "web.read_page", status }) as const;
-	it("sleeps when paused, and works while one of your chats does", () => {
-		expect(
-			agentState({ ...ops, enabled: false, paused: true }, data, null),
-		).toBe("sleeping");
-		expect(
-			agentState(
-				juno,
-				{ ...data, chats: [{ state: "working" } as Conversation] },
-				null,
-			),
-		).toBe("working");
-		// another person's chats don't light a bot
-		expect(
-			agentState(
-				ops,
-				{ ...data, chats: [{ state: "working" } as Conversation] },
-				null,
-			),
-		).toBe("idle");
-	});
-	it("in its open chat, works while a step runs and is done once they've finished", () => {
-		expect(agentState(juno, data, [])).toBe("idle");
-		expect(agentState(juno, data, [step("completed"), step("running")])).toBe(
-			"working",
-		);
-		expect(agentState(juno, data, [step("completed")])).toBe("done");
 	});
 });

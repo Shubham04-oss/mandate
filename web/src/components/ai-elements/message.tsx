@@ -93,10 +93,12 @@ const parts: Components = {
 				className="break-words text-foreground underline decoration-border-strong underline-offset-2 hover:decoration-foreground"
 			>
 				{children}
-				{/* The destination's host, always shown, so link text can't hide where data goes. */}
-				<span className="ml-1 inline-block text-muted-foreground text-xs no-underline">
-					({hostOf(href)})
-				</span>
+				{/* The destination's host, so link text can't hide where data goes; a bare address already shows it. */}
+				{startsWithHost(children, href) ? null : (
+					<span className="ml-1 inline-block text-muted-foreground text-xs no-underline">
+						({hostOf(href)})
+					</span>
+				)}
 			</a>
 		) : (
 			<span>{children}</span>
@@ -188,6 +190,22 @@ export function MessageResponse({
 			{children}
 		</Streamdown>
 	);
+}
+
+/**
+ * Whether a link's words begin with the very host it goes to (`acme.com/pricing` to acme.com), so
+ * the host after it would only repeat them. Anything else, lookalikes included, keeps the host.
+ */
+export function startsWithHost(children: ReactNode, href: string): boolean {
+	const words = [children].flat().every((c) => typeof c === "string")
+		? [children].flat().join("")
+		: "";
+	const host = hostOf(href).replace(/^www\./, "");
+	const shown = words
+		.trim()
+		.replace(/^https?:\/\//i, "")
+		.replace(/^www\./i, "");
+	return host !== "" && `${shown}/`.toLowerCase().startsWith(`${host}/`);
 }
 
 function hostOf(href: string): string {

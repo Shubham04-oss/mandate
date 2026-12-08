@@ -75,4 +75,41 @@ describe("what the agent did, in the chat", () => {
 		);
 		expect(line().textContent).toBe("Reading a web page");
 	});
+
+	it("doesn't open a lone step that has nothing more to say", () => {
+		const failed = {
+			type: "dynamic-tool",
+			toolCallId: "a",
+			toolName: "web.read_page",
+			input: {},
+			state: "output-error",
+			errorText: "failed",
+		} as DynamicToolUIPart;
+		act(() =>
+			root.render(createElement(ToolRunLine, { run: { parts: [failed] } })),
+		);
+		// one line, no button and no list repeating it
+		expect(host.querySelector("button")).toBeNull();
+		expect(host.textContent).toBe("Couldn't read a web page");
+		expect(host.querySelector("[data-steps]")?.getAttribute("data-steps")).toBe(
+			"a",
+		);
+	});
+
+	it("opens a lone step to what it was given", () => {
+		const asked = {
+			type: "dynamic-tool",
+			toolCallId: "a",
+			toolName: "web.read_page",
+			input: { url: "https://acme.example/pricing" },
+			state: "output-error",
+			errorText: "failed",
+		} as DynamicToolUIPart;
+		act(() =>
+			root.render(createElement(ToolRunLine, { run: { parts: [asked] } })),
+		);
+		act(() => line().click());
+		expect(host.querySelector("ol")).toBeNull();
+		expect(host.querySelector("dd")?.textContent).toBe("acme.example/pricing");
+	});
 });

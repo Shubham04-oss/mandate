@@ -20,7 +20,12 @@ export function Confirmation({
 	const timeFormat = usePref(clock);
 	if (part.state !== "approval-requested") return null;
 	return (
-		<div className="flex flex-col gap-3 rounded-section bg-raised px-4 py-3 shadow-card">
+		<div
+			data-steps={part.toolCallId}
+			// the panel lands focus on the card, never on Approve
+			tabIndex={-1}
+			className="flex flex-col gap-3 rounded-section bg-raised px-4 py-3 shadow-card outline-none transition-[background-color] duration-160 ease-finish data-[flash]:bg-hover"
+		>
 			<div className="flex items-center gap-3">
 				<span className="grid size-9 flex-none place-items-center rounded-[12px] g2 shadow-[inset_0_0_0_0.5px_var(--hair)]">
 					<StatusMark mark="needs-you" label="Needs your OK" size={16} />

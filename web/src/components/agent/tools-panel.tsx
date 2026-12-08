@@ -14,11 +14,9 @@ import {
 	useMemo,
 	useState,
 } from "react";
-import {
-	AgentAvatar,
-	agentAvatarState,
-} from "#/components/agent/agent-avatar.tsx";
+import { AgentAvatar } from "#/components/agent/agent-avatar.tsx";
 import { AgentSettingsView } from "#/components/agent/agent-edit/agent-edit.tsx";
+import { calm } from "#/components/agent/agent-text.tsx";
 import {
 	appActions,
 	browsersUsed,
@@ -48,13 +46,13 @@ import {
 	BrowserPreview,
 	BrowserViewer,
 } from "#/components/browser/browser-viewer.tsx";
+import { agentStanding } from "#/components/home/model.ts";
 import { Icon, type IconName } from "#/components/icons/icon.tsx";
 import { AppLogo } from "#/components/settings/apps-section.tsx";
 import { Shimmer } from "#/components/ui/shimmer.tsx";
-import { agentStatus, isOwn } from "#/lib/agent-profile.ts";
+import { isOwn } from "#/lib/agent-profile.ts";
 import {
 	type Agent,
-	type Approval,
 	api,
 	type Conversation,
 	type DocumentRef,
@@ -165,12 +163,17 @@ export function wideTabs(c: {
 export type SourceRow = {
 	key: string;
 	title: string;
-	where: string;
+	/** Its site, under the title; null when the title already says it. */
+	where: string | null;
 	view?: View;
 	href?: string;
 };
 
 const bare = (url: string) => url.replace(/\/$/, "");
+
+// a site under a title that already says it would only repeat it
+const under = (title: string, where: string) =>
+	where === title ? null : where;
 
 /** The chat's sources: the documents its agent read, then the pages its replies cited. */
 export function sourceRows(
@@ -180,20 +183,26 @@ export function sourceRows(
 ): SourceRow[] {
 	const read = new Set(documents.flatMap((d) => (d.url ? [bare(d.url)] : [])));
 	return [
-		...documents.map((d) => ({
-			key: `d:${d.id}`,
-			title: d.title || documentHost(d.url) || "A web page",
-			where: documentHost(d.url) ?? "Read by your agent",
-			view: { kind: "document", id: d.id } as View,
-		})),
+		...documents.map((d) => {
+			const title = d.title || documentHost(d.url) || "A web page";
+			return {
+				key: `d:${d.id}`,
+				title,
+				where: under(title, documentHost(d.url) ?? "Read by your agent"),
+				view: { kind: "document", id: d.id } as View,
+			};
+		}),
 		...cited
 			.filter((s) => !read.has(bare(s.url)))
 			.map((s) => {
 				const browser = browsers.find((b) => b.host === s.host);
+				// an untitled page goes by its address, which already names its site
+				const title =
+					s.title ?? bare(s.url).replace(/^https?:\/\/(www\.)?/i, "");
 				return {
 					key: `w:${s.url}`,
-					title: s.title ?? s.host,
-					where: s.host,
+					title,
+					where: s.title ? under(title, s.host) : null,
 					...(browser
 						? { view: { kind: "browser", id: browser.id } as View }
 						: { href: s.url }),
@@ -283,25 +292,6 @@ export function panelAgentId(
 	return pick ?? agents.find((a) => isOwn(a, viewer))?.id ?? null;
 }
 
-/**
- * How the agent stands, as the sidebar says it, and in the open chat with it: working while a
- * step runs, done once its steps have finished.
- */
-export function agentState(
-	agent: Agent,
-	data: { viewer: string; pending: Approval[]; chats: Conversation[] },
-	steps: ChatActivity["steps"] | null,
-): AvatarState {
-	const own = isOwn(agent, data.viewer);
-	const state = agentAvatarState(
-		agentStatus(agent, data.pending, own ? data.chats : []),
-	);
-	if (state !== "idle" || !steps?.length) return state;
-	return steps.some((s) => s.status === "requested" || s.status === "running")
-		? "working"
-		: "done";
-}
-
 /** The agent this panel is about, as its row at the top shows it. */
 export type PanelAgent = {
 	id: string;
@@ -310,6 +300,8 @@ export type PanelAgent = {
 	/** Its name from the chat, for one not in the app's list. */
 	name: string | null;
 	state: AvatarState;
+	/** How it stands in words, as the sidebar says it (agentStanding). */
+	label: string;
 };
 
 /** The panel's name for its agent: from the app's list, else the chat's. */
@@ -340,7 +332,7 @@ export function AgentRow({
 					{name}
 				</span>
 				<span className="flex-none text-[12px] text-muted-foreground">
-					{avatarStateLabel[about.state]}
+					{about.label}
 				</span>
 			</span>
 			<button
@@ -424,8 +416,34 @@ function Quiet({ children }: { children: ReactNode }) {
 /** How many steps show before "Show all": the panel stays a glance. */
 const STEPS_SHOWN = 6;
 
-/** The steps as a timeline: a dot each, a line joining them, the latest bright. */
-export function Steps({ steps }: { steps: ChatActivity["steps"] }) {
+/**
+ * Takes the chat to a step's place (its run line or its ask carries `data-steps`), flashes it and
+ * moves focus there, so a keyboard or screen reader lands where the step is.
+ * ponytail: finds the chat by a DOM attribute, since the panel and the chat share no ref.
+ */
+export function showStep(key: string) {
+	const at = document.querySelector<HTMLElement>(`[data-steps~="${key}"]`);
+	if (!at) return;
+	at.scrollIntoView({ block: "center", behavior: calm() ? "auto" : "smooth" });
+	const target = at.hasAttribute("tabindex")
+		? at
+		: at.querySelector<HTMLElement>("button, [tabindex]");
+	target?.focus({ preventScroll: true });
+	at.dataset.flash = "";
+	setTimeout(() => delete at.dataset.flash, 900);
+}
+
+/**
+ * The steps as a timeline: a dot each, a line joining them, the latest bright. With `onPick`, each
+ * step is a button (the panel's, to find it in the chat).
+ */
+export function Steps({
+	steps,
+	onPick,
+}: {
+	steps: ChatActivity["steps"];
+	onPick?: (key: string) => void;
+}) {
 	const [all, setAll] = useState(false);
 	const shown = all ? steps : steps.slice(-STEPS_SHOWN);
 	const hidden = steps.length - shown.length;
@@ -444,6 +462,11 @@ export function Steps({ steps }: { steps: ChatActivity["steps"] }) {
 				{shown.map((s, i) => {
 					const last = i === shown.length - 1;
 					const going = s.status === "requested" || s.status === "running";
+					const label = going ? (
+						<Shimmer>{stepLabel(s)}</Shimmer>
+					) : (
+						stepLabel(s)
+					);
 					return (
 						<li
 							key={s.key}
@@ -465,7 +488,17 @@ export function Steps({ steps }: { steps: ChatActivity["steps"] }) {
 									className="-bottom-1.5 absolute top-4 left-[3px] border-branch border-l"
 								/>
 							)}
-							{going ? <Shimmer>{stepLabel(s)}</Shimmer> : stepLabel(s)}
+							{onPick ? (
+								<button
+									type="button"
+									onClick={() => onPick(s.key)}
+									className="-mx-1 -my-0.5 cursor-pointer rounded-[6px] border-0 bg-transparent px-1 py-0.5 text-left text-inherit outline-none transition-[color] duration-140 ease-finish hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
+								>
+									{label}
+								</button>
+							) : (
+								label
+							)}
 						</li>
 					);
 				})}
@@ -532,19 +565,16 @@ export function ToolsPanel({
 	});
 	const aboutId = panelAgentId(chat, withId, agents, me.person.id);
 	const aboutAgent = agents.find((a) => a.id === aboutId) ?? null;
+	// in the sidebar's own words, so the two never disagree about the same moment
+	const standing = aboutAgent
+		? agentStanding(aboutAgent, { viewer: me.person.id, pending, chats })
+		: { state: "idle" as const, label: avatarStateLabel.idle };
 	const about: PanelAgent | null = aboutId
 		? {
 				id: aboutId,
 				agent: aboutAgent,
 				name: chat?.agent?.id === aboutId ? chat.agent.name : null,
-				state: aboutAgent
-					? agentState(
-							aboutAgent,
-							{ viewer: me.person.id, pending, chats },
-							// the open chat's steps say how this agent stands in it
-							chat && (chat.agent?.id ?? aboutId) === aboutId ? steps : null,
-						)
-					: "idle",
+				...standing,
 			}
 		: null;
 
@@ -985,9 +1015,11 @@ function NormalSections({
 										<span className="truncate text-[13px] text-soft-foreground">
 											{s.title}
 										</span>
-										<span className="truncate text-[12px] text-muted-foreground">
-											{s.where}
-										</span>
+										{s.where ? (
+											<span className="truncate text-[12px] text-muted-foreground">
+												{s.where}
+											</span>
+										) : null}
 									</span>
 								</>
 							);
@@ -1031,7 +1063,7 @@ function NormalSections({
 				onToggle={toggle("steps")}
 			>
 				{steps.length ? (
-					<Steps steps={steps} />
+					<Steps steps={steps} onPick={showStep} />
 				) : (
 					<Quiet>What your agent does here shows up as it works.</Quiet>
 				)}

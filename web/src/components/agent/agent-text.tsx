@@ -27,7 +27,8 @@ export function streamedLength(text: string, ms: number): number {
 	return space < 0 ? text.length : space;
 }
 
-const calm = () =>
+/** Whether motion is calmed, by the app's setting or the system's. */
+export const calm = () =>
 	readPref(reduceMotion) ||
 	window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
