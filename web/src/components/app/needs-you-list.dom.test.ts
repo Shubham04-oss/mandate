@@ -2,11 +2,13 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-	Approval,
-	InboxCount,
-	InboxItem,
-	MemberRequest,
+import {
+	type AgentThreadDetail,
+	ApiError,
+	type Approval,
+	type InboxCount,
+	type InboxItem,
+	type MemberRequest,
 } from "#/lib/api/index.ts";
 import type { NeedsYouTab, NeedsYouType } from "#/lib/needs-you.ts";
 
@@ -23,6 +25,11 @@ const mocks = vi.hoisted(() => ({
 	getRequest: vi.fn(),
 	getBrowser: vi.fn(),
 	inboxList: vi.fn(),
+	suggestStanding: vi.fn(),
+	confirm: vi.fn(),
+	declineSuggestion: vi.fn(),
+	getThread: vi.fn(),
+	review: vi.fn(),
 }));
 
 vi.mock("#/lib/api/index.ts", async (real) => {
@@ -30,7 +37,16 @@ vi.mock("#/lib/api/index.ts", async (real) => {
 	return {
 		...mod,
 		api: {
-			approvals: { approve: mocks.approve, deny: mocks.deny },
+			approvals: {
+				approve: mocks.approve,
+				deny: mocks.deny,
+				suggestStanding: mocks.suggestStanding,
+			},
+			standing: {
+				confirm: mocks.confirm,
+				decline: mocks.declineSuggestion,
+			},
+			agentThreads: { get: mocks.getThread, review: mocks.review },
 			requests: {
 				get: mocks.getRequest,
 				answer: mocks.answer,
@@ -985,8 +1001,6 @@ describe("Needs you in the side panel", () => {
 	});
 });
 
-const { ApiError } = await import("#/lib/api/index.ts");
-
 describe("a question a link names (ORY-279)", () => {
 	const answered = request("req_answered", {
 		from: { id: "ada", name: "Ada" },
@@ -1108,5 +1122,336 @@ describe("a question a link names (ORY-279)", () => {
 		expect(detail()?.textContent).toContain("Yes, signed this morning.");
 		expect(host.textContent).not.toContain("Open the request");
 		expect(fullLink()?.getAttribute("href")).toBe("/requests/req_answered");
+	});
+});
+
+describe("always allow (ORY-210)", () => {
+	const suggestion = inbox("standing_suggestion:sug_1", {
+		summary: "Always allow web.submit_form? Approved 5 of 5 times in 14 days",
+		expires_at: null,
+		agent: { id: "agt_forge", name: "Forge" },
+		tool: "web.submit_form",
+		link: "/?settings=tools",
+		suggestion: {
+			grant: {
+				principal: { kind: "agent", id: "agt_forge" },
+				tool: "web.submit_form",
+				standing: true,
+				days: 90,
+			},
+			evidence: { approved: 5, asked: 5, days: 14 },
+		},
+	});
+
+	it("offers to always allow an ask once approved, and asks an admin", async () => {
+		mocks.approve.mockResolvedValue(approval("apv_1", { state: "approved" }));
+		mocks.suggestStanding.mockResolvedValue({});
+		await show({ narrow: true });
+		const first = rows()[0].closest("li") as HTMLElement;
+		await act(async () => button("Approve", first)?.click());
+		await act(async () => button("Always allow this?", first)?.click());
+		expect(mocks.suggestStanding).toHaveBeenCalledWith("apv_1");
+		expect(mocks.toast.mock.calls.at(-1)).toEqual([
+			"Asked an admin to always allow it.",
+		]);
+		expect(first.textContent).toContain("An admin will decide.");
+		expect(button("Always allow this?", first)).toBeUndefined();
+	});
+
+	it("says why it couldn't ask, and offers nothing once denied", async () => {
+		mocks.approve.mockResolvedValue(approval("apv_1", { state: "approved" }));
+		mocks.suggestStanding.mockRejectedValue(
+			new ApiError("rate_limited", "Slow down.", 429, 60),
+		);
+		await show({ narrow: true });
+		const first = rows()[0].closest("li") as HTMLElement;
+		await act(async () => button("Approve", first)?.click());
+		await act(async () => button("Always allow this?", first)?.click());
+		expect(first.querySelector("[role=alert]")?.textContent).toBe(
+			"Too many tries. Try again in 1 minute.",
+		);
+		await act(async () => root.unmount());
+		mocks.deny.mockResolvedValue(approval("apv_1", { state: "denied" }));
+		await show({ narrow: true });
+		const again = rows()[0].closest("li") as HTMLElement;
+		await act(async () => button("Deny", again)?.click());
+		expect(again.textContent).toContain("Denied.");
+		expect(button("Always allow this?", again)).toBeUndefined();
+	});
+
+	it("shows an admin what would be allowed, and always allows it", async () => {
+		mocks.confirm.mockResolvedValue({});
+		await show({ items: [suggestion] });
+		expect(titles()).toEqual(["Always allow: Submit a form"]);
+		const card = detail() as HTMLElement;
+		expect(card.textContent).toContain(
+			"Forge would stop asking before it does this, for the next 90 days.",
+		);
+		expect(card.textContent).toContain(
+			"Approved 5 of 5 times in the last 14 days.",
+		);
+		await act(async () => button("Always allow", card)?.click());
+		expect(mocks.confirm).toHaveBeenCalledWith("sug_1");
+		expect(mocks.toast.mock.calls.at(-1)).toEqual([
+			"Always allowed. Forge won't ask again for 90 days.",
+		]);
+		expect(mocks.invalidate).toHaveBeenCalled();
+	});
+
+	it("declines it with Not now, and says the core's reason when it can't", async () => {
+		mocks.declineSuggestion.mockResolvedValue({});
+		await show({ items: [suggestion] });
+		await act(async () => button("Not now", detail() ?? host)?.click());
+		expect(mocks.declineSuggestion).toHaveBeenCalledWith("sug_1");
+		expect(mocks.toast.mock.calls.at(-1)).toEqual([
+			"Not now. Forge keeps asking each time.",
+		]);
+		await act(async () => root.unmount());
+		mocks.confirm.mockRejectedValue(
+			new ApiError("conflict", "This suggestion was already decided.", 409),
+		);
+		await show({ items: [suggestion] });
+		await act(async () => button("Always allow", detail() ?? host)?.click());
+		expect(detail()?.querySelector("[role=alert]")?.textContent).toBe(
+			"This suggestion was already decided.",
+		);
+		expect(mocks.invalidate).toHaveBeenCalled();
+		mocks.confirm.mockRejectedValue(
+			new ApiError("forbidden", "Forbidden.", 403),
+		);
+		await act(async () => button("Always allow", detail() ?? host)?.click());
+		expect(detail()?.querySelector("[role=alert]")?.textContent).toBe(
+			"Only admins can decide this.",
+		);
+	});
+
+	it("tells whoever suggested it that an admin decides, with no choice to make", async () => {
+		const mine = {
+			...suggestion,
+			tab: "fyi" as const,
+			summary: "Waiting for an admin: always allow web.submit_form",
+		};
+		await show({ tab: "fyi", items: [mine] });
+		expect(rows()[0].textContent).toContain("Waiting for an admin");
+		expect(detail()?.textContent).toContain(
+			"An admin decides this. Until then, Forge asks each time.",
+		);
+		expect(button("Always allow", detail() ?? host)).toBeUndefined();
+	});
+
+	it("says how it settled, with the way to Settings once allowed", async () => {
+		const settled = {
+			...suggestion,
+			tab: "done" as const,
+			resolution: {
+				how: "confirmed",
+				by: { id: "ada", name: "Ada" },
+				at: at(-1),
+			},
+		};
+		await show({ tab: "done", items: [settled] });
+		expect(rows()[0].textContent).toContain("Confirmed by Ada");
+		expect(detail()?.textContent).toContain("Forge no longer asks for this.");
+		expect(detail()?.querySelector("a")?.textContent).toBe("Open Settings");
+		expect(button("Always allow", detail() ?? host)).toBeUndefined();
+	});
+});
+
+describe("a reply your agent drafted to another agent (ORY-232)", () => {
+	const item = inbox("agent_reply:amsg_reply", {
+		summary: "Your agent drafted a reply to another agent for you to review",
+		agent: { id: "agt_ada", name: "Atlas" },
+		link: "/agent-threads/ath_1",
+	});
+	const thread = (
+		more: Partial<AgentThreadDetail> = {},
+	): AgentThreadDetail => ({
+		id: "ath_1",
+		state: "open",
+		side: "target",
+		asker: { agent: "agt_tally", member: "kabir" },
+		target: { agent: "agt_ada", team: null },
+		hop: 1,
+		root: { id: "kabir", name: "Kabir" },
+		may_review: true,
+		created_at: at(-40),
+		expires_at: at(60),
+		messages: [
+			{
+				id: "amsg_ask",
+				seq: 1,
+				side: "asker",
+				state: "posted",
+				text: "What did the board deck put Q3 revenue at?",
+				path: null,
+				created_at: at(-40),
+			},
+			{
+				id: "amsg_reply",
+				seq: 2,
+				side: "target",
+				state: "held",
+				text: null,
+				path: null,
+				created_at: at(-38),
+				draft: "Q3 revenue was $4.2M.",
+			},
+		],
+		fed_by: [],
+		...more,
+	});
+
+	it("shows what was asked, for whom, the draft and what fed it, and sends it", async () => {
+		mocks.getThread.mockResolvedValue(
+			thread({ fed_by: [{ thread: "ath_2", owner: "Priya" }] }),
+		);
+		mocks.review.mockResolvedValue(undefined);
+		await show({ items: [item] });
+		expect(mocks.getThread).toHaveBeenCalledWith("ath_1");
+		const card = detail() as HTMLElement;
+		expect(card.textContent).toContain("Asked for Kabir");
+		expect(card.textContent).toContain(
+			"What did the board deck put Q3 revenue at?",
+		);
+		expect(card.textContent).toContain("Q3 revenue was $4.2M.");
+		expect(card.textContent).toContain("Answers from Priya.");
+		await act(async () => button("Send", card)?.click());
+		expect(mocks.review).toHaveBeenCalledWith("ath_1", "amsg_reply", {
+			action: "send",
+		});
+		expect(mocks.toast.mock.calls.at(-1)).toEqual(["You sent the reply."]);
+	});
+
+	it("edits the draft in place before sending, or declines it", async () => {
+		mocks.getThread.mockResolvedValue(thread());
+		mocks.review.mockResolvedValue(undefined);
+		await show({ items: [item] });
+		expect(detail()?.textContent).toContain("It asked no one else.");
+		await act(async () => button("Edit", detail() ?? host)?.click());
+		const field = detail()?.querySelector("textarea") as HTMLTextAreaElement;
+		expect(field.value).toBe("Q3 revenue was $4.2M.");
+		await act(async () => {
+			Object.getOwnPropertyDescriptor(
+				HTMLTextAreaElement.prototype,
+				"value",
+			)?.set?.call(field, "  About $4.2M.  ");
+			field.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+		await act(async () => button("Send", detail() ?? host)?.click());
+		expect(mocks.review).toHaveBeenCalledWith("ath_1", "amsg_reply", {
+			action: "edit",
+			text: "About $4.2M.",
+		});
+		expect(mocks.toast.mock.calls.at(-1)).toEqual([
+			"You sent your edited reply.",
+		]);
+		await act(async () => root.unmount());
+		await show({ items: [item] });
+		await act(async () => button("Decline", detail() ?? host)?.click());
+		expect(mocks.review).toHaveBeenLastCalledWith("ath_1", "amsg_reply", {
+			action: "decline",
+		});
+	});
+
+	it("says the core's reason when the reply is refused", async () => {
+		mocks.getThread.mockResolvedValue(thread());
+		mocks.review.mockRejectedValue(
+			new ApiError("screened_out", "That reply looks like instructions.", 422),
+		);
+		await show({ items: [item] });
+		await act(async () => button("Send", detail() ?? host)?.click());
+		expect(detail()?.querySelector("[role=alert]")?.textContent).toBe(
+			"That reply looks like instructions.",
+		);
+		expect(mocks.toast).not.toHaveBeenCalled();
+	});
+
+	it("offers to try again when it couldn't load, and says when it's gone or dealt with", async () => {
+		mocks.getThread.mockRejectedValueOnce(new Error("offline"));
+		mocks.getThread.mockResolvedValueOnce(
+			thread({
+				state: "closed",
+				messages: thread().messages.map((m) =>
+					m.id === "amsg_reply" ? { ...m, state: "released" } : m,
+				),
+			}),
+		);
+		await show({ items: [item] });
+		expect(detail()?.textContent).toContain("This reply couldn't be loaded.");
+		await act(async () => button("Try again", detail() ?? host)?.click());
+		expect(detail()?.textContent).toContain(
+			"This reply was already dealt with.",
+		);
+		expect(button("Send", detail() ?? host)).toBeUndefined();
+		await act(async () => root.unmount());
+		mocks.getThread.mockRejectedValue(
+			new ApiError("not_found", "Not found.", 404),
+		);
+		await show({ items: [item] });
+		expect(detail()?.textContent).toContain(
+			"This conversation between agents is gone.",
+		);
+	});
+
+	it("shows someone who can't review it the question only", async () => {
+		mocks.getThread.mockResolvedValue(thread({ may_review: false }));
+		await show({ items: [item] });
+		expect(detail()?.textContent).toContain(
+			"Only the agent's owner can review this reply.",
+		);
+		expect(detail()?.textContent).not.toContain("Q3 revenue was $4.2M.");
+	});
+});
+
+describe("what happened, for your information", () => {
+	it("says which admin opened your chat, and opens it", async () => {
+		await show({
+			tab: "fyi",
+			items: [
+				inbox("admin_access:acc_1", {
+					tab: "fyi",
+					summary: "An admin opened your chat to read it",
+					agent: { id: "agt_ada", name: "Atlas" },
+					link: "/agent/cnv_board",
+					by: { id: "priya", name: "Priya" },
+				}),
+			],
+		});
+		expect(titles()).toEqual(["Priya opened your chat to read it"]);
+		expect(detail()?.textContent).toContain("kept in the audit log");
+		const link = detail()?.querySelector("a");
+		expect(link?.textContent).toBe("Open the conversation");
+		expect(link?.getAttribute("href")).toBe("/agent/cnv_board");
+	});
+
+	it("says what a team did in its day, and opens the team", async () => {
+		await show({
+			tab: "fyi",
+			items: [
+				inbox("team_digest:dig_1", {
+					tab: "fyi",
+					summary: "2026-12-07: 14 calls run, 1 ask denied",
+					agent: null,
+					team: { id: "team_growth", name: "Growth" },
+					link: "/teams/team_growth",
+					digest: {
+						day: "2026-12-07",
+						calls_run: 14,
+						asks_approved: 0,
+						asks_denied: 1,
+						asks_expired: 0,
+						requests_answered: 0,
+						refused: 0,
+						withheld: 0,
+					},
+				}),
+			],
+		});
+		expect(titles()[0]).toMatch(/^What Growth did on /);
+		expect(titles()[0]).not.toContain("2026-12-07");
+		expect(detail()?.textContent).toContain("14 calls run, 1 ask denied.");
+		const link = detail()?.querySelector("a");
+		expect(link?.textContent).toBe("Open the team");
+		expect(link?.getAttribute("href")).toBe("/teams/team_growth");
 	});
 });

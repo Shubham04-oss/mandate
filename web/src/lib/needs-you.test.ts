@@ -9,6 +9,8 @@ import type {
 import {
 	approvalOf,
 	chipOf,
+	dayWords,
+	digestLine,
 	linkedQuestion,
 	questionRow,
 	readNeedsYouSearch,
@@ -17,6 +19,7 @@ import {
 	sourceOf,
 	tabCounts,
 	targetOf,
+	threadOf,
 } from "./needs-you.ts";
 
 const at = (min: number) => new Date(Date.now() + min * 60_000).toISOString();
@@ -140,6 +143,18 @@ describe("an item's link", () => {
 		expect(targetOf("/browser/brs_1")).toEqual({ to: "browser", id: "brs_1" });
 		expect(targetOf("/activity")).toEqual({ to: "activity" });
 		expect(targetOf("/?settings=tools")).toEqual({ to: "tools" });
+		expect(targetOf("/teams/team_growth")).toEqual({
+			to: "team",
+			id: "team_growth",
+		});
+	});
+
+	it("names the agent thread a held reply belongs to, which has no page", () => {
+		expect(threadOf("/agent-threads/ath_1")).toBe("ath_1");
+		expect(targetOf("/agent-threads/ath_1")).toBeNull();
+		expect(threadOf("/agent-threads/a%2F..")).toBeNull();
+		expect(threadOf("/agent/cnv_1")).toBeNull();
+		expect(threadOf(null)).toBeNull();
 	});
 
 	it("goes nowhere when it is unknown, malformed, or an approval's own (this page)", () => {
@@ -232,6 +247,63 @@ describe("a row's words", () => {
 				resolution: { how: "confirmed", by: null, at: at(-1) },
 			}).status,
 		).toBe("Confirmed");
+	});
+
+	it("name the admin who opened your chat", () => {
+		const a = inbox("admin_access:acc_1", {
+			tab: "fyi",
+			team: null,
+			summary: "An admin opened your chat to read it",
+			by: { id: "priya", name: "Priya" },
+		});
+		expect(rowLine(a).title).toBe("Priya opened your chat to read it");
+		const { by: _, ...unnamed } = a;
+		expect(rowLine(unnamed).title).toBe("An admin opened your chat to read it");
+	});
+
+	it("say a team's digest by its team and day, not the core's raw date", () => {
+		const digest = {
+			day: "2026-12-07",
+			calls_run: 14,
+			asks_approved: 1,
+			asks_denied: 0,
+			asks_expired: 0,
+			requests_answered: 0,
+			refused: 0,
+			withheld: 2,
+		};
+		const d = inbox("team_digest:dig_1", {
+			tab: "fyi",
+			agent: null,
+			team: { id: "team_growth", name: "Growth" },
+			summary: "2026-12-07: 14 calls run",
+			digest,
+		});
+		expect(rowLine(d).title).toBe(
+			`What Growth did on ${dayWords("2026-12-07")}`,
+		);
+		expect(dayWords("2026-12-07")).toContain("7");
+		expect(digestLine(digest)).toBe(
+			"14 calls run, 1 ask approved, 2 messages withheld.",
+		);
+		expect(
+			digestLine({ ...digest, calls_run: 0, asks_approved: 0, withheld: 0 }),
+		).toBe("A quiet day: nothing ran.");
+	});
+
+	it("say a held reply that went out was sent", () => {
+		expect(
+			settledLine(
+				inbox("agent_reply:amsg_1", {
+					tab: "done",
+					resolution: {
+						how: "released",
+						by: { id: "ada", name: "Ada" },
+						at: null,
+					},
+				}),
+			),
+		).toBe("Sent by Ada");
 	});
 
 	it("say how a settled item ended, and by whom, with no time left", () => {

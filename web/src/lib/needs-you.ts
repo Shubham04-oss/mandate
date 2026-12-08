@@ -6,6 +6,7 @@ import type {
 	InboxTab,
 	InboxType,
 	MemberRequest,
+	TeamDigest,
 } from "#/lib/api/index.ts";
 import { type WaitingRow, waitingRows } from "#/lib/pending.ts";
 import { held, isOpen, nameOf } from "#/lib/requests.ts";
@@ -98,6 +99,7 @@ export type Target =
 	| { to: "conversation"; id: string }
 	| { to: "request"; id: string }
 	| { to: "browser"; id: string }
+	| { to: "team"; id: string }
 	| { to: "activity" }
 	| { to: "tools" };
 
@@ -105,7 +107,14 @@ const targets: [RegExp, (id: string) => Target][] = [
 	[/^\/agent\/([^/?#]+)$/, (id) => ({ to: "conversation", id })],
 	[/^\/requests\/([^/?#]+)$/, (id) => ({ to: "request", id })],
 	[/^\/browser\/([^/?#]+)$/, (id) => ({ to: "browser", id })],
+	[/^\/teams\/([^/?#]+)$/, (id) => ({ to: "team", id })],
 ];
+
+/** The agent thread a held reply's link names (`/agent-threads/{id}`), which has no page of its own. */
+export function threadOf(link: string | null): string | null {
+	const id = link?.match(/^\/agent-threads\/([^/?#]+)$/)?.[1];
+	return id && ID.test(id) ? id : null;
+}
 
 export function targetOf(link: string | null): Target | null {
 	if (link === "/activity") return { to: "activity" };
@@ -127,6 +136,7 @@ const settledWords: Record<string, string> = {
 	answered: "Answered",
 	declined: "Declined",
 	confirmed: "Confirmed",
+	released: "Sent",
 	done: "Done",
 	failed: "Failed",
 	cancelled: "Cancelled",
@@ -187,7 +197,50 @@ export function rowLine(
 			status: status || (item.tab === "fyi" ? "Waiting for an admin" : ""),
 			expires_at,
 		};
+	if (item.type === "admin_access")
+		return {
+			title: `${item.by?.name ?? "An admin"} opened your chat to read it`,
+			who: by,
+			status,
+			expires_at,
+		};
+	// the core's summary leads with a raw UTC date
+	if (item.type === "team_digest" && item.digest)
+		return {
+			title: `What ${item.team?.name ?? "your team"} did on ${dayWords(item.digest.day)}`,
+			who: by,
+			status,
+			expires_at,
+		};
 	return { title: item.summary, who: by, status, expires_at };
+}
+
+/** A digest's UTC day as "Monday, December 7". */
+export const dayWords = (day: string) =>
+	new Date(`${day}T00:00:00Z`).toLocaleDateString(undefined, {
+		weekday: "long",
+		month: "long",
+		day: "numeric",
+		timeZone: "UTC",
+	});
+
+// as the core words them (core/src/team_digest.rs `summary`)
+const digestWords: [keyof Omit<TeamDigest, "day">, string, string][] = [
+	["calls_run", "call run", "calls run"],
+	["asks_approved", "ask approved", "asks approved"],
+	["asks_denied", "ask denied", "asks denied"],
+	["asks_expired", "ask expired", "asks expired"],
+	["requests_answered", "request answered", "requests answered"],
+	["refused", "call refused", "calls refused"],
+	["withheld", "message withheld", "messages withheld"],
+];
+
+/** A team's day in words, naming only what happened. */
+export function digestLine(d: TeamDigest): string {
+	const parts = digestWords
+		.filter(([k]) => d[k] > 0)
+		.map(([k, one, many]) => `${d[k]} ${d[k] === 1 ? one : many}`);
+	return parts.length ? `${parts.join(", ")}.` : "A quiet day: nothing ran.";
 }
 
 /**

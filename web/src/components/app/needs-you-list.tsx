@@ -15,6 +15,11 @@ import { toast } from "sonner";
 import { AgentAvatar } from "#/components/agent/agent-avatar.tsx";
 import { QuickDecide } from "#/components/agent/decide.tsx";
 import { AskDetail } from "#/components/app/approval-list.tsx";
+import {
+	AgentReplyReview,
+	AlwaysAllowOffer,
+	StandingChoice,
+} from "#/components/app/needs-you-cards.tsx";
 import { quietLink } from "#/components/app/page.tsx";
 import { CancelDialog, RowAction } from "#/components/app/pending-list.tsx";
 import { RequestReply } from "#/components/app/request-reply.tsx";
@@ -32,6 +37,7 @@ import { arrowTab, decidedLine, timeLeft } from "#/lib/approvals.ts";
 import { avatarFor } from "#/lib/avatars.ts";
 import {
 	approvalOf,
+	digestLine,
 	inboxTab,
 	inboxType,
 	linkedQuestion,
@@ -110,6 +116,8 @@ type Held = {
 	approval: Approval | null;
 	at: number;
 	said: string;
+	/** An ask the person just approved: offered to always allow. */
+	approved: boolean;
 };
 
 /** The rows with each held one back in the slot it had, so nothing moves under the pointer. */
@@ -335,6 +343,7 @@ export function NeedsYouList({
 		item: InboxItem,
 		text: string,
 		conversation?: string | null,
+		approved = false,
 	) => {
 		if (conversation)
 			toast(text, {
@@ -358,6 +367,7 @@ export function NeedsYouList({
 				approval: approvalOf(item, approvals),
 				at: list.findIndex((i) => i.id === item.id),
 				said: text,
+				approved,
 			},
 		]);
 		// beside the list, the next item's card takes the focus; in the panel, the next row
@@ -373,7 +383,9 @@ export function NeedsYouList({
 			approval={approvalOf(shown, approvals)}
 			request={pinned.item?.id === shown.id ? pinned.request : null}
 			me={me}
-			onDone={(text, conversation) => done(shown, text, conversation)}
+			onDone={(text, conversation, approved) =>
+				done(shown, text, conversation, approved)
+			}
 			onCancel={setCancelling}
 			compact={narrow}
 		/>
@@ -517,6 +529,7 @@ export function NeedsYouList({
 												approval={h ? h.approval : approvalOf(item, approvals)}
 												me={me}
 												said={h?.said}
+												offer={h?.approved ? sourceOf(item) : undefined}
 												on={narrow ? item.id === chosen : item.id === shown?.id}
 												onPick={() => {
 													// what was handled stays only to be seen
@@ -528,8 +541,8 @@ export function NeedsYouList({
 													refocus.current = false;
 													reveal();
 												}}
-												onDone={(text, conversation) =>
-													done(item, text, conversation)
+												onDone={(text, conversation, approved) =>
+													done(item, text, conversation, approved)
 												}
 											>
 												{/* the panel opens an item in its own row, not a view of its own */}
@@ -645,6 +658,7 @@ function ItemRow({
 	approval,
 	me,
 	said,
+	offer,
 	on,
 	onPick,
 	onDone,
@@ -655,9 +669,15 @@ function ItemRow({
 	me: string;
 	/** What was done, once handled: said where its buttons were. */
 	said?: string;
+	/** The approval just approved, offered to always allow beside what was said. */
+	offer?: string;
 	on: boolean;
 	onPick: () => void;
-	onDone: (outcome: string, conversation?: string | null) => void;
+	onDone: (
+		outcome: string,
+		conversation?: string | null,
+		approved?: boolean,
+	) => void;
 	/** The item opened in this same slot, in the panel. */
 	children?: ReactNode;
 }) {
@@ -705,10 +725,11 @@ function ItemRow({
 				) : null}
 			</button>
 			{said ? (
-				<div className="-mt-1 pr-3 pb-2.5 pl-[50px]">
+				<div className="-mt-1 flex flex-wrap items-center gap-x-1.5 pr-3 pb-2.5 pl-[50px]">
 					<output className="flex h-6.5 items-center text-meta text-muted-foreground">
 						{said}
 					</output>
+					{offer ? <AlwaysAllowOffer approval={offer} /> : null}
 				</div>
 			) : quick ? (
 				<div className="-mt-1 pr-3 pb-2.5 pl-[50px]">
@@ -718,6 +739,7 @@ function ItemRow({
 							onDone(
 								decidedLine(quick, approved),
 								quick.requested_by.id === me ? quick.conversation : null,
+								approved,
 							)
 						}
 					/>
@@ -754,7 +776,11 @@ type DetailProps = {
 	item: InboxItem;
 	/** Opened in its own row in the panel: a smaller card. */
 	compact?: boolean;
-	onDone: (outcome: string, conversation?: string | null) => void;
+	onDone: (
+		outcome: string,
+		conversation?: string | null,
+		approved?: boolean,
+	) => void;
 	onCancel: (row: WaitingRow) => void;
 };
 
@@ -779,6 +805,18 @@ function ItemDetail({
 	// a question that settled still shows what was asked and how it ended
 	if (item.type === "question")
 		return <QuestionDetail {...props} known={request} me={me} />;
+	if (item.type === "standing_suggestion" && item.suggestion)
+		return (
+			<Shell ref={ref} item={item} title={rowLine(item).title}>
+				<StandingChoice item={item} onDone={(text) => onDone(text)} />
+			</Shell>
+		);
+	if (item.type === "agent_reply" && item.tab === "needs_you")
+		return (
+			<Shell ref={ref} item={item} title={rowLine(item).title}>
+				<AgentReplyReview item={item} onDone={(text) => onDone(text)} />
+			</Shell>
+		);
 	if (item.tab !== "done") {
 		if (approval?.state === "pending")
 			return (
@@ -792,6 +830,7 @@ function ItemDetail({
 							decidedLine(approval, approved),
 							// the core opens a conversation only to the one who asked in it
 							approval.requested_by.id === me ? approval.conversation : null,
+							approved,
 						)
 					}
 				/>
@@ -1019,12 +1058,15 @@ const infoNotes: Partial<Record<InboxItem["type"], string>> = {
 		"It runs again at its next time. Open the run to see where it stopped.",
 	grant_ending:
 		"When it ends, the agent can no longer use this tool. Renew it in Settings to keep it.",
+	admin_access:
+		"Admins can read a chat for a short time, and each time is kept in the audit log.",
 };
 
 const targetLabel: Record<Target["to"], string> = {
 	conversation: "Open the conversation",
 	request: "Open the request",
 	browser: "Open the browser",
+	team: "Open the team",
 	activity: "Open Activity",
 	tools: "Renew in Settings",
 };
@@ -1065,6 +1107,16 @@ function TargetLink({ target }: { target: Target }) {
 					{label}
 				</Link>
 			);
+		case "team":
+			return (
+				<Link
+					to="/teams/$teamId"
+					params={{ teamId: target.id }}
+					className={className}
+				>
+					{label}
+				</Link>
+			);
 		case "activity":
 			return (
 				<Link to="." search={toActivity} className={className}>
@@ -1095,6 +1147,11 @@ function InfoDetail({
 	const note = item.tab === "done" ? "" : (infoNotes[item.type] ?? "");
 	return (
 		<Shell ref={ref} item={item} title={line.title}>
+			{item.digest ? (
+				<p className="m-0 text-body text-soft-foreground">
+					{digestLine(item.digest)}
+				</p>
+			) : null}
 			{note ? (
 				<p className="m-0 text-body text-soft-foreground">{note}</p>
 			) : null}
