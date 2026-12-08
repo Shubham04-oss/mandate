@@ -12,7 +12,7 @@ export function TodayStrip({ today, now }: { today: Today | null; now: Date }) {
 	if (today?.calendar !== "connected" || !today.events.length) return null;
 	return (
 		<section aria-label="Today's meetings" className="mt-6">
-			<ul className="-mx-4 m-0 flex list-none snap-x gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0">
+			<ul className="-mx-4 m-0 flex list-none snap-x scroll-px-4 gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:scroll-px-0 sm:px-0">
 				{today.events.map((e) => {
 					const over = Date.parse(e.end) <= now.getTime();
 					return (
