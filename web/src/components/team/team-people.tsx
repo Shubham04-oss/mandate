@@ -4,7 +4,8 @@ import { type ReactNode, useState } from "react";
 import { AgentAvatar } from "#/components/agent/agent-avatar.tsx";
 import { sceneUrl } from "#/components/auth/auth-layout.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
-import { plain, rowLine, smButton } from "#/components/team/look.ts";
+import { face, plain, rowLine } from "#/components/team/look.ts";
+import { buttonVariants } from "#/components/ui/button.tsx";
 import type { Me, Team, TeamDetail } from "#/lib/api/index.ts";
 import { avatarStateLabel } from "#/lib/avatars.ts";
 import {
@@ -49,14 +50,11 @@ export function Block({
 			)}
 		>
 			<div className="mb-4 flex min-h-8 flex-wrap items-center gap-x-2.5 gap-y-2">
-				<h3
-					id={id}
-					className="m-0 font-medium text-[15px] text-[var(--tp-head)] tracking-[-0.01em]"
-				>
+				<h3 id={id} className="m-0 font-semibold text-foreground text-read">
 					{title}
 				</h3>
 				{count !== undefined && count !== null ? (
-					<span className="text-[13px] text-[var(--tp-cnt)] tabular-nums">
+					<span className="text-muted-foreground text-ui tabular-nums">
 						{count}
 					</span>
 				) : null}
@@ -74,10 +72,9 @@ function Face({ name, big }: { name: string; big?: boolean }) {
 	return (
 		<span
 			className={cn(
-				"-mr-[7px] grid flex-none place-items-center rounded-full bg-[image:var(--tp-face)] font-semibold text-[var(--tp-face-ink)]",
-				big
-					? "size-8 text-[12px] shadow-[0_0_0_2px_var(--tp-page)]"
-					: "size-[26px] text-[11px] shadow-[0_0_0_2px_var(--tp-page)]",
+				"-mr-[7px] grid flex-none place-items-center rounded-full shadow-[0_0_0_2px_var(--base)]",
+				face,
+				big ? "size-8 text-meta" : "size-[26px] text-micro",
 			)}
 		>
 			{initialOf(name)}
@@ -104,7 +101,7 @@ export function Faces({
 				<Face key={i} name={n} big={big} />
 			))}
 			{names.length > shown.length ? (
-				<span className="pl-3 text-[12.5px] text-[var(--tp-cnt)] tabular-nums">
+				<span className="pl-3 text-meta text-muted-foreground tabular-nums">
 					+{names.length - shown.length}
 				</span>
 			) : null}
@@ -138,13 +135,13 @@ export function TeamHeader({
 				<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
 					<h2
 						id="team-h"
-						className="m-0 min-w-0 font-medium text-[30px] text-[var(--tp-ink)] leading-[1.2] tracking-[-0.035em] [overflow-wrap:anywhere]"
+						className="m-0 min-w-0 text-foreground text-hero [overflow-wrap:anywhere]"
 					>
 						{team.name}
 					</h2>
 					{badge}
 				</div>
-				<p className="m-0 mt-1 text-[14px] text-[var(--tp-tab)] tabular-nums">
+				<p className="m-0 mt-1 text-body text-muted-foreground tabular-nums">
 					{teamMeta(team.members.length, agents, bots)}
 				</p>
 			</div>
@@ -154,7 +151,7 @@ export function TeamHeader({
 				<Link
 					to="."
 					search={(prev) => ({ ...prev, settings: "people" as const })}
-					className="g2 ml-3.5 inline-flex h-[38px] flex-none items-center gap-2 rounded-xl bg-[image:var(--tp-pri)] px-4 font-semibold text-[13.5px] text-[var(--tp-pri-ink)] no-underline shadow-[inset_0_1px_0_var(--tp-pri-top)] outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+					className={buttonVariants()}
 				>
 					<Icon name="plus" size={14} strokeWidth={2} />
 					Invite
@@ -166,7 +163,7 @@ export function TeamHeader({
 
 /** A tile's frame (`.tcard`). */
 const tile =
-	"relative flex h-[148px] flex-col justify-end overflow-hidden rounded-[18px] p-[18px] no-underline outline-none focus-visible:ring-3 focus-visible:ring-ring/50";
+	"relative flex h-[148px] flex-col justify-end overflow-hidden rounded-section p-[18px] no-underline outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
 
 /** The viewer's other teams, each a tile with its painted cover; the join tile while there's room. */
 export function TeamTiles({
@@ -184,21 +181,13 @@ export function TeamTiles({
 	return (
 		<ul className="m-0 grid list-none grid-cols-1 gap-4 p-0 @min-[400px]:grid-cols-2 @min-[600px]:grid-cols-3">
 			{tiles.map((t) => {
-				const on = t.id === current.id;
-				const size = on ? current.members.length : sizes.get(t.id);
+				const size = sizes.get(t.id);
 				return (
 					<li key={t.id}>
 						<Link
 							to="/teams/$teamId"
 							params={{ teamId: t.id }}
-							aria-current={on ? "page" : undefined}
-							className={cn(
-								tile,
-								"group bg-[#111]",
-								on
-									? "shadow-[inset_0_0_0_1px_#ffffff80]"
-									: "shadow-[inset_0_0_0_0.5px_var(--tp-line)]",
-							)}
+							className={cn(tile, "group bg-raised")}
 						>
 							<img
 								src={sceneUrl(teamScene(t.id), "narrow")}
@@ -209,29 +198,16 @@ export function TeamTiles({
 							/>
 							<span
 								aria-hidden="true"
-								// an even shade, so the name reads in the middle
-								className="absolute inset-0 bg-black/35"
+								// an even shade, so the name reads in the middle; its ring sits above the picture
+								className="absolute inset-0 rounded-section bg-black/35 shadow-ring transition-[box-shadow] duration-140 ease-finish group-hover:shadow-ring-strong"
 							/>
-							{/* the ring sits above the picture */}
-							{on ? (
-								<span
-									aria-hidden="true"
-									className="absolute inset-0 rounded-[18px] shadow-[inset_0_0_0_1px_#ffffff80]"
-								/>
-							) : null}
-							{on ? (
-								<Faces
-									names={current.members.map((m) => m.name)}
-									className="absolute top-3 right-[18px]"
-								/>
-							) : null}
 							{/* the team's name, bold in the middle of its cover */}
 							<span className="absolute inset-0 flex flex-col items-center justify-center gap-0.5 px-4 text-center">
-								<b className="font-bold text-[20px] text-white tracking-[-0.02em] [overflow-wrap:anywhere] [text-shadow:0_1px_12px_#000000a6]">
+								<b className="text-on-scene text-title [overflow-wrap:anywhere] [text-shadow:0_1px_12px_#000000a6]">
 									{t.name}
 								</b>
 								{size !== undefined ? (
-									<small className="text-[#d4d4d8] text-[12.5px] tabular-nums [text-shadow:0_1px_8px_#000000a6]">
+									<small className="text-meta text-on-scene-soft tabular-nums [text-shadow:0_1px_8px_#000000a6]">
 										{teamMeta(size, null, null)}
 									</small>
 								) : null}
@@ -246,14 +222,14 @@ export function TeamTiles({
 						to="/teams"
 						className={cn(
 							tile,
-							"items-center justify-center gap-0.5 text-center shadow-[inset_0_0_0_0.5px_var(--tp-hair)] transition-[background-color] duration-150 hover:bg-[var(--tp-hov)]",
+							"items-center justify-center gap-0.5 text-center shadow-ring-strong transition-[background-color] duration-140 ease-finish hover:bg-state-hover",
 						)}
 					>
-						<b className="flex items-center justify-center gap-2 font-medium text-[14px] text-[var(--tp-btn)]">
+						<b className="flex items-center justify-center gap-2 font-label text-body text-soft-foreground">
 							<Icon name="plus" size={14} strokeWidth={2} />
 							Join or create a team
 						</b>
-						<small className="text-[13px] text-[var(--tp-cnt)]">
+						<small className="text-muted-foreground text-ui">
 							Teams share bots, projects and a room
 						</small>
 					</Link>
@@ -263,33 +239,14 @@ export function TeamTiles({
 	);
 }
 
-/** Opens a new chat with your agent, the teammate already named in the box. */
-function AskLink({
-	who,
-	label,
-	children,
-}: {
-	who: string;
-	label: string;
-	children: ReactNode;
-}) {
-	return (
-		<Link
-			to="/agent"
-			search={{ ask: firstName(who) }}
-			aria-label={label}
-			className={cn("g2", smButton)}
-		>
-			{children}
-		</Link>
-	);
-}
-
+// one grid for the head and every row (subgrid), so the auto action column lines up
 const cols =
-	"@min-[600px]:grid @min-[600px]:grid-cols-[minmax(0,1.2fr)_minmax(0,1.4fr)_100px_252px]";
-const strong = "block truncate font-medium text-[13.5px] text-[var(--tp-ink)]";
+	"@min-[600px]:grid @min-[600px]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(128px,0.9fr)_auto] @min-[600px]:gap-x-4";
+const row =
+	"@min-[600px]:col-span-full @min-[600px]:grid @min-[600px]:grid-cols-subgrid";
+const strong = "block truncate font-label text-foreground text-ui";
 const small =
-	"block truncate text-[12.5px] text-[var(--tp-cnt)] [&.live]:text-[var(--tp-live)]";
+	"block truncate text-meta text-muted-foreground [&.live]:text-soft-foreground";
 
 /**
  * The teammates as table rows (`.tbl`): who, their agent and what it is doing, their access in the
@@ -297,12 +254,12 @@ const small =
  */
 export function TeammatesTable({ list }: { list: Teammate[] }) {
 	return (
-		<div className="flex flex-col">
+		<div className={cn("flex flex-col", cols)}>
 			<div
 				aria-hidden="true"
 				className={cn(
-					"hidden min-h-[30px] items-center gap-4 font-medium text-[12.5px] text-[var(--tp-th)]",
-					cols,
+					"hidden min-h-[30px] items-center font-label text-meta text-muted-foreground",
+					row,
 				)}
 			>
 				<span>Person</span>
@@ -310,34 +267,40 @@ export function TeammatesTable({ list }: { list: Teammate[] }) {
 				<span>Access</span>
 				<span />
 			</div>
-			<ul className="m-0 flex list-none flex-col p-0">
+			<ul className={cn("m-0 flex list-none flex-col p-0", row)}>
 				{list.map(({ member: m, you, agent }) => (
 					<li
 						key={m.id}
 						className={cn(
-							"group/row flex flex-col gap-2.5 py-3 @min-[600px]:min-h-16 @min-[600px]:items-center @min-[600px]:gap-4 @min-[600px]:py-0",
-							cols,
+							"group/row flex flex-col gap-2.5 py-3 @min-[600px]:min-h-16 @min-[600px]:items-center @min-[600px]:gap-x-4 @min-[600px]:py-0",
+							row,
 							rowLine,
-							"@min-[600px]:first:shadow-[0_-0.5px_0_var(--tp-ring)]",
+							"@min-[600px]:first:shadow-[0_-0.5px_0_var(--hair)]",
 						)}
 					>
 						<span className="flex min-w-0 items-center gap-2.5">
 							<span
 								aria-hidden="true"
-								className="grid size-[34px] flex-none place-items-center rounded-full bg-[image:var(--tp-face)] font-semibold text-[13px] text-[var(--tp-face-ink)] shadow-[inset_0_0_0_0.5px_#ffffff26]"
+								className={cn(
+									"grid size-[34px] flex-none place-items-center rounded-full text-ui shadow-ring-strong",
+									face,
+								)}
 							>
 								{initialOf(m.name)}
 							</span>
 							<span className="flex min-w-0 flex-col">
-								<b className={cn(strong, "[overflow-wrap:anywhere]")}>
-									{m.name}
+								{/* "You" sits outside the name, so a long name truncates without hiding it */}
+								<span className="flex min-w-0 items-baseline gap-2">
+									<b className={strong}>{m.name}</b>
 									{you ? (
-										<span className="ml-2 font-normal text-[12.5px] text-[var(--tp-cnt)]">
+										<span className="flex-none text-meta text-muted-foreground">
 											You
 										</span>
 									) : null}
-								</b>
-								<small className={small}>{m.email ?? "No email"}</small>
+								</span>
+								<small className={small} title={m.email ?? undefined}>
+									{m.email ?? "No email"}
+								</small>
 							</span>
 						</span>
 						<span className="flex min-w-0 items-center gap-2.5">
@@ -347,7 +310,7 @@ export function TeammatesTable({ list }: { list: Teammate[] }) {
 								size={30}
 							/>
 							<span className="flex min-w-0 flex-col">
-								<b className={cn(strong, "truncate")}>{agent.name}</b>
+								<b className={strong}>{agent.name}</b>
 								<small
 									className={cn(small, agent.state === "working" && "live")}
 								>
@@ -355,23 +318,22 @@ export function TeammatesTable({ list }: { list: Teammate[] }) {
 								</small>
 							</span>
 						</span>
-						<span className="text-[13px] text-[var(--tp-acc)]">
+						<span className="text-dim-foreground text-ui">
 							{teamRoleLabel[m.role]}
 							{m.approver ? " · Approver" : ""}
 						</span>
-						<span className="flex flex-wrap gap-1.5 whitespace-nowrap transition-opacity duration-150 @min-[600px]:flex-nowrap @min-[600px]:justify-end @min-[600px]:opacity-50 @min-[600px]:group-hover/row:opacity-100 @min-[600px]:focus-within:opacity-100">
+						<span className="flex whitespace-nowrap transition-[opacity] duration-140 ease-finish @min-[600px]:justify-end @min-[600px]:opacity-50 @min-[600px]:focus-within:opacity-100 @min-[600px]:group-hover/row:opacity-100">
+							{/* one way to reach them: the web can't reach someone's agent yet, so yours asks them */}
 							{you ? null : (
-								<>
-									<AskLink who={m.name} label={`Message ${m.name}`}>
-										<Icon name="chat" size={14} strokeWidth={1.8} />
-										Message
-									</AskLink>
-									{/* the web can't reach someone's agent yet, so your agent asks them */}
-									<AskLink who={m.name} label={`Ask ${agent.name}`}>
-										<Icon name="sparkles" size={14} strokeWidth={1.8} />
-										Ask {agent.name}
-									</AskLink>
-								</>
+								<Link
+									to="/agent"
+									search={{ ask: firstName(m.name) }}
+									aria-label={`Ask ${m.name}`}
+									className={buttonVariants({ size: "sm", variant: "outline" })}
+								>
+									<Icon name="sparkles" size={14} strokeWidth={1.8} />
+									Ask {firstName(m.name)}
+								</Link>
 							)}
 						</span>
 					</li>
@@ -401,12 +363,12 @@ export function TeammatesBlock({
 			title="Teammates"
 			action={
 				list.length > 1 ? (
-					<label className="g2 flex h-8 w-[200px] max-w-full items-center gap-2 rounded-[10px] bg-[var(--tp-field)] px-2.5 shadow-[inset_0_0_0_0.5px_var(--tp-field-ring)] focus-within:shadow-[inset_0_0_0_0.5px_#ffffff40]">
+					<label className="g2 flex h-8 w-[200px] max-w-full items-center gap-2 rounded-xl px-2.5 shadow-field transition-[box-shadow] duration-140 ease-finish focus-within:shadow-field-focus">
 						<Icon
 							name="search"
 							size={14}
 							strokeWidth={1.8}
-							className="flex-none text-[var(--tp-cnt)]"
+							className="flex-none text-muted-foreground"
 						/>
 						<span className="sr-only">Find a teammate</span>
 						<input
@@ -414,7 +376,8 @@ export function TeammatesBlock({
 							value={q}
 							placeholder="Find a teammate"
 							onChange={(e) => setQ(e.target.value)}
-							className="min-w-0 flex-1 border-0 bg-transparent p-0 text-[13px] text-[var(--tp-ink)] outline-none placeholder:text-[var(--tp-th)]"
+							// 16px on a phone, so iOS doesn't zoom the page on focus
+							className="min-w-0 flex-1 border-0 bg-transparent p-0 text-foreground text-ui outline-none placeholder:text-muted-foreground max-md:text-[16px]"
 						/>
 					</label>
 				) : null
@@ -441,7 +404,7 @@ export function AgentsBlock({ cards }: { cards: AgentCard[] }) {
 			id="team-agents-h"
 			title="Their agents"
 			action={
-				<fieldset className="m-0 flex gap-1 rounded-full border-0 p-[3px] shadow-[inset_0_0_0_0.5px_var(--tp-field-ring)]">
+				<fieldset className="m-0 flex gap-1 rounded-full border-0 p-[3px] shadow-field">
 					<legend className="sr-only">Show agents</legend>
 					{agentFilters.map((f) => (
 						<button
@@ -450,10 +413,10 @@ export function AgentsBlock({ cards }: { cards: AgentCard[] }) {
 							aria-pressed={filter === f}
 							onClick={() => setFilter(f)}
 							className={cn(
-								"h-[26px] cursor-pointer rounded-full border-0 px-2.5 font-medium text-[12.5px] outline-none transition-[background-color,color] duration-150 focus-visible:ring-3 focus-visible:ring-ring/50",
+								"h-[26px] cursor-pointer rounded-full border-0 px-2.5 font-label text-meta outline-none transition-[background-color,color] duration-140 ease-finish focus-visible:ring-2 focus-visible:ring-ring/60",
 								filter === f
-									? "bg-[var(--tp-seg)] text-[var(--tp-ink)] shadow-[inset_0_0_0_0.5px_var(--tp-seg)]"
-									: "bg-transparent text-[var(--tp-task)] hover:text-[var(--tp-ink)]",
+									? "bg-state-selected text-foreground shadow-hair"
+									: "bg-transparent text-muted-foreground hover:text-foreground",
 							)}
 						>
 							{agentFilterLabel[f]}
@@ -479,18 +442,18 @@ export function AgentsBlock({ cards }: { cards: AgentCard[] }) {
 								size={64}
 								className="mb-1.5"
 							/>
-							<b className="max-w-full truncate font-medium text-[14.5px] text-[var(--tp-ink)]">
+							<b className="max-w-full truncate font-label text-body text-foreground">
 								{a.name}
 							</b>
-							<small className="max-w-full truncate text-[12.5px] text-[var(--tp-cnt)]">
+							<small className="max-w-full truncate text-meta text-muted-foreground">
 								{a.owner}
 							</small>
 							<span
 								className={cn(
-									"mt-2 text-[12.5px] leading-[1.35]",
+									"mt-2 text-meta",
 									a.state === "working"
-										? "text-[var(--tp-task-live)]"
-										: "text-[var(--tp-task)]",
+										? "text-foreground"
+										: "text-muted-foreground",
 								)}
 							>
 								{avatarStateLabel[a.state]}

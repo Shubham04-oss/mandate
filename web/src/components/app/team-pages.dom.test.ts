@@ -324,21 +324,17 @@ describe("a team's page", () => {
 			["Team bots", "."],
 			["Connected", "."],
 			["Activity", "."],
-			["Message", "/agent"],
-			["Ask Bob's agent", "/agent"],
+			["Ask Bob", "/agent"],
 		]);
 	});
 
-	it("lets you message a teammate or ask their agent through yours, but not yourself", async () => {
+	it("lets you ask a teammate through your agent, once, but not yourself", async () => {
 		await render(view({ team: team(), me: me("member") }));
 		const reach = [...host.querySelectorAll("li a")].map((a) => [
 			a.getAttribute("aria-label"),
 			a.getAttribute("data-search"),
 		]);
-		expect(reach).toEqual([
-			["Message Bob", JSON.stringify({ ask: "Bob" })],
-			["Ask Bob's agent", JSON.stringify({ ask: "Bob" })],
-		]);
+		expect(reach).toEqual([["Ask Bob", JSON.stringify({ ask: "Bob" })]]);
 	});
 
 	it("shows each teammate's agent, yours by its own name and character, theirs by owner and idle", async () => {
@@ -566,8 +562,11 @@ describe("a team's space", () => {
 		const block = host.querySelector('section[aria-labelledby="team-needs-h"]');
 		expect(block?.querySelectorAll("li")).toHaveLength(1);
 		expect(block?.textContent).toContain("ops bot · For Bob");
-		const open = [...(block?.querySelectorAll("a") ?? [])].find(
-			(a) => a.textContent === "Open",
+		// the whole row is the link, with no Open button and no count
+		const open = block?.querySelector("li a");
+		expect(open?.textContent).not.toContain("Open");
+		expect(block?.querySelector("h3")?.parentElement?.textContent).toBe(
+			"Needs youAll",
 		);
 		expect(open?.getAttribute("href")).toBe(".");
 		expect(open?.getAttribute("data-search")).toBe(
@@ -613,7 +612,7 @@ describe("a team's space", () => {
 		).toHaveLength(1);
 	});
 
-	it("keeps at most three tiles, and moves Join or create to the heading when they're full", async () => {
+	it("keeps at most three tiles, with one heading link to every team when there are more", async () => {
 		const viewer = {
 			...me("member"),
 			teams: ["eng", "a", "b", "c", "d"].map((id) => ({ id, name: id })),
@@ -629,9 +628,30 @@ describe("a team's space", () => {
 		const links = [...(section?.querySelectorAll("a") ?? [])].map(
 			(a) => a.textContent,
 		);
-		expect(links).toContain("Join or create a team");
-		expect(links).toContain("All teams");
+		const heading = [
+			...(section?.querySelector("h3")?.parentElement?.querySelectorAll("a") ??
+				[]),
+		].map((a) => [a.textContent, a.getAttribute("href")]);
+		expect(heading).toEqual([["All teams", "/teams"]]);
 		expect(links.some((l) => l?.includes("Teams share bots"))).toBe(false);
+	});
+
+	it("moves Join or create to the heading when exactly three tiles fill the row", async () => {
+		const viewer = {
+			...me("member"),
+			teams: ["eng", "a", "b", "c"].map((id) => ({ id, name: id })),
+		};
+		await render(
+			view({ team: team(), me: viewer, tab: "overview", data: space() }),
+		);
+		const section = host.querySelector(
+			'section[aria-labelledby="team-tiles-h"]',
+		);
+		const heading = [
+			...(section?.querySelector("h3")?.parentElement?.querySelectorAll("a") ??
+				[]),
+		].map((a) => [a.textContent, a.getAttribute("href")]);
+		expect(heading).toEqual([["Join or create a team", "/teams"]]);
 	});
 
 	it("lets a team admin pause a bot from the Overview with its switch", async () => {
@@ -670,7 +690,7 @@ describe("a team's space", () => {
 		expect(cards()).toEqual(["Bob's agent|Bob|Idle"]);
 	});
 
-	it("lists the org's apps that are on, each opening Settings to manage", async () => {
+	it("lists the org's apps that are on, with one link to manage them in Settings", async () => {
 		await render(
 			view({
 				team: team(),
@@ -693,13 +713,15 @@ describe("a team's space", () => {
 				}),
 			}),
 		);
+		expect(host.querySelector("#team-apps-h")?.textContent).toBe(
+			"Apps in Acme",
+		);
 		expect(host.textContent).toContain("GitHubShared account · Connected");
-		const manage = [...host.querySelectorAll("a")].find(
-			(a) => a.getAttribute("aria-label") === "Manage GitHub",
+		const manage = [...host.querySelectorAll("a")].filter(
+			(a) =>
+				a.getAttribute("data-search") === JSON.stringify({ settings: "tools" }),
 		);
-		expect(manage?.getAttribute("data-search")).toBe(
-			JSON.stringify({ settings: "tools" }),
-		);
+		expect(manage.map((a) => a.textContent)).toEqual(["Manage apps"]);
 	});
 
 	it("says plainly when apps aren't set up or are refused", async () => {
@@ -736,7 +758,8 @@ describe("a team's space", () => {
 		expect(links().some(([text]) => text === "Add a bot")).toBe(false);
 	});
 
-	it("offers a team admin Add a bot from the Overview, opening Team bots", async () => {
+	it("lets a team admin add a bot from the Overview, in the same dialog as Team bots", async () => {
+		mocks.addBot.mockResolvedValue(bot("docs"));
 		await render(
 			view({
 				team: team({ can_manage: true }),
@@ -744,12 +767,17 @@ describe("a team's space", () => {
 				tab: "overview",
 			}),
 		);
-		const add = [...host.querySelectorAll("a")].find(
-			(a) => a.textContent === "Add a bot",
+		await act(async () => buttons(/^Add a bot$/)[0].click());
+		await settle();
+		await typeInto(
+			document.getElementById("bot-name") as HTMLInputElement,
+			"Docs bot",
 		);
-		expect(add?.getAttribute("data-search")).toBe(
-			JSON.stringify({ tab: "bots" }),
-		);
+		await act(async () => dialogButton("Create bot")?.click());
+		await settle();
+		expect(mocks.addBot).toHaveBeenCalledWith("eng", { name: "Docs bot" });
+		expect(mocks.invalidate).toHaveBeenCalled();
+		expect(document.querySelector("[role=dialog]")).toBeNull();
 	});
 
 	it("shows an org admin the three lines for the team and each bot, with grant and revoke", async () => {
@@ -885,13 +913,15 @@ describe("a team's Bots tab", () => {
 		expect(rows[0]).toContain("Watches deploys");
 		expect(rows[1]).toContain("night bot");
 		expect(rows[1]).toContain("Paused");
-		expect(host.textContent).toContain("A new bot starts with no tools.");
-		const mandates = [...host.querySelectorAll("a")].find((a) =>
-			a.textContent?.includes("Give it tools in Mandates"),
+		expect(host.textContent).toContain(
+			"A new bot starts with no tools. Give it tools in Mandates.",
 		);
-		expect(mandates?.getAttribute("data-search")).toBe(
-			JSON.stringify({ tab: "mandates" }),
+		// one way to Mandates: the head's link, not a second one in the sentence
+		const mandates = [...host.querySelectorAll("a")].filter(
+			(a) =>
+				a.getAttribute("data-search") === JSON.stringify({ tab: "mandates" }),
 		);
+		expect(mandates.map((a) => a.textContent)).toEqual(["Mandates"]);
 	});
 
 	it("lets a team admin create a bot with a name and a description", async () => {

@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { plain, rowLine, smButton } from "#/components/team/look.ts";
+import { plain, quietLink, rowLine } from "#/components/team/look.ts";
 import { Block } from "#/components/team/team-people.tsx";
 import { ApiError, type ToolApp } from "#/lib/api/index.ts";
 import { appLine, appsError } from "#/lib/team-space.ts";
@@ -10,12 +10,26 @@ export type AppsData = { items: ToolApp[] } | { error: unknown };
 
 /**
  * The Connected tab: the apps the team's agents and bots can use. The core turns apps on for the
- * whole org, not per team, so these are the org's; each opens Settings › Tools to change.
+ * whole org, not per team, so these are the org's, all changed in Settings › Tools.
  */
-export function AppsBlock({ apps, team }: { apps: AppsData; team: string }) {
+export function AppsBlock({ apps, org }: { apps: AppsData; org: string }) {
 	const items = "items" in apps ? apps.items : [];
 	return (
-		<Block id="team-apps-h" title={`Connected to ${team}`}>
+		<Block
+			id="team-apps-h"
+			title={`Apps in ${org}`}
+			action={
+				"items" in apps ? (
+					<Link
+						to="."
+						search={(prev) => ({ ...prev, settings: "tools" as const })}
+						className={quietLink}
+					>
+						Manage apps
+					</Link>
+				) : null
+			}
+		>
 			{"error" in apps ? (
 				<p
 					role={
@@ -38,26 +52,16 @@ export function AppsBlock({ apps, team }: { apps: AppsData; team: string }) {
 						<li
 							key={a.slug}
 							className={cn(
-								"flex min-h-[72px] items-center gap-3.5 py-2",
+								"flex min-h-13 flex-col justify-center py-2",
 								rowLine,
 							)}
 						>
-							<span className="flex min-w-0 flex-1 flex-col">
-								<b className="block truncate font-medium text-[13.5px] text-[var(--tp-ink)]">
-									{a.name}
-								</b>
-								<small className="block text-[12.5px] text-[var(--tp-task)]">
-									{appLine(a)}
-								</small>
-							</span>
-							<Link
-								to="."
-								search={(prev) => ({ ...prev, settings: "tools" as const })}
-								aria-label={`Manage ${a.name}`}
-								className={cn("g2", smButton)}
-							>
-								Manage
-							</Link>
+							<b className="block truncate font-label text-foreground text-ui">
+								{a.name}
+							</b>
+							<small className="block text-meta text-muted-foreground">
+								{appLine(a)}
+							</small>
 						</li>
 					))}
 				</ul>

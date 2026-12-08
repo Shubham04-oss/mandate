@@ -9,7 +9,7 @@ import {
 	DirectoryBadge,
 	NameDialog,
 } from "#/components/settings/teams-section.tsx";
-import { gutter, quietLink, teamLook } from "#/components/team/look.ts";
+import { gutter, quietLink } from "#/components/team/look.ts";
 import { AppsBlock } from "#/components/team/team-apps.tsx";
 import { TeamBots } from "#/components/team/team-bots.tsx";
 import { TeamMembers } from "#/components/team/team-members.tsx";
@@ -89,7 +89,7 @@ export function TeamsList({
 							<Link
 								to="/teams/$teamId"
 								params={{ teamId: t.id }}
-								className="relative flex h-[148px] flex-col overflow-hidden rounded-[18px] bg-[#111] no-underline shadow-[inset_0_0_0_0.5px_var(--hair)] outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+								className="group relative flex h-[148px] flex-col overflow-hidden rounded-section bg-raised no-underline shadow-ring outline-none transition-[box-shadow] duration-140 ease-finish hover:shadow-ring-strong focus-visible:ring-2 focus-visible:ring-ring/60"
 							>
 								<img
 									src={sceneUrl(teamScene(t.id), "narrow")}
@@ -99,20 +99,21 @@ export function TeamsList({
 								/>
 								<span
 									aria-hidden="true"
-									className="absolute inset-0 bg-black/40"
+									// the card's ring, drawn again above the picture so hover shows
+									className="absolute inset-0 rounded-section bg-black/40 shadow-ring transition-[box-shadow] duration-140 ease-finish group-hover:shadow-ring-strong"
 								/>
 								<span className="relative flex flex-1 flex-col items-center justify-center gap-1 px-4 text-center">
-									<b className="font-bold text-[20px] text-white tracking-[-0.02em] [overflow-wrap:anywhere] [text-shadow:0_1px_12px_#000000a6]">
+									<b className="text-on-scene text-title [overflow-wrap:anywhere] [text-shadow:0_1px_12px_#000000a6]">
 										{t.name}
 									</b>
-									<small className="text-[#d4d4d8] text-[12.5px] tabular-nums [text-shadow:0_1px_8px_#000000a6]">
+									<small className="text-meta text-on-scene-soft tabular-nums [text-shadow:0_1px_8px_#000000a6]">
 										{memberCount(t.members)} · {approvalsLabel[t.approvals]}
 										{t.is_admin ? " · You're a team admin" : ""}
 									</small>
 									{t.source === "directory" ? <DirectoryBadge /> : null}
 								</span>
 								{mine.has(t.id) ? null : (
-									<span className="relative mb-3 self-center text-[#a1a1a6] text-[12px]">
+									<span className="relative mb-3 self-center text-meta text-on-scene-soft">
 										Not one of yours
 									</span>
 								)}
@@ -169,10 +170,7 @@ export function TeamView({
 	return (
 		<article
 			aria-labelledby="team-h"
-			className={cn(
-				"@container relative flex w-full min-w-0 flex-1 flex-col",
-				teamLook,
-			)}
+			className="@container relative flex w-full min-w-0 flex-1 flex-col"
 		>
 			<TeamHeader
 				team={team}
@@ -203,7 +201,7 @@ export function TeamView({
 				) : tab === "bots" ? (
 					<TeamBots team={team} data={data} />
 				) : tab === "apps" ? (
-					<AppsBlock apps={data.apps} team={team.name} />
+					<AppsBlock apps={data.apps} org={me.org.name} />
 				) : tab === "activity" ? (
 					<TeamActivity me={me} activity={data.activity} />
 				) : (

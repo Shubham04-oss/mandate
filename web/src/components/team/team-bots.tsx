@@ -6,7 +6,7 @@ import { BusyButton, FormField } from "#/components/app/form.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { Toggle } from "#/components/settings/parts.tsx";
 import { Confirm } from "#/components/settings/teams-section.tsx";
-import { quietLink, rowLine } from "#/components/team/look.ts";
+import { plain, quietLink, rowLine } from "#/components/team/look.ts";
 import { Block } from "#/components/team/team-people.tsx";
 import {
 	BotsUnavailable,
@@ -79,7 +79,7 @@ export function useBotChanges(team: TeamDetail) {
 export function ChangeError({ error }: { error: string | null }) {
 	if (!error) return null;
 	return (
-		<p role="alert" className="m-0 mb-3 text-[13px] text-[var(--tp-gold)]">
+		<p role="alert" className="m-0 mb-3 text-gold-text text-ui">
 			{error}
 		</p>
 	);
@@ -109,7 +109,7 @@ export function BotRow({
 	const name = agentName(bot);
 	const status = botStatus(bot);
 	const title = (
-		<b className="block font-medium text-[13.5px] text-[var(--tp-ink)] [overflow-wrap:anywhere]">
+		<b className="block font-label text-foreground text-ui [overflow-wrap:anywhere]">
 			{name}
 		</b>
 	);
@@ -126,7 +126,7 @@ export function BotRow({
 						// a bot opens a chat with it; agents have no page of their own
 						to="/agent"
 						search={{ with: bot.id }}
-						className="self-start no-underline outline-none hover:underline focus-visible:underline"
+						className="self-start rounded-xs no-underline outline-none hover:underline focus-visible:underline focus-visible:ring-2 focus-visible:ring-ring/60"
 					>
 						{title}
 					</Link>
@@ -134,13 +134,13 @@ export function BotRow({
 					title
 				)}
 				{bot.description ? (
-					<small className="block text-[12.5px] text-[var(--tp-task)] [overflow-wrap:anywhere]">
+					<small className="block text-meta text-muted-foreground [overflow-wrap:anywhere]">
 						{bot.description}
 					</small>
 				) : null}
 				{/* the artboard's "when" line; the core has no schedule yet, so it says only a bot that's off */}
 				{status === "active" ? null : (
-					<small className="block text-[12.5px] text-[var(--tp-th)]">
+					<small className="block text-meta text-muted-foreground">
 						{botStatusLabel[status]}
 					</small>
 				)}
@@ -152,7 +152,6 @@ export function BotRow({
 					checked={status === "active"}
 					disabled={busy}
 					onCheckedChange={onToggle}
-					className="data-checked:bg-[var(--tp-tab-on)] data-unchecked:bg-[var(--tp-hair)]"
 				/>
 			) : null}
 		</li>
@@ -203,21 +202,15 @@ export function TeamBots({
 					</>
 				}
 			>
+				{/* plain words: Mandates is already a link in the head */}
 				{manage ? (
-					<p className="m-0 mb-2 text-[13px] text-[var(--tp-task)]">
-						A new bot starts with no tools.{" "}
-						<Link
-							to="."
-							search={(prev) => ({ ...prev, tab: "mandates" as const })}
-							className="text-[var(--tp-ink)] underline underline-offset-3"
-						>
-							Give it tools in Mandates
-						</Link>
+					<p className={cn(plain, "mb-2")}>
+						A new bot starts with no tools. Give it tools in Mandates.
 					</p>
 				) : null}
 				<ChangeError error={changes.error} />
 				{bots.length === 0 ? (
-					<p className="m-0 text-[13px] text-[var(--tp-task)]">No bots yet.</p>
+					<p className={plain}>No bots yet.</p>
 				) : (
 					<ul className="m-0 flex list-none flex-col p-0">
 						{bots.map((b) => {
@@ -236,7 +229,7 @@ export function TeamBots({
 												type="button"
 												aria-label={`Edit ${name}`}
 												onClick={() => setEditing(b)}
-												className={cn(quietLink, "text-[12.5px]")}
+												className={cn(quietLink, "text-meta")}
 											>
 												Edit
 											</button>
@@ -244,7 +237,7 @@ export function TeamBots({
 												type="button"
 												aria-label={`Remove ${name}`}
 												onClick={() => setRemoving(b)}
-												className={cn(quietLink, "text-[12.5px]")}
+												className={cn(quietLink, "text-meta")}
 											>
 												Remove
 											</button>
@@ -260,13 +253,10 @@ export function TeamBots({
 			{editing ? (
 				<BotDialog
 					bot={editing === "new" ? null : editing}
-					save={(bot) =>
+					save={
 						editing === "new"
-							? api.org.team.agents.create(team.id, {
-									name: bot.name,
-									...(bot.description ? { description: bot.description } : {}),
-								})
-							: api.org.team.agents.update(team.id, editing.id, bot)
+							? createBot(team.id)
+							: (bot) => api.org.team.agents.update(team.id, editing.id, bot)
 					}
 					failed={changes.failed}
 					onClose={() => setEditing(null)}
@@ -300,30 +290,25 @@ export function TeamBots({
 }
 
 /** The quiet "+ Add a bot" in a Team bots head. */
-export function AddBot(props: { onClick: () => void } | { to: "bots" }) {
-	const inner = (
-		<>
+export function AddBot({ onClick }: { onClick: () => void }) {
+	return (
+		<button type="button" onClick={onClick} className={quietLink}>
 			<Icon name="plus" size={14} strokeWidth={2} />
 			Add a bot
-		</>
-	);
-	return "to" in props ? (
-		<Link
-			to="."
-			search={(prev) => ({ ...prev, tab: "bots" as const })}
-			className={quietLink}
-		>
-			{inner}
-		</Link>
-	) : (
-		<button type="button" onClick={props.onClick} className={quietLink}>
-			{inner}
 		</button>
 	);
 }
 
+/** Makes a new bot in the team, leaving out an empty description. */
+export const createBot =
+	(team: string) => (bot: { name: string; description: string }) =>
+		api.org.team.agents.create(team, {
+			name: bot.name,
+			...(bot.description ? { description: bot.description } : {}),
+		});
+
 /** Creates a bot, or renames and describes one; the core trims and checks both. */
-function BotDialog({
+export function BotDialog({
 	bot,
 	save,
 	failed,

@@ -5,19 +5,15 @@ import { AgentAvatar } from "#/components/agent/agent-avatar.tsx";
 import { RowItem } from "#/components/app/row-item.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
-import {
-	gutter,
-	plain,
-	quietLink,
-	smButton,
-	smPrimary,
-} from "#/components/team/look.ts";
+import { gutter, plain, quietLink } from "#/components/team/look.ts";
 import { MandateLines } from "#/components/team/mandate-lines.tsx";
 import type { AppsData } from "#/components/team/team-apps.tsx";
 import {
 	AddBot,
+	BotDialog,
 	BotRow,
 	ChangeError,
+	createBot,
 	useBotChanges,
 } from "#/components/team/team-bots.tsx";
 import {
@@ -111,7 +107,7 @@ export function TeamTabs({ tab }: { tab: TeamTab }) {
 		<nav
 			aria-label="Team sections"
 			className={cn(
-				"flex gap-1 overflow-x-auto pt-3.5 shadow-[inset_0_-0.5px_0_var(--tp-line)] [scrollbar-width:none]",
+				"flex gap-1 overflow-x-auto pt-3.5 shadow-[inset_0_-0.5px_0_var(--hair)] [scrollbar-width:none]",
 				gutter,
 			)}
 		>
@@ -125,10 +121,10 @@ export function TeamTabs({ tab }: { tab: TeamTab }) {
 					})}
 					aria-current={t === lit ? "page" : undefined}
 					className={cn(
-						"relative flex h-10 flex-none items-center px-3 font-medium text-[14px] no-underline outline-none transition-[color] duration-150 focus-visible:text-[var(--tp-tab-on)]",
+						"relative flex h-10 flex-none items-center rounded-xs px-3 font-label text-body no-underline outline-none transition-[color] duration-140 ease-finish focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset",
 						t === lit
-							? "text-[var(--tp-ink)] after:absolute after:inset-x-3 after:bottom-0 after:h-[1.5px] after:rounded-[2px] after:bg-[var(--tp-tab-on)]"
-							: "text-[var(--tp-tab)] hover:text-[var(--tp-tab-on)]",
+							? "text-foreground after:absolute after:inset-x-3 after:bottom-0 after:h-[1.5px] after:rounded-[2px] after:bg-foreground"
+							: "text-muted-foreground hover:text-foreground",
 					)}
 				>
 					{teamTabLabel[t]}
@@ -186,18 +182,18 @@ export function TeamOverview({
 				id="team-tiles-h"
 				title="Your other teams"
 				action={
+					// one link to /teams, where every team is and where one is joined or created
 					others.joinTile ? undefined : (
-						<span className="flex items-center gap-4">
+						<Link to="/teams" className={quietLink}>
 							{others.more ? (
-								<Link to="/teams" className={quietLink}>
-									All teams
-								</Link>
-							) : null}
-							<Link to="/teams" className={quietLink}>
-								<Icon name="plus" size={14} strokeWidth={2} />
-								Join or create a team
-							</Link>
-						</span>
+								"All teams"
+							) : (
+								<>
+									<Icon name="plus" size={14} strokeWidth={2} />
+									Join or create a team
+								</>
+							)}
+						</Link>
 					)
 				}
 			>
@@ -217,14 +213,18 @@ function BotsBlock({
 	data: TeamSpaceData;
 	more: ReactNode;
 }) {
+	const router = useRouter();
 	const changes = useBotChanges(team);
+	const [adding, setAdding] = useState(false);
 	if ("error" in data.bots) return <BotsUnavailable error={data.bots.error} />;
 	const bots = data.bots.items;
 	return (
 		<Block
 			id="team-bots-h"
 			title="Team bots"
-			action={changes.manage ? <AddBot to="bots" /> : null}
+			action={
+				changes.manage ? <AddBot onClick={() => setAdding(true)} /> : null
+			}
 		>
 			<ChangeError error={changes.error} />
 			{bots.length === 0 ? (
@@ -244,6 +244,18 @@ function BotsBlock({
 				</ul>
 			)}
 			{bots.length > OVERVIEW_ROWS ? more : null}
+			{adding ? (
+				<BotDialog
+					bot={null}
+					save={createBot(team.id)}
+					failed={changes.failed}
+					onClose={() => setAdding(false)}
+					onSaved={async () => {
+						setAdding(false);
+						await router.invalidate();
+					}}
+				/>
+			) : null}
 		</Block>
 	);
 }
@@ -264,12 +276,17 @@ function NeedsBlock({ items }: { items: InboxItem[] }) {
 				</Link>
 			}
 		>
-			<ul className="m-0 flex list-none flex-col gap-5 p-0">
+			{/* rows pad themselves, so their text lines up with the heading */}
+			<ul className="-mx-3 my-0 flex list-none flex-col gap-0.5 p-0">
 				{items.map((item) => {
 					const words = needWords(item);
 					return (
-						<li key={item.id} className="flex flex-col gap-3">
-							<span className="flex items-center gap-3">
+						<li key={item.id}>
+							<Link
+								to="."
+								search={toNeedsYou(needSearch(item))}
+								className="flex min-h-13 items-center gap-3 rounded-row px-3 py-2 no-underline outline-none transition-[background-color] duration-140 ease-finish hover:bg-state-hover focus-visible:ring-2 focus-visible:ring-ring/60"
+							>
 								{item.agent ? (
 									<AgentAvatar
 										character={avatarFor({ id: item.agent.id })}
@@ -278,27 +295,17 @@ function NeedsBlock({ items }: { items: InboxItem[] }) {
 								) : (
 									<StatusMark mark="needs-you" size={18} />
 								)}
-								<span className="flex min-w-0 flex-1 flex-col">
-									<b className="block font-medium text-[13.5px] text-[var(--tp-gold)] [overflow-wrap:anywhere]">
+								<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+									<b className="line-clamp-2 font-label text-foreground text-ui [overflow-wrap:anywhere]">
 										{words.title}
 									</b>
 									{words.line ? (
-										<small className="text-[12.5px] text-[var(--tp-task)]">
+										<small className="truncate text-meta text-muted-foreground">
 											{words.line}
 										</small>
 									) : null}
 								</span>
-							</span>
-							<span className="flex justify-end gap-1.5">
-								<Link
-									to="."
-									search={toNeedsYou(needSearch(item))}
-									aria-label={`Open ${words.title}`}
-									className={cn("g2", smPrimary)}
-								>
-									Open
-								</Link>
-							</span>
+							</Link>
 						</li>
 					);
 				})}
@@ -333,7 +340,7 @@ export function TeamActivity({
 					{groupByDay(feed).map((day) => (
 						<div key={day.key} className="flex flex-col gap-0.5">
 							<div className="flex h-8 items-center px-2.5">
-								<h4 className="m-0 font-medium text-[12.5px] text-[var(--tp-th)]">
+								<h4 className="m-0 font-label text-meta text-muted-foreground">
 									{day.label}
 								</h4>
 							</div>
@@ -362,12 +369,12 @@ export function BotsUnavailable({ error }: { error: unknown }) {
 /** Something the viewer may only look at, or not see, and why: a plain line, no surface. */
 export function Locked({ children }: { children: ReactNode }) {
 	return (
-		<p className="m-0 flex items-start gap-2 text-[13px] text-[var(--tp-acc)]">
+		<p className="m-0 flex items-start gap-2 text-dim-foreground text-ui">
 			<Icon
 				name="lock"
 				size={14}
 				strokeWidth={1.8}
-				className="mt-0.5 flex-none text-[var(--tp-cnt)]"
+				className="mt-0.5 flex-none text-muted-foreground"
 			/>
 			<span>{children}</span>
 		</p>
@@ -380,16 +387,12 @@ function LoadFailed({ error }: { error: unknown }) {
 	return (
 		<div className="flex flex-wrap items-center gap-3">
 			<StatusMark mark="error" size={16} />
-			<p role="alert" className="m-0 flex-1 text-[13px] text-[var(--tp-acc)]">
+			<p role="alert" className="m-0 flex-1 text-dim-foreground text-ui">
 				{errorText(error)}
 			</p>
-			<button
-				type="button"
-				onClick={() => router.invalidate()}
-				className={cn("g2", smButton)}
-			>
+			<Button size="sm" variant="outline" onClick={() => router.invalidate()}>
 				Try again
-			</button>
+			</Button>
 		</div>
 	);
 }
@@ -465,7 +468,7 @@ export function TeamMandates({
 		<>
 			{manage ? null : <ReadOnly org={me.org.name} hidden={false} />}
 			{error ? (
-				<p role="alert" className="m-0 text-[13px] text-[var(--tp-gold)]">
+				<p role="alert" className="m-0 text-gold-text text-ui">
 					{error}
 				</p>
 			) : null}
@@ -557,7 +560,7 @@ function AllowTool({
 		<form
 			onSubmit={submit}
 			aria-label={`Allow ${name} a tool`}
-			className="flex flex-wrap items-center gap-2 px-4 py-3 shadow-[0_-0.5px_0_var(--tp-ring)]"
+			className="flex flex-wrap items-center gap-2 px-4 py-3 shadow-[0_-0.5px_0_var(--hair)]"
 		>
 			<Choice label="Tool" value={tool} options={tools} onChange={setTool} />
 			<Choice

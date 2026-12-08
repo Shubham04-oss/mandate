@@ -23,15 +23,15 @@ export function TeamMembers({
 
 			<Block id="team-approvals-h" title="Approvals">
 				<div className="flex flex-col gap-0.5">
-					<span className="font-medium text-[13.5px] text-[var(--tp-ink)]">
+					<span className="font-label text-foreground text-ui">
 						{approvalsLabel[team.approvals]}
 					</span>
-					<span className="text-[12.5px] text-[var(--tp-cnt)]">
+					<span className="text-meta text-muted-foreground">
 						{approvalsAbout[team.approvals]}
 					</span>
 				</div>
 				{team.approvals === "approvers" && approvers === 0 ? (
-					<p className="m-0 mt-3 text-[13px] text-[var(--tp-gold)]">
+					<p className="m-0 mt-3 text-gold-text text-ui">
 						No one is an approver yet, so no one can approve this team's bots'
 						requests.
 					</p>
@@ -42,7 +42,7 @@ export function TeamMembers({
 				<Link
 					to="."
 					search={(prev) => ({ ...prev, settings: "teams" as const })}
-					className="self-start text-[13px] text-[var(--tp-acc)] underline underline-offset-3 hover:text-[var(--tp-ink)]"
+					className="self-start rounded-xs text-dim-foreground text-ui underline underline-offset-3 outline-none transition-[color] duration-140 ease-finish hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
 				>
 					Manage in Settings
 				</Link>
