@@ -21,20 +21,27 @@ export const Route = createFileRoute("/_app/")({
 	// The session cookie belongs to the API host, so only the browser can load this.
 	ssr: false,
 	// ponytail: the newest page of activity (50 rows); today's count and the away feed reach no further.
-	loader: async () => ({
-		// a failure leaves the count and the feed out rather than the page
-		activity: await api.activity().then(
-			(r) => r.items,
-			(): Activity[] | null => null,
-		),
-	}),
+	loader: async () => {
+		// a failure leaves its part out (or offers a retry) rather than the page
+		const [activity, today, homeInbox] = await Promise.all([
+			api.activity().then(
+				(r) => r.items,
+				(): Activity[] | null => null,
+			),
+			api
+				.today(Intl.DateTimeFormat().resolvedOptions().timeZone)
+				.catch(() => null),
+			api.homeInbox.list().catch(() => null),
+		]);
+		return { activity, today, homeInbox };
+	},
 	pendingComponent: PageLoading,
 	component: Home,
 });
 
 /** Home is the personal dashboard; everything but the activity comes from the app frame. */
 function Home() {
-	const { activity } = Route.useLoaderData();
+	const { activity, today, homeInbox } = Route.useLoaderData();
 	const { me, agents, pending, chats, needs, inbox, asking } =
 		appRoute.useLoaderData();
 	const picked = usePref(sidebarMainAgent(me.person.id));
@@ -56,6 +63,8 @@ function Home() {
 			needsCount={inbox?.needs_you ?? null}
 			asking={asking}
 			activity={activity}
+			today={today}
+			homeInbox={homeInbox}
 			since={since}
 			picked={picked}
 			now={new Date()}

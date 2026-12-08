@@ -11,7 +11,9 @@ import { AgentAvatar } from "#/components/agent/agent-avatar.tsx";
 import { useStartConversation } from "#/components/agent/use-start-conversation.ts";
 import { ChatAskReply } from "#/components/app/request-reply.tsx";
 import { agentChat } from "#/components/app/sidebar/model.ts";
+import { InboxPanel, useHomeInbox } from "#/components/home/home-inbox.tsx";
 import { useMentionPicker } from "#/components/home/mention-picker.tsx";
+import { TodayStrip } from "#/components/home/today-strip.tsx";
 import { Icon } from "#/components/icons/icon.tsx";
 import { StatusMark } from "#/components/icons/status-mark.tsx";
 import { Button, buttonVariants } from "#/components/ui/button.tsx";
@@ -28,9 +30,11 @@ import type {
 	Agent,
 	Approval,
 	Conversation,
+	HomeInbox,
 	InboxItem,
 	Me,
 	MemberRequest,
+	Today,
 } from "#/lib/api/index.ts";
 import { avatarFor } from "#/lib/avatars.ts";
 import { outgoing, type Pick } from "#/lib/mention.ts";
@@ -67,6 +71,10 @@ export type DashboardData = {
 	asking: MemberRequest[];
 	/** The newest page of activity; null when it didn't load. */
 	activity: Activity[] | null;
+	/** Today's meetings; null when they didn't load. */
+	today: Today | null;
+	/** What came in from the person's apps; null when it didn't load. */
+	homeInbox: HomeInbox | null;
 	/** The visit before this one, for "While you were away"; null on a first. */
 	since: string | null;
 	/** The sidebar's picked main agent. */
@@ -124,6 +132,7 @@ export function Dashboard(data: DashboardData) {
 							{summary}
 						</p>
 					) : null}
+					<TodayStrip today={data.today} now={data.now} />
 				</header>
 				<YourAgents
 					agents={yourAgents(agents, viewer)}
@@ -508,14 +517,12 @@ function NeedsYou({ data }: { data: DashboardData }) {
 	);
 }
 
-type Tab = "away" | "chats";
+type Tab = "inbox" | "away" | "chats";
 
-/**
- * What happened while you were away, and your recent chats.
- * ponytail: no cross-app Inbox tab or Slack/Gmail/Linear/GitHub filters: no API reads those inboxes.
- */
+/** What came in from your apps, what happened while you were away, and your recent chats. */
 function Feed({ data }: { data: DashboardData }) {
-	const [picked, setTab] = useState<Tab>("away");
+	const [picked, setTab] = useState<Tab | null>(null);
+	const inbox = useHomeInbox(data.homeInbox);
 	const timeFormat = usePref(clock);
 	const away = data.activity
 		? awayRows(data.activity, {
@@ -528,6 +535,10 @@ function Feed({ data }: { data: DashboardData }) {
 	const chats = recentChats(data.chats);
 	// a tab with nothing in it (or that didn't load) isn't there, nor the feed with neither
 	const tabs: { id: Tab; label: string }[] = [
+		// shown when it failed too, for its Try again; it stays once its last item is settled
+		...(!data.homeInbox || data.homeInbox.items.length
+			? [{ id: "inbox" as const, label: "Inbox" }]
+			: []),
 		...(away?.length
 			? [{ id: "away" as const, label: "While you were away" }]
 			: []),
@@ -566,7 +577,9 @@ function Feed({ data }: { data: DashboardData }) {
 				aria-labelledby={`${panelId}-${tab}`}
 				className={`rounded-[24px] px-4 py-1 g2 sm:px-6 ${hairline}`}
 			>
-				{tab === "away" && away ? (
+				{tab === "inbox" ? (
+					<InboxPanel inbox={inbox} now={data.now} />
+				) : tab === "away" && away ? (
 					<>
 						<ul className="m-0 list-none p-0">
 							{awayShown(away).map((w) => (

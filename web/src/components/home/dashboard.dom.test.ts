@@ -28,6 +28,7 @@ vi.mock("#/components/app/request-reply.tsx", () => ({
 // A link as the router would write its address, so the test reads where each one goes.
 vi.mock("@tanstack/react-router", async (real) => ({
 	...(await real<object>()),
+	useNavigate: () => vi.fn(),
 	useSearch: ({ select }: { select: (s: typeof mocks.search) => unknown }) =>
 		select(mocks.search),
 	Link: ({
@@ -164,6 +165,8 @@ const data = (over: Partial<Data> = {}): Data => ({
 	needsCount: 2,
 	asking: [question],
 	activity: [ran],
+	today: null,
+	homeInbox: { items: [], open: { slack: 0, gmail: 0, linear: 0, github: 0 } },
 	since: "2026-12-03T12:00:00",
 	picked: "",
 	now: new Date("2026-12-03T19:00:00"),
@@ -209,6 +212,38 @@ describe("Home's header", () => {
 		render(data({ activity: null, needsCount: null }));
 		expect(text()).not.toContain("Your agents handled");
 		expect(text()).not.toContain("need you.");
+	});
+});
+
+describe("today's meetings", () => {
+	it("sit under the greeting when the calendar is connected", () => {
+		render(
+			data({
+				today: {
+					calendar: "connected",
+					date: "2026-12-03",
+					tz: "UTC",
+					now: "2026-12-03T19:00:00Z",
+					events: [
+						{
+							id: "evt_1",
+							title: "Acme renewal call",
+							withheld: false,
+							start: "2026-12-03T15:00:00",
+							end: "2026-12-03T15:45:00",
+							all_day: false,
+							preps: [],
+						},
+					],
+				},
+			}),
+		);
+		expect(
+			host.querySelector("header section")?.getAttribute("aria-label"),
+		).toBe("Today's meetings");
+		expect(host.querySelector("header section")?.textContent).toContain(
+			"Acme renewal call",
+		);
 	});
 });
 
@@ -379,6 +414,46 @@ describe("the feed", () => {
 		render(data({ activity: null }));
 		const tabs = [...section("Feed").querySelectorAll("[role=tab]")];
 		expect(tabs.map((t) => t.textContent)).toEqual(["Chats"]);
+	});
+
+	it("opens on the inbox when your apps brought something in", () => {
+		render(
+			data({
+				homeInbox: {
+					items: [
+						{
+							id: "hin_1",
+							app: "slack",
+							ref: "x",
+							agent: { id: atlas.id, name: "Atlas" },
+							from: "Priya",
+							subject: null,
+							text: "Look over the launch post?",
+							note: null,
+							url: null,
+							state: "open",
+							received_at: "2026-12-03T18:00:00",
+							conversation: null,
+						},
+					],
+					open: { slack: 1, gmail: 0, linear: 0, github: 0 },
+				},
+			}),
+		);
+		const feed = section("Feed");
+		expect(
+			[...feed.querySelectorAll("[role=tab]")].map((t) => t.textContent),
+		).toEqual(["Inbox", "While you were away", "Chats"]);
+		expect(feed.querySelector("[role=tabpanel]")?.textContent).toContain(
+			"Look over the launch post?",
+		);
+	});
+
+	it("keeps the inbox tab when it didn't load, for its retry", () => {
+		render(data({ homeInbox: null }));
+		expect(
+			section("Feed").querySelector("[role=tabpanel]")?.textContent,
+		).toContain("Your inbox didn't load.");
 	});
 
 	it("isn't there when there's nothing to show", () => {
