@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Build from the repo root: docker build -f core/Dockerfile [--target migrate] .
-FROM rust:1.99-trixie@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07 AS build
+FROM rust:1.100-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS build
 WORKDIR /src
 # Lets a shared build machine cap parallelism (--build-arg CARGO_BUILD_JOBS=2).
 ARG CARGO_BUILD_JOBS
@@ -21,7 +21,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 # The email templates, built to HTML and text with {{placeholders}} the core fills in (emails/README.md).
 # The same pinned image as eve's (agents/Dockerfile).
-FROM node:24-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4 AS emails
+FROM node:26-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS emails
 WORKDIR /emails
 COPY emails/package.json emails/package-lock.json ./
 RUN npm ci --ignore-scripts
