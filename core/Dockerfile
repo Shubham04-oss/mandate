@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Build from the repo root: docker build -f core/Dockerfile [--target migrate] .
-FROM rust:1.99-trixie@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07 AS build
+FROM rust:1.100-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS build
 WORKDIR /src
 # Lets a shared build machine cap parallelism (--build-arg CARGO_BUILD_JOBS=2).
 ARG CARGO_BUILD_JOBS
@@ -21,7 +21,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 # The email templates, built to HTML and text with {{placeholders}} the core fills in (emails/README.md).
 # The same pinned image as eve's (agents/Dockerfile).
-FROM node:24-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4 AS emails
+FROM node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS emails
 WORKDIR /emails
 COPY emails/package.json emails/package-lock.json ./
 RUN npm ci --ignore-scripts
@@ -29,7 +29,7 @@ COPY emails/tsconfig.json ./
 COPY emails/src src
 RUN npm run build
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS serve
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS serve
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
